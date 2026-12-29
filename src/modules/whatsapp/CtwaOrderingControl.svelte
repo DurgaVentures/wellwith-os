@@ -44,9 +44,13 @@
   let open=$state(false), busy=$state(false), checking=$state(false), productChecking=$state(false), status=$state<Status|null>(null), review=$state<Review|null>(null), product=$state<{id:string;name:string}|null>(null);
   let campaignOffer=$state<CampaignOffer|null>(null),offerPending=$state<OfferPending|null>(null),offerBusy=$state(false),offerMessage=$state('');
   let connectionBusy=$state(false), connectionMessage=$state(''), connectionState=$state(''), connectionReview=$state<{uid:string;token:string;offerVersion:number}|null>(null);
-  let activationBusy=$state(false),activationMessage=$state(''),activationState=$state(''),activationRelease=$state(false),activationReview=$state<{uid:string;adId:string;token:string}|null>(null);
+  let activationBusy=$state(false),activationMessage=$state(''),activationState=$state(''),activationAdId=$state(''),activationRelease=$state(false),activationReview=$state<{uid:string;adId:string;token:string}|null>(null);
   let adId=$state(''), selectedId=$state(''), statusError=$state(''), productError=$state(''), message=$state(''), pending=$state<Pending|null>(null), storageBlocked=$state(false), touched=$state(false);
   const locked=$derived(busy||offerBusy||connectionBusy||activationBusy||!!pending||!!offerPending||storageBlocked);
+  // The staging endpoint deliberately rejects enabled configurations. Only the
+  // separate exact-ad activation receipt/status can establish this display state.
+  const exactActivation=$derived(activationState==='enabled'&&activationRelease&&numeric(activationAdId));
+  const activationMatchesEnrollment=$derived(exactActivation&&status?.enabled===true&&status.adId===activationAdId);
   const canReview=$derived(!!status&&!!product&&selectedId===product.id&&campaignOffer?.alreadyReviewed===true&&campaignOffer.productId===product.id&&numeric(adId)&&!locked&&!checking&&!productChecking);
   const canEnable=$derived(canReview&&review?.ready===true&&validOfferSummary(review.offer)&&hex(review.reviewHash)&&review.expectedVersion===status?.version&&review.proposal.adId===adId&&review.proposal.productId===selectedId&&review.proposal.sku==='pulp'&&!status?.enabled);
   function current(uid:string,seq:number){return mounted&&actorUid===uid&&auth?.currentUser?.uid===uid&&seq===generation;}
@@ -124,7 +128,7 @@
     finally{if(current(uid,seq))connectionBusy=false;}
   }
   async function activationAction(action:'status'|'review'|'commit'){
-    if(!usable()||locked||status?.enabled||!functions||action!=='status'&&!numeric(adId))return;
+    if(!usable()||locked||!functions||action!=='status'&&(status?.enabled||!numeric(adId)))return;
     const uid=actorUid,seq=generation,selectedAd=adId,prior=activationReview;
     if(action==='commit'&&(!activationRelease||!prior||prior.uid!==uid||prior.adId!==selectedAd||!hex(prior.token)))return;
     activationBusy=true;activationMessage='';
@@ -136,19 +140,21 @@
       activationRelease=x.createSendReleaseEnabled;
       if(action==='status'){
         if(!['not_staged','off','enabled','review_required'].includes(x.state))throw Error('Unverified activation state');
-        activationState=x.state;activationReview=null;if(x.state==='enabled'&&numeric(x.reviewedAdId)&&!touched)adId=x.reviewedAdId;
+        if(x.state==='enabled'&&(typeof x.reviewedAdId!=='string'||!numeric(x.reviewedAdId)))throw Error('Unverified activated ad');
+        activationState=x.state;activationAdId=x.state==='enabled'?x.reviewedAdId:'';activationReview=null;
+        if(x.state==='enabled'){connectionMessage='';connectionReview=null;if(!touched&&!status?.enabled)adId=x.reviewedAdId;}
       }else if(action==='review'){
         if(x.adId!==selectedAd||!hex(x.reviewToken)||x.expectedActivationVersion!==0||x.prepaidPaise!==74900||x.currency!=='INR')throw Error('Unverified exact ad review');
         activationReview={uid,adId:selectedAd,token:x.reviewToken};activationState='off';
       }else{
         if(x.saved!==true||x.activationVersion!==1)throw Error('Unverified activation result');
-        activationReview=null;activationState='enabled';activationMessage='Payment connection enabled for this exact ad. Customer ordering remains off until the separate Enable prepaid orders action.';
+        activationReview=null;activationState='enabled';activationAdId=selectedAd;connectionMessage='';connectionReview=null;activationMessage='';
       }
-    }catch(e){if(current(uid,seq)){const safe=['Existing OFF payment configuration requires review.','Verified owner payment proof requires review.','Immutable signed owner proof requires review.','Current reviewed Pulp offer changed.','Existing reviewed CRM workflow required.','Protected customer create/send release is OFF. No activation was saved.'];const detail=e instanceof Error&&safe.includes(e.message)?e.message:'';activationMessage=detail||(action==='commit'?'Activation result not confirmed. Check status or retry the exact reviewed ad.':'Unable to verify activation. Check the saved ₹1 connection, current Pulp offer, CRM workflow and exact ad ID.');if(action!=='commit'){activationReview=null;activationRelease=false;}}}
+    }catch(e){if(current(uid,seq)){const safe=['Existing OFF payment configuration requires review.','Verified owner payment proof requires review.','Immutable signed owner proof requires review.','Current reviewed Pulp offer changed.','Existing reviewed CRM workflow required.','Protected customer create/send release is OFF. No activation was saved.'];const detail=e instanceof Error&&safe.includes(e.message)?e.message:'';activationMessage=detail||(action==='commit'?'Activation result not confirmed. Check status or retry the exact reviewed ad.':'Unable to verify activation. Check the saved ₹1 connection, current Pulp offer, CRM workflow and exact ad ID.');if(action!=='commit'){activationReview=null;activationRelease=false;activationState='';activationAdId='';}}}
     finally{if(current(uid,seq))activationBusy=false;}
   }
-  function toggle(){open=!open;if(open&&!status&&!checking){void loadStatus();void loadProduct();}}
-  function refresh(){if(!locked){void loadStatus();void loadProduct();}}
+  function toggle(){open=!open;if(open&&!status&&!checking){void loadStatus();void loadProduct();void activationAction('status');}}
+  function refresh(){if(!locked){void loadStatus();void loadProduct();void activationAction('status');}}
   function changed(){touched=true;review=null;activationReview=null;activationMessage='';message='';}
   async function reviewChoice(){
     if(!canReview||!usable()||!product||!status)return;
@@ -207,7 +213,11 @@
       </div>
       <div class="ctwa-offer">
         <div class="ctwa-status"><strong>Payment connection</strong><button type="button" disabled={locked||status?.enabled===true} onclick={()=>void connectionAction('status')}>Check status</button></div>
-        {#if connectionState==='staged_off'}<p role="status">Verified connection saved. Customer ordering is off.</p>
+        {#if exactActivation}
+          <p role="status">Payment connection configured for ad {activationAdId}.</p>
+          {#if status?.enabled&&!activationMatchesEnrollment}<p role="alert" class="ctwa-error">Configured ad differs from ordering configuration. Review before relying on automation.</p>{/if}
+        {:else if status?.enabled}<p role="status">Exact payment connection status not verified. Check activation status.</p>
+        {:else if connectionState==='staged_off'}<p role="status">Verified connection saved. Customer ordering is off.</p>
         {:else if connectionState==='review_required'}<p role="status">Saved connection requires review.</p>
         {:else if connectionReview?.uid===actorUid}<p>Verified ₹1 owner test · reviewed ₹749 Pulp offer. No customer payment or message will be sent.</p><button type="button" class="ctwa-primary" disabled={locked||status?.enabled===true} onclick={()=>void connectionAction('commit')}>Save verified connection</button>
         {:else}<small>Uses the completed ₹1 test and reviewed Pulp offer.</small><button type="button" disabled={locked||status?.enabled===true} onclick={()=>void connectionAction('review')}>Verify payment connection</button>{/if}
@@ -220,9 +230,14 @@
       </fieldset>
       <details><summary>Review greeting and exact ad prefill</summary><div class="ctwa-copy"><small>Ad prefilled message</small><p>{prefill}</p><small>Welcome message</small><p>{welcome}</p><div class="ctwa-buttons">{#each buttons as label}<span>{label}</span>{/each}</div></div></details>
       <div class="ctwa-offer">
-        <div class="ctwa-status"><strong>Exact ad activation</strong><button type="button" disabled={locked||status?.enabled===true} onclick={()=>void activationAction('status')}>Check activation status</button></div>
+        <div class="ctwa-status"><strong>Exact ad activation</strong><button type="button" disabled={locked} onclick={()=>void activationAction('status')}>Check activation status</button></div>
         <small>Uses the specific Meta ad ID above. This enables the payment connection only; prepaid ordering is a separate final step.</small>
-        {#if activationState==='enabled'}<p role="status">Payment connection configured for the reviewed ad. Review readiness before opening customer ordering.</p>
+        {#if exactActivation}
+          {#if activationMatchesEnrollment}<p role="status">Configured for the enrolled ad. Live readiness is checked before each action.</p>
+          {:else if activationAdId!==adId}<p role="alert" class="ctwa-error">Payment connection is configured for a different ad ({activationAdId}). Review the exact ad before opening ordering.</p>
+          {:else}<p role="status">Payment connection configured for the reviewed ad. Review readiness before opening customer ordering.</p>{/if}
+        {:else if activationState==='enabled'}<p role="alert" class="ctwa-error">Exact ad activation requires review. Protected collection release is not enabled.</p>
+        {:else if status?.enabled}<p role="status">Exact enrolled ad activation requires verification.</p>
         {:else if activationState==='not_staged'}<p role="status">Save verified payment connection first.</p>
         {:else if activationReview?.uid===actorUid&&activationReview.adId===adId}
           <p>Ad {activationReview.adId} · ₹749 prepaid · reviewed.</p>

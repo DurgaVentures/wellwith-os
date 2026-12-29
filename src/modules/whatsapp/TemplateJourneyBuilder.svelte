@@ -125,20 +125,21 @@
   {#if open}
   <div class="graph-content">
     <div class="draft-note"><b>Preview only.</b> Graphs are saved only in this browser tab; no customer messages, lead changes, payment links or scheduled jobs. Existing live CRM workflow remains separate.</div>
-    <label>Journey name<input maxlength="80" bind:value={graph.name} oninput={changed}/></label>
+    <div class="graph-identity"><label>Journey name<input maxlength="80" bind:value={graph.name} oninput={changed}/></label>
     <div class="template-picker">
       <label>Approved source template<select value={sourceKey} onchange={chooseSource} disabled={templateLoading}><option value="">Choose template</option>{#each approved as t}<option value={t.id+'|'+t.language}>{t.name} · {t.language}{t.buttonMetadataState==='available'?'':t.buttonMetadataState==='none'?' (no buttons)':' (button details unavailable)'}</option>{/each}</select></label>
       <button type="button" disabled={templateLoading} onclick={onLoadTemplates}>{templateLoading?'Loading…':'Refresh templates'}</button>
-    </div>
+    </div></div>
     {#if templateError}<p class="graph-notice" role="alert">{templateError}</p>{/if}
     {#if catalogueHasMore}<p class="graph-note">The existing provider catalogue returns up to 100 templates. More may exist; no approval is inferred.</p>{/if}
     {#if graph.template&&!activeSource}<p class="graph-note">Saved source metadata must match the currently loaded approved catalogue before simulation or local save.</p>{/if}
     {#if !actionTemplatesCurrent}<p class="graph-note">Refresh or reselect action templates to match the current approved catalogue.</p>{/if}
     {#if graph.template&&!sourceReplyPorts.length}<p class="graph-note">This template has no quick-reply buttons. URL and phone buttons are external navigation, not incoming reply triggers.</p>{/if}
     <div class="graph-toolbar"><label>Add node<select bind:value={kindToAdd}>{#each kinds as k}<option value={k.kind}>{k.label}</option>{/each}</select></label><button type="button" onclick={addNode} disabled={graph.nodes.length>=20}>＋ Add node</button><button type="button" onclick={clear}>Clear local graph</button></div>
+    <div class="graph-workbench"><div class="graph-board"><div class="graph-board-head"><strong>Journey canvas</strong><small>{graph.nodes.length} node{graph.nodes.length===1?'':'s'} · {graph.edges.length} connection{graph.edges.length===1?'':'s'}</small></div>
     <div class="graph-scroll" role="group" aria-label="Connected template journey canvas. Scroll to reach all nodes.">
       <div class="graph-plane" style:width={layout.width+'px'} style:height={layout.height+'px'}>
-        <svg width={layout.width} height={layout.height} class="graph-wires" aria-hidden="true"><defs><marker id={'graph-arrow-'+graph.id} markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M 0 0 L 8 4 L 0 8 Z" fill="#69947a"/></marker></defs>{#each graph.edges as edge (edge.id)}<path d={wire(edge)} fill="none" stroke="#69947a" stroke-width="2" marker-end={'url(#graph-arrow-'+graph.id+')'}/>{/each}</svg>
+        <svg width={layout.width} height={layout.height} class="graph-wires" aria-hidden="true"><defs><marker id={'graph-arrow-'+graph.id} markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M 0 0 L 8 4 L 0 8 Z" fill="#367a56"/></marker></defs>{#each graph.edges as edge (edge.id)}<path d={wire(edge)} fill="none" stroke="#367a56" stroke-width="2.5" marker-end={'url(#graph-arrow-'+graph.id+')'}/>{/each}</svg>
         {#each layout.boxes as box (box.id)}
           {@const node=graph.nodes.find(n=>n.id===box.id)}
           <div class={"graph-node"+(selected===box.id?" selected":"")+(box.id==='source'?" source":"")} style:left={box.x+'px'} style:top={box.y+'px'} style:height={box.h+'px'}>
@@ -153,6 +154,7 @@
     </div>
     <small class="graph-note">Swipe or scroll the board. Drag an output port onto another node, or tap the port then the node. No callback payload or URL target is inferred from a display label.</small>
     {#if pending}<button type="button" onclick={()=>{pending=null;dragPort=false;notice='Connection cancelled.';}}>Cancel connection</button>{/if}
+    </div><aside class="graph-inspector" aria-label="Selected node and validation">
     {#if selectedNode}
       <div class="config"><div class="config-head"><h4>Configure {label(selectedNode.kind)}</h4><button type="button" onclick={()=>removeNode(selectedNode!.id)}>Remove node</button></div>
         {#if selectedNode.kind==='condition'}<label>Condition<select bind:value={selectedNode.config.field} onchange={changed}>{#each conditions as c}<option value={c.id}>{c.label}</option>{/each}</select></label>
@@ -168,6 +170,7 @@
     {#if graph.edges.some(e=>e.from===selected||e.to===selected)}<div class="connections"><h4>Connections</h4>{#each graph.edges.filter(e=>e.from===selected||e.to===selected) as e (e.id)}<div><span>{e.from} · {e.port} → {e.to}</span><button type="button" onclick={()=>removeEdge(e.id)} aria-label={'Remove connection '+e.id}>Remove</button></div>{/each}</div>{/if}
     {#if notice}<p class="graph-notice" role="status">{notice}</p>{/if}
     <details class="validation" open={!graphValid}><summary>{graphValid?'✓ Graph validation passed':issueList.length+' graph issue(s) · connect required paths'}</summary>{#each issueList.slice(0,12) as issue}<p>{issueText[issue.code]??'Review this graph field.'}{issue.nodeId?' · '+issue.nodeId:''}{issue.port?' · '+issue.port:''}</p>{/each}</details>
+    </aside></div><div class="graph-output-grid">
     <div class="graph-actions"><button type="button" disabled={!canPreview} onclick={saveLocal}>{saved?'Saved locally':'Save local draft'}</button></div>
     <details class="simulation"><summary>Test with fake sample input</summary>
       <p>No customer information or real payment. The fixed sample order is synthetic.</p>
@@ -178,7 +181,7 @@
       <label class="sample-check"><input type="checkbox" checked={sample.quote!==null} onchange={e=>{sample.quote=(e.currentTarget as HTMLInputElement).checked?{source:'synthetic-reviewed',currency:'INR',sku:'pulp',quantity:1,unitPricePaise:74900,floorPaise:70000,shippingPaise:0,totalPaise:74900}:null;testResult=null;}}/> Use fixed synthetic ₹749 quote</label>
       <button type="button" disabled={!canPreview||sample.replyIndex<0} onclick={run}>Run graph preview</button>
       {#if testResult}<div class="trace" role="status"><strong>Preview: {testResult.status}</strong>{#each testResult.trace??[] as entry}<p>{entry.nodeId} · {entry.kind}: {entry.detail}</p>{/each}<small>No action executed.</small></div>{/if}
-    </details>
+    </details></div>
   </div>
   {/if}
 </section>
@@ -195,4 +198,13 @@
  .graph-content .graph-port,.external-port{box-sizing:border-box;display:flex;justify-content:space-between;align-items:center;text-align:left;gap:5px;width:100%;height:44px;min-height:44px;margin-bottom:4px;padding:5px 6px;border:1px solid #d9e5dc;background:#f8fbf8;font-size:11px;border-radius:7px;overflow:hidden}.graph-port span,.external-port span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.graph-port b{flex:none;font-size:15px}.graph-content .graph-port.connecting{outline:2px solid #32734d;background:#e5f2e7}.external-port{color:#76847a;background:#f0f2f0;border-style:dashed;display:grid;gap:0;align-content:center}.external-port small{font-size:9px;line-height:1.1}
  .config,.connections,.simulation{display:grid;gap:8px;background:#f8faf8;border:1px solid #dfe9df}.config h4,.connections h4{margin:0;font-size:14px}.config-head{justify-content:space-between;align-items:center}.config-head button,.connections button{font-size:11px}.connections>div{display:flex;align-items:center;justify-content:space-between;gap:6px}.connections>div span{overflow-wrap:anywhere}.validation summary,.simulation summary{cursor:pointer;font-weight:750}.validation p,.simulation p{margin:5px 0}.sample-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}.graph-content .sample-check{display:flex;align-items:center;gap:7px;min-height:44px}.sample-check input{width:20px;height:20px;accent-color:#285e3d}.trace{padding:10px;border-radius:8px;background:#e5f3e8}
  @media(max-width:520px){.graph-content{padding:9px}.graph-scroll{max-height:380px}.template-picker label,.graph-toolbar label{flex:1 1 100%}.sample-grid{grid-template-columns:1fr}.graph-toolbar button{flex:1}.graph-open{padding:10px}}
+
+ /* Responsive actual connected graph; fixed positions/port sizes are preserved. */
+ .graph-workspace{border-radius:13px;box-shadow:0 2px 10px #173c2310}.graph-open{padding:9px 12px;min-height:58px;background:#f4f9f5}.graph-open span:first-child{gap:2px}.graph-open strong{font-size:15px}.graph-open span span{font-size:11px}.graph-content{padding:10px;gap:8px}.draft-note,.graph-note,.graph-notice,.validation,.simulation,.config,.connections{padding:7px 9px;font-size:11px;border-radius:9px}.draft-note{border:1px solid #d7e4da;background:#f8faf8;color:#42604b}
+ .graph-identity,.graph-workbench,.graph-output-grid,.graph-board,.graph-inspector{display:grid;gap:8px;align-items:start;min-width:0}.graph-board{border:1px solid #d3e1d7;border-radius:12px;background:#f7faf8;padding:7px;gap:6px}.graph-board-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:2px 4px;min-width:0}.graph-board-head strong{font-size:13px;color:#234a34}.graph-board-head small{font-size:11px;color:#54705d}
+ .graph-scroll{max-height:620px;min-width:0;border-radius:8px;background-image:radial-gradient(#95b5a477 1px,transparent 1px);background-size:14px 14px}.graph-plane{min-width:0}.graph-node{border-color:#aec9b6;border-radius:9px;box-shadow:0 3px 8px #12381b18}.graph-node.selected{outline:2px solid #267346;outline-offset:1px}.graph-node.source{background:#f3f7ff;border-color:#abc0df}.graph-content .graph-port{border-color:#bcd7c3;color:#305d42}.graph-content .graph-port.connecting{outline:2px solid #235f3d;background:#dcf0e1}.graph-port b{color:#2c7447}.external-port{border-color:#cdd4ce;color:#606f65}
+ .graph-inspector{border:1px solid #dbe6dc;background:#fff;border-radius:10px;padding:7px}.graph-inspector .config,.graph-inspector .connections{padding:8px}.graph-inspector .validation{border:1px solid #dce7df}.graph-toolbar{gap:6px}.graph-toolbar label{flex:1 1 160px}
+ .graph-output-grid .simulation{min-width:0}.simulation summary,.validation summary{min-height:44px;display:flex;align-items:center;gap:5px}.simulation summary::before,.validation summary::before{content:'›';font-size:17px;color:#3d7653}.simulation[open]>summary::before,.validation[open]>summary::before{content:'⌄'}
+ @media(min-width:850px){.graph-identity{grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr);align-items:end}.graph-inspector{grid-template-columns:repeat(2,minmax(0,1fr))}.graph-inspector>.validation{grid-column:1/-1}.graph-scroll{min-height:330px}.graph-output-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+ @media(max-width:520px){.graph-content{padding:7px;gap:7px}.graph-board{padding:0;border:0;background:transparent}.graph-scroll{max-height:350px}.graph-open{padding:8px;min-height:56px}.graph-toolbar button{flex:1 1 115px}.graph-inspector{padding:5px}.graph-board-head small{font-size:10px}}
 </style>

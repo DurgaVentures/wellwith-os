@@ -81,4 +81,14 @@
  .add-node{width:100px;align-items:center;justify-content:center;border-style:dashed;border-width:2px;box-shadow:none;color:#4d765c;background:#f9fbfa;text-align:center}.add-node span{font-size:24px}.add-node small{font-size:11px;font-weight:700}
  footer{display:flex;flex-wrap:wrap;gap:5px 8px;align-items:center;padding:9px 12px 5px;color:#54685b;font-size:11px}.cancel-connect{border:1px solid #d6e1d8;border-radius:7px;min-height:36px;background:#fff;color:#325c42;padding:4px 7px;font-size:11px}.announcement{margin:0;padding:0 12px 6px;color:#316341;font-size:11px;min-height:0}.announcement:empty{padding-bottom:0}
  @media(max-width:520px){header{padding:10px 11px 8px}.canvas-scroll{padding:12px 9px 8px}.node-block{width:116px}.node{height:116px;padding:8px}.edge{width:18px}.node-actions button,.connect-port{min-height:44px;min-width:36px}.canvas-track{min-height:166px}.add-node{width:85px}}
+
+ /* The linear editor is intentionally a single chain, not a branching graph. */
+ .visual-editor{border-radius:13px;box-shadow:0 2px 9px #183c2210}
+ header{padding:9px 12px 7px;align-items:center;background:#f5f9f6}header h3{font-size:15px;margin:2px 0}header p{font-size:11px}
+ .canvas-scroll{padding:11px 10px 8px;background-image:radial-gradient(#99b7a477 1px,transparent 1px);background-size:15px 15px}
+ .node-block{width:158px;gap:4px}.node,.add-node{height:108px;border-color:#c2d6c6;border-radius:10px;padding:8px;gap:3px}.node.selected{outline-color:#25643c;outline-offset:1px}.node small{font-size:9px}.node strong{font-size:13px}.node>span:last-child{font-size:11px;max-height:28px}
+ .edge{width:28px;margin-top:51px;color:#427957}.edge i{background:#689b79;height:2.5px}.edge b{font-weight:750}.add-node{width:100px;padding:8px}
+ .visual-editor .node-actions button,.visual-editor .connect-port,.visual-editor .cancel-connect{min-height:44px;min-width:36px}.canvas-track{min-height:156px}.node-actions button{flex:1}.node-block>.connect-port{width:44px}
+ footer{padding:6px 10px 5px;font-size:11px;line-height:1.35}.announcement:not(:empty){padding:0 10px 6px}
+ @media(max-width:520px){header{padding:7px 9px}.canvas-scroll{padding:8px 7px 6px}.node-block{width:120px}.node,.add-node{height:104px;padding:7px}.node strong{font-size:12px}.edge{width:18px;margin-top:49px}.add-node{width:85px}.canvas-track{min-height:153px}}
 </style>

@@ -29,15 +29,15 @@ export const httpsCallable=(_f,name)=>async payload=>{
   return {data:{saved:true,appliedOfferVersion:w.__offerVersion,offerVersion:w.__offerVersion,alreadyReviewed:true,collectionEnabled:false,codEnabled:false}};
  }
  if(name==='manageWhatsAppPaymentLinkReadiness'){
-  if(!w.__owner)throw denied();if(payload.action==='status')return {data:{state:w.__connectionSaved?'staged_off':'not_staged',version:w.__connectionSaved?1:0,collectionEnabled:false}};
+  if(!w.__owner)throw denied();if(payload.action==='status')return {data:{state:w.__adActivated?'review_required':w.__connectionSaved?'staged_off':'not_staged',version:w.__connectionSaved?1:0,collectionEnabled:false}};
   if(payload.action==='review')return {data:{reviewToken:'d'.repeat(64),expectedVersion:0,offerVersion:1,ownerAmountPaise:100,prepaidPaise:74900,currency:'INR',signedCaptureVerified:true,providerCheckRequired:true,collectionEnabled:false}};
   if(payload.action!=='commit'||payload.confirmed!==true||payload.expectedVersion!==0||payload.reviewToken!=='d'.repeat(64))throw Error('Unexpected connection mutation');
   w.__connectionSaved=true;if(w.__connectionLost){w.__connectionLost=false;throw Error('Synthetic lost connection response');}return {data:{saved:true,version:1,collectionEnabled:false}};
  }
  if(name==='manageWhatsAppPaymentLinkActivation'){
-  if(!w.__owner)throw denied();if(payload.action==='status')return {data:{state:w.__adActivated?'enabled':'off',createSendReleaseEnabled:w.__adRelease===true,captureReconciliationEnabled:true,ctwaEnrollmentChanged:false}};
+  if(!w.__owner)throw denied();if(payload.action==='status'){if(w.__activationStatusError)throw Error('Synthetic unavailable status');return {data:{state:w.__adActivated?'enabled':w.__connectionSaved?'off':'not_staged',...(w.__adActivated?{reviewedAdId:w.__activatedAd}:{}),createSendReleaseEnabled:w.__adRelease===true,captureReconciliationEnabled:true,ctwaEnrollmentChanged:false}};}
   if(payload.action==='review')return {data:{reviewToken:'e'.repeat(64),adId:payload.adId,expectedActivationVersion:0,prepaidPaise:74900,currency:'INR',createSendReleaseEnabled:w.__adRelease===true,captureReconciliationEnabled:true,ctwaEnrollmentChanged:false}};
-  if(payload.action!=='commit'||w.__adRelease!==true||payload.confirmed!==true||payload.expectedActivationVersion!==0||payload.reviewToken!=='e'.repeat(64))throw Error('Activation must not commit while protected release OFF');w.__adActivated=true;return {data:{saved:true,activationVersion:1,createSendReleaseEnabled:true,captureReconciliationEnabled:true,ctwaEnrollmentChanged:false}};
+  if(payload.action!=='commit'||w.__adRelease!==true||payload.confirmed!==true||payload.expectedActivationVersion!==0||payload.reviewToken!=='e'.repeat(64))throw Error('Activation must not commit while protected release OFF');w.__adActivated=true;w.__activatedAd=payload.adId;return {data:{saved:true,activationVersion:1,createSendReleaseEnabled:true,captureReconciliationEnabled:true,ctwaEnrollmentChanged:false}};
  }
  if(name!=='manageWhatsAppCtwaOrdering')throw Error('Unexpected fixture call');
  if(!w.__owner)throw denied();
@@ -66,7 +66,7 @@ try{
  browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
  async function open(width,owner=true){
   const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(30000);
-  await p.addInitScript(({copy,prefill,owner})=>{window.__calls=[];window.__productReads=[];window.__owner=owner;window.__ready=false;window.__receipts={};window.__offerVersion=0;window.__offerReviewed=false;window.__offerReceipt=null;window.__status={paymentMode:'razorpay_link',enabled:false,version:0,adId:'',productId:'',sku:'',copy,prefill,buttons:['Order Now','Product Info','Talk to Us'],prepaidOnly:true,recent:[],recentRuns:[]};},{copy,prefill,owner});
+  await p.addInitScript(({copy,prefill,owner})=>{window.__calls=[];window.__productReads=[];window.__owner=owner;window.__ready=false;window.__receipts={};window.__offerVersion=0;window.__offerReviewed=false;window.__offerReceipt=null;window.__status={paymentMode:'razorpay_link',enabled:false,version:0,adId:'',productId:'',sku:'',copy,prefill,buttons:['Order Now','Product Info','Talk to Us'],prepaidOnly:true,recent:[],recentRuns:[]};const saved=sessionStorage.getItem('fixture-reload-config');if(saved){Object.assign(window,JSON.parse(saved));}},{copy,prefill,owner});
   await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
   await p.goto('http://127.0.0.1:'+port+'/',{waitUntil:'domcontentloaded'});
   await p.getByRole('heading',{name:'Saved workflows'}).waitFor();return p;
@@ -107,6 +107,28 @@ try{
   assert.equal(await p.evaluate(()=>sessionStorage.getItem('ww-ctwa-ordering-pending-v1:fixture-owner')),null);
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await p.close();console.log('CTWA actual Workflows owner controls, blocked/review/input/replay, no overflow PASS '+width);
+ }
+ for(const width of [320,390,768,1280]){
+  const p=await open(width),head=p.getByRole('button',{name:/Prepaid ad orders/});
+  await head.click();await p.getByText('Ordering is off',{exact:true}).waitFor();await p.getByRole('option',{name:/Synthetic Pulp/}).waitFor({state:'attached'});
+  await p.evaluate(()=>{window.__connectionSaved=true;window.__offerReviewed=true;window.__offerVersion=1;window.__adRelease=true;window.__ready=true;});
+  await p.getByRole('button',{name:'Check status',exact:true}).click();await p.getByText('Verified connection saved. Customer ordering is off.',{exact:true}).waitFor();
+  await p.getByRole('button',{name:'Check activation status',exact:true}).click();await p.getByLabel('Specific Meta ad ID').fill('12345');await p.getByRole('button',{name:'Review exact ad activation',exact:true}).click();await p.getByRole('button',{name:'Confirm reviewed ad activation',exact:true}).click();
+  const configured=p.getByText('Payment connection configured for ad 12345.',{exact:true});await configured.waitFor();
+  // The staging-only endpoint intentionally returns review_required after activation.
+  await p.getByRole('button',{name:'Check status',exact:true}).click();await p.getByRole('button',{name:'Check status',exact:true}).isEnabled();
+  await configured.waitFor();assert.equal(await p.getByText('Saved connection requires review.',{exact:true}).count(),0);
+  await p.getByRole('button',{name:'Review offer',exact:true}).click();await p.getByText('Current campaign offer reviewed.',{exact:true}).waitFor();
+  await p.getByRole('button',{name:'Review readiness',exact:true}).click();await p.getByRole('button',{name:'Enable prepaid orders',exact:true}).click();await p.getByText('Configured · readiness checked before each action',{exact:true}).waitFor();
+  const enrolled=p.getByText('Configured for the enrolled ad. Live readiness is checked before each action.',{exact:true});await enrolled.waitFor();assert.equal((await writes(p)).length,1);
+  assert.equal(await p.getByText(/Customer ordering remains off/).count(),0);
+  await p.getByRole('button',{name:'Refresh prepaid ordering'}).click();await enrolled.waitFor();
+  await p.evaluate(()=>sessionStorage.setItem('fixture-reload-config',JSON.stringify({__status:window.__status,__adActivated:true,__activatedAd:'12345',__adRelease:true,__connectionSaved:true,__offerReviewed:true,__offerVersion:1,__ready:true})));
+  await p.reload({waitUntil:'domcontentloaded'});await head.click();await enrolled.waitFor();await configured.waitFor();assert.equal(await p.getByLabel('Specific Meta ad ID').inputValue(),'12345');assert.equal((await writes(p)).length,0);
+  // A genuine failed status must not be disguised as an active provider connection.
+  await p.evaluate(()=>window.__activationStatusError=true);await p.getByRole('button',{name:'Check activation status',exact:true}).click();await p.getByText(/Unable to verify activation/).waitFor();await p.getByText('Exact payment connection status not verified. Check activation status.',{exact:true}).waitFor();assert.equal(await configured.count(),0);assert.equal(await enrolled.count(),0);
+  await p.evaluate(()=>{window.__activationStatusError=false;window.__activatedAd='99999';});await p.getByRole('button',{name:'Check activation status',exact:true}).click();await p.getByText('Configured ad differs from ordering configuration. Review before relying on automation.',{exact:true}).waitFor();assert.equal(await enrolled.count(),0);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);assert.equal((await writes(p)).length,0);await p.close();console.log('CTWA activated exact ad, stale staging status, enrollment refresh/reload, genuine failure/mismatch PASS '+width);
  }
  const denied=await open(390,false);assert.equal(await denied.getByRole('button',{name:/Prepaid ad orders/}).count(),0);assert.equal((await writes(denied)).length,0);await denied.close();
  const p=await open(390);await p.getByRole('button',{name:/Prepaid ad orders/}).click();await p.getByText('Ordering is off',{exact:true}).waitFor();await p.getByLabel('Specific Meta ad ID').fill('12345');await p.evaluate(()=>{window.__offerReviewed=true;window.__offerVersion=1;});await p.getByRole('button',{name:'Review offer',exact:true}).click();await p.getByText('Current campaign offer reviewed.',{exact:true}).waitFor();await p.evaluate(()=>{window.__hold=true;window.__ready=true;});

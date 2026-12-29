@@ -169,7 +169,7 @@
 </script>
 
 <svelte:head><title>WELLWITH OS · WhatsApp</title></svelte:head>
-<section class="wa-hub">
+<section class="wa-hub" class:workflow-page={section==='workflows'}>
   <header class="hub-header">
     <button type="button" class="icon-button back" onclick={back} aria-label={section === 'home' ? 'Back to main dashboard' : 'Back to WhatsApp Hub'} title="Back">←</button>
     <div class="title-block"><h1>{section === 'home' ? 'WhatsApp Hub' : section === 'workflows' ? 'WhatsApp Workflows' : 'WhatsApp settings'}</h1><p>{section === 'home' ? 'Customer communication' : section === 'workflows' ? 'Design and test automations' : 'Cloud API management'}</p></div>
@@ -303,6 +303,7 @@
   .reviewed-confirm{display:flex!important;flex-direction:row!important;align-items:center;gap:10px;min-height:44px}.reviewed-confirm input{width:18px!important;min-width:18px;flex:none}.draft-preview p,.draft-preview small{overflow-wrap:anywhere}
   .payment-config{margin-top:12px}.payment-config .reference-row strong{font-size:13px;font-weight:600}
   .wa-hub{max-width:1100px;width:100%;box-sizing:border-box;margin:0 auto;padding:20px;color:#1e3024;font-family:inherit}
+  .wa-hub.workflow-page{max-width:1480px;padding:12px 16px 18px}.workflow-page .hub-header{margin-bottom:8px;min-height:44px}.workflow-page .title-block h1{font-size:20px}
   .wa-hub button,.wa-hub select,.wa-hub input,.wa-hub textarea{font-family:inherit}
   .hub-header{display:flex;align-items:center;gap:10px;margin:0 0 15px;min-height:48px}
   .icon-button{display:grid;place-items:center;flex:0 0 44px;height:44px;border:1px solid #dce5d9;border-radius:12px;background:#f8faf7;color:#315238;font-size:23px;cursor:pointer}
@@ -356,7 +357,7 @@
   .error-banner{background:#fff0ec;color:#982c20}.success-banner{background:#eaf5e8;color:#285b32}
   .wa-hub :is(button,input,select,textarea,summary):focus-visible{outline:2px solid #4d754a;outline-offset:2px}
   @media(max-width:760px){
-    .wa-hub{padding:max(8px,env(safe-area-inset-top)) 10px max(12px,env(safe-area-inset-bottom))}
+    .wa-hub{padding:max(8px,env(safe-area-inset-top)) 10px max(12px,env(safe-area-inset-bottom))}.wa-hub.workflow-page{padding:max(6px,env(safe-area-inset-top)) 8px max(10px,env(safe-area-inset-bottom))}.workflow-page .title-block h1{font-size:18px}
     .hub-header{gap:8px;margin-bottom:9px}.title-block h1{font-size:18px}.title-block p{font-size:11px}.header-tag{display:none}
     .hub-cards,.reference-list,.template-layout{grid-template-columns:1fr;gap:8px}
     .hub-card{min-height:74px;padding:10px}.panel{padding:12px}.hub-toolbar{margin-bottom:9px}.card-heading{margin-bottom:10px}
@@ -367,4 +368,3 @@
   /* Inbox focus mode intentionally clips the shell. The Hub owns its scrolling. */
   :global(.app-frame.whatsapp-focus) .wa-hub{flex:1 1 auto;min-height:0;max-height:100%;overflow-y:auto;overflow-x:hidden;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch}
 </style>
-
