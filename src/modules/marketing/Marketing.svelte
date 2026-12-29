@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import MetaDevelopmentReports from './MetaDevelopmentReports.svelte';
   import RecordPager from '../shared/RecordPager.svelte';
   import { onAuthStateChanged } from 'firebase/auth';
   import {
@@ -88,6 +89,7 @@
   function campaignVersion(c:Campaign):number|null { const v=c.updatedAt as {toMillis?:()=>number}|undefined; return v?.toMillis?.()??null; }
   let form = $state<CampaignForm>(emptyForm());
   let uid = $state('');
+  let metaAllowed=$state(false),metaOpen=$state(false);
   type RoiRow = {campaignId:string; campaignCode:string; name:string; leads:number; converted:number; orders:number; revenue:number; spend:number; roas:number; cpl:number; cac:number};
   let roiRows = $state<RoiRow[]>([]);
   let roiLoading = $state(false);
@@ -138,10 +140,12 @@
 
   async function loadCampaigns() {
     if (!db || !auth?.currentUser) { error = 'Sign in with an active WELLWITH OS account assigned to Marketing.'; loading = false; return; }
-    loading = true; error = '';
+    loading = true; error = '';metaAllowed=false;metaOpen=false;
+    const requester=auth.currentUser.uid;
     try {
       const profile = await getDoc(doc(db, 'users', auth.currentUser.uid));
       if (!profile.exists() || profile.data().status !== 'active' || !canAccessModule(profile.data().role, 'marketing')) throw new Error('Your assigned role does not have access to Marketing.');
+      if(['owner','super_admin'].includes(profile.data().role)){try{const fresh=await getDocFromServer(doc(db,'users',requester));if(auth.currentUser?.uid===requester&&fresh.exists()&&fresh.data().status==='active'&&['owner','super_admin'].includes(fresh.data().role))metaAllowed=true;}catch{/* Fail closed for development tab only. */}}
       const snap = await getDocs(collection(db, 'marketingCampaigns'));
       campaigns = snap.docs.map(d => mapCampaign(d.id, d.data())).sort((a, b) => b.startDate.localeCompare(a.startDate) || a.name.localeCompare(b.name));
       await Promise.all([loadCampaignRoi(), loadUtmAnalytics()]);
@@ -153,7 +157,7 @@
   onMount(() => {
     if (!auth) { error = 'Firebase Authentication is not configured.'; loading = false; return; }
     const unsubscribe = onAuthStateChanged(auth, user => {
-      if (uid !== (user?.uid ?? '')) { createOutcomeUnknown = false; createRequestId = ''; pendingCreatePayload = ''; editingId = ''; editingVersion = null; formOpen = false; form = emptyForm(); }
+      if (uid !== (user?.uid ?? '')) { metaAllowed=false;metaOpen=false;createOutcomeUnknown = false; createRequestId = ''; pendingCreatePayload = ''; editingId = ''; editingVersion = null; formOpen = false; form = emptyForm(); }
       if (!user) { campaigns = []; uid = ''; error = 'Sign in with an active WELLWITH OS account assigned to Marketing.'; loading = false; return; }
       uid = user.uid; void loadCampaigns();
     });
@@ -360,6 +364,7 @@
   <div><p class="eyebrow">MANAGEMENT</p><h1>Marketing</h1><p class="muted">Campaign planning, budget tracking and performance reporting.</p></div>
   <div class="head-actions"><button class="secondary" onclick={loadCampaigns} disabled={loading}>↻ Refresh</button><button class="primary" onclick={()=>{openNew();focusCampaignForm();}} disabled={saving}>+ Add campaign</button></div>
 </header>
+{#if metaAllowed}<button class="secondary" style="margin-bottom:10px;min-height:44px" aria-expanded={metaOpen} onclick={()=>metaOpen=!metaOpen}>{metaOpen?'Close Meta reports':'Meta reports · Development'}</button>{#if metaOpen}<MetaDevelopmentReports/>{/if}{/if}
 
 {#if error}<div class="message error">{error}</div>{/if}
 {#if success}<div class="message success">{success}</div>{/if}
