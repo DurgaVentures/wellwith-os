@@ -40,6 +40,12 @@ try{
  const testClick={from:'919000000003',id:'wamid.synthetic.testbutton',type:'interactive',interactive:{type:'button_reply',button_reply:{id:'ww_test_order',title:'Order Now'}}};
  assert.equal((await inbound(testClick)).status,200);assert.equal((await db.doc('whatsappAdInboundEvidence/'+hash(phone+':'+testClick.id)).get()).exists,false);
  for(const collection of ['whatsappAdOrderStates','whatsappAdOrderOutbox','whatsappPaymentLinkConfirmations','customerReorderOrders','customerStoreOrders','sales','paymentTransactions'])assert.equal((await db.collection(collection).get()).size,0);
+ // Capture-only release: unmatched signed wwl_ event has no enrolled intent,
+ // must never invoke provider or generic payment path; invalid signature denied.
+ const raw=JSON.stringify({entity:'event',event:'payment_link.paid',account_id:'acc_fixture',created_at:Math.floor(Date.now()/1000),payload:{payment_link:{entity:{reference_id:'wwl_'+'a'.repeat(30)}},payment:{entity:{id:'pay_fixture',order_id:'order_fixture'}}}});
+ const post=s=>fetch(fn('razorpayCustomerWebhook'),{method:'POST',headers:{'Content-Type':'application/json','x-razorpay-signature':s,'x-razorpay-event-id':'evt_unmatched_fixture'},body:raw});
+ assert.equal((await post('0'.repeat(64))).status,401);assert.equal((await post(createHmac('sha256','synthetic-webhook').update(raw).digest('hex'))).status,200);
+ for(const c of ['whatsappPaymentLinkIntents','whatsappPaymentLinkCaptureReceipts','whatsappPaymentLinkCaptureIssues','razorpayWebhookEvents','customerStoreOrders','sales'])assert.equal((await db.collection(c).get()).size,0);
  // Rules must protect private evidence/config/order state even from an authenticated owner.
  const url='http://127.0.0.1:18882/v1/projects/'+project+'/databases/(default)/documents/whatsappAdInboundEvidence/'+id;
  const denied=await fetch(url,{headers:{Authorization:'Bearer '+owner.idToken}});assert.equal(denied.status,403);

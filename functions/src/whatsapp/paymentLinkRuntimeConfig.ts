@@ -5,7 +5,7 @@ import {revision} from './paymentLinkQuote.js';
 // Separate compile gates: first actual enrollment must enable both; subsequent
 // runtime pauses MUST NOT disable capture reconciliation of enrolled links.
 export const WHATSAPP_PAYMENT_LINK_ENABLED=false;
-export const WHATSAPP_PAYMENT_LINK_CAPTURE_ENABLED=false;
+export const WHATSAPP_PAYMENT_LINK_CAPTURE_ENABLED=true;
 export type LinkGateInput={accountId:string;phoneNumberId:string;productId:string;sku:string};
 export type LinkGateResult={ready:true;product:{productId:string;sku:'pulp';label:string;quantity:1};versionHash:string;gateVersion:number;offer:{mrpPaise:number;prepaidPaise:number;revision:number}}|{ready:false;blocker:string};
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex'),hex=(v:unknown)=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);

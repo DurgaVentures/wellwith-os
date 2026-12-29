@@ -42,8 +42,9 @@
   let mounted=false, generation=0;
   let open=$state(false), busy=$state(false), checking=$state(false), productChecking=$state(false), status=$state<Status|null>(null), review=$state<Review|null>(null), product=$state<{id:string;name:string}|null>(null);
   let campaignOffer=$state<CampaignOffer|null>(null),offerPending=$state<OfferPending|null>(null),offerBusy=$state(false),offerMessage=$state('');
+  let connectionBusy=$state(false), connectionMessage=$state(''), connectionState=$state(''), connectionReview=$state<{uid:string;token:string;offerVersion:number}|null>(null);
   let adId=$state(''), selectedId=$state(''), statusError=$state(''), productError=$state(''), message=$state(''), pending=$state<Pending|null>(null), storageBlocked=$state(false), touched=$state(false);
-  const locked=$derived(busy||offerBusy||!!pending||!!offerPending||storageBlocked);
+  const locked=$derived(busy||offerBusy||connectionBusy||!!pending||!!offerPending||storageBlocked);
   const canReview=$derived(!!status&&!!product&&selectedId===product.id&&campaignOffer?.alreadyReviewed===true&&campaignOffer.productId===product.id&&numeric(adId)&&!locked&&!checking&&!productChecking);
   const canEnable=$derived(canReview&&review?.ready===true&&validOfferSummary(review.offer)&&hex(review.reviewHash)&&review.expectedVersion===status?.version&&review.proposal.adId===adId&&review.proposal.productId===selectedId&&review.proposal.sku==='pulp'&&!status?.enabled);
   function current(uid:string,seq:number){return mounted&&actorUid===uid&&auth?.currentUser?.uid===uid&&seq===generation;}
@@ -97,6 +98,28 @@
       product={id:x.id,name:p.name.trim()};selectedId=x.id;
     }catch{if(current(uid,seq))productError='The exact active Sea Buckthorn product could not be verified. Retry before review.';}
     finally{if(current(uid,seq))productChecking=false;}
+  }
+  async function connectionAction(action:'status'|'review'|'commit'){
+    if(!usable()||connectionBusy||status?.enabled||busy||offerBusy||pending||offerPending||storageBlocked||!functions)return;
+    const uid=actorUid,seq=generation,prior=connectionReview;
+    if(action==='commit'&&(!prior||prior.uid!==uid||!hex(prior.token)))return;
+    connectionBusy=true;connectionMessage='';
+    try{
+      const payload=action==='commit'?{action,confirmed:true,expectedVersion:0,reviewToken:prior!.token}:{action};
+      const x=(await httpsCallable(functions,'manageWhatsAppPaymentLinkReadiness',{timeout:30000})(payload)).data as any;
+      if(!current(uid,seq))return;
+      if(action==='status'){
+        if(!x||!['not_staged','staged_off','review_required'].includes(x.state)||x.collectionEnabled!==false)throw Error('Unverified connection');
+        connectionState=x.state;connectionReview=null;
+      }else if(action==='review'){
+        if(!x||!hex(x.reviewToken)||x.expectedVersion!==0||x.ownerAmountPaise!==100||x.prepaidPaise!==74900||x.currency!=='INR'||x.signedCaptureVerified!==true||x.providerCheckRequired!==true||x.collectionEnabled!==false||!version(x.offerVersion))throw Error('Unverified connection proof');
+        connectionReview={uid,token:x.reviewToken,offerVersion:x.offerVersion};connectionState='not_staged';
+      }else{
+        if(x?.saved!==true||x.version!==1||x.collectionEnabled!==false)throw Error('Connection result unverified');
+        connectionReview=null;connectionState='staged_off';connectionMessage='Payment connection verified. Customer ordering remains off.';
+      }
+    }catch(e){if(current(uid,seq)){connectionMessage=action==='commit'?'Result not confirmed. Retry the exact reviewed connection, or check status. Do not activate ordering.':'Connection is not verified. Check the saved Pulp offer and the verified ₹1 test.';if(action==='review')connectionReview=null;}}
+    finally{if(current(uid,seq))connectionBusy=false;}
   }
   function toggle(){open=!open;if(open&&!status&&!checking){void loadStatus();void loadProduct();}}
   function refresh(){if(!locked){void loadStatus();void loadProduct();}}
@@ -155,6 +178,14 @@
         {#if campaignOffer}<div class="ctwa-prices"><span><small>MRP</small><strong>{money(campaignOffer.mrpPaise)}</strong></span><span><small>Prepaid ad price</small><strong>{money(campaignOffer.prepaidPaise)}</strong></span><span><small>Current floor</small><strong>{money(campaignOffer.floorPaise)}</strong></span></div>
           {#if campaignOffer.alreadyReviewed}<p role="status">Current campaign offer reviewed.</p>{:else}<button type="button" class="ctwa-primary" disabled={locked||status?.enabled!==false||checking} onclick={saveOffer}>Save reviewed offer</button>{/if}
         {/if}
+      </div>
+      <div class="ctwa-offer">
+        <div class="ctwa-status"><strong>Payment connection</strong><button type="button" disabled={locked||status?.enabled===true} onclick={()=>void connectionAction('status')}>Check status</button></div>
+        {#if connectionState==='staged_off'}<p role="status">Verified connection saved. Customer ordering is off.</p>
+        {:else if connectionState==='review_required'}<p role="status">Saved connection requires review.</p>
+        {:else if connectionReview?.uid===actorUid}<p>Verified ₹1 owner test · reviewed ₹749 Pulp offer. No customer payment or message will be sent.</p><button type="button" class="ctwa-primary" disabled={locked||status?.enabled===true} onclick={()=>void connectionAction('commit')}>Save verified connection</button>
+        {:else}<small>Uses the completed ₹1 test and reviewed Pulp offer.</small><button type="button" disabled={locked||status?.enabled===true} onclick={()=>void connectionAction('review')}>Verify payment connection</button>{/if}
+        {#if connectionMessage}<p role="status">{connectionMessage}</p>{/if}
       </div>
       <fieldset disabled={locked||checking||productChecking||!status}>
         <label>Specific Meta ad ID<input inputmode="numeric" maxlength="32" placeholder="Ad ID, not campaign ID" bind:value={adId} oninput={changed}/></label>

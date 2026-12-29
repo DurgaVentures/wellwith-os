@@ -1,0 +1,37 @@
+name: Owner payment readiness validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'functions/src/whatsapp/paymentLinkReadinessWriter.ts'
+      - 'functions/src/whatsapp/paymentLinkReachability.ts'
+      - 'functions/test/paymentLinkReachability.emulator.mjs'
+      - 'functions/test/paymentLinkReadinessWriter.*'
+      - 'functions/test/run-payment-link-readiness-transport.sh'
+      - '.github/workflows/payment-link-readiness-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  owner-payment-readiness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm --prefix functions install --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: npm install --global firebase-tools@15.38.1
+      - name: Verify signed immutable capture and OFF readiness writer
+        run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18498},"ui":{"enabled":false},"singleProjectMode":true}}' > .wa-readiness-ci.json
+          trap 'rm -f .wa-readiness-ci.json' EXIT
+          firebase emulators:exec --config .wa-readiness-ci.json --project demo-wa-link-readiness --only firestore "GCLOUD_PROJECT=demo-wa-link-readiness node --test functions/test/paymentLinkReadinessWriter.emulator.mjs"
+      - name: Registered Auth transport, private rules, no external calls
+        run: bash functions/test/run-payment-link-readiness-transport.sh
+      - name: Scoped on-demand freshness without collection
+        run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18499},"ui":{"enabled":false},"singleProjectMode":true}}' > .wa-refresh-ci.json
+          trap 'rm -f .wa-refresh-ci.json' EXIT
+          firebase emulators:exec --config .wa-refresh-ci.json --project demo-wa-link-refresh --only firestore "GCLOUD_PROJECT=demo-wa-link-refresh node --test functions/test/paymentLinkReachability.emulator.mjs"
