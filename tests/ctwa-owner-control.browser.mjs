@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import {createServer} from 'vite';
+import {svelte} from '@sveltejs/vite-plugin-svelte';
+import {chromium} from 'playwright-core';
+const port=Number(process.env.CTWA_BROWSER_PORT||5238);
+const prefill='Hi, I want to order WELLWITH Sea Buckthorn.';
+const copy='ನಮಸ್ಕಾರ! 🌿 Welcome to WELLWITH Store!\nSea Buckthorn order ಮಾಡಬೇಕಾ? Order details ಇಲ್ಲೇ confirm ಮಾಡಿ. Secure paymentಗಾಗಿ Razorpay link ಕಳುಹಿಸುತ್ತೇವೆ.';
+const fixture=`
+export const onAuthStateChanged=(auth,cb)=>{const run=()=>cb(auth.currentUser);queueMicrotask(run);window.addEventListener('fixture-auth',run);return()=>window.removeEventListener('fixture-auth',run);};
+export const collection=(_db,path)=>({path});
+export const where=(field,op,value)=>({field,op,value});
+export const limit=n=>({n});
+export const query=(...x)=>x;
+export const getDocsFromServer=async(q)=>{window.__productReads.push(q);return {size:1,docs:[{id:'synthetic-product',data:()=>({name:'Synthetic Pulp 300ml',sku:'pulp',status:'active'})}]};};
+const denied=()=>Object.assign(Error('Not authorized'),{code:'functions/permission-denied'});
+export const httpsCallable=(_f,name)=>async payload=>{
+ const w=window;w.__calls.push({name,payload:JSON.parse(JSON.stringify(payload))});
+ if(name==='manageWhatsAppWorkflowDrafts'&&payload.action==='list')return {data:{drafts:[],hasMore:false}};
+ if(name==='manageWhatsAppCrmLeadWorkflow'&&payload.action==='status')return {data:{enabled:true,version:1,draftId:'synthetic-draft',draftRevision:1,routingMode:'legacy_default',canReviewIdentity:w.__owner,recent:[]}};
+ if(name==='manageWhatsAppPulpCampaignOffer'){
+  if(!w.__owner)throw denied();
+  const preview={productId:'synthetic-product',productName:'Synthetic Pulp 300ml',productRevision:'b'.repeat(64),offerVersion:w.__offerVersion,reviewToken:'c'.repeat(64),mrpPaise:84900,discountPaise:10000,prepaidPaise:74900,floorPaise:70000,alreadyReviewed:w.__offerReviewed,collectionEnabled:false,codEnabled:false};
+  if(payload.action==='review')return {data:preview};
+  if(payload.action!=='save'||payload.confirmed!==true||payload.expectedProductRevision!==preview.productRevision||payload.reviewToken!==preview.reviewToken)throw Error('Unexpected offer mutation');
+  if(w.__offerReceipt)return {data:{saved:true,appliedOfferVersion:w.__offerReceipt,offerVersion:w.__offerVersion,alreadyReviewed:true,collectionEnabled:false,codEnabled:false,replayed:true}};
+  if(payload.expectedOfferVersion!==w.__offerVersion)throw Object.assign(Error('Version changed'),{code:'functions/failed-precondition'});
+  w.__offerReviewed=true;w.__offerVersion++;w.__offerReceipt=w.__offerVersion;
+  if(w.__offerLost){w.__offerLost=false;throw Error('Synthetic lost offer response');}
+  return {data:{saved:true,appliedOfferVersion:w.__offerVersion,offerVersion:w.__offerVersion,alreadyReviewed:true,collectionEnabled:false,codEnabled:false}};
+ }
+ if(name!=='manageWhatsAppCtwaOrdering')throw Error('Unexpected fixture call');
+ if(!w.__owner)throw denied();
+ if(payload.action==='status')return {data:{...w.__status}};
+ if(payload.action==='review'){
+  if(w.__hold){await new Promise(resolve=>w.__release=resolve);w.__hold=false;}
+  return {data:{...w.__status,proposal:{adId:payload.adId,productId:payload.productId,sku:payload.sku},expectedVersion:w.__status.version,ready:w.__ready===true,blocker:w.__ready?'':(w.__blocker||'release_disabled'),...(w.__ready?{reviewHash:'a'.repeat(64),offer:{mrpPaise:84900,prepaidPaise:74900,revision:w.__offerVersion||1}}:{})}};
+ }
+ if(!['enable','disable'].includes(payload.action))throw Error('Unexpected mutation');
+ if(w.__holdMutation){await new Promise(resolve=>w.__releaseMutation=resolve);w.__holdMutation=false;}
+ if(w.__receipts[payload.requestId])return {data:{...w.__status,replayed:true,applied:w.__receipts[payload.requestId]}};
+ if(payload.expectedVersion!==w.__status.version)throw Object.assign(Error('Version changed'),{code:'functions/aborted'});
+ if(payload.action==='enable'&&!w.__ready)throw Object.assign(Error('Not ready'),{code:'functions/failed-precondition'});
+ const applied={enabled:payload.action==='enable',version:w.__status.version+1};w.__receipts[payload.requestId]=applied;
+ w.__status={...w.__status,...applied,adId:payload.adId??w.__status.adId,productId:payload.productId??w.__status.productId,sku:payload.sku??w.__status.sku};
+ if(w.__lost){w.__lost=false;throw Error('Synthetic lost response');}
+ return {data:{...applied,replayed:false}};
+};
+`;
+const vite=await createServer({configFile:false,cacheDir:'/tmp/wellwith-ctwa-owner-browser-vite',server:{host:'127.0.0.1',port,strictPort:true},plugins:[{name:'ctwa-owner-fixture',enforce:'pre',resolveId(id){if(['firebase/functions','firebase/auth','firebase/firestore'].includes(id))return '\0ctwa-fixture';},load(id){if(id==='\0ctwa-fixture')return fixture;},transform(source,id){
+ if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Workflows from './modules/whatsapp/WhatsAppWorkflows.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';import {auth} from './services/firebase/client';document.getElementById('app').innerHTML='<div class="app-frame"><main class="main-area"><section class="page-content" id="fixture"></section></main></div>';mount(Workflows,{target:document.getElementById('fixture')});window.__switch=(owner,uid='other-owner')=>{window.__owner=owner;auth.currentUser={uid};window.dispatchEvent(new Event('fixture-auth'));};`;
+ if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:{uid:'fixture-owner'}},functions={},db={},app=null;`;
+}},svelte()]});await vite.listen();
+let browser;
+try{
+ browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
+ async function open(width,owner=true){
+  const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(30000);
+  await p.addInitScript(({copy,prefill,owner})=>{window.__calls=[];window.__productReads=[];window.__owner=owner;window.__ready=false;window.__receipts={};window.__offerVersion=0;window.__offerReviewed=false;window.__offerReceipt=null;window.__status={paymentMode:'razorpay_link',enabled:false,version:0,adId:'',productId:'',sku:'',copy,prefill,buttons:['Order Now','Product Info','Talk to Us'],prepaidOnly:true,recent:[],recentRuns:[]};},{copy,prefill,owner});
+  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+  await p.goto('http://127.0.0.1:'+port+'/',{waitUntil:'domcontentloaded'});
+  await p.getByRole('heading',{name:'Saved workflows'}).waitFor();return p;
+ }
+ const writes=p=>p.evaluate(()=>window.__calls.filter(x=>x.name==='manageWhatsAppCtwaOrdering'&&['enable','disable'].includes(x.payload.action)).map(x=>x.payload));
+ for(const width of [320,390,768,1280]){
+  const p=await open(width),head=p.getByRole('button',{name:/Prepaid ad orders/});
+  await head.waitFor();assert.equal(await p.evaluate(()=>window.__calls.filter(x=>x.name==='manageWhatsAppCtwaOrdering').length),0);
+  await head.click();await p.getByText('Ordering is off',{exact:true}).waitFor();await p.getByRole('option',{name:/Synthetic Pulp/}).waitFor({state:'attached'});
+  const a=p.getByLabel('Specific Meta ad ID'),review=p.getByRole('button',{name:'Review readiness',exact:true});
+  assert(await review.isDisabled());await a.fill('12345');assert(await review.isDisabled());
+  await p.getByRole('button',{name:'Review offer',exact:true}).click();await p.getByText('₹749',{exact:true}).waitFor();assert.equal(await p.evaluate(()=>window.__calls.filter(x=>x.name==='manageWhatsAppPulpCampaignOffer'&&x.payload.action==='save').length),0);
+  if(width===320)await p.evaluate(()=>window.__offerLost=true);
+  await p.getByRole('button',{name:'Save reviewed offer',exact:true}).click();
+  if(width===320){await p.getByRole('button',{name:'Retry exact offer save',exact:true}).waitFor();await p.getByRole('button',{name:'Retry exact offer save',exact:true}).click();const exact=await p.evaluate(()=>window.__calls.filter(x=>x.name==='manageWhatsAppPulpCampaignOffer'&&x.payload.action==='save').map(x=>x.payload));assert.equal(exact.length,2);assert.deepEqual(exact[0],exact[1]);}
+  await p.getByText('Current campaign offer reviewed.',{exact:true}).waitFor();assert(await review.isEnabled());
+  await review.click();await p.getByText('Not ready to activate',{exact:true}).waitFor();assert.equal(await p.getByRole('button',{name:'Enable prepaid orders',exact:true}).count(),0);
+  assert.equal((await writes(p)).length,0);
+  await p.evaluate(()=>window.__blocker='provider_reachability_stale');await review.click();await p.getByText('The scoped payment connection check needs refreshing before activation.',{exact:true}).waitFor();assert.equal((await writes(p)).length,0);
+  assert.deepEqual(await p.evaluate(()=>window.__productReads),[[{path:'products'},{field:'sku',op:'==',value:'pulp'},{n:2}]]);
+  await p.evaluate(()=>window.__ready=true);
+  await review.click();await p.getByText('Exact configuration verified',{exact:true}).waitFor();
+  await a.fill('99999');assert.equal(await p.getByRole('button',{name:'Enable prepaid orders',exact:true}).count(),0);
+  await a.fill('12345');await review.click();const enable=p.getByRole('button',{name:'Enable prepaid orders',exact:true});await enable.waitFor();
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await p.evaluate(()=>window.__lost=true);await enable.click();await p.getByText('Previous request needs confirmation',{exact:true}).waitFor();
+  // Another operator disabled after the lost response. Exact receipt still answers original applied version.
+  await p.evaluate(()=>{window.__status.enabled=false;window.__status.version=2;});
+  await p.getByRole('button',{name:'Retry exact request',exact:true}).click();await p.getByText('Original request confirmed. Refreshing current status.',{exact:true}).waitFor();
+  const sent=await writes(p);assert.equal(sent.length,2);assert.deepEqual(sent[0],sent[1]);assert.equal(sent[0].sku,'pulp');assert.equal(sent[0].productId,'synthetic-product');assert.equal(sent[0].adId,'12345');assert.equal(sent[0].expectedVersion,0);
+  assert.equal(await p.evaluate(()=>sessionStorage.getItem('ww-ctwa-ordering-pending-v1:fixture-owner')),null);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await p.close();console.log('CTWA actual Workflows owner controls, blocked/review/input/replay, no overflow PASS '+width);
+ }
+ const denied=await open(390,false);assert.equal(await denied.getByRole('button',{name:/Prepaid ad orders/}).count(),0);assert.equal((await writes(denied)).length,0);await denied.close();
+ const p=await open(390);await p.getByRole('button',{name:/Prepaid ad orders/}).click();await p.getByText('Ordering is off',{exact:true}).waitFor();await p.getByLabel('Specific Meta ad ID').fill('12345');await p.evaluate(()=>{window.__offerReviewed=true;window.__offerVersion=1;});await p.getByRole('button',{name:'Review offer',exact:true}).click();await p.getByText('Current campaign offer reviewed.',{exact:true}).waitFor();await p.evaluate(()=>{window.__hold=true;window.__ready=true;});
+ await p.getByRole('button',{name:'Review readiness',exact:true}).click();await p.waitForFunction(()=>typeof window.__release==='function');
+ await p.evaluate(()=>{window.__switch(false);window.__release();});await p.getByRole('button',{name:/Prepaid ad orders/}).waitFor({state:'detached'});assert.equal((await writes(p)).length,0);await p.close();console.log('CTWA denied role and delayed review account-switch no mutation PASS');
+
+ const a=await open(390);await a.getByRole('button',{name:/Prepaid ad orders/}).click();await a.getByText('Ordering is off',{exact:true}).waitFor();await a.getByRole('option',{name:/Synthetic Pulp/}).waitFor({state:'attached'});await a.getByLabel('Specific Meta ad ID').fill('12345');await a.evaluate(()=>{window.__offerReviewed=true;window.__offerVersion=1;window.__ready=true;});await a.getByRole('button',{name:'Review offer',exact:true}).click();await a.getByText('Current campaign offer reviewed.',{exact:true}).waitFor();await a.getByRole('button',{name:'Review readiness',exact:true}).click();await a.getByRole('button',{name:'Enable prepaid orders',exact:true}).waitFor();
+ await a.evaluate(()=>window.__holdMutation=true);await a.getByRole('button',{name:'Enable prepaid orders',exact:true}).click();await a.waitForFunction(()=>typeof window.__releaseMutation==='function');
+ await a.evaluate(()=>{window.__switch(false);window.__releaseMutation();});await a.getByRole('button',{name:/Prepaid ad orders/}).waitFor({state:'detached'});
+ await a.waitForFunction(()=>window.__status.enabled===true);assert.equal((await writes(a)).length,1);
+ assert(await a.evaluate(()=>sessionStorage.getItem('ww-ctwa-ordering-pending-v1:fixture-owner')));
+ await a.evaluate(()=>window.__switch(true,'fixture-owner'));await a.getByText('Previous request needs confirmation',{exact:true}).waitFor();assert.equal((await writes(a)).length,1);
+ await a.getByRole('button',{name:'Retry exact request',exact:true}).click();await a.getByText('Original request confirmed. Refreshing current status.',{exact:true}).waitFor();
+ const aa=await writes(a);assert.equal(aa.length,2);assert.deepEqual(aa[0],aa[1]);assert.equal(await a.evaluate(()=>sessionStorage.getItem('ww-ctwa-ordering-pending-v1:fixture-owner')),null);await a.close();console.log('CTWA pending activation survives account switch; explicit exact recovery only PASS');
+}finally{await browser?.close();await vite.close();}
+

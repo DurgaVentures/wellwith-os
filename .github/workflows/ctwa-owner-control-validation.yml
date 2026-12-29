@@ -1,0 +1,30 @@
+name: WhatsApp prepaid ad ordering owner controls
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/whatsapp/CtwaOrderingControl.svelte'
+      - 'src/modules/whatsapp/WhatsAppWorkflows.svelte'
+      - 'tests/ctwa-owner-control.browser.mjs'
+      - '.github/workflows/ctwa-owner-control-validation.yml'
+permissions:
+  contents: read
+jobs:
+  ctwa-owner-ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Four responsive synthetic owner controls, exact replay and account switch
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node tests/ctwa-owner-control.browser.mjs
