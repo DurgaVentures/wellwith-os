@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {invoicePrintModel} from '../lib/whatsapp/invoicePrintModel.js';
 import {company} from './whatsappInvoicePrint.fixture.mjs';
 import {initializeApp} from 'firebase-admin/app';
@@ -37,7 +37,10 @@ try{
  await put('businessSettings/warehouseLocations',master);await put('exhibitionEvents/event',event);
  const y=Number(day.slice(0,4))-(Number(day.slice(5,7))<4?1:0),fy=y+'-'+String(y+1).slice(-2),counterId='exhibition_'+fy.replace('-','_'),period=day.slice(0,7),periodAuditId='a'.repeat(64);
  await put('businessSettings/invoice',{storeInvoicePrefix:'INV-',exhibitionInvoicePrefix:'EX-',onlineInvoicePrefix:'ONL-',b2bInvoicePrefix:'B2B-'});
- await put('invoiceSequences/'+counterId,{series:'exhibition',financialYear:fy,lastNumber:512});
+ // The canonical counter's most recent issued invoice remains retained even when cancelled.
+ const priorExInvoice='EX-'+fy+'/000512';
+ await put('sales/prior-ex',{invoiceNo:priorExInvoice,invoiceSequenceId:counterId,invoiceSequenceNumber:512,channel:'exhibition',status:'cancelled'});
+ await put('invoiceSequences/'+counterId,{series:'exhibition',financialYear:fy,lastNumber:512,lastInvoiceNo:priorExInvoice,lastSaleId:'prior-ex'});
  const gate={period,status:'open',accountingOpen:true,taxOpen:true,updatedBy:'owner',auditId:periodAuditId};
  await put('invoiceCorrectionPeriods/'+period,gate);
  await put('invoiceCorrectionPeriodHistory/'+periodAuditId,{actor:'owner',after:gate});
@@ -214,10 +217,35 @@ try{
  const corrupt=async url=>String(url).startsWith('https://graph.facebook.com/')?fetchPdf(url):new Response(Buffer.alloc(pdfBytes.length,65),{status:200,headers:{'content-type':'application/pdf'}});
  await assert.rejects(replaceStoreInvoice(db,'admin',final,phoneNumberId,'synthetic',corrupt),/integrity/);
  assert.equal((await db.doc('sales/a').get()).get('status'),'completed');
- const [r1,r2]=await Promise.all([replaceStoreInvoice(db,'admin',final,phoneNumberId,'synthetic',fetchPdf),replaceStoreInvoice(db,'admin',final,phoneNumberId,'synthetic',fetchPdf)]);assert.equal(r1.replacementSaleId,r2.replacementSaleId);assert.equal(r1.replacementInvoiceNo,'EX-'+fy+'/000513');assert.equal([r1.alreadySaved,r2.alreadySaved].filter(Boolean).length,1);
+ // Interleave the real transfer after its reviewed numbering read but before its
+ // final transaction, using the existing synthetic PDF provider pause. A forward
+ // counter action must invalidate the prior review, with no transfer side effects.
+ const {adjustExistingInvoiceSequence}=await import('../lib/pos/advanceExistingInvoiceSequence.js');
+ let unblockProvider,providerEntered;
+ const providerGate=new Promise(resolve=>{unblockProvider=resolve;});
+ const reachedProvider=new Promise(resolve=>{providerEntered=resolve;});
+ const pausedProvider=async url=>{providerEntered();await providerGate;return fetchPdf(url);};
+ const staleTransfer=replaceStoreInvoice(db,'admin',final,phoneNumberId,'synthetic',pausedProvider).then(value=>({value}),err=>({err}));
+ const first=await Promise.race([reachedProvider.then(()=>({entered:true})),staleTransfer]);
+ assert.equal(first.entered,true,JSON.stringify(first));
+ const adjust={requestId:randomUUID(),channel:'exhibition',financialYear:fy,prefix:'EX-',expectedLast:512,nextNumber:514};
+ const saleBefore=(await db.doc('sales/a').get()).data(),sourceBefore=(await db.doc('inventoryBatches/s').get()).data(),targetBefore=(await db.doc('inventoryBatches/x').get()).data();
+ try{assert.equal((await adjustExistingInvoiceSequence(db,'admin','super_admin',adjust)).nextNumber,514);}finally{unblockProvider();}
+ const stale=await staleTransfer;assert.match(String(stale.err?.message??''),/changed|review again/i);
+ assert.equal((await db.doc('invoiceSequences/'+counterId).get()).get('lastNumber'),513);
+ assert.deepEqual((await db.doc('sales/a').get()).data(),saleBefore);
+ assert.deepEqual((await db.doc('inventoryBatches/s').get()).data(),sourceBefore);
+ assert.deepEqual((await db.doc('inventoryBatches/x').get()).data(),targetBefore);
+ assert.equal((await db.doc('issuedExhibitionReplacementArchives/a').get()).exists,false);
+ const refreshedReview=pass(await call(req,admin));assert.equal(refreshedReview.allRecordsReadyForTransfer,true);assert.equal(refreshedReview.numbering.nextCandidate,'EX-'+fy+'/000514');
+ const refreshedFinal={...final,reviewDigest:refreshedReview.reviewDigest};
+ const [r1,r2]=await Promise.all([replaceStoreInvoice(db,'admin',refreshedFinal,phoneNumberId,'synthetic',fetchPdf),replaceStoreInvoice(db,'admin',refreshedFinal,phoneNumberId,'synthetic',fetchPdf)]);assert.equal(r1.replacementSaleId,r2.replacementSaleId);assert.equal(r1.replacementInvoiceNo,'EX-'+fy+'/000514');assert.equal([r1.alreadySaved,r2.alreadySaved].filter(Boolean).length,1);
+ const staleAdjust={...adjust,requestId:randomUUID(),expectedLast:513,nextNumber:515};
+ await assert.rejects(adjustExistingInvoiceSequence(db,'admin','super_admin',staleAdjust),/changed/);
+ assert.equal((await adjustExistingInvoiceSequence(db,'admin','super_admin',adjust)).replayed,true);
  const original=(await db.doc('sales/a').get()).data(),replace=(await db.doc('sales/'+r1.replacementSaleId).get()).data();
  assert.equal(original.status,'cancelled');assert.equal(original.invoiceNo,invoice);assert.equal(original.replacementInvoiceNo,replace.invoiceNo);assert.equal(replace.replacesInvoiceNo,invoice);assert.equal(replace.status,'completed');assert.equal(replace.channel,'exhibition');assert.equal(replace.exhibitionId,'event');assert.deepEqual(replace.items,validSale.items);assert.deepEqual(replace.gstSnapshot,validSale.gstSnapshot);assert.equal(replace.paidAmount,900);assert.equal(replace.paymentMode,'Split');assert.deepEqual(replace.paymentBreakdown,split);assert.deepEqual((await db.doc('whatsappInvoiceOutbox/a').get()).data(),job);assert.equal(replace.saleDate,day);assert.ok(replace.originalSaleCreatedAt.isEqual(issued));assert.ok(replace.createdAt.isEqual(replace.invoiceIssuedAt));
- assert.equal((await db.doc('invoiceSequences/'+counterId).get()).get('lastNumber'),513);
+ assert.equal((await db.doc('invoiceSequences/'+counterId).get()).get('lastNumber'),514);
  for(const [id,n] of [['s',6],['x',1]])for(const col of ['inventoryBatches','posStockBatches'])assert.equal((await db.doc(col+'/'+id).get()).get('remainingQty'),n);
  const audit=(await db.doc('invoiceCancellationAudits/a').get()).data();assert.equal(audit.paymentRetained,true);assert.equal(audit.originalDeliveryState,'read');assert.equal(audit.originalPdfArchived,true);assert.equal(audit.originalPdfSha256,sha(pdfBytes));assert.equal(audit.neverIssued,undefined);assert.equal(audit.physicalBatchConfirmed,undefined);assert.equal(audit.reversalMovementIds.length,1);assert.equal(audit.replacementMovementIds.length,1);
  const {retrieveSentTemplatePdf}=await import('../lib/whatsapp/sentTemplatePdf.js');
@@ -233,8 +261,8 @@ try{
  const lead=(await db.doc('leads/exh_event_'+cid).get()).data();assert.equal(lead.estimatedValue,900);assert.deepEqual(lead.convertedInvoiceNos,[replace.invoiceNo]);assert.equal(replace.crmFollowUp.status,'pending');
  assert.equal((await db.collection('sales').where('status','==','completed').get()).size,1);
  assert.equal((await db.doc('whatsappInvoiceOutbox/'+r1.replacementSaleId).get()).exists,false);
- deny(await call({...final,reviewDigest:'0'.repeat(64)},admin,true),'FAILED_PRECONDITION');
- assert.equal(pass(await call(final,admin,true)).alreadySaved,true);
+ deny(await call({...refreshedFinal,reviewDigest:'0'.repeat(64)},admin,true),'FAILED_PRECONDITION');
+ assert.equal(pass(await call(refreshedFinal,admin,true)).alreadySaved,true);
  console.log('PASS Super Admin-only atomic Store to Exhibition correction, stale/uncertain denial, issued transfer, duplicate-safe retry, linked invoice/stock/CRM and unchanged payment');
 
 }finally{await db.terminate();}
