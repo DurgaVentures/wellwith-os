@@ -2,7 +2,8 @@
  * stock, invoice, marketing, or customer writes. Existing owner verification
  * singleton and signed Razorpay capture remain the only payment records. */
 import {randomBytes} from 'node:crypto';
-import {getApps} from 'firebase-admin/app';
+import {getApps,getApp} from 'firebase-admin/app';
+import {getAuth} from 'firebase-admin/auth';
 import {getFirestore,FieldValue,Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {defineSecret} from 'firebase-functions/params';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
@@ -26,16 +27,37 @@ const keywordPrefix='WW OWNER INR1 TEST ';
 const buttonPrefix='ww_owner_inr1_confirm_';
 type Provider=ReturnType<typeof razorpayOwnerVerificationProvider>;
 type Stage='confirm'|'pay';
-type PilotRecord={schema:1,actorUid:string,actorRevision:string,targetUid:string,targetRevision:string,recipient:string,accountId:string,phoneNumberId:string,conversationId:string,nonce:string,armedAtMs:number,expiresAtMs:number,state:string,keywordMessageId?:string,keywordAtMs?:number,confirmWamid?:string,confirmMessageId?:string,confirmAtMs?:number,reference?:string};
+type BindingKind='primary_phone'|'legacy_mobile'|'auth_phone'|'private_pairing';
+type PilotRecord={schema:1,bindingKind?:BindingKind,actorUid:string,actorRevision:string,targetUid:string,targetRevision:string,recipient:string,accountId:string,phoneNumberId:string,conversationId:string,nonce:string,armedAtMs:number,expiresAtMs:number,state:string,keywordMessageId?:string,keywordAtMs?:number,confirmWamid?:string,confirmMessageId?:string,confirmAtMs?:number,reference?:string};
 type SignedInput={accountId:unknown,phoneNumberId:string,waId:string,conversationId:string,messageId:string,wamid:string,message:Record<string,any>,atMs:number,now:number};
 const demoOnly=(db:Firestore)=>{const a=getApps().find(x=>x.name==='owner-auto-pilot-test'&&x.options.projectId==='demo-wa-owner-auto-pilot');if(!a||getFirestore(a)!==db||process.env.GCLOUD_PROJECT!=='demo-wa-owner-auto-pilot'||process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:18495')return fail('Only isolated synthetic pilot rehearsal is permitted.');};
 const gate=(db:Firestore,demo:boolean)=>{if(demo){demoOnly(db);return true;}return OWNER_WHATSAPP_INR1_PILOT_ENABLED;};
 const eligible=(x:any)=>x?.status==='active'&&x?.role==='super_admin';
-const ownPhone=(x:any)=>{const n=mobile(x?.phone);return n&&(!x?.mobile||mobile(x.mobile)===n)?n:'';};
+const absent=(v:unknown)=>v===undefined||v===null||typeof v==='string'&&!v.trim();
 async function actorProof(db:Firestore,tx:Transaction,uid:string){const a=await tx.get(db.doc('users/'+uid));if(!eligible(a.data()))throw new HttpsError('permission-denied','Only an active Super Admin may arm the owner test.');return a;}
-async function uniqueTarget(db:Firestore,tx:Transaction,recipient:string){
+/** Only the authenticated actor can pair the one-use pilot. An absent staff
+ * phone is not an identity claim: signed private keyword and contextual
+ * confirmation prove possession before any payment. No profile mutation. */
+async function uniqueTarget(db:Firestore,tx:Transaction,actor:Awaited<ReturnType<typeof actorProof>>,recipient:string,demo:boolean):Promise<BindingKind>{
  const rows=await tx.get(db.collection('users').select('phone','mobile','role','status').limit(1001));if(rows.size>1000)return fail('Owner phone uniqueness needs review.');
- const matches=rows.docs.filter(d=>[mobile(d.data().phone),mobile(d.data().mobile)].includes(recipient));if(matches.length!==1||!eligible(matches[0].data())||ownPhone(matches[0].data())!==recipient)return fail('Exact unique active Super Admin phone required.');return matches[0];
+ if(rows.docs.some(d=>d.id!==actor.id&&[mobile(d.data().phone),mobile(d.data().mobile)].includes(recipient)))return fail('Owner phone belongs to another staff profile.');
+ const profile=actor.data(),primary=profile?.phone,legacy=profile?.mobile;
+ if(!absent(primary)){if(mobile(primary)!==recipient||!absent(legacy)&&mobile(legacy)!==recipient)return fail('Exact active Super Admin own phone required.');return 'primary_phone';}
+ if(!absent(legacy)){if(mobile(legacy)!==recipient)return fail('Exact active Super Admin own phone required.');return 'legacy_mobile';}
+ // Email/password staff accounts need not have a mobile in Authentication.
+ // Current actor must exist and be enabled. Any canonical Auth conflict
+ // blocks pairing, including a different Auth UID already owning the number.
+ const auth=getAuth(demo?getApp('owner-auto-pilot-test'):undefined);
+ let user:Awaited<ReturnType<typeof auth.getUser>>;
+ try{user=await auth.getUser(actor.id);}catch{return fail('Owner Authentication identity needs review.');}
+ if(user.uid!==actor.id||user.disabled)return fail('Owner Authentication identity needs review.');
+ if(!absent(user.phoneNumber)&&user.phoneNumber!=='+'+recipient)return fail('Owner Authentication phone conflicts with the test recipient.');
+ if(user.providerData.some(x=>!absent(x.phoneNumber)&&x.phoneNumber!=='+'+recipient))return fail('Owner Authentication phone conflicts with the test recipient.');
+ let linked:Awaited<ReturnType<typeof auth.getUser>>|undefined;
+ try{linked=await auth.getUserByPhoneNumber('+'+recipient);}catch(e){if((e as {code?:string})?.code!=='auth/user-not-found')return fail('Owner Authentication identity needs review.');}
+ if(linked&&(linked.uid!==actor.id||linked.disabled))return fail('Owner Authentication phone conflicts with the test recipient.');
+ if(user.phoneNumber==='+'+recipient&&linked?.uid!==actor.id)return fail('Owner Authentication identity needs review.');
+ return user.phoneNumber==='+'+recipient&&user.providerData.some(x=>x.providerId==='phone'&&x.phoneNumber==='+'+recipient)?'auth_phone':'private_pairing';
 }
 async function currentSource(db:Firestore,tx:Transaction,p:{recipient:string,phoneNumberId:string,conversationId:string},sourceId:string|undefined,atMs:number|undefined,now:number,requireMarker:boolean,maxAgeMs=10*60000){
  const path='whatsappConversations/'+p.conversationId,c=(await tx.get(db.doc(path))).data(),last=millis(c?.lastInboundAt);
@@ -49,10 +71,10 @@ function publicPilot(p:PilotRecord|undefined,record:any,now=Date.now()){
 }
 export async function armOwnerPaymentPilot(db:Firestore,uid:string,recipientInput:string,accountId:string,phoneNumberId:string,confirmed:boolean,now:number,demo=false){
  if(!gate(db,demo))return fail('Owner WhatsApp test is not enabled.');const recipient=mobile(recipientInput);if(!recipient||!numeric(accountId)||!numeric(phoneNumberId)||confirmed!==true||!Number.isSafeInteger(now))return fail('Confirm the exact Super Admin own-phone INR 1 test.');
- return db.runTransaction(async tx=>{const actor=await actorProof(db,tx,uid),target=await uniqueTarget(db,tx,recipient),[current,existing]=await Promise.all([tx.get(db.doc(pilotPath)),tx.get(db.doc(singleton))]);if(existing.exists)return fail('The single INR 1 verification is already reserved; review its status.');const old=current.data() as PilotRecord|undefined;
-  if(old){if(old.actorUid===uid&&old.recipient===recipient&&old.accountId===accountId&&old.phoneNumberId===phoneNumberId&&old.state==='armed'&&old.expiresAtMs>=now&&old.actorRevision===revision(actor)&&old.targetUid===target.id&&old.targetRevision===revision(target))return publicPilot(old,undefined,now);return fail('The single WhatsApp test is already armed or used; review its status.');}
+ return db.runTransaction(async tx=>{const actor=await actorProof(db,tx,uid),bindingKind=await uniqueTarget(db,tx,actor,recipient,demo),[current,existing]=await Promise.all([tx.get(db.doc(pilotPath)),tx.get(db.doc(singleton))]);if(existing.exists)return fail('The single INR 1 verification is already reserved; review its status.');const old=current.data() as PilotRecord|undefined;
+  if(old){if(old.actorUid===uid&&old.recipient===recipient&&old.accountId===accountId&&old.phoneNumberId===phoneNumberId&&old.state==='armed'&&old.expiresAtMs>=now&&old.actorRevision===revision(actor)&&old.targetUid===uid&&old.targetRevision===revision(actor)&&(old.bindingKind??'primary_phone')===bindingKind)return publicPilot(old,undefined,now);return fail('The single WhatsApp test is already armed or used; review its status.');}
   const conversationId=hash(phoneNumberId+':'+recipient);if(!await currentSource(db,tx,{recipient,phoneNumberId,conversationId},undefined,undefined,now,false,86400000))return fail('A signed inbound within the service window from the exact Super Admin own phone is required.');
-  const p:PilotRecord={schema:1,actorUid:uid,actorRevision:revision(actor),targetUid:target.id,targetRevision:revision(target),recipient,accountId,phoneNumberId,conversationId,nonce:randomBytes(16).toString('hex'),armedAtMs:now,expiresAtMs:now+30*60000,state:'armed'};tx.create(db.doc(pilotPath),{...p,createdAt:FieldValue.serverTimestamp()});return publicPilot(p,undefined,now);
+  const p:PilotRecord={schema:1,bindingKind,actorUid:uid,actorRevision:revision(actor),targetUid:uid,targetRevision:revision(actor),recipient,accountId,phoneNumberId,conversationId,nonce:randomBytes(16).toString('hex'),armedAtMs:now,expiresAtMs:now+30*60000,state:'armed'};tx.create(db.doc(pilotPath),{...p,createdAt:FieldValue.serverTimestamp()});return publicPilot(p,undefined,now);
  });
 }
 export async function readOwnerPaymentPilot(db:Firestore,uid:string){
@@ -77,9 +99,9 @@ export function writeOwnerPaymentPilotInbound(db:Firestore,tx:Transaction,p:NonN
  const state=p.stage==='confirm'?{state:'confirm_queued',keywordMessageId:p.messageId,keywordAtMs:p.atMs}:{state:'payment_queued',confirmMessageId:p.messageId,confirmAtMs:p.atMs};
  tx.update(db.doc(pilotPath),{...state,updatedAt:FieldValue.serverTimestamp()});tx.create(db.doc(outbox+'/'+hash('owner-inr1:'+p.nonce+':'+p.stage)),{schema:1,stage:p.stage,nonce:p.nonce,messageId:p.messageId,createdAt:FieldValue.serverTimestamp()});
 }
-async function currentPilot(db:Firestore,tx:Transaction,p:PilotRecord,stage:Stage,now:number,expectedLine:string){
- if(p.phoneNumberId!==expectedLine||p.expiresAtMs<now||!numeric(p.phoneNumberId))return false;
- let a,t;try{[a,t]=await Promise.all([tx.get(db.doc('users/'+p.actorUid)),uniqueTarget(db,tx,p.recipient)]);}catch(e){if(e instanceof HttpsError&&e.code==='failed-precondition')return false;throw e;}if(!eligible(a.data())||revision(a)!==p.actorRevision||t.id!==p.targetUid||revision(t)!==p.targetRevision)return false;
+async function currentPilot(db:Firestore,tx:Transaction,p:PilotRecord,stage:Stage,now:number,expectedLine:string,demo:boolean){
+ if(p.actorUid!==p.targetUid||p.actorRevision!==p.targetRevision||p.phoneNumberId!==expectedLine||p.expiresAtMs<now||!numeric(p.phoneNumberId))return false;
+ let a,bindingKind;try{a=await actorProof(db,tx,p.actorUid);if(revision(a)!==p.actorRevision)return false;bindingKind=await uniqueTarget(db,tx,a,p.recipient,demo);}catch(e){if(e instanceof HttpsError&&['failed-precondition','permission-denied'].includes(e.code))return false;throw e;}if(bindingKind!==(p.bindingKind??'primary_phone'))return false;
  const id=stage==='confirm'?p.keywordMessageId:p.confirmMessageId,at=stage==='confirm'?p.keywordAtMs:p.confirmAtMs;if(!validHash(id)||typeof at!=='number')return false;
  return !!await currentSource(db,tx,p,id,at,now,true);
 }
@@ -92,11 +114,11 @@ export async function dispatchOwnerPaymentPilot(db:Firestore,outboxId:string,exp
  if(!gate(db,demo)||!validHash(outboxId))return 'disabled';const event=(await db.doc(outbox+'/'+outboxId).get()).data();if(!event||event.schema!==1||!noncePattern.test(event.nonce)||!['confirm','pay'].includes(event.stage)||outboxId!==hash('owner-inr1:'+event.nonce+':'+event.stage))return 'ignored';
  const stage=event.stage as Stage,ref=db.doc(pilotPath),payment=db.doc(singleton);
  if(stage==='confirm'){
-  const p=await db.runTransaction(async tx=>{const [snap,record]=await Promise.all([tx.get(ref),tx.get(payment)]),p=snap.data() as PilotRecord|undefined;if(!p||record.exists||p.nonce!==event.nonce||p.state!=='confirm_queued'||p.keywordMessageId!==event.messageId||!await currentPilot(db,tx,p,'confirm',clock(),expectedLine))return null;tx.update(ref,{state:'confirm_send_reserved',updatedAt:FieldValue.serverTimestamp()});return p;});
+  const p=await db.runTransaction(async tx=>{const [snap,record]=await Promise.all([tx.get(ref),tx.get(payment)]),p=snap.data() as PilotRecord|undefined;if(!p||record.exists||p.nonce!==event.nonce||p.state!=='confirm_queued'||p.keywordMessageId!==event.messageId||!await currentPilot(db,tx,p,'confirm',clock(),expectedLine,demo))return null;tx.update(ref,{state:'confirm_send_reserved',updatedAt:FieldValue.serverTimestamp()});return p;});
   if(!p)return 'held';let id:string|null=null;try{const x=await send(p,'confirm');if(wamid(x))id=x;}catch{/* never repeat unknown send */}await saveSent(db,p,'confirm',id,clock());return id?'confirm_sent':'confirm_send_unknown';
  }
  if(!provider)return 'held';const keyBindingDigest=keyBinding(keyId);
- const reservation=await db.runTransaction(async tx=>{const [snap,record]=await Promise.all([tx.get(ref),tx.get(payment)]),p=snap.data() as PilotRecord|undefined,d=record.data();if(!p||p.nonce!==event.nonce||p.confirmMessageId!==event.messageId||!['payment_queued','create_reserved','create_unknown','link_created'].includes(p.state)||!await currentPilot(db,tx,p,'pay',clock(),expectedLine))return null;
+ const reservation=await db.runTransaction(async tx=>{const [snap,record]=await Promise.all([tx.get(ref),tx.get(payment)]),p=snap.data() as PilotRecord|undefined,d=record.data();if(!p||p.nonce!==event.nonce||p.confirmMessageId!==event.messageId||!['payment_queued','create_reserved','create_unknown','link_created'].includes(p.state)||!await currentPilot(db,tx,p,'pay',clock(),expectedLine,demo))return null;
   if(d){if(d.kind!=='owner_live_payment_verification'||d.pilotNonce!==p.nonce||d.uid!==p.actorUid||d.keyBindingDigest!==keyBindingDigest||d.reference!==p.reference||d.amountPaise!==100||d.notSale!==true||!['create_reserved','create_unknown','link_created'].includes(d.state))return null;return {p,expected:d.expected as LinkExpected,mode:d.state==='link_created'?'existing':'recover'};}
   if(p.state!=='payment_queued')return null;const now=clock(),reference='wwt_'+hash(JSON.stringify(['owner-whatsapp-inr1-v1',p.actorUid,p.targetUid,p.accountId,p.phoneNumberId,p.nonce,p.confirmMessageId])).slice(0,30),reviewToken=hash(JSON.stringify(['owner-whatsapp-inr1-review-v1',p.actorUid,p.targetUid,p.actorRevision,p.targetRevision,p.accountId,p.phoneNumberId,p.conversationId,p.nonce,p.confirmMessageId,reference,keyBindingDigest,100,'INR'])),expected:LinkExpected={reference,totalPaise:100,createdAtMs:now,expiresAtMs:Math.floor(now/1000)*1000+30*60000};
   tx.create(payment,{schema:1,kind:'owner_live_payment_verification',reference,uid:p.actorUid,ownerRevision:p.actorRevision,reviewToken,keyBindingDigest,expected,state:'create_reserved',currency:'INR',amountPaise:100,notSale:true,pilotNonce:p.nonce,createdAt:FieldValue.serverTimestamp()});tx.update(ref,{state:'create_reserved',reference,updatedAt:FieldValue.serverTimestamp()});return {p:{...p,reference},expected,mode:'create'};
@@ -106,7 +128,7 @@ export async function dispatchOwnerPaymentPilot(db:Firestore,outboxId:string,exp
   if(!link&&reservation.mode==='create')try{link=parseRecoveredOwnerVerificationLink(reservation.expected,await provider.recover(reservation.expected.reference));}catch{/* hold unknown */}
   await db.runTransaction(async tx=>{const [snap,record]=await Promise.all([tx.get(ref),tx.get(payment)]),p=snap.data(),d=record.data();if(!p||!d||p.nonce!==event.nonce||d.pilotNonce!==p.nonce||d.reference!==reservation.expected.reference||!['create_reserved','create_unknown'].includes(d.state)||!['create_reserved','create_unknown'].includes(p.state))return;tx.update(payment,link?{state:'link_created',linkId:link.linkId,url:link.shortUrl,expected:{...reservation.expected,linkId:link.linkId},updatedAt:FieldValue.serverTimestamp()}:{state:'create_unknown',updatedAt:FieldValue.serverTimestamp()});tx.update(ref,{state:link?'link_created':'create_unknown',updatedAt:FieldValue.serverTimestamp()});});if(!link)return 'create_unknown';
  }
- const claim=await db.runTransaction(async tx=>{const [snap,record]=await Promise.all([tx.get(ref),tx.get(payment)]),p=snap.data() as PilotRecord|undefined,d=record.data();if(!p||!d||p.nonce!==event.nonce||p.state!=='link_created'||d.state!=='link_created'||d.pilotNonce!==p.nonce||d.reference!==p.reference||!safePaymentLinkUrl(d.url)||d.expected?.expiresAtMs<=clock()||!await currentPilot(db,tx,p,'pay',clock(),expectedLine))return null;tx.update(ref,{state:'pay_send_reserved',updatedAt:FieldValue.serverTimestamp()});return {p,url:d.url};});if(!claim)return 'held';
+ const claim=await db.runTransaction(async tx=>{const [snap,record]=await Promise.all([tx.get(ref),tx.get(payment)]),p=snap.data() as PilotRecord|undefined,d=record.data();if(!p||!d||p.nonce!==event.nonce||p.state!=='link_created'||d.state!=='link_created'||d.pilotNonce!==p.nonce||d.reference!==p.reference||!safePaymentLinkUrl(d.url)||d.expected?.expiresAtMs<=clock()||!await currentPilot(db,tx,p,'pay',clock(),expectedLine,demo))return null;tx.update(ref,{state:'pay_send_reserved',updatedAt:FieldValue.serverTimestamp()});return {p,url:d.url};});if(!claim)return 'held';
  let id:string|null=null;try{const x=await send(claim.p,'pay',claim.url);if(wamid(x))id=x;}catch{/* never repeat unknown send */}await saveSent(db,claim.p,'pay',id,clock());return id?'pay_sent':'pay_send_unknown';
 }
 export function ownerPilotPayload(p:Pick<PilotRecord,'recipient'|'nonce'>,stage:Stage,url?:string){
