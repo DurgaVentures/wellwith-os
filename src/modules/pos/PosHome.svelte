@@ -78,7 +78,12 @@
   };
   let productCategory = $state('All');
   let mobileCartOpen = $state(false);
-  let channel = $state<Channel>('store');
+  let channel = $state<Channel>('store'); // internal placeholder, not selected
+  let channelChosen=$state(false);
+  let previewEpoch=0, actorEpoch=0, loadEpoch=0;
+  let blockedPrefill:CrmBillPrefill|null=null, blockedInvoiceEdit:Record<string,any>|null=null;
+  const sameActor=(uid:string|undefined,epoch:number)=>!!uid&&auth?.currentUser?.uid===uid&&actorEpoch===epoch;
+  function resetBillChoices(){channelChosen=false;paymentMode='';paymentConfirmed=false;mobileCartOpen=false;checkoutOpen=false;invoiceConsentChoice=null;nextInvoicePreview='';invoicePreviewError='';invoicePreviewLoading=false;++previewEpoch;cardTerminalTxnRef='';cardTerminalRrn='';cardTerminalApprovalCode='';cardTerminalLast4='';splitTenders=[{method:'Cash',amount:0,reference:''},{method:'UPI',amount:0,reference:''}];stopCameraBarcodeScanner();}
   let customerName = $state('');
   let showCustomerDetails = $state(false);
   let customerMobile = $state('');
@@ -89,10 +94,10 @@
   let quickCustomerDestroyed=false;
   const quickCustomerValid=$derived(!!customerName.trim()&&customerName.trim().length<=200&&customerMobile.trim().length<=30&&/^\+?[0-9 ()-]+$/.test(customerMobile.trim())&&/^[6-9]\d{9}$/.test(normalizeIndianMobile(customerMobile)));
   async function saveQuickCustomer(){
-    if(quickCustomerBusy||!quickCustomerValid||!authorized||!functions||!db||connectivityState!=='online'||editingExistingInvoice||walkInSale||selectedCustomerId||selectedCrmLeadId||saving)return;
+    if(!channelChosen||quickCustomerBusy||!quickCustomerValid||!authorized||!functions||!db||connectivityState!=='online'||editingExistingInvoice||walkInSale||selectedCustomerId||selectedCrmLeadId||saving)return;
     const uid=auth?.currentUser?.uid;if(!uid)return;
     const name=customerName.trim(),mobile=normalizeIndianMobile(customerMobile),currentChannel=channel;
-    const sameContext=()=>!quickCustomerDestroyed&&auth?.currentUser?.uid===uid&&channel===currentChannel&&!editingExistingInvoice&&!walkInSale&&!selectedCustomerId&&!selectedCrmLeadId&&customerName.trim()===name&&normalizeIndianMobile(customerMobile)===mobile;
+    const sameContext=()=>!quickCustomerDestroyed&&auth?.currentUser?.uid===uid&&channelChosen&&channel===currentChannel&&!editingExistingInvoice&&!walkInSale&&!selectedCustomerId&&!selectedCrmLeadId&&customerName.trim()===name&&normalizeIndianMobile(customerMobile)===mobile;
     quickCustomerBusy=true;quickCustomerError='';
     try{
       const result=(await httpsCallable<{action:'posQuickSave';name:string;mobile:string;channel:Channel},{saved:boolean;customerId:string;created:boolean}>(functions,'saveCustomerMaster')({action:'posQuickSave',name,mobile,channel:currentChannel})).data;
@@ -133,7 +138,7 @@
       }
     }catch{if(epoch===previousPriceEpoch&&auth?.currentUser?.uid===uid)previousPriceError='Previous prices unavailable. Review history or retry.';}finally{if(epoch===previousPriceEpoch)previousPriceBusy=false;}
   }
-  function priorContextMatches(){return !editingExistingInvoice&&previousPriceUid===auth?.currentUser?.uid&&previousPriceContext===selectedCustomerId+':'+channel;}
+  function priorContextMatches(){return channelChosen&&!editingExistingInvoice&&previousPriceUid===auth?.currentUser?.uid&&previousPriceContext===selectedCustomerId+':'+channel;}
   function priorPrice(productId:string,saleUnit:'pack'|'piece'){
     if(!priorContextMatches()||saleUnit!=='pack')return null;
     const p=previousPrices[productId];return p&&Number.isFinite(p.price)&&p.price>0&&p.price<=10000000?p:null;
@@ -150,7 +155,7 @@
     return '';
   }
   function adoptPriorPrice(row:CartLine){const p=priorPrice(row.product.id,row.saleUnit);if(p&&!row.isFree&&!editingExistingInvoice){changeSellingPrice(row.product.id,String(p.price));cart=cart.map(r=>r.product.id===row.product.id?{...r,previousPriceContext,previousAppliedPrice:p.price}:r);}}
-  $effect(()=>{const context=selectedCustomerId+':'+channel,edit=editingExistingInvoice;untrack(()=>{if(!edit&&cart.some(r=>r.previousPriceContext&&r.previousPriceContext!==context)){cart=cart.map(r=>r.previousPriceContext&&r.previousPriceContext!==context?{...r,unitPrice:r.unitPrice===r.previousAppliedPrice? (r.isFree?0:r.masterPrice):r.unitPrice,previousPriceContext:undefined,previousAppliedPrice:undefined}:r);}});void loadPriorPrices(selectedCustomerId,channel,edit);});
+  $effect(()=>{const context=selectedCustomerId+':'+channel,edit=editingExistingInvoice;untrack(()=>{if(!edit&&cart.some(r=>r.previousPriceContext&&r.previousPriceContext!==context)){cart=cart.map(r=>r.previousPriceContext&&r.previousPriceContext!==context?{...r,unitPrice:r.unitPrice===r.previousAppliedPrice? (r.isFree?0:r.masterPrice):r.unitPrice,previousPriceContext:undefined,previousAppliedPrice:undefined}:r);}});void loadPriorPrices(channelChosen?selectedCustomerId:'',channel,edit);});
   let selectedCrmLeadId = $state('');
   let walkInSale = $state(false);
   let shippingAddress = $state('');
@@ -158,7 +163,7 @@
   let shippingState = $state('');
   let shippingPincode = $state('');
   let shippingPostOffice = $state('');
-  let paymentMode = $state('UPI');
+  let paymentMode = $state('');
   let splitTenders = $state<SplitTender[]>([{ method: 'Cash', amount: 0, reference: '' }, { method: 'UPI', amount: 0, reference: '' }]);
   let cardTerminalProvider = $state('Paytm EDC');
   let cardTerminalTxnRef = $state('');
@@ -217,7 +222,7 @@
   let offlineSyncQueueId = '';
   let offlineQueuedByUid = '';
   let offlineQueuedByName = '';
-  let offlineSyncRunnerActive = false;
+  let offlineSyncRunnerActive = $state(false);
   const pendingOfflineOrders = $derived(offlineOrders.filter(order => order.status !== 'synced'));
   let connectivityMonitor: ReturnType<typeof createConnectivityMonitor> | null = null;
   let offlineSyncRetryInterval: ReturnType<typeof setInterval> | null = null;
@@ -313,7 +318,8 @@
     return month >= 4 ? `${year}-${String(year + 1).slice(-2)}` : `${year - 1}-${String(year).slice(-2)}`;
   }
   async function refreshNextInvoicePreview() {
-    if (!db) return;
+    const epoch=++previewEpoch;
+    if (!db || !channelChosen) {nextInvoicePreview='';invoicePreviewError='';invoicePreviewLoading=false;return;}
     const selectedChannel = channel;
     const financialYear = currentInvoiceFinancialYear();
     const sequenceId = `${selectedChannel}_${financialYear.replace('-', '_')}`;
@@ -322,16 +328,17 @@
     nextInvoicePreview = '';
     try {
       const sequenceSnap = await getDoc(doc(db, 'invoiceSequences', sequenceId));
-      if (selectedChannel !== channel) return;
+      if(epoch!==previewEpoch||!channelChosen||selectedChannel!==channel)return;
       const lastNumber = sequenceSnap.exists() ? Number(sequenceSnap.data().lastNumber ?? 0) : 0;
       if (!Number.isSafeInteger(lastNumber) || lastNumber < 0) throw new Error('Invoice sequence is invalid. Ask Super Admin to review it.');
       const prefix = selectedChannel === 'store' ? invoicePrefixes.store : selectedChannel === 'b2b' ? invoicePrefixes.b2b : selectedChannel === 'exhibition' ? invoicePrefixes.exhibition : invoicePrefixes.online;
       nextInvoicePreview = `${prefix}${financialYear}/${String(lastNumber + 1).padStart(6, '0')}`;
     } catch (e) {
+      if(epoch!==previewEpoch||!channelChosen||selectedChannel!==channel)return;
       invoicePreviewError = e instanceof Error ? e.message : 'Unable to load the next invoice number.';
       nextInvoicePreview = '';
     } finally {
-      if (selectedChannel === channel) invoicePreviewLoading = false;
+      if(epoch===previewEpoch&&selectedChannel===channel)invoicePreviewLoading=false;
     }
   }
 
@@ -345,6 +352,7 @@
 
   async function queueCurrentOrder() {
     if (offlineQueueSaving || !auth?.currentUser || !authorized || heldPending()) return;
+    if(!channelChosen||!paymentChosen){offlineQueueError='Choose the sales channel and payment method first.';return;}
     if (hasPendingStoreCash()) { offlineQueueError = 'Reconcile the previous POS receipt before saving another order to the queue.'; return; }
     if (editingExistingInvoice || appliedCrmLeadId) {
       offlineQueueError = 'Invoice corrections and CRM-attributed bills must be completed online.';
@@ -430,7 +438,7 @@
       clearCustomer();
       checkoutOpen = false;
       mobileCartOpen = false;
-      paymentConfirmed = false;
+      resetBillChoices();
       notice = 'Order saved to this device’s queue. It is not an invoice yet; stock and invoice number are confirmed only after server sync.';
     } catch (queueError) {
       offlineQueueError = queueError instanceof Error ? queueError.message : 'Unable to save this order offline. Your current bill has been kept.';
@@ -440,20 +448,20 @@
   }
 
   async function syncQueuedOfflineOrders() {
-    const syncingUid = auth?.currentUser?.uid;
+    const syncingUid = auth?.currentUser?.uid, syncEpoch=actorEpoch;
     if (offlineSyncRunnerActive || connectivityState !== 'online' || !authorized || !syncingUid || !db || saving || editingExistingInvoice || hasPendingStoreCash() || heldPending()) return;
     offlineSyncRunnerActive = true;
     try {
       const queue = await getOfflineOrderQueue();
       for (const order of queue) {
-        if (connectivityState !== 'online' || !navigator.onLine) break;
+        if (!sameActor(syncingUid,syncEpoch)||connectivityState !== 'online' || !navigator.onLine) break;
         if (order.status === 'synced' || order.status === 'blocked') continue;
         // Any currently authenticated, authorized staff member may sync the local queue.
         // Keep the original queue creator as audit metadata; Firestore records the
         // current staff member as the actor who actually commits the sale.
         const payload = order.payload as any;
         const previous: Record<string, any> = {
-          channel, cart, customerName, customerMobile, customerAlternateMobile, selectedCustomerId,
+          channel, channelChosen, cart, customerName, customerMobile, customerAlternateMobile, selectedCustomerId,
           selectedCrmLeadId, appliedCrmLeadId, appliedCrmLeadNo, appliedCrmAssignedToUid, appliedCrmAssignedToName, customerSearch,
           appliedCrmCampaignId, appliedCrmCampaignCode, appliedCrmCampaignName,
           walkInSale, shippingAddress, shippingCity, shippingState, shippingPincode, shippingPostOffice,
@@ -467,6 +475,7 @@
           offlineQueuedByName = String(payload.queuedByName ?? '');
           saving = true;
           await updateOfflineOrder(order.id, { status: 'syncing', attempts: order.attempts + 1, lastError: '' });
+          if(!sameActor(syncingUid,syncEpoch))throw Error('Staff account changed. Retry the same queued order.');
           selectedCrmLeadId = '';
           appliedCrmLeadId = '';
           appliedCrmLeadNo = '';
@@ -475,7 +484,7 @@
           appliedCrmCampaignId = '';
           appliedCrmCampaignCode = '';
           appliedCrmCampaignName = '';
-          channel = order.channel;
+          channel = order.channel;channelChosen=['store','online','b2b','exhibition'].includes(channel);
           cart = Array.isArray(payload.cart) ? payload.cart.map((row: any) => ({
             product: row.product,
             qty: Number(row.qty),
@@ -507,6 +516,7 @@
           error = '';
           notice = '';
           await completeSale();
+          if(!sameActor(syncingUid,syncEpoch))throw Error('Staff account changed. Verify the queued receipt before retrying.');
           if (error) throw new Error(error);
           if (!lastInvoice) throw new Error('Firestore did not confirm an invoice number for this queued order.');
           await updateOfflineOrder(order.id, {
@@ -525,7 +535,8 @@
           offlineSyncQueueId = '';
           offlineQueuedByUid = '';
           offlineQueuedByName = '';
-          channel = previous.channel;
+          if(sameActor(syncingUid,syncEpoch)){
+          channel = previous.channel;channelChosen=previous.channelChosen;
           cart = previous.cart;
           selectedCrmLeadId = previous.selectedCrmLeadId;
           customerSearch = previous.customerSearch;
@@ -566,6 +577,7 @@
           splitTenders = previous.splitTenders;
           void refreshNextInvoicePreview();
           await refreshOfflineOrderQueue();
+          }else{saving=false;}
         }
       }
     } catch (syncError) {
@@ -577,12 +589,14 @@
 
   const channelPaymentMethods = $derived(channel === 'online' ? [...paymentMethods.filter(m => m.toLowerCase() !== 'cod'), 'COD'] : paymentMethods.filter(m => m.toLowerCase() !== 'cod'));
 
+  const paymentChosen=$derived(!!paymentMode&&(paymentMode==='Split'||channelPaymentMethods.includes(paymentMode)||(!!offlineSyncQueueId&&channel==='online'&&paymentMode.toLowerCase()==='cod')));
   const paymentIsUnpaid = $derived(paymentMode === 'Credit' || paymentMode.toLowerCase() === 'cod');
   const splitPaidTotal = $derived(Math.round(splitTenders.reduce((sum, tender) => sum + (Number(tender.amount) || 0), 0) * 100) / 100);
   const splitHasValidRows = $derived(splitTenders.length >= 2 && splitTenders.every(t => Number.isFinite(Number(t.amount)) && Number(t.amount) > 0));
   const splitIsBalanced = $derived(splitHasValidRows && Math.round(splitPaidTotal * 100) === Math.round(subtotal * 100));
   function setSplitPayment(enabled: boolean) {
-    paymentMode = enabled ? 'Split' : 'UPI';
+    if(!channelChosen)return;
+    paymentMode = enabled ? 'Split' : '';
     splitTenders = [{ method: 'Cash', amount: enabled ? Math.round(subtotal * 100) / 100 : 0, reference: '' }, { method: 'UPI', amount: 0, reference: '' }];
     paymentConfirmed = false;
     cardTerminalTxnRef = ''; cardTerminalRrn = ''; cardTerminalApprovalCode = ''; cardTerminalLast4 = '';
@@ -606,6 +620,8 @@
     || !['credit', 'cod'].includes(String(invoiceEditSale.paymentMode ?? '').toLowerCase())
   ) : false);
   function openCheckout() {
+    if(!channelChosen){error='Choose sales channel first.';return;}
+    if(!editingExistingInvoice&&!paymentChosen){error='Choose payment method first.';return;}
     if (!cart.length) { error = 'Add at least one product to the bill.'; return; }
     error = '';
     paymentConfirmed = false;
@@ -619,6 +635,7 @@
     invoiceConsentChoice=null;paymentConfirmed = false;
   }
   function changePaymentMode(next: string) {
+    if(!editingExistingInvoice&&(!channelChosen||!channelPaymentMethods.includes(next)))return;
     paymentMode = next;
     paymentConfirmed = false;
     if (next.toLowerCase() !== 'card') { cardTerminalTxnRef = ''; cardTerminalRrn = ''; cardTerminalApprovalCode = ''; cardTerminalLast4 = ''; }
@@ -630,6 +647,7 @@
     cart = cart.map(row => row.product.id === productId ? { ...row, product: { ...row.product, gstRate: rate } } : row);
   }
   function changeSaleUnit(productId: string, nextUnit: 'pack' | 'piece') {
+    if(!channelChosen){error='Choose sales channel first.';return;}
     if (editingExistingInvoice && Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0)) > 0) { invoiceEditError = 'Unit changes are locked on invoices with recorded payment.'; return; }
     const row = cart.find(item => item.product.id === productId);
     if (!row || row.saleUnit === nextUnit) return;
@@ -650,7 +668,7 @@
   let appliedCrmCampaignName = $state('');
   $effect(() => {
     const incoming = prefill;
-    if (!incoming || loading || (incoming.leadId && appliedCrmLeadId === incoming.leadId)) return;
+    if (!incoming || incoming===blockedPrefill || loading || !authorized || (incoming.leadId && appliedCrmLeadId === incoming.leadId)) return;
     appliedCrmLeadId = incoming.leadId || '';
     selectedCrmLeadId = incoming.leadId || '';
     appliedCrmLeadNo = incoming.leadNo || '';
@@ -659,7 +677,7 @@
     appliedCrmCampaignId = incoming.campaignId || '';
     appliedCrmCampaignCode = incoming.campaignCode || '';
     appliedCrmCampaignName = incoming.campaignName || '';
-    channel = incoming.source === 'Exhibition' ? 'exhibition' : 'online';
+    resetBillChoices();channel = incoming.source === 'Exhibition' ? 'exhibition' : 'online';
     cart = [];
     customerName = incoming.name;
     customerMobile = incoming.mobile;
@@ -671,18 +689,18 @@
     const existing = customers.find(c => c.id === incoming.customerId || normalizeIndianMobile(c.mobile) === normalized);
     if (existing) { chooseCustomer(existing); if (incoming.leadId) { appliedCrmLeadId = incoming.leadId; appliedCrmLeadNo = incoming.leadNo || ''; appliedCrmAssignedToUid = incoming.assignedToUid || ''; appliedCrmAssignedToName = incoming.assignedToName || ''; appliedCrmCampaignId = incoming.campaignId || ''; appliedCrmCampaignCode = incoming.campaignCode || ''; appliedCrmCampaignName = incoming.campaignName || ''; selectedCrmLeadId = incoming.leadId; } if (incoming.alternateMobile) customerAlternateMobile = incoming.alternateMobile; }
     error = '';
-    notice = incoming.source === 'Exhibition' ? 'Exhibition customer loaded. Add products, confirm payment and complete the EX invoice.' : `Creating an Online / D2C bill for CRM lead ${incoming.leadNo || ''}. Add products and confirm the delivery address.`;
+    notice = incoming.source === 'Exhibition' ? 'Exhibition customer loaded. Choose Exhibition before adding products.' : `CRM lead ${incoming.leadNo || ''} loaded. Choose Online before adding products and confirm the delivery address.`;
     onPrefillConsumed();
   });
 
   $effect(() => {
     const incoming = invoiceEdit;
-    if (!incoming || loading || invoiceEditSale?.id === incoming.id) return;
-    let active = true;
+    if (!incoming || incoming===blockedInvoiceEdit || loading || !authorized || invoiceEditSale?.id === incoming.id) return;
+    const uid=auth?.currentUser?.uid, epoch=actorEpoch;let active=true;
     void (async () => {
       if (!db || !auth?.currentUser) throw new Error('Sign in before editing an invoice.');
       const saleSnapshot = await getDoc(doc(db, 'sales', String(incoming.id)));
-      if (!active) return;
+      if (!active || !sameActor(uid,epoch)) return;
       if (!saleSnapshot.exists()) throw new Error('The selected invoice no longer exists. Refresh Sales Register.');
       const sale = { ...saleSnapshot.data(), id: saleSnapshot.id } as Record<string, any>;
       if (!authorized || !['super_admin', 'owner', 'manager'].includes(currentRole)) throw new Error('Your role cannot correct invoices.');
@@ -691,7 +709,8 @@
 
       invoiceEditSale = sale;
       editingExistingInvoice = true;
-      channel = (['store', 'b2b', 'online', 'exhibition'].includes(String(sale.channel)) ? sale.channel : 'store') as Channel;
+      channelChosen=['store','b2b','online','exhibition'].includes(String(sale.channel));
+      channel = (channelChosen?sale.channel:'store') as Channel;void refreshNextInvoicePreview();
       selectedCustomerId = String(sale.customerId ?? '');
       const savedCustomer = customers.find(customer => customer.id === selectedCustomerId);
       customerName = String(sale.customerName ?? savedCustomer?.name ?? '');
@@ -768,14 +787,14 @@
       mobileCartOpen = false;
       onInvoiceEditConsumed();
     })().catch((editError) => {
-      if (active) invoiceEditError = editError instanceof Error ? editError.message : 'Unable to load the invoice for editing.';
+      if (active&&sameActor(uid,epoch)) invoiceEditError = editError instanceof Error ? editError.message : 'Unable to load the invoice for editing.';
     });
     return () => { active = false; };
   });
 
   function cancelExistingInvoiceEdit() {
     editingExistingInvoice = false;
-    void refreshNextInvoicePreview();
+    resetBillChoices();
     invoiceEditSale = null;
     cart = [];
     selectedCustomerId = '';
@@ -803,8 +822,9 @@
     if (hasPendingStoreCash()) { error = 'Reconcile the previous POS receipt before editing another invoice.'; return; }
     const sale = invoiceEditSale;
     const firestore = db;
-    if (!sale || !firestore || !auth?.currentUser || invoiceEditSaving) return;
-    const uid = auth.currentUser.uid;
+    if (!channelChosen || !editingExistingInvoice || !authorized || loading || !sale || !firestore || !auth?.currentUser || invoiceEditSaving) return;
+    const uid=auth.currentUser.uid, editActorEpoch=actorEpoch;
+    const requireEditActor=()=>{if(!sameActor(uid,editActorEpoch)||!channelChosen||!editingExistingInvoice||invoiceEditSale?.id!==sale.id)throw new Error('Staff account changed. Check Sales Register before retrying.');};
     if (!['super_admin', 'owner', 'manager'].includes(currentRole)) { invoiceEditError = 'Your role cannot correct invoices.'; return; }
     if (!['store', 'b2b', 'online', 'exhibition'].includes(channel)) { invoiceEditError = 'Select a valid sales channel.'; return; }
     if (invoiceEditReason.trim().length < 8) { invoiceEditError = 'Enter a correction reason of at least 8 characters.'; return; }
@@ -968,8 +988,8 @@
       const currentPaymentMode = paymentMode;
       const currentDueDate = paymentMode === 'Credit' ? creditDueDate : '';
       const currentExhibition = exhibition;
-      await runTransaction(firestore, async tx => {
-        const currentWarehouse=await tx.get(doc(firestore,'businessSettings','warehouseLocations'));
+      requireEditActor();await runTransaction(firestore, async tx => {
+        requireEditActor();const currentWarehouse=await tx.get(doc(firestore,'businessSettings','warehouseLocations'));
         if(currentWarehouse.data()?.channelIsolation!==undefined&&(stockChanged||currentChannel!==String(sale.channel??'store')))throw new Error('Warehouse stock is isolated. Quantity, products or channel cannot be changed using the legacy invoice editor. Use the approved correction workflow; customer and other non-stock corrections remain available.');
         billingStep = 'reading the original invoice document';
         const freshSaleSnapshot = await tx.get(saleRef);
@@ -1141,6 +1161,7 @@
           }
         }
 
+        requireEditActor();
         const placeOfSupplyCode = placeCode;
         const intraState = placeOfSupplyCode === '29';
         const revisedLines = currentCart.map(row => {
@@ -1420,14 +1441,17 @@
         }
       });
 
+      if(!sameActor(uid,editActorEpoch))return;
       notice = 'Invoice ' + sale.invoiceNo + ' corrected. Original invoice identity and payment evidence were preserved; stock movements were reconciled where required.';
       editingExistingInvoice = false;
       invoiceEditSale = null;
       invoiceEditExhibition = null;
       cart = [];
       checkoutOpen = false;
+      resetBillChoices();
       onInvoiceEditSaved();
     } catch (saveError) {
+      if(!sameActor(uid,editActorEpoch))return;
       const errorMessage = saveError instanceof Error ? saveError.message : 'Unknown Firestore error.';
       const errorCode = saveError && typeof saveError === 'object' && 'code' in saveError
         ? String((saveError as { code?: unknown }).code ?? '')
@@ -1449,7 +1473,7 @@
   function isExhibitionOverstockBilling() { return channel === 'exhibition' && selectedSaleDate >= today && selectedSaleDate <= exhibitionOverstockEndDate && !editingExistingInvoice; }
 
   function canAddProduct(product: Product, saleUnit: 'pack' | 'piece' = 'pack') {
-    if ((editingExistingInvoice && invoiceEditPaid) || (saleUnit === 'piece' ? Number(product.piecePrice) <= 0 : priceFor(product) <= 0)) return false;
+    if (!channelChosen || loading || !authorized || (editingExistingInvoice && invoiceEditPaid) || (saleUnit === 'piece' ? Number(product.piecePrice) <= 0 : priceFor(product) <= 0)) return false;
     const existing = cart.find(row => row.product.id === product.id);
     if (existing && existing.saleUnit !== saleUnit) return false;
     if (isExhibitionOverstockBilling()) return true;
@@ -1458,9 +1482,9 @@
     return currentStock + requestedStock <= availableFor(product.id) + 0.0000001;
   }
 
-  function availableFor(productId: string) {
+  function availableFor(productId: string, stockChannel:Channel=channel) {
     let target:string|null;
-    try{target=requiredPosWarehouse(warehouseMaster,channel);}catch{return 0;}
+    try{target=requiredPosWarehouse(warehouseMaster,stockChannel);}catch{return 0;}
     const onHand = batches.filter(b => posWarehouseEligible(b,target,activeExhibition?.id)&&b.productId === productId && b.remainingQty > 0 && b.status !== 'expired' && (!b.expiryDate || b.expiryDate >= today))
       .reduce((sum, b) => sum + b.remainingQty, 0);
     if (!editingExistingInvoice || !invoiceEditSale) return onHand;
@@ -1483,15 +1507,17 @@
   function displayUnit(row: CartLine) { return row.saleUnit === 'piece' ? 'piece' : row.product.unit; }
 
   async function loadData() {
+    const epoch=++loadEpoch,actor=actorEpoch;
     loading = true; error = '';
     if (!db || !auth?.currentUser) {
       authorized = false; loading = false;
       error = 'Sign in with an active WELLWITH OS staff account.';
       return;
     }
-    const currentUid = auth.currentUser.uid;
+    const currentUid=auth.currentUser.uid;const current=()=>sameActor(currentUid,actor)&&epoch===loadEpoch;
     try {
       const profile = await getDoc(doc(db, 'users', currentUid));
+      if(!current())return;
       if (!profile.exists() || profile.data().status !== 'active' || !canAccessModule(profile.data().role, 'pos')) {
         authorized = false;
         isTelecaller = false;
@@ -1499,7 +1525,6 @@
       }
       currentRole = String(profile.data().role ?? '');
       isTelecaller = profile.data().role === 'telecaller';
-if (isTelecaller) channel = 'online';
 authorized = true;
       hasPendingStoreCash();
       startConnectivityMonitor();
@@ -1519,7 +1544,7 @@ authorized = true;
         exhibitionSnapPromise,
         getDoc(doc(db,'businessSettings','warehouseLocations'))
       ]);
-      warehouseMaster=warehouseSnap.data()??{};
+      if(!current())return;warehouseMaster=warehouseSnap.data()??{};
       const cfg = settingsSnap.exists() ? settingsSnap.data() : {};
       invoicePrefixes = {
         store: String(cfg.storeInvoicePrefix ?? 'INV-'),
@@ -1528,11 +1553,11 @@ authorized = true;
         exhibition: String(cfg.exhibitionInvoicePrefix ?? 'EX-')
       };
       await refreshNextInvoicePreview();
+      if(!current())return;
       if (Array.isArray(cfg.paymentMethods) && cfg.paymentMethods.length) {
         paymentMethods = cfg.paymentMethods.map(String);
       }
-      const configuredDefault = String(cfg.defaultPaymentMode ?? 'UPI');
-      paymentMode = paymentMethods.includes(configuredDefault) ? configuredDefault : paymentMethods[0];
+      // Fresh bills require operator-selected payment, not configuration defaults.
 
       // Canonical event source: exhibitionEvents. The legacy businessSettings
       // event remains a temporary fallback for backward compatibility only.
@@ -1600,16 +1625,17 @@ authorized = true;
       }).filter(l => isOpenCrmStage(l.stage) && (!isTelecaller || l.assignedToUid === currentUid));
 
     } catch (e) {
-      error = e instanceof Error ? e.message : 'Unable to load POS data.';
-    } finally { loading = false; }
+      if(current())error=e instanceof Error?e.message:'Unable to load POS data.';
+    } finally {if(current())loading=false;}
   }
 
   async function refreshHeldBills() {
     if (!db || !authorized) return;
+    const uid=auth?.currentUser?.uid,epoch=actorEpoch;
     try {
       const snap = await getDocs(query(collection(db, 'posHeldBills'), where('status', '==', 'held')));
-      heldBills = snap.docs.map(d => ({ id: d.id, ...d.data() } as HeldBill)).sort((a,b) => (a.createdAt?.toMillis?.() ?? 0) - (b.createdAt?.toMillis?.() ?? 0));
-    } catch (e) { error = e instanceof Error ? e.message : 'Unable to load held bills.'; }
+      if(!sameActor(uid,epoch))return;heldBills = snap.docs.map(d => ({ id: d.id, ...d.data() } as HeldBill)).sort((a,b) => (a.createdAt?.toMillis?.() ?? 0) - (b.createdAt?.toMillis?.() ?? 0));
+    } catch (e) {if(sameActor(uid,epoch))error=e instanceof Error?e.message:'Unable to load held bills.';}
   }
   type HeldDraft={channel:Channel;customerName:string;customerMobile:string;customerId:string;walkInSale:boolean;shippingAddress:string;shippingCity:string;shippingState:string;shippingPincode:string;shippingPostOffice:string;cart:NonNullable<HeldBill['cart']>};
   type HeldRequest={requestId:string;bill:HeldDraft};
@@ -1626,7 +1652,7 @@ authorized = true;
     }catch{heldRecoveryBlocked=true;}
   }
   async function holdCurrentBill(){
-    if(!functions||!auth?.currentUser||!authorized||!cart.length||editingExistingInvoice||heldPending()||saving||offlineSyncRunnerActive||resumingHeldBillId)return;
+    if(!channelChosen||!functions||!auth?.currentUser||!authorized||!cart.length||editingExistingInvoice||heldPending()||saving||offlineSyncRunnerActive||resumingHeldBillId)return;
     if(hasPendingStoreCash()){error='Reconcile the previous POS receipt before holding this bill.';return;}
     const uid=auth.currentUser.uid,p={uid,payload:{requestId:crypto.randomUUID(),bill:heldSnapshot()}};
     try{sessionStorage.setItem(heldKey(uid),JSON.stringify(p));}
@@ -1643,7 +1669,7 @@ authorized = true;
       sessionStorage.removeItem(heldKey(p.uid));if(auth?.currentUser?.uid!==p.uid)return;
       pendingHeld=null;
       const same=!editingExistingInvoice&&JSON.stringify(heldSnapshot())===JSON.stringify(p.payload.bill);
-      if(same){cart=[];customerName='';customerMobile='';customerAlternateMobile='';customerSearch='';selectedCustomerId='';selectedCrmLeadId='';walkInSale=false;shippingAddress='';shippingCity='';shippingState='';shippingPincode='';shippingPostOffice='';mobileCartOpen=false;}
+      if(same){cart=[];customerName='';customerMobile='';customerAlternateMobile='';customerSearch='';selectedCustomerId='';selectedCrmLeadId='';walkInSale=false;shippingAddress='';shippingCity='';shippingState='';shippingPincode='';shippingPostOffice='';mobileCartOpen=false;resetBillChoices();}
       await refreshHeldBills();
       notice=result.data.available?'Bill held. No invoice number used and no stock deducted.':'Previous bill was held but is no longer in the held list. Check with the team before recreating it.';
       if(cart.length&&!same)notice+=' Current cart was kept unchanged.';
@@ -1658,9 +1684,10 @@ authorized = true;
     if (!db || !auth?.currentUser || !authorized || resumingHeldBillId || heldPending() || heldDiscardPending()) return;
     if (hasPendingStoreCash()) { error = 'Reconcile the previous POS receipt before resuming a different bill.'; return; }
     if (cart.length) { error = 'Hold or clear the current bill before resuming another bill.'; return; }
-    resumingHeldBillId = held.id; error = '';
+    const uid=auth.currentUser.uid,epoch=actorEpoch;resumingHeldBillId=held.id;error='';
     try {
       const snap = await getDoc(doc(db, 'posHeldBills', held.id));
+      if(!sameActor(uid,epoch))return;
       if (!snap.exists() || snap.data().status !== 'held') throw new Error('This held bill is no longer available. Refresh the list.');
       const data = snap.data();
       const restored: CartLine[] = (Array.isArray(data.cart) ? data.cart : []).map((line: any) => {
@@ -1673,10 +1700,11 @@ authorized = true;
         return { product, qty, masterPrice, unitPrice, isFree: line.isFree === true, saleUnit };
       });
       if (!restored.length) throw new Error('This held bill contains no products.');
-      for (const row of restored) if (row.qty * stockFactor(row) > availableFor(row.product.id) + 0.0000001) throw new Error('Insufficient current stock for ' + row.product.name + '. Refresh inventory before resuming.');
-      channel = data.channel; cart = restored; customerName = String(data.customerName ?? ''); customerMobile = String(data.customerMobile ?? ''); selectedCustomerId = String(data.customerId ?? ''); selectedCrmLeadId = ''; walkInSale = data.walkInSale === true; shippingAddress = String(data.shippingAddress ?? ''); shippingCity = String(data.shippingCity ?? ''); shippingState = String(data.shippingState ?? ''); shippingPincode = String(data.shippingPincode ?? ''); shippingPostOffice = String(data.shippingPostOffice ?? '');
-      await deleteDoc(doc(db, 'posHeldBills', held.id)); heldBills = heldBills.filter(item => item.id !== held.id); notice = 'Bill resumed. Review customer details and prices before checkout.';
-    } catch (e) { error = e instanceof Error ? e.message : 'Unable to resume held bill.'; } finally { resumingHeldBillId = ''; }
+      if(!['store','online','b2b','exhibition'].includes(String(data.channel)))throw new Error('The held bill has no recognised sales channel. Review before resuming.');
+      for (const row of restored) if (row.qty * stockFactor(row) > availableFor(row.product.id,data.channel as Channel) + 0.0000001) throw new Error('Insufficient current stock for ' + row.product.name + '. Refresh inventory before resuming.');
+      resetBillChoices();channel=data.channel;channelChosen=true;void refreshNextInvoicePreview();cart = restored; customerName = String(data.customerName ?? ''); customerMobile = String(data.customerMobile ?? ''); selectedCustomerId = String(data.customerId ?? ''); selectedCrmLeadId = ''; walkInSale = data.walkInSale === true; shippingAddress = String(data.shippingAddress ?? ''); shippingCity = String(data.shippingCity ?? ''); shippingState = String(data.shippingState ?? ''); shippingPincode = String(data.shippingPincode ?? ''); shippingPostOffice = String(data.shippingPostOffice ?? '');
+      await deleteDoc(doc(db, 'posHeldBills', held.id));if(!sameActor(uid,epoch))return;heldBills = heldBills.filter(item => item.id !== held.id); notice = 'Bill resumed. Review customer details and prices before checkout.';
+    } catch (e) {if(sameActor(uid,epoch))error=e instanceof Error?e.message:'Unable to resume held bill.';} finally { resumingHeldBillId = ''; }
   }
   // Discard remains a shared POS draft action. Its own recovery marker contains
   // only opaque draft ID, reviewed version and request ID, never customer/cart.
@@ -1801,7 +1829,7 @@ authorized = true;
     appliedCrmCampaignId = lead.campaignId;
     appliedCrmCampaignCode = lead.campaignCode;
     appliedCrmCampaignName = lead.campaignName;
-    if (isTelecaller) channel = 'online';
+    if(isTelecaller&&channel!=='online')resetBillChoices();
     selectedCustomerId = '';
     customerName = lead.name;
     customerMobile = lead.mobile;
@@ -1877,10 +1905,13 @@ authorized = true;
       if (cameraScannerOpen) scannerFrame = requestAnimationFrame(() => scanCameraFrame(detector));
       return;
     }
+    if (!channelChosen||!authorized)return;
+    const uid=auth?.currentUser?.uid,epoch=actorEpoch,choice=previewEpoch;
     if (scannerVideo.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
       scannerBusy = true;
       try {
-        const results = await detector.detect(scannerVideo);
+        const results=await detector.detect(scannerVideo);
+        if(!sameActor(uid,epoch)||!cameraScannerOpen||!channelChosen||choice!==previewEpoch)return;
         const raw = results.find(item => typeof item.rawValue === 'string' && item.rawValue.trim())?.rawValue?.trim();
         const now = Date.now();
         if (raw) {
@@ -1926,6 +1957,9 @@ authorized = true;
   }
 
   async function startCameraBarcodeScanner() {
+    if(!channelChosen||loading||!authorized){error='Choose sales channel first.';return;}
+    const uid=auth?.currentUser?.uid,epoch=actorEpoch,choice=previewEpoch;
+    const same=()=>sameActor(uid,epoch)&&channelChosen&&choice===previewEpoch;
     cameraScannerError = '';
     cameraScannerMessage = 'Scan products one after another. Move each barcode out of view before scanning the next.';
     scannerAddedCount = 0;
@@ -1950,17 +1984,20 @@ authorized = true;
       const supportedFormats = requestedFormats.filter(format => browserFormats.includes(format));
       if (!supportedFormats.length) throw new Error('This browser does not support common retail barcode formats.');
       const detector = new browserWindow.BarcodeDetector({ formats: supportedFormats });
-      scannerStream = await navigator.mediaDevices.getUserMedia({
+      if(!same())return;
+      const stream=await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }
       });
-      cameraScannerOpen = true;
+      if(!same()){stream.getTracks().forEach(track=>track.stop());return;}
+      scannerStream=stream;cameraScannerOpen=true;
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
       if (!scannerVideo) throw new Error('Camera preview could not be initialized.');
       scannerVideo.srcObject = scannerStream;
       await scannerVideo.play();
       scannerFrame = requestAnimationFrame(() => scanCameraFrame(detector));
     } catch (scanError) {
+      if(!same())return;
       const detail = scanError instanceof Error ? scanError.message : '';
       cameraScannerError = detail.toLowerCase().includes('permission')
         ? 'Camera permission was denied. Allow camera access in your browser settings and try again.'
@@ -1984,6 +2021,7 @@ authorized = true;
 
   function handleProductSearchKeydown(event: KeyboardEvent) {
     if (event.key !== 'Enter') return;
+    if(!channelChosen){event.preventDefault();error='Choose sales channel first.';return;}
     const scanned = queryText.trim().toLowerCase();
     if (!scanned) return;
     const exactMatch = products.find(product =>
@@ -1998,6 +2036,7 @@ authorized = true;
   }
 
   function addProduct(product: Product, saleUnit: 'pack' | 'piece' = 'pack') {
+    if(!channelChosen||loading||!authorized){error='Choose sales channel first.';return;}
     const editPaid = editingExistingInvoice && Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0)) > 0;
     if (editPaid) { invoiceEditError = 'Product and quantity changes are locked on invoices with recorded payment.'; return; }
     error = ''; notice = '';
@@ -2035,19 +2074,21 @@ authorized = true;
     if (editingExistingInvoice && Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0)) > 0) { invoiceEditError = 'Product and quantity changes are locked on invoices with recorded payment.'; return; }
     const row = cart.find(item => item.product.id === productId);
     if (!row) return;
-    if (next <= 0) { cart = cart.filter(item => item.product.id !== productId); return; }
+    if(!channelChosen&&next>row.qty){error='Choose sales channel first.';return;}
+    if (next <= 0) {cart=cart.filter(item=>item.product.id!==productId);if(!cart.length&&!editingExistingInvoice){resetBillChoices();mobileCartOpen=false;checkoutOpen=false;}return;}
     if (!isExhibitionOverstockBilling() && next * stockFactor(row) > availableFor(productId) + 0.0000001) { const available = row.saleUnit === 'piece' ? Math.floor(availableFor(productId) * row.product.piecesPerPack) + ' pieces' : availableFor(productId) + ' ' + row.product.unit; error = `Only ${available} available.`; return; }
     cart = cart.map(item => item.product.id === productId ? { ...item, qty: next } : item);
     error = '';
   }
 
   function changeChannel(next: Channel) {
+    if(!authorized||loading||saving||offlineSyncRunnerActive||invoiceEditSaving||resumingHeldBillId||quickCustomerBusy)return;
     if(isTelecaller&&appliedCrmLeadId&&next!=='online'){error='Select a Customer Master customer for Store or Exhibition billing. Assigned CRM opportunities remain Online.';return;}
     if (next === 'exhibition' && exhibitionSelectionError && !invoiceEditExhibition) { error = exhibitionSelectionError; return; }
     if (next === 'exhibition' && !activeExhibition && !invoiceEditExhibition) { error = 'No active exhibition is configured. Ask management to create and activate an event in Exhibition Desk.'; return; }
-    channel = next;
+    if(channelChosen&&channel!==next&&!editingExistingInvoice)resetBillChoices();
+    channel=next;channelChosen=true;
     void refreshNextInvoicePreview();
-    if (!editingExistingInvoice && next !== 'online' && paymentMode.toLowerCase() === 'cod') paymentMode = 'UPI';
     paymentConfirmed = false;
     const originalPaidAmount = Number(invoiceEditSale?.paidAmount ?? 0);
     const originalPaidStatus = ['paid', 'partial', 'partially_paid'].includes(String(invoiceEditSale?.paymentStatus ?? '').toLowerCase());
@@ -2122,7 +2163,7 @@ authorized = true;
       selectedSaleDate=today; saleDateReason='';
       cardTerminalTxnRef=''; cardTerminalRrn=''; cardTerminalApprovalCode=''; cardTerminalLast4='';
       splitTenders=[{method:'Cash',amount:0,reference:''},{method:'UPI',amount:0,reference:''}];
-      cart=[]; clearCustomer();
+      cart=[]; clearCustomer(); resetBillChoices();
       appliedCrmLeadId=''; appliedCrmLeadNo=''; appliedCrmAssignedToUid=''; appliedCrmAssignedToName=''; appliedCrmCampaignId=''; appliedCrmCampaignCode=''; appliedCrmCampaignName='';
       finishCheckoutAttempt(localStorage,key,attempt.requestId,result);
       notice='Demo sale completed. Invoice '+result.invoiceNo+(result.warning ? ' · '+result.warning : '');
@@ -2143,7 +2184,7 @@ authorized = true;
   }
 
   function storeCashIntent(forReceiptComparison=false): AtomicIntent|null {
-    if (!storeCashUi || !functions || !auth?.currentUser ||
+    if (!channelChosen || !storeCashUi || !functions || !auth?.currentUser ||
         (!forReceiptComparison && (!navigator.locks || connectivityState !== 'online' || !navigator.onLine)) || offlineSyncQueueId || editingExistingInvoice ||
         !walkInSale || selectedCustomerId || selectedCrmLeadId || appliedCrmLeadId ||
         customerName.trim() || customerMobile.trim() || customerAlternateMobile.trim() ||
@@ -2165,7 +2206,7 @@ authorized = true;
     selectedSaleDate=today; saleDateReason='';
     cardTerminalTxnRef=''; cardTerminalRrn=''; cardTerminalApprovalCode=''; cardTerminalLast4='';
     splitTenders=[{method:'Cash',amount:0,reference:''},{method:'UPI',amount:0,reference:''}];
-    cart=[]; clearCustomer();
+    cart=[]; clearCustomer(); resetBillChoices();
     notice='Sale completed. Invoice '+receipt.invoiceNo+' recorded and stock deducted using FEFO.';
   }
 
@@ -2221,6 +2262,7 @@ authorized = true;
       newAttempt=!prior;
       const payload=await prepareCheckoutAttempt(localStorage,key,intent);
       requestId=payload.requestId;hasPendingStoreCash();
+      if(auth.currentUser?.uid!==uid)throw Error('Staff account changed. Reconcile as the original operator.');
       const call=httpsCallable<typeof payload,CheckoutReceipt>(functions,'storeCashCheckout');
       const receipt=(await call(payload)).data;
       if (auth.currentUser?.uid!==uid) throw new Error('Your account changed before receipt confirmation. Reconcile as the original operator.');
@@ -2241,7 +2283,8 @@ authorized = true;
   }
 
   async function completeSale() {
-    await withCheckoutLock(completeSaleInternal);
+    const uid=auth?.currentUser?.uid,epoch=actorEpoch;
+    await withCheckoutLock(async()=>{if(sameActor(uid,epoch))await completeSaleInternal();});
   }
 
   async function completeSaleInternal() {
@@ -2251,6 +2294,8 @@ authorized = true;
     let billingStep = 'validating bill';
     error = ''; notice = '';
     if (!db || !auth?.currentUser || !authorized) { error = 'An active WELLWITH OS staff profile is required to create a sale.'; return; }
+    const billingUid=auth.currentUser.uid,billingActorEpoch=actorEpoch;
+    const requireBillingActor=()=>{if(!sameActor(billingUid,billingActorEpoch)||!channelChosen||!paymentChosen)throw Error('Staff account or bill choice changed. Check Sales Register before retrying.');};
     const scopedIntent=storeCashIntent();
     if (hasPendingStoreCash()) {
       if (offlineSyncQueueId) { error='Reconcile the previous POS receipt before syncing other orders.'; return; }
@@ -2261,6 +2306,8 @@ authorized = true;
         if (!scopedIntent || !pending || pending.fingerprint!==await checkoutFingerprint(scopedIntent)) { await reconcileStoreCashReceipt(); return; }
       } catch(e) { error=e instanceof Error?e.message:'Previous checkout must be reconciled.';return; }
     }
+    if(!channelChosen||!paymentChosen){error='Choose the sales channel and payment method first.';return;}
+    if(isTelecaller&&appliedCrmLeadId&&channel!=='online'){error='Assigned CRM opportunities remain Online.';return;}
     if (appliedCrmLeadId) {
       try {
         billingStep = 'verifying the CRM lead';
@@ -2324,6 +2371,7 @@ authorized = true;
       if (!resolveStateCode(shippingState)) { error = 'Enter a recognised Indian state or union territory name so the invoice applies the correct place-of-supply GST treatment.'; return; }
     }
 
+    if(!sameActor(billingUid,billingActorEpoch)||!channelChosen||!paymentChosen)return;
     if (import.meta.env.MODE === 'atomic-pos-demo') { await completeAtomicDemoCheckout(); return; }
     if (scopedIntent) { await completeScopedStoreCash(scopedIntent); return; }
 
@@ -2383,7 +2431,7 @@ authorized = true;
       // The deterministic ID prevents repeat invoices from creating duplicate leads.
       const telecallerServerCrm=isTelecaller&&!!resolvedCustomerId&&!!customerName.trim()&&normalizedMobile.length===10&&['store','exhibition','online'].includes(channel);
       if(telecallerServerCrm){
-        billingStep='preparing customer follow-up';
+        requireBillingActor();billingStep='preparing customer follow-up';
         if(!functions)throw new Error('Customer follow-up is unavailable. Refresh POS and retry.');
         const result=(await httpsCallable(functions,'saveCustomerMaster')({action:'prepareTelecallerPosCrm',saleId:saleRef.id,customerId:resolvedCustomerId,mobile:normalizedMobile,channel})).data as {prepared?:boolean};
         if(result?.prepared!==true)throw new Error('Customer follow-up was not confirmed. Retry before billing.');
@@ -2395,8 +2443,9 @@ authorized = true;
       // Create an empty counter before checkout if this channel/FY is used for
       // the first time. Keeping initialization separate avoids a circular
       // Firestore rules dependency between sequence creation and sale creation.
-      await runTransaction(db, async tx => {
-        const existingSequence = await tx.get(sequenceRef);
+      requireBillingActor();await runTransaction(db, async tx => {
+        requireBillingActor();const existingSequence=await tx.get(sequenceRef);
+        requireBillingActor();
         if (!existingSequence.exists()) {
           const uid = auth!.currentUser!.uid;
           tx.set(sequenceRef, {
@@ -2409,7 +2458,8 @@ authorized = true;
       });
 
       billingStep = 'starting the stock and invoice transaction';
-      await runTransaction(db, async tx => {
+      requireBillingActor();await runTransaction(db, async tx => {
+        requireBillingActor();
         // Idempotency check must precede invoice allocation and every stock read/write.
         // If the previous commit succeeded but its response was lost, return its invoice
         // without consuming another sequence number or deducting stock a second time.
@@ -2514,6 +2564,7 @@ authorized = true;
           if (needed > 0.0000001) exhibitionStockShortages.set(row.product.id, Math.round(needed * 100000000) / 100000000);
         }
 
+        requireBillingActor();
         // All transaction reads are complete; writes begin here.
         if (customerRef && customerSnapshot) {
           billingStep = 'saving the customer record';
@@ -2738,9 +2789,11 @@ authorized = true;
         });
       });
 
+      if(!sameActor(billingUid,billingActorEpoch))return;
       billingStep = 'refreshing POS after the sale';
       lastInvoice = invoiceNo;
       await refreshNextInvoicePreview();
+      if(!sameActor(billingUid,billingActorEpoch))return;
       checkoutOpen = false;
       paymentConfirmed = false;
       selectedSaleDate = today;
@@ -2827,13 +2880,15 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
         }
       }
 
+      if(!sameActor(billingUid,billingActorEpoch))return;
       if(invoiceAttestation)void recordInvoicePermission({saleId:saleRef.id,...invoiceAttestation}).then(message=>{invoicePermissionNotice=message;});
       invoiceConsentChoice=null;
       notice = `Sale completed. Invoice ${invoiceNo} recorded and stock deducted using FEFO.${exhibitionLeadMessage}`;
-      cart = []; clearCustomer();
+      cart = []; clearCustomer(); resetBillChoices();
       appliedCrmLeadId = ''; appliedCrmLeadNo = ''; appliedCrmAssignedToUid = ''; appliedCrmAssignedToName = ''; appliedCrmCampaignId=''; appliedCrmCampaignCode=''; appliedCrmCampaignName='';
       await loadData();
     } catch (e) {
+      if(!sameActor(billingUid,billingActorEpoch))return;
       const detail = e instanceof Error ? e.message : 'Unknown Firestore error';
       const code = typeof e === 'object' && e !== null && 'code' in e ? String((e as { code?: unknown }).code ?? '') : '';
       error = `Billing failed while ${billingStep}: ${detail}${code ? ` (${code})` : ''}`;
@@ -2844,7 +2899,8 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
   }
 
   void refreshOfflineOrderQueue();
-  if (auth) observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(uid)restoreHeld(uid);else{pendingHeld=null;heldRecoveryBlocked=false;}restoreHeldDiscard(uid);refreshInvoicePermissionRecovery();void loadData().then(() => { void syncQueuedOfflineOrders(); }); void refreshOfflineOrderQueue(); });
+  let billActorUid:string|undefined,actorInitialized=false;
+  if (auth) observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(!actorInitialized||billActorUid!==uid){if(actorInitialized){blockedPrefill=prefill;blockedInvoiceEdit=invoiceEdit;}actorInitialized=true;++actorEpoch;++loadEpoch;billActorUid=uid;authorized=false;currentRole='';isTelecaller=false;resetBillChoices();cart=[];clearCustomer();checkoutOpen=false;mobileCartOpen=false;editingExistingInvoice=false;invoiceEditSale=null;invoiceEditExhibition=null;invoiceEditReason='';invoiceEditError='';invoiceEditCustomerAddress='';invoiceEditCustomerState='';invoiceEditCustomerStateCode='';invoiceEditCustomerGstin='';showCustomerDetails=false;queryText='';customers=[];crmLeads=[];heldBills=[];products=[];batches=[];activeExhibition=null;lastInvoice='';notice='';}if(uid)restoreHeld(uid);else{pendingHeld=null;heldRecoveryBlocked=false;}restoreHeldDiscard(uid);refreshInvoicePermissionRecovery();void loadData().then(() => { void syncQueuedOfflineOrders(); }); void refreshOfflineOrderQueue(); });
   else { loading = false; error = 'Firebase Authentication is not configured.'; }
   const handleOfflineResume = () => { if (document.visibilityState === 'visible') { hasPendingStoreCash(); void syncQueuedOfflineOrders(); } };
   const handleStoreCashStorage = () => { hasPendingStoreCash(); };
@@ -2881,12 +2937,12 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
 <div class="pos-message success invoice-edit-mode-banner"><strong>Editing {invoiceEditSale.invoiceNo}</strong> · This is the original POS bill. Product, quantity and price changes will reconcile stock against the original FEFO batches. Invoice number and payment evidence are never replaced.</div>
 {/if}
 <div class="pos-channel-bar panel">
-  <div class="channel-field"><span class="compact-channel-label">Channel</span>
+  <div class="channel-field"><span class="compact-channel-label">{channelChosen?'Channel':'Choose sales channel *'}</span>
     <div class="channel-switch" role="group" aria-label="Sales channel">
-      <button type="button" class:active={channel === 'store'} onclick={() => changeChannel('store')}>▣ <span>Store</span></button>
-      <button type="button" class:active={channel === 'online'} onclick={() => changeChannel('online')}>▤ <span>Online</span></button>
-      <button type="button" class:active={channel === 'b2b'} onclick={() => changeChannel('b2b')}>▣ <span>B2B</span></button>
-      <button type="button" class:active={channel === 'exhibition'} disabled={!activeExhibition && !invoiceEditExhibition} onclick={() => changeChannel('exhibition')}>⌂ <span>Exhibition</span></button>
+      <button type="button" class:active={channelChosen&&channel==='store'} aria-pressed={channelChosen&&channel==='store'} disabled={!authorized||loading||saving||offlineSyncRunnerActive||invoiceEditSaving||!!resumingHeldBillId||quickCustomerBusy} onclick={() => changeChannel('store')}>▣ <span>Store</span></button>
+      <button type="button" class:active={channelChosen&&channel==='online'} aria-pressed={channelChosen&&channel==='online'} disabled={!authorized||loading||saving||offlineSyncRunnerActive||invoiceEditSaving||!!resumingHeldBillId||quickCustomerBusy} onclick={() => changeChannel('online')}>▤ <span>Online</span></button>
+      <button type="button" class:active={channelChosen&&channel==='b2b'} aria-pressed={channelChosen&&channel==='b2b'} disabled={!authorized||loading||saving||offlineSyncRunnerActive||invoiceEditSaving||!!resumingHeldBillId||quickCustomerBusy} onclick={() => changeChannel('b2b')}>▣ <span>B2B</span></button>
+      <button type="button" class:active={channelChosen&&channel==='exhibition'} aria-pressed={channelChosen&&channel==='exhibition'} disabled={!authorized||loading||saving||offlineSyncRunnerActive||invoiceEditSaving||!!resumingHeldBillId||quickCustomerBusy||(!activeExhibition&&!invoiceEditExhibition)} onclick={() => changeChannel('exhibition')}>⌂ <span>Exhibition</span></button>
     </div>
     {#if !editingExistingInvoice}
       <div class="next-invoice-preview pos-invoice-meta" aria-live="polite">
@@ -2896,7 +2952,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
         </label>
         <div class="pos-next-bill">
           <span class="pos-meta-label">NEXT BILL · PREVIEW</span>
-          <strong>{invoicePreviewLoading ? 'Checking…' : nextInvoicePreview || 'Unavailable'}</strong>
+          <strong>{!channelChosen?'Choose channel':invoicePreviewLoading ? 'Checking…' : nextInvoicePreview || 'Unavailable'}</strong>
           <small>{invoicePreviewError || 'Confirmed on save'}</small>
         </div>
       </div>
@@ -2909,13 +2965,13 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
         </div>
         <div class="invoice-preview-pair">
           <span>Next number in selected channel</span>
-          <strong>{invoicePreviewLoading ? 'Checking…' : nextInvoicePreview || 'Unavailable'}</strong>
+          <strong>{!channelChosen?'Choose channel':invoicePreviewLoading ? 'Checking…' : nextInvoicePreview || 'Unavailable'}</strong>
           <small>{invoicePreviewError || 'Preview only · this correction will not reserve or consume this number'}</small>
         </div>
       </div>
     {/if}
   </div>
-  <section class="customer-card">
+  {#if channelChosen}<section class="customer-card">
   <div class="customer-card-heading"><span>♙</span><div><strong>{editingExistingInvoice ? 'Invoice customer details' : 'Customer'}</strong>{#if editingExistingInvoice}<small>Original CRM attribution is preserved</small>{/if}</div></div>
   {#if editingExistingInvoice}
     {#if !invoiceEditSale?.customerId && !invoiceEditPaid}
@@ -3009,10 +3065,10 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
   {/if}
 
   {/if}
-  </section>
+  </section>{/if}
 </div>
 
-{#if channel === 'online'}
+{#if channelChosen&&channel === 'online'}
   <section class="panel shipping-panel">
     <div class="shipping-heading"><div><h2>Online delivery details</h2><p>Enter the recipient's delivery address. These details will be saved with the sale and carried into Dispatch & Fulfilment.</p></div><span class="shipping-tag">Shipping address</span></div>
     <div class="shipping-grid">
@@ -3034,7 +3090,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
   </section>
 {/if}
 
-{#if channel === 'exhibition'}
+{#if channelChosen&&channel === 'exhibition'}
   <div class="pos-message success">Exhibition: <strong>{(invoiceEditExhibition ?? activeExhibition)?.name}</strong>{#if (invoiceEditExhibition ?? activeExhibition)?.venue} · {(invoiceEditExhibition ?? activeExhibition)?.venue}{/if}{#if (invoiceEditExhibition ?? activeExhibition)?.city} · {(invoiceEditExhibition ?? activeExhibition)?.city}{/if}{#if editingExistingInvoice} · Original event attribution preserved unless explicitly corrected{/if}</div>
 {/if}
 
@@ -3060,8 +3116,8 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
     <div class="panel-title"><div><h2>Select products</h2><p>Search, scan or tap a product.</p></div></div>
     {#if previousPriceBusy||previousPriceError}<div class="previous-price-state" role="status">{previousPriceBusy?'Checking previous prices…':previousPriceError}{#if !previousPriceBusy&&selectedCustomerId}<button type="button" onclick={()=>loadPriorPrices(selectedCustomerId,channel,editingExistingInvoice)}>Retry</button>{/if}</div>{/if}
     <div class="product-search-row">
-      <input class="search-input" bind:value={queryText} onkeydown={handleProductSearchKeydown} placeholder="Search product or enter barcode…" autocomplete="off" inputmode="search" aria-label="Search products or enter barcode" />
-      <button type="button" class="camera-scan-button" onclick={startCameraBarcodeScanner} disabled={editingExistingInvoice && invoiceEditPaid} aria-label="Scan barcode using camera" title="Scan barcode using camera">▣ <span>Scan</span></button>
+      <input class="search-input" bind:value={queryText} onkeydown={handleProductSearchKeydown} placeholder="Search product or enter barcode…" autocomplete="off" inputmode="search" aria-label="Search products or enter barcode" disabled={!channelChosen||loading||!authorized} />
+      <button type="button" class="camera-scan-button" onclick={startCameraBarcodeScanner} disabled={!channelChosen||loading||!authorized||(editingExistingInvoice && invoiceEditPaid)} aria-label="Scan barcode using camera" title="Scan barcode using camera">▣ <span>Scan</span></button>
     </div>
     <div class="product-categories" role="group" aria-label="Filter product category">
       {#each productCategories as category}
@@ -3072,6 +3128,8 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
       <div class="cart-empty">Loading products and stock…</div>
     {:else if !authorized}
       <div class="cart-empty">POS access unavailable. Check authentication and Firestore permissions.</div>
+    {:else if !channelChosen}
+      <div class="cart-empty" role="status">Choose sales channel to see products and stock.</div>
     {:else if filteredProducts.length === 0}
       <div class="cart-empty">No active products found.</div>
     {:else}
@@ -3102,7 +3160,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
 
   <section class="panel cart-panel">
     <div class="panel-title">
-      <div><h2>{editingExistingInvoice ? 'Revised invoice' : 'Current bill'}</h2><p>{channel === 'store' ? 'Shop sale' : channel === 'b2b' ? 'Business-to-business sale' : channel === 'exhibition' ? 'Exhibition sale · ' + ((invoiceEditExhibition ?? activeExhibition)?.name ?? '') : 'Online / D2C sale'}</p></div>
+      <div><h2>{editingExistingInvoice ? 'Revised invoice' : 'Current bill'}</h2><p>{!channelChosen?'Choose sales channel':channel === 'store' ? 'Shop sale' : channel === 'b2b' ? 'Business-to-business sale' : channel === 'exhibition' ? 'Exhibition sale · ' + ((invoiceEditExhibition ?? activeExhibition)?.name ?? '') : 'Online / D2C sale'}</p></div>
       <span class="tag">{cartUnits} units</span>
     </div>
 
@@ -3156,7 +3214,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
                 </label>
                 {#if row.product.piecesPerPack > 1}
                   <label>Sale unit
-                    <select value={row.saleUnit} disabled={invoiceEditPaid}
+                    <select value={row.saleUnit} disabled={!channelChosen||invoiceEditPaid}
                       onchange={(e) => changeSaleUnit(row.product.id, e.currentTarget.value as 'pack' | 'piece')}>
                       <option value="pack">{row.product.unit} / pack</option>
                       <option value="piece">Individual piece</option>
@@ -3172,7 +3230,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
             <div class="qty-controls">
               <button type="button" disabled={editingExistingInvoice && invoiceEditPaid} onclick={() => changeQty(row.product.id, row.qty - 1)}>−</button>
               <span>{row.qty}</span>
-              <button type="button" disabled={editingExistingInvoice && invoiceEditPaid} onclick={() => changeQty(row.product.id, row.qty + 1)}>+</button>
+              <button type="button" disabled={!channelChosen||(editingExistingInvoice && invoiceEditPaid)} onclick={() => changeQty(row.product.id, row.qty + 1)}>+</button>
               <button type="button" class="remove-line" disabled={editingExistingInvoice && invoiceEditPaid} onclick={() => changeQty(row.product.id, 0)}>Remove</button>
             </div>
           </div>
@@ -3213,7 +3271,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
           <div class="cart-payment-heading">Payment mode <span>*</span></div>
           <div class="cart-payment-options" role="group" aria-label="Payment mode">
             {#each channelPaymentMethods.filter(m => ['Cash','UPI','Card','Bank transfer'].includes(m)) as method}
-              <button type="button" class:active={paymentMode === method} aria-label={method} onclick={() => changePaymentMode(method)}>{method === 'Cash' ? '▣' : method === 'UPI' ? '◈' : method === 'Card' ? '▤' : '⌂'} <span>{method === 'Bank transfer' ? 'Bank' : method}</span></button>
+              <button type="button" class:active={paymentMode === method} aria-label={method} aria-pressed={paymentMode===method} onclick={() => changePaymentMode(method)}>{method === 'Cash' ? '▣' : method === 'UPI' ? '◈' : method === 'Card' ? '▤' : '⌂'} <span>{method === 'Bank transfer' ? 'Bank' : method}</span></button>
             {/each}
           </div>
           <label class="cart-payment-select">Other payment methods
@@ -3263,10 +3321,10 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
       </label>
       <div class="invoice-edit-actions">
         <button type="button" class="checkout-cancel" onclick={cancelExistingInvoiceEdit} disabled={invoiceEditSaving}>Cancel editing</button>
-        <button type="button" class="checkout-confirm" onclick={openCheckout} disabled={invoiceEditSaving || loading || !authorized || cart.length === 0}>Review correction</button>
+        <button type="button" class="checkout-confirm" onclick={openCheckout} disabled={invoiceEditSaving || loading || !authorized || !channelChosen || cart.length === 0}>Review correction</button>
       </div>
     {:else}
-      <button class="primary-button" onclick={openCheckout} disabled={saving || loading || !authorized || cart.length === 0}>Review bill &amp; payment</button>
+      <button class="primary-button" onclick={openCheckout} disabled={saving || loading || !authorized || !channelChosen || !paymentChosen || cart.length === 0}>Review bill &amp; payment</button>
       {#if lastInvoice}<p class="last-invoice">Last completed invoice: <strong>{lastInvoice}</strong></p>{/if}
     {/if}
     <p class="prototype-note">{editingExistingInvoice ? 'The original invoice number is retained. Stock changes are reconciled against the original batch movements in one Firestore transaction.' : 'Sale record, batch deductions and movement history are committed in one Firestore transaction. No payment gateway is connected.'}</p>
@@ -3274,7 +3332,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
 </div>
 
 {#snippet invoiceConsentPanel()}
-      {#if !editingExistingInvoice&&['store','exhibition'].includes(channel)}
+      {#if !editingExistingInvoice&&channelChosen&&paymentChosen&&['store','exhibition'].includes(channel)}
         {#if walkInSale||!customerName.trim()||!(/^[6-9]\d{9}$/.test(normalizeIndianMobile(customerMobile)))}
           <div class="checkout-wa-unavailable" role="status"><strong>WhatsApp invoice</strong><small>Add the customer's name and valid mobile number to enable WhatsApp invoice permission.</small></div>
         {:else if paymentIsUnpaid||selectedSaleDate!==today||connectivityState!=='online'}
@@ -3297,7 +3355,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
       <div class="mobile-cart-peek"><span>Editing {invoiceEditSale?.invoiceNo}</span><strong>{money(subtotal)}</strong></div>
     {/if}
     <button type="button" class="mobile-checkout-button" onclick={editingExistingInvoice ? openCheckout : () => mobileCartOpen = true}
-      disabled={saving || invoiceEditSaving || loading || !authorized}>{editingExistingInvoice ? 'Review correction' : 'Checkout'}</button>
+      disabled={saving || invoiceEditSaving || loading || !authorized || !channelChosen}>{editingExistingInvoice ? 'Review correction' : 'Checkout'}</button>
   </div>
 {/if}
 {#if !editingExistingInvoice && mobileCartOpen && cart.length > 0 && !checkoutOpen}
@@ -3323,7 +3381,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
             {/if}<label class="line-selling-price">Selling price (₹) <input type="number" min="0.01" max="10000000" step="0.01" value={row.unitPrice} disabled={row.isFree === true} oninput={(e) => changeSellingPrice(row.product.id, e.currentTarget.value)} aria-label={`Selling price for ${row.product.name}`} /></label>
             <div class="free-item-actions"><button type="button" class:active={row.isFree === true} onclick={() => toggleFreeItem(row.product.id)}>{row.isFree ? '✓ Free item — restore price' : 'Free item'}</button></div></div>
             <strong class="mobile-line-total">{money(row.qty * row.unitPrice)}</strong>
-            <div class="qty-controls"><button type="button" onclick={() => changeQty(row.product.id, row.qty - 1)} aria-label="Decrease quantity">−</button><span>{row.qty}</span><button type="button" onclick={() => changeQty(row.product.id, row.qty + 1)} aria-label="Increase quantity">+</button><button type="button" class="remove-line" onclick={() => changeQty(row.product.id, 0)}>Remove</button></div>
+            <div class="qty-controls"><button type="button" onclick={() => changeQty(row.product.id, row.qty - 1)} aria-label="Decrease quantity">−</button><span>{row.qty}</span><button type="button" disabled={!channelChosen} onclick={() => changeQty(row.product.id, row.qty + 1)} aria-label="Increase quantity">+</button><button type="button" class="remove-line" onclick={() => changeQty(row.product.id, 0)}>Remove</button></div>
           </div>
         {/each}
       </div>
@@ -3374,7 +3432,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
             </div>
           </div>
         {/if}
-        {#if !paymentIsUnpaid}
+        {#if !paymentChosen}
+          <p class="mobile-payment-hint" role="status">Choose payment method before confirming.</p>
+        {:else if !paymentIsUnpaid}
           <label class="payment-confirm-check mobile-payment-confirm-check">
             <input type="checkbox" bind:checked={paymentConfirmed} />
             <span>I have received and verified the full payment of <strong>{money(subtotal)}</strong>{paymentMode === 'Split' ? ' across the selected payment methods' : paymentMode.toLowerCase() === 'card' ? ' on the physical terminal' : ' through ' + paymentMode}.</span>
@@ -3400,7 +3460,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
       {@render invoiceConsentPanel()}
       {#if priorCheckoutWarning()}<div class="previous-price-state previous-checkout-warning" role="alert">{priorCheckoutWarning()}</div>{/if}
       <button class="primary-button" onclick={completeSale}
-        disabled={saving || loading || !authorized || cart.length === 0 || (!paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))}>
+        disabled={saving || loading || !authorized || !channelChosen || !paymentChosen || cart.length === 0 || (!paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))}>
         {saving ? 'Saving sale…' : 'Confirm & complete sale'} <span>· {money(subtotal)}</span>
       </button>
     </div>
@@ -3499,7 +3559,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
         {/if}
         <button type="button" class="checkout-cancel" onclick={closeCheckout} disabled={saving || invoiceEditSaving}>Back to bill</button>
         <button type="button" class="checkout-confirm" onclick={editingExistingInvoice ? saveExistingInvoiceEdit : completeSale}
-          disabled={saving || invoiceEditSaving || (!editingExistingInvoice && !paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))}>
+          disabled={saving || invoiceEditSaving || (!editingExistingInvoice && (!channelChosen || !paymentChosen || (!paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))))}>
           {editingExistingInvoice ? (invoiceEditSaving ? 'Saving correction…' : 'Save correction to original invoice') : (saving ? 'Saving sale…' : 'Confirm & complete sale')}
         </button>
       </div>

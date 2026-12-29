@@ -28,6 +28,7 @@ try {
   p.setDefaultTimeout(60000);
   await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
   await p.goto('http://127.0.0.1:'+port+'/');
+  await p.getByRole('group',{name:'Sales channel'}).getByRole('button',{name:/Store/}).click();
   await p.getByRole('button',{name:'Add Fixture pack to current bill'}).click();
   if(width<768)await p.locator('.mobile-checkout-button').click();
   const cart=width<768?p.locator('.mobile-cart-drawer'):p.locator('.cart-panel');

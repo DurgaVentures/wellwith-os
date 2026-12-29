@@ -58,8 +58,9 @@ try {
   p.setDefaultTimeout(60000);
   await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
   await p.goto('http://127.0.0.1:'+port+'/');
+  await p.getByRole('group',{name:'Sales channel'}).getByRole('button',{name:channel==='Exhibition'?/Exhibition/:/Store/}).click();
   await p.getByRole('button',{name:'Add Synthetic retry bottle to current bill'}).waitFor();
-  if(channel==='Exhibition'){await p.locator('.channel-switch button').filter({hasText:'Exhibition'}).click();await p.getByText('Fixture exhibition',{exact:true}).first().waitFor();}
+  if(channel==='Exhibition')await p.getByText('Fixture exhibition',{exact:true}).first().waitFor();
   await p.getByPlaceholder('Search name or mobile…').fill('First Fixture');
   await p.getByRole('button',{name:/First Fixture 9000000001/}).click();
   await p.getByRole('button',{name:'Add Synthetic retry bottle to current bill'}).click();
@@ -72,6 +73,8 @@ try {
   await review.getByRole('button',{name:/Confirm & complete sale/}).click();
   try{await p.waitForFunction(()=>window.__retryFixture.datasets.sales.length>0,{},{timeout:15000});}catch(e){throw Error('Synthetic checkout did not commit: '+(await p.locator('body').innerText()).slice(-3000)+' '+await p.evaluate(()=>window.__retryFixture.error));}
   await p.getByText(/Sale completed\. Invoice .* recorded and stock deducted/).waitFor({timeout:15000});
+  await p.getByText('Choose sales channel to see products and stock.').waitFor();
+  assert.equal(await p.locator('.channel-switch [aria-pressed=true]').count(),0);
   const state=await p.evaluate(()=>window.__retryFixture);
   const {attempts,commits,datasets}=state;
   assert.equal(attempts.length,2);assert.notEqual(attempts[0].find(w=>w.ref.table==='sales').data.invoiceNo,attempts[1].find(w=>w.ref.table==='sales').data.invoiceNo);
@@ -82,7 +85,11 @@ try {
   for(const table of ['inventoryBatches','posStockBatches']){assert.equal(datasets[table].find(b=>b.warehouseId===channel.toLowerCase()).remainingQty,9);assert.ok(datasets[table].filter(b=>b.warehouseId!==channel.toLowerCase()).every(b=>b.remainingQty===10));}
   for(const table of ['sales','inventoryMovements','customers','inventoryBatches','posStockBatches'])assert.equal(commits.filter(w=>w.ref.table===table).length,1,table+' must only commit once');
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
-  console.log('PASS '+channel+' '+width+'px forced transaction retry: one committed invoice line, exact GST/tender, one movement and customer update');
+  await p.getByRole('group',{name:'Sales channel'}).getByRole('button',{name:/Store/}).click();
+  await p.getByRole('button',{name:'Add Synthetic retry bottle to current bill'}).click();if(width<768)await p.locator('.mobile-checkout-button').click();
+  assert.equal(await cart.locator('.cart-payment-options button.active').count(),0);
+  assert.equal(await p.evaluate(()=>window.__retryFixture.datasets.sales.length),1);
+  console.log('PASS '+channel+' '+width+'px forced transaction retry: one committed invoice line, exact GST/tender, one movement and customer update; fresh choices reset');
   await p.close();
  }
  for(const [width,newCustomer,channel,method] of [[320,false,'Exhibition','UPI'],[390,true,'Exhibition','UPI'],[1280,false,'Exhibition','Cash'],[768,false,'Store','UPI']]){
@@ -90,8 +97,8 @@ try {
   p.setDefaultTimeout(60000);
   await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
   await p.goto('http://127.0.0.1:'+port+'/?role=telecaller');
-  await p.getByRole('button',{name:'Add Synthetic retry bottle to current bill'}).waitFor();
   await p.locator('.channel-switch button').filter({hasText:channel}).click();
+  await p.getByRole('button',{name:'Add Synthetic retry bottle to current bill'}).waitFor();
   if(newCustomer){
    await p.getByRole('button',{name:'＋ Add details'}).click();await p.getByLabel('Customer name',{exact:true}).fill('New synthetic');await p.getByLabel('Customer mobile',{exact:true}).fill('9000000002');
    await p.getByRole('button',{name:'＋ Save customer'}).click();await p.locator('.selected-customer').getByText('New synthetic',{exact:true}).waitFor();
@@ -124,8 +131,8 @@ try {
  const blocked=await browser.newPage({viewport:{width:390,height:950},serviceWorkers:'block'});blocked.setDefaultTimeout(60000);
  await blocked.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
  await blocked.goto('http://127.0.0.1:'+port+'/?role=telecaller&prepareUnavailable=1');
- await blocked.getByRole('button',{name:'Add Synthetic retry bottle to current bill'}).waitFor();
  await blocked.locator('.channel-switch button').filter({hasText:'Exhibition'}).click();
+ await blocked.getByRole('button',{name:'Add Synthetic retry bottle to current bill'}).waitFor();
  await blocked.getByPlaceholder('Search name or mobile…').fill('First Fixture');await blocked.getByRole('button',{name:/First Fixture 9000000001/}).click();
  await blocked.getByRole('button',{name:'Add Synthetic retry bottle to current bill'}).click();await blocked.locator('.mobile-checkout-button').click();
  const blockedCart=blocked.locator('.mobile-cart-drawer');await blockedCart.getByRole('button',{name:'UPI',exact:true}).click();await blockedCart.locator('.payment-confirm-check input').check();await blockedCart.getByRole('button',{name:/Confirm & complete sale/}).click();
