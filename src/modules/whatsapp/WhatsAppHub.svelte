@@ -31,6 +31,25 @@
   let createOpen = $state(false);
   let presetName = $state('');
   let reviewedConfirmed = $state(false);
+  let canCreateMedia = $state(false);
+  let mediaFormat = $state<''|'IMAGE'|'VIDEO'>('');
+  let sampleFile = $state<File|null>(null);
+  let samplePreview = $state('');
+  let mediaExamples = $state('');
+  let mediaConfirmed = $state(false);
+  let mediaError = $state('');
+  function clearSample() { if(samplePreview)URL.revokeObjectURL(samplePreview);samplePreview='';sampleFile=null;mediaConfirmed=false; }
+  function chooseMediaFormat(value:string) { clearSample();mediaFormat=value==='IMAGE'||value==='VIDEO'?value:'';mediaError=''; }
+  function chooseSample(file:File|null) {
+    clearSample();mediaError='';
+    if(!file)return;
+    const valid=mediaFormat==='IMAGE'?['image/jpeg','image/png'].includes(file.type)&&file.size<=5*1024*1024:file.type==='video/mp4'&&file.size<=16*1024*1024;
+    if(!valid||!file.size){mediaError='Choose a JPEG/PNG image up to 5 MiB or H.264 MP4 clip up to 16 MiB.';return;}
+    sampleFile=file;samplePreview=URL.createObjectURL(file);
+  }
+  function readSample(file:File):Promise<string> {
+    return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('Sample file could not be read.'));reader.onload=()=>{const data=String(reader.result??'');const comma=data.indexOf(',');if(comma<0)reject(Error('Sample file could not be read.'));else resolve(data.slice(comma+1));};reader.readAsDataURL(file);});
+  }
   const selectedPreset = $derived(getReviewedOrderTemplate(presetName));
   const presetExists = $derived(!!selectedPreset && templates.some(item => item.name === selectedPreset?.name));
   let templateSearch = $state('');
@@ -71,11 +90,13 @@
         const result = await httpsCallable(functions!, 'manageWhatsAppTemplates', { timeout: 20_000 })({ action: 'list' });
         if (!mounted) return;
         templates = ((result.data as any).templates ?? []) as Template[];
+        canCreateMedia = (result.data as any).canCreateMedia===true;
+        if(!canCreateMedia && mediaFormat)clearSample();
         templateLoaded = true; templateError = '';
       } catch (e) {
         if (!mounted) return;
         const code = String((e as {code?:string})?.code ?? '');
-        if (/permission-denied|unauthenticated/.test(code)) { templates = []; templateLoaded = false; }
+        if (/permission-denied|unauthenticated/.test(code)) { templates = []; templateLoaded = false; canCreateMedia=false;clearSample(); }
         templateError = e instanceof Error ? e.message : 'Unable to load templates.';
       } finally { loading = false; pendingRead = null; if (signalDirty && mounted) queueMicrotask(syncTemplatesIfVisible); }
     });
@@ -103,7 +124,7 @@
     window.addEventListener('online', reconnect); window.addEventListener('offline', reconnect);
     document.addEventListener('visibilitychange', reconnect);
     return () => {
-      mounted = false; closeTemplateSignal(); window.clearInterval(timer);
+      mounted = false; clearSample(); closeTemplateSignal(); window.clearInterval(timer);
       window.removeEventListener('online', reconnect); window.removeEventListener('offline', reconnect);
       document.removeEventListener('visibilitychange', reconnect);
     };
@@ -112,20 +133,24 @@
     if (!functions || saving) return;
     const preset = selectedPreset;
     if (preset && (!reviewedConfirmed || presetExists || !templateLoaded || !!templateError || !templateOnline)) return;
+    const media=!preset&&mediaFormat;
+    if(media&&(!canCreateMedia||!sampleFile||!mediaConfirmed||!templateLoaded||!!templateError||!templateOnline))return;
     saving = true; error = ''; notice = '';
     try {
       const input = preset
         ? {action:'create', name:preset.name, category:'UTILITY', language:'en', body:preset.body, reviewedOrderTemplate:true}
-        : {action:'create', name, category, language, body};
+        : media&&sampleFile
+          ? {action:'createMedia',name,category,language,body,reviewedMedia:true,bodyExamples:mediaExamples.trim()?mediaExamples.split(/\r?\n/).map(s=>s.trim()):[],sample:{format:media,name:sampleFile.name,mimeType:sampleFile.type,base64:await readSample(sampleFile)}}
+          : {action:'create', name, category, language, body};
       await httpsCallable(functions, 'manageWhatsAppTemplates')(input);
       if (preset) { presetName = ''; reviewedConfirmed = false; }
-      else { name = ''; body = ''; }
+      else { name = ''; body = ''; if(media){chooseMediaFormat('');mediaExamples='';} }
       createOpen = false; notice = 'Template submitted to Meta for approval.';
       if (pendingRead) await pendingRead;
       if (mounted && section === 'templates') await loadTemplates();
     } catch (e) {
       error = e instanceof Error ? e.message : 'Template submission failed.';
-      if (preset) { reviewedConfirmed = false; if (pendingRead) await pendingRead; if (mounted && section === 'templates') await loadTemplates(); }
+      if (preset || media) { reviewedConfirmed = false;mediaConfirmed=false;if(pendingRead)await pendingRead;if(mounted&&section==='templates')await loadTemplates(); }
     }
     finally { saving = false; }
   }
@@ -231,19 +256,39 @@
               </label>
               {#if selectedPreset}
                 <div class="draft-preview"><small>{selectedPreset.name} · Utility · English</small><p>{selectedPreset.body}</p><small>Example values (not customer data)</small><ol>{#each selectedPreset.examples as example}<li>{example}</li>{/each}</ol></div>
-                <p class="security-note">Text-only preset. Image and video sample uploads are not yet available. This submits a template for review; it does not send messages or turn on automation.</p>
+                <p class="security-note">Text-only order preset. Product-image order templates require separate catalogue review. This submits a template for review; it does not send messages or turn on automation.</p>
                 {#if presetExists}<p class="error-banner" role="status">This template name already exists. Check its status in the library.</p>{/if}
                 <label class="reviewed-confirm"><input type="checkbox" bind:checked={reviewedConfirmed} disabled={saving || presetExists} /> I have reviewed this exact template for Meta approval.</label>
                 <button class="primary-button full-width" type="submit" disabled={saving || !reviewedConfirmed || presetExists || !templateLoaded || !!templateError || !templateOnline}>{saving ? 'Submitting…' : 'Submit for Meta approval'}</button>
               {:else}
-              <label>Template name<input bind:value={name} placeholder="order_confirmation" required /></label>
+              <label>Template name<input bind:value={name} oninput={()=>mediaConfirmed=false} disabled={saving} placeholder="order_confirmation" required /></label>
               <div class="form-grid">
-                <label>Category<select bind:value={category}><option value="UTILITY">Utility</option><option value="MARKETING">Marketing</option><option value="AUTHENTICATION">Authentication</option></select></label>
-                <label>Language<input bind:value={language} placeholder="en" /></label>
+                <label>Category<select bind:value={category} onchange={()=>mediaConfirmed=false} disabled={saving}><option value="UTILITY">Utility</option><option value="MARKETING">Marketing</option><option value="AUTHENTICATION">Authentication</option></select></label>
+                <label>Language<input bind:value={language} oninput={()=>mediaConfirmed=false} disabled={saving} placeholder="en" /></label>
               </div>
-              <label>Message body<textarea bind:value={body} rows="5" placeholder="Your order &#123;&#123;1&#125;&#125; has been confirmed." required /></label>
+              <label>Message body<textarea bind:value={body} oninput={()=>mediaConfirmed=false} disabled={saving} rows="5" placeholder="Your order &#123;&#123;1&#125;&#125; has been confirmed." required /></label>
+              {#if canCreateMedia}
+                <label>Media header<select value={mediaFormat} onchange={e=>chooseMediaFormat(e.currentTarget.value)} disabled={saving}><option value="">None (text only)</option><option value="IMAGE">Image</option><option value="VIDEO">Video</option></select></label>
+                {#if mediaFormat}
+                  <label>Choose sample file<input type="file" accept={mediaFormat==='IMAGE'?'image/jpeg,image/png':'video/mp4'} disabled={saving} onchange={e=>chooseSample(e.currentTarget.files?.[0]??null)} /></label>
+                  <small>{mediaFormat==='IMAGE'?'JPEG/PNG, up to 5 MiB':'H.264 MP4, optional AAC-LC audio, up to 16 MiB'}</small>
+                  {#if mediaError}<p class="error-banner" role="alert">{mediaError}</p>{/if}
+                  {#if samplePreview}
+                    {#if mediaFormat==='IMAGE'}<img class="sample-preview" src={samplePreview} alt="Selected template sample" />
+                    {:else}<!-- svelte-ignore a11y_media_has_caption --><video class="sample-preview" src={samplePreview} controls preload="metadata"></video>{/if}
+                    <small>{sampleFile?.name}</small>
+                  {/if}
+                  <label>Example values (one per numbered variable)<textarea bind:value={mediaExamples} rows="3" disabled={saving} oninput={()=>mediaConfirmed=false} placeholder="Example only; no customer details"></textarea></label>
+                  {#if category==='AUTHENTICATION'}<p class="error-banner" role="status">Media headers are available for Utility and Marketing templates only.</p>{/if}
+                  <p class="security-note">Choose a business sample with no customer information. Meta will review the media and text together. Nothing is sent to customers.</p>
+                  <label class="reviewed-confirm"><input type="checkbox" bind:checked={mediaConfirmed} disabled={saving||!sampleFile} /> I have reviewed the exact sample and text for Meta approval.</label>
+                {/if}
+              {:else if mediaFormat}
+                <p class="error-banner" role="alert">Media template access is no longer verified. Your text draft is preserved, but the media sample has been cleared. Switch to text only explicitly if that is what you want.</p>
+                <button class="secondary-button" type="button" onclick={()=>chooseMediaFormat('')}>Switch to text only</button>
+              {/if}
               {#if body.trim()}<div class="draft-preview"><small>Message preview</small><p>{body}</p></div>{/if}
-              <button class="primary-button full-width" type="submit" disabled={saving || !name.trim() || !body.trim()}>{saving ? 'Submitting…' : 'Submit for Meta approval'}</button>
+              <button class="primary-button full-width" type="submit" disabled={saving || !name.trim() || !body.trim() || (!!mediaFormat && (!canCreateMedia || !sampleFile || !mediaConfirmed || !templateLoaded || !!templateError || !templateOnline || category==='AUTHENTICATION'))}>{saving ? 'Submitting…' : 'Submit for Meta approval'}</button>
               {/if}
             </form>
           {/if}
@@ -254,6 +299,7 @@
 </section>
 
 <style>
+  .sample-preview{display:block;max-width:100%;max-height:240px;width:auto;object-fit:contain;border-radius:10px;overflow:hidden}
   .reviewed-confirm{display:flex!important;flex-direction:row!important;align-items:center;gap:10px;min-height:44px}.reviewed-confirm input{width:18px!important;min-width:18px;flex:none}.draft-preview p,.draft-preview small{overflow-wrap:anywhere}
   .payment-config{margin-top:12px}.payment-config .reference-row strong{font-size:13px;font-weight:600}
   .wa-hub{max-width:1100px;width:100%;box-sizing:border-box;margin:0 auto;padding:20px;color:#1e3024;font-family:inherit}
