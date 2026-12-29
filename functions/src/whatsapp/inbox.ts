@@ -3,6 +3,7 @@ import { requiresNativePaymentSender } from './nativePaymentPreparation.js';
 import { buildTemplatePayload, getReviewedOrderTemplate, assertReviewedTemplateNameAvailable } from './reviewedOrderTemplates.js';
 import { claimReviewedTemplateSubmission, recordReviewedTemplateOutcome } from './reviewedOrderTemplateSubmission.js';
 import { reviewedTemplateProvider, runReviewedTemplateSubmission } from './reviewedOrderTemplateOrchestration.js';
+import { projectWorkflowTemplateButtons } from './workflowTemplateButtons.js';
 import { validateTemplateMedia } from './templateMediaValidation.js';
 import { validateMediaTemplateBody } from './mediaTemplateBody.js';
 import { mediaTemplateProvider, runMediaTemplateSubmission } from './mediaTemplateProvider.js';
@@ -317,13 +318,14 @@ export const manageWhatsAppTemplates = onCall(
           ', subcode=' + String(metaError.error_subcode ?? 'none') +
           ', type=' + String(metaError.type ?? 'unknown') + ']');
       }
-      return { canCreateMedia:['owner','super_admin'].includes(staff.role), templates: (result.data ?? []).map((item: any) => ({
+      return { canCreateMedia:['owner','super_admin'].includes(staff.role), catalogueHasMore:typeof result.paging?.next==='string'&&result.paging.next.length>0, templates: (result.data ?? []).map((item: any) => ({
         id: String(item.id ?? ''), name: String(item.name ?? ''), status: String(item.status ?? 'UNKNOWN'),
         category: String(item.category ?? ''), language: String(item.language ?? 'en'),
         body: String(item.components?.find((part: any) => part.type === 'BODY')?.text ?? ''),
         headerFormat: mediaHeaderFormat(item.components),
         bodyVariableCount: bodySlots(String(item.components?.find((part: any) => part.type === 'BODY')?.text ?? '')),
-        rejectedReason: String(item.rejected_reason ?? '')
+        rejectedReason: String(item.rejected_reason ?? ''),
+        ...projectWorkflowTemplateButtons(item.status,item.components)
       })) };
     }
     if (action === 'create' || action === 'createMedia') {
