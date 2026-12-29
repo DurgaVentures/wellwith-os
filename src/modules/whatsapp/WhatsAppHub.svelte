@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { REVIEWED_ORDER_TEMPLATES, getReviewedOrderTemplate } from '../../../functions/src/whatsapp/reviewedOrderTemplates';
   import WhatsAppWorkflows from './WhatsAppWorkflows.svelte';
   import WhatsAppInvoiceDeliveryConfig from './WhatsAppInvoiceDeliveryConfig.svelte';
   import { httpsCallable } from 'firebase/functions';
@@ -28,6 +29,10 @@
   let language = $state('en');
   let body = $state('');
   let createOpen = $state(false);
+  let presetName = $state('');
+  let reviewedConfirmed = $state(false);
+  const selectedPreset = $derived(getReviewedOrderTemplate(presetName));
+  const presetExists = $derived(!!selectedPreset && templates.some(item => item.name === selectedPreset?.name));
   let templateSearch = $state('');
   let statusFilter = $state('ALL');
   let copyStatus = $state('');
@@ -105,13 +110,23 @@
   });
   async function createTemplate() {
     if (!functions || saving) return;
+    const preset = selectedPreset;
+    if (preset && (!reviewedConfirmed || presetExists || !templateLoaded || !!templateError || !templateOnline)) return;
     saving = true; error = ''; notice = '';
     try {
-      await httpsCallable(functions, 'manageWhatsAppTemplates')({ action: 'create', name, category, language, body });
-      name = ''; body = ''; createOpen = false; notice = 'Template submitted to Meta for approval.';
+      const input = preset
+        ? {action:'create', name:preset.name, category:'UTILITY', language:'en', body:preset.body, reviewedOrderTemplate:true}
+        : {action:'create', name, category, language, body};
+      await httpsCallable(functions, 'manageWhatsAppTemplates')(input);
+      if (preset) { presetName = ''; reviewedConfirmed = false; }
+      else { name = ''; body = ''; }
+      createOpen = false; notice = 'Template submitted to Meta for approval.';
       if (pendingRead) await pendingRead;
       if (mounted && section === 'templates') await loadTemplates();
-    } catch (e) { error = e instanceof Error ? e.message : 'Template submission failed.'; }
+    } catch (e) {
+      error = e instanceof Error ? e.message : 'Template submission failed.';
+      if (preset) { reviewedConfirmed = false; if (pendingRead) await pendingRead; if (mounted && section === 'templates') await loadTemplates(); }
+    }
     finally { saving = false; }
   }
   function back() {
@@ -208,6 +223,19 @@
           <div class="card-heading"><div><h2>New template</h2><p>Submit to Meta for approval</p></div><button type="button" class="primary-button" aria-expanded={createOpen} onclick={() => createOpen = !createOpen}>{createOpen ? 'Close' : '＋ Create'}</button></div>
           {#if createOpen}
             <form class="template-form" onsubmit={(event) => { event.preventDefault(); void createTemplate(); }}>
+              <label>Template type
+                <select value={presetName} onchange={(event) => { presetName = event.currentTarget.value; reviewedConfirmed = false; }} disabled={saving}>
+                  <option value="">Custom template</option>
+                  {#each REVIEWED_ORDER_TEMPLATES as spec}<option value={spec.name}>{spec.label} · Order update</option>{/each}
+                </select>
+              </label>
+              {#if selectedPreset}
+                <div class="draft-preview"><small>{selectedPreset.name} · Utility · English</small><p>{selectedPreset.body}</p><small>Example values (not customer data)</small><ol>{#each selectedPreset.examples as example}<li>{example}</li>{/each}</ol></div>
+                <p class="security-note">Text-only preset. Image and video sample uploads are not yet available. This submits a template for review; it does not send messages or turn on automation.</p>
+                {#if presetExists}<p class="error-banner" role="status">This template name already exists. Check its status in the library.</p>{/if}
+                <label class="reviewed-confirm"><input type="checkbox" bind:checked={reviewedConfirmed} disabled={saving || presetExists} /> I have reviewed this exact template for Meta approval.</label>
+                <button class="primary-button full-width" type="submit" disabled={saving || !reviewedConfirmed || presetExists || !templateLoaded || !!templateError || !templateOnline}>{saving ? 'Submitting…' : 'Submit for Meta approval'}</button>
+              {:else}
               <label>Template name<input bind:value={name} placeholder="order_confirmation" required /></label>
               <div class="form-grid">
                 <label>Category<select bind:value={category}><option value="UTILITY">Utility</option><option value="MARKETING">Marketing</option><option value="AUTHENTICATION">Authentication</option></select></label>
@@ -216,6 +244,7 @@
               <label>Message body<textarea bind:value={body} rows="5" placeholder="Your order &#123;&#123;1&#125;&#125; has been confirmed." required /></label>
               {#if body.trim()}<div class="draft-preview"><small>Message preview</small><p>{body}</p></div>{/if}
               <button class="primary-button full-width" type="submit" disabled={saving || !name.trim() || !body.trim()}>{saving ? 'Submitting…' : 'Submit for Meta approval'}</button>
+              {/if}
             </form>
           {/if}
         </div>
@@ -225,6 +254,7 @@
 </section>
 
 <style>
+  .reviewed-confirm{display:flex!important;flex-direction:row!important;align-items:center;gap:10px;min-height:44px}.reviewed-confirm input{width:18px!important;min-width:18px;flex:none}.draft-preview p,.draft-preview small{overflow-wrap:anywhere}
   .payment-config{margin-top:12px}.payment-config .reference-row strong{font-size:13px;font-weight:600}
   .wa-hub{max-width:1100px;width:100%;box-sizing:border-box;margin:0 auto;padding:20px;color:#1e3024;font-family:inherit}
   .wa-hub button,.wa-hub select,.wa-hub input,.wa-hub textarea{font-family:inherit}
