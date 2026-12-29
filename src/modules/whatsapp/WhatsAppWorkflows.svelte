@@ -1,5 +1,6 @@
 <script lang="ts">
   import CtwaOrderingControl from './CtwaOrderingControl.svelte';
+  import OwnerPaymentVerification from './OwnerPaymentVerification.svelte';
   import { onMount } from 'svelte';
   import { httpsCallable } from 'firebase/functions';
   import { auth,functions } from '../../services/firebase/client';
@@ -309,7 +310,7 @@
       {#if preview}<div class="wa-wf-result" role="status"><b>{preview.matched?'Trigger matched':'Trigger did not match'} · {preview.conditionMet?'Condition passed':'Condition blocked'}</b>{#each preview.actions as action}<p><strong>{label(actionTypes,action.kind)}:</strong> {action.result==='preview'?'Would proceed (preview only)':action.reason}</p>{/each}<small>No action executed.</small></div>{/if}
     </div>
   {:else}
-    {#if verifiedOwner}{#key runtimeActorUid}<CtwaOrderingControl actorUid={runtimeActorUid}/>{/key}{/if}
+    {#if verifiedOwner}{#key runtimeActorUid}<CtwaOrderingControl actorUid={runtimeActorUid}/><OwnerPaymentVerification actorUid={runtimeActorUid}/>{/key}{/if}
     <div class="wa-wf-list-heading"><div><h3>Saved workflows</h3><small>{drafts.length}{hasMore?'+':''} draft{drafts.length===1?'':'s'} · {runtime ? (runtime.enabled?'1 active':'0 active') : 'Live status unknown'}</small></div><button class="wa-wf-primary" onclick={()=>newDraft()}>＋ New workflow</button></div>
     {#if drafts.length}<div class="wa-wf-draft-list">{#each drafts as draft (draft.id)}<button class="wa-wf-draft-row" onclick={()=>edit(draft)}><span><strong>{draft.definition.name}</strong><small>{label(triggers,draft.definition.trigger.kind)} · {draft.definition.steps.length} action(s)</small></span><span class="wa-wf-draft-chip">{runtime?.enabled&&runtime.draftId===draft.id?'Active ›':'Draft ›'}</span></button>{/each}</div>{:else}<p class="wa-wf-empty">No saved workflows yet. Choose a starting point below.</p>{/if}
     {#if hasMore}<p class="wa-wf-hint">Showing 100 most recently updated drafts.</p>{/if}
