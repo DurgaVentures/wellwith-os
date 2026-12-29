@@ -1655,7 +1655,7 @@ authorized = true;
     }finally{holdingBill=false;}
   }
   async function resumeHeldBill(held: HeldBill) {
-    if (!db || !auth?.currentUser || !authorized || resumingHeldBillId || heldPending()) return;
+    if (!db || !auth?.currentUser || !authorized || resumingHeldBillId || heldPending() || heldDiscardPending()) return;
     if (hasPendingStoreCash()) { error = 'Reconcile the previous POS receipt before resuming a different bill.'; return; }
     if (cart.length) { error = 'Hold or clear the current bill before resuming another bill.'; return; }
     resumingHeldBillId = held.id; error = '';
@@ -1678,11 +1678,72 @@ authorized = true;
       await deleteDoc(doc(db, 'posHeldBills', held.id)); heldBills = heldBills.filter(item => item.id !== held.id); notice = 'Bill resumed. Review customer details and prices before checkout.';
     } catch (e) { error = e instanceof Error ? e.message : 'Unable to resume held bill.'; } finally { resumingHeldBillId = ''; }
   }
+  // Discard remains a shared POS draft action. Its own recovery marker contains
+  // only opaque draft ID, reviewed version and request ID, never customer/cart.
+  type HeldDiscardRequest={action:'discard';heldBillId:string;version:string;requestId:string};
+  type PendingHeldDiscard={uid:string;payload:HeldDiscardRequest};
+  let pendingHeldDiscard=$state<PendingHeldDiscard|null>(null),heldDiscardBusy=$state(false),heldDiscardBlocked=$state(false),heldDiscardError=$state('');
+  let heldDiscardEpoch=0;
+  const heldDiscardKey=(uid:string)=>'wellwith-pos-held-discard-v1:'+uid;
+  const heldDiscardPending=()=>heldDiscardBusy||!!pendingHeldDiscard||heldDiscardBlocked;
+  const heldDiscardId=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&v!=='.'&&v!=='..'&&!/^__.*__$/.test(v);
+  const heldDiscardVersion=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+  function restoreHeldDiscard(uid?:string){
+    heldDiscardEpoch++;pendingHeldDiscard=null;heldDiscardBusy=false;heldDiscardBlocked=false;heldDiscardError='';
+    if(!uid)return;
+    try{const raw=sessionStorage.getItem(heldDiscardKey(uid));if(!raw)return;
+      const p=JSON.parse(raw) as PendingHeldDiscard;
+      if(!p||Object.keys(p).sort().join(',')!=='payload,uid'||p.uid!==uid||!p.payload||Object.keys(p.payload).sort().join(',')!=='action,heldBillId,requestId,version'||p.payload.action!=='discard'||!heldDiscardId(p.payload.heldBillId)||!heldDiscardVersion(p.payload.version)||typeof p.payload.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(p.payload.requestId))throw new Error('Invalid discard recovery marker.');
+      pendingHeldDiscard=p;
+    }catch{heldDiscardBlocked=true;}
+  }
+  function discardSession(uid:string,epoch:number){return auth?.currentUser?.uid===uid&&heldDiscardEpoch===epoch;}
+  function canSubmitHeldDiscard(){return !!functions&&!!auth?.currentUser&&authorized&&canAccessModule(currentRole,'pos')&&!loading&&!saving&&connectivityState==='online'&&!resumingHeldBillId&&!heldPending();}
+  function clearHeldDiscard(p:PendingHeldDiscard){
+    // Do not erase a different marker that another session restored or saved.
+    if(sessionStorage.getItem(heldDiscardKey(p.uid))!==JSON.stringify(p))throw new Error('Discard recovery marker changed.');
+    sessionStorage.removeItem(heldDiscardKey(p.uid));pendingHeldDiscard=null;
+  }
+  async function submitHeldDiscard(){
+    if(!functions||!canSubmitHeldDiscard()||heldDiscardBusy||heldDiscardBlocked||!pendingHeldDiscard||pendingHeldDiscard.uid!==auth?.currentUser?.uid)return;
+    const p=$state.snapshot(pendingHeldDiscard),epoch=heldDiscardEpoch;
+    heldDiscardBusy=true;heldDiscardError='';
+    try{
+      const r=(await httpsCallable<HeldDiscardRequest,{heldBillId:string;discarded:boolean;replayed:boolean}>(functions,'saveHeldPosBill')(p.payload)).data;
+      if(!discardSession(p.uid,epoch))return;
+      if(r?.discarded!==true||r.heldBillId!==p.payload.heldBillId||typeof r.replayed!=='boolean')throw new Error('Discard not confirmed.');
+      clearHeldDiscard(p);heldBills=heldBills.filter(item=>item.id!==p.payload.heldBillId);notice='Held bill discarded.';
+    }catch(e){
+      if(!discardSession(p.uid,epoch))return;
+      const code=(e as {code?:string})?.code;
+      // A definitive fresh stale/missing rejection means this request did not
+      // commit (the backend checks its receipt first). No automatic re-review.
+      if(['functions/not-found','functions/failed-precondition'].includes(code??'')){
+        try{clearHeldDiscard(p);heldDiscardError='Held bill changed or is no longer available. Refresh and review before discarding.';
+          if(db){const snap=await getDocsFromServer(query(collection(db,'posHeldBills'),where('status','==','held')));
+            if(discardSession(p.uid,epoch))heldBills=snap.docs.map(d=>({id:d.id,...d.data()} as HeldBill)).sort((a,b)=>(a.createdAt?.toMillis?.()??0)-(b.createdAt?.toMillis?.()??0));}
+        }
+        catch{heldDiscardError='Unable to clear discard recovery. Retry the same request.';}
+      }else heldDiscardError='Discard outcome not confirmed. Retry the same saved request.';
+    }finally{if(discardSession(p.uid,epoch))heldDiscardBusy=false;}
+  }
   async function discardHeldBill(held: HeldBill) {
-    if (!db || !auth?.currentUser || !authorized || heldPending()) return;
-    if (!confirm('Discard this held bill? No invoice or stock movement will be created.')) return;
-    try { await deleteDoc(doc(db, 'posHeldBills', held.id)); heldBills = heldBills.filter(item => item.id !== held.id); notice = 'Held bill discarded.'; }
-    catch (e) { error = e instanceof Error ? e.message : 'Unable to discard held bill.'; }
+    if(!functions||!canSubmitHeldDiscard()||heldDiscardPending())return;
+    const uid=auth!.currentUser!.uid,epoch=heldDiscardEpoch;
+    heldDiscardBusy=true;heldDiscardError='';
+    try{
+      const reviewed=(await httpsCallable<{action:'reviewDiscard';heldBillId:string},{heldBillId:string;version:string}>(functions,'saveHeldPosBill')({action:'reviewDiscard',heldBillId:held.id})).data;
+      if(!discardSession(uid,epoch)||!canSubmitHeldDiscard())return;
+      if(reviewed?.heldBillId!==held.id||!heldDiscardVersion(reviewed.version))throw new Error('Held bill review was unavailable.');
+      if(!confirm('Discard this held bill? No invoice or stock movement will be created.'))return;
+      if(!discardSession(uid,epoch)||!canSubmitHeldDiscard())return;
+      const p:PendingHeldDiscard={uid,payload:{action:'discard',heldBillId:held.id,version:reviewed.version,requestId:crypto.randomUUID()}};
+      try{sessionStorage.setItem(heldDiscardKey(uid),JSON.stringify(p));}
+      catch{heldDiscardBlocked=true;heldDiscardError='Discard not sent: recovery storage is unavailable.';return;}
+      pendingHeldDiscard=p;
+    }catch(e){if(discardSession(uid,epoch))heldDiscardError=e instanceof Error?e.message:'Unable to review held bill.';}
+    finally{if(discardSession(uid,epoch))heldDiscardBusy=false;}
+    if(discardSession(uid,epoch)&&pendingHeldDiscard)await submitHeldDiscard();
   }
 
   function chooseCustomer(customer: Customer) {
@@ -1910,6 +1971,7 @@ authorized = true;
   }
 
   onDestroy(() => {
+    heldDiscardEpoch++;
     quickCustomerDestroyed=true;
     window.removeEventListener('storage',handleStoreCashStorage);
     stopCameraBarcodeScanner();
@@ -2782,7 +2844,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
   }
 
   void refreshOfflineOrderQueue();
-  if (auth) observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(uid)restoreHeld(uid);else{pendingHeld=null;heldRecoveryBlocked=false;}refreshInvoicePermissionRecovery();void loadData().then(() => { void syncQueuedOfflineOrders(); }); void refreshOfflineOrderQueue(); });
+  if (auth) observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(uid)restoreHeld(uid);else{pendingHeld=null;heldRecoveryBlocked=false;}restoreHeldDiscard(uid);refreshInvoicePermissionRecovery();void loadData().then(() => { void syncQueuedOfflineOrders(); }); void refreshOfflineOrderQueue(); });
   else { loading = false; error = 'Firebase Authentication is not configured.'; }
   const handleOfflineResume = () => { if (document.visibilityState === 'visible') { hasPendingStoreCash(); void syncQueuedOfflineOrders(); } };
   const handleStoreCashStorage = () => { hasPendingStoreCash(); };
@@ -2793,6 +2855,9 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
 <div class="pos-home-module">
 {#if pendingHeld}<div class="pos-message error" role="status">Held bill awaiting confirmation. <button type="button" onclick={submitHeld} disabled={holdingBill||saving||loading||!authorized||connectivityState!=='online'}>{holdingBill?'Checking…':'Retry same held bill'}</button>{#if error}<p>{error}</p>{/if}</div>{/if}
 {#if heldRecoveryBlocked}<div class="pos-message error" role="alert">Saved held-bill recovery marker unavailable. Check with the team before recreating or billing this cart.</div>{/if}
+{#if pendingHeldDiscard}<div class="pos-message error" role="status">Held bill discard awaiting confirmation. <button type="button" onclick={submitHeldDiscard} disabled={heldDiscardBusy||heldDiscardBlocked||!canSubmitHeldDiscard()}>{heldDiscardBusy?'Checking…':'Retry same discard'}</button>{#if heldDiscardError}<p>{heldDiscardError}</p>{/if}</div>
+{:else if heldDiscardBlocked}<div class="pos-message error" role="alert">Held draft recovery unavailable. No further held draft can be resumed or discarded on this session. {heldDiscardError}</div>
+{:else if heldDiscardError}<div class="pos-message error" role="alert">{heldDiscardError}</div>{/if}
 <div class="pos-page" inert={!!pendingHeld||heldRecoveryBlocked}>
   <div class="pos-heading-row">
     <div class="pos-title"><span class="pos-title-icon" aria-hidden="true">▣</span><div><h1>{editingExistingInvoice ? 'Edit invoice' : 'POS'} <small>{editingExistingInvoice ? invoiceEditSale?.invoiceNo : 'Quick billing'}</small></h1></div></div>
@@ -2982,8 +3047,8 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
       <div class="held-bill-row">
         <div><strong>{held.customerName || 'Walk-in customer'}</strong><small>{held.channel.toUpperCase()} · {held.createdByName || 'POS staff'} · {held.cart?.length ?? 0} product lines</small></div>
         <div class="held-bill-actions">
-          <button type="button" onclick={() => resumeHeldBill(held)} disabled={!!resumingHeldBillId || cart.length > 0}>{resumingHeldBillId === held.id ? 'Resuming…' : 'Resume'}</button>
-          <button type="button" class="held-bill-discard" aria-label="Discard held bill" onclick={() => discardHeldBill(held)} disabled={!!resumingHeldBillId}>×</button>
+          <button type="button" onclick={() => resumeHeldBill(held)} disabled={!!resumingHeldBillId || cart.length > 0 || heldDiscardPending()}>{resumingHeldBillId === held.id ? 'Resuming…' : 'Resume'}</button>
+          <button type="button" class="held-bill-discard" aria-label="Discard held bill" onclick={() => discardHeldBill(held)} disabled={!canSubmitHeldDiscard()||heldDiscardPending()}>×</button>
         </div>
       </div>
     {/each}
@@ -3051,8 +3116,8 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
             <div class="held-bill-row">
               <div><strong>{held.customerName || 'Walk-in customer'}</strong><small>{held.channel.toUpperCase()} · {held.createdByName || 'POS staff'} · {held.cart?.length ?? 0} product lines</small></div>
               <div class="held-bill-actions">
-                <button type="button" onclick={() => resumeHeldBill(held)} disabled={!!resumingHeldBillId || cart.length > 0}>{resumingHeldBillId === held.id ? 'Resuming…' : 'Resume'}</button>
-                <button type="button" class="held-bill-discard" aria-label="Discard held bill" onclick={() => discardHeldBill(held)} disabled={!!resumingHeldBillId}>×</button>
+                <button type="button" onclick={() => resumeHeldBill(held)} disabled={!!resumingHeldBillId || cart.length > 0 || heldDiscardPending()}>{resumingHeldBillId === held.id ? 'Resuming…' : 'Resume'}</button>
+                <button type="button" class="held-bill-discard" aria-label="Discard held bill" onclick={() => discardHeldBill(held)} disabled={!canSubmitHeldDiscard()||heldDiscardPending()}>×</button>
               </div>
             </div>
           {/each}

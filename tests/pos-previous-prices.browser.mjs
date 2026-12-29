@@ -6,15 +6,36 @@ const port=5219;
 const fixtures=`
 const products=[{id:'p',name:'Fixture pack',sku:'PACK-01',category:'Fixture',status:'active',unit:'pack',retailPrice:900,onlinePrice:950,b2bPrice:600,purchaseCost:400,piecesPerPack:10,piecePrice:90,gstRate:5},{id:'q',name:'Fixture second',sku:'PACK-02',category:'Fixture',status:'active',unit:'pcs',retailPrice:300,onlinePrice:330,b2bPrice:250,piecesPerPack:1,piecePrice:0,gstRate:5}];
 const customers=[{id:'a',name:'First Fixture',mobile:'9000000001',status:'active',type:'retail'},{id:'b',name:'Second Fixture',mobile:'9000000002',status:'active',type:'retail'}];
-const datasets={users:[{id:'fixture',role:'cashier',status:'active'}],products,customers,posStockBatches:products.map(p=>({id:'batch-'+p.id,productId:p.id,batchNo:'SYN',remainingQty:100,status:'active'})),businessSettings:[{id:'invoice'},{id:'warehouseLocations'}],invoiceSequences:[],leads:[],exhibitionEvents:[],posHeldBills:[]};
+const datasets={users:[{id:'fixture',role:'cashier',status:'active'},{id:'other-fixture',role:'telecaller',status:'active'}],products,customers,posStockBatches:products.map(p=>({id:'batch-'+p.id,productId:p.id,batchNo:'SYN',remainingQty:100,status:'active'})),businessSettings:[{id:'invoice'},{id:'warehouseLocations'}],invoiceSequences:[],leads:[],exhibitionEvents:[],posHeldBills:[]};
+const heldDraft={id:'held-fixture',channel:'store',customerName:'Synthetic held draft',customerMobile:'',createdBy:'other-fixture',createdByName:'Other operator',status:'held',cart:[{productId:'p',qty:1,masterPrice:900,unitPrice:900,isFree:false,saleUnit:'pack'}]};
+const mockReceipt=()=>JSON.parse(sessionStorage.getItem('fixture-held-server-receipt')||'null');
+const records=table=>table==='posHeldBills'&&window.__fixtureHeldDiscard?(mockReceipt()?[]:[heldDraft]):datasets[table]??[];
 export const collection=(_d,table)=>({table,filters:[]});export const doc=(_d,table,id)=>({table,id});export const where=(field,op,value)=>({field,op,value});export const query=(r,...filters)=>({...r,filters});export const limit=(n)=>({n});
-export const getDoc=async(r)=>{const v=(datasets[r.table]??[]).find(d=>d.id===r.id);return{id:r.id,exists:()=>!!v,data:()=>v??{}};};export const getDocFromServer=getDoc;
-export const getDocs=async(r)=>({docs:(datasets[r.table]??[]).filter(d=>(r.filters??[]).every(f=>!f.field||f.op!=='=='||d[f.field]===f.value)).map(d=>({id:d.id,data:()=>d}))});export const getDocsFromServer=getDocs;
+export const getDoc=async(r)=>{const v=records(r.table).find(d=>d.id===r.id);return{id:r.id,exists:()=>!!v,data:()=>v??{}};};export const getDocFromServer=getDoc;
+export const getDocs=async(r)=>({docs:records(r.table).filter(d=>(r.filters??[]).every(f=>!f.field||f.op!=='=='||d[f.field]===f.value)).map(d=>({id:d.id,data:()=>d}))});export const getDocsFromServer=getDocs;
 export const onAuthStateChanged=(auth,cb)=>{queueMicrotask(()=>cb(auth.currentUser));return()=>{};};
 export const serverTimestamp=()=>({seconds:1});export const Timestamp={fromDate:v=>v};export const connectFunctionsEmulator=()=>{};
+const assertDiscardPayload=p=>{if(Object.keys(p).sort().join(',')!=='action,heldBillId,requestId,version'||p.heldBillId!==heldDraft.id||p.version!=='a'.repeat(64)||typeof p.requestId!=='string')throw Error('Unexpected discard payload');};
 const deny=async()=>{window.__writes=(window.__writes??0)+1;throw Error('No writes allowed in fixture')};export const addDoc=deny,deleteDoc=deny,runTransaction=deny,setDoc=deny,updateDoc=deny;
 export const httpsCallable=(_f,name)=>async(payload)=>{
  (window.__calls??=[]).push({name,payload});
+ if(name==='saveHeldPosBill'&&window.__fixtureHeldDiscard){
+  if(payload.action==='reviewDiscard'){
+   if(window.__discardMode==='review-unavailable')throw Object.assign(Error('Review service unavailable'),{code:'functions/unavailable'});
+   if(payload.heldBillId!==heldDraft.id||mockReceipt())throw Object.assign(Error('Held bill unavailable'),{code:'functions/not-found'});
+   if(window.__holdDiscardReview)await new Promise(resolve=>window.__releaseDiscardReview=resolve);
+   return{data:{heldBillId:heldDraft.id,version:'a'.repeat(64)}};
+  }
+  if(payload.action==='discard'){
+   const prior=mockReceipt();if(prior){if(JSON.stringify(prior)!==JSON.stringify(payload))throw new Error('A different discard request was attempted');return{data:{discarded:true,replayed:true,heldBillId:heldDraft.id}};}
+   assertDiscardPayload(payload);if(window.__discardMode==='stale')throw Object.assign(Error('Held changed'),{code:'functions/failed-precondition'});
+   sessionStorage.setItem('fixture-held-server-receipt',JSON.stringify(payload));
+   if(window.__discardMode==='account-save')await new Promise(resolve=>window.__releaseDiscardCommit=resolve);
+   if(window.__discardMode==='lost')throw Object.assign(Error('Synthetic lost response'),{code:'functions/unavailable'});
+   return{data:{discarded:true,replayed:false,heldBillId:heldDraft.id}};
+  }
+  throw Error('Unexpected held draft action');
+ }
  if(name==='saveCustomerMaster'){
   if(payload.action!=='posQuickSave'||payload.name!=='New Fixture'||payload.mobile!=='9000000003'||payload.channel!=='store')throw Error('Bad fixture request');
   const id='mobile_'+payload.mobile;customers.push({id,name:payload.name,mobile:payload.mobile,status:'active',type:'retail'});return{data:{saved:true,customerId:id,created:true}};
@@ -24,7 +45,7 @@ export const httpsCallable=(_f,name)=>async(payload)=>{
  const segment=payload.channel==='b2b'?'b2b':'retail',b=segment==='b2b';
  return{data:{prices:{p:{price:b?600:820,originalPrice:b?600:820,source:'wellwith',basis:'invoice'}},actualPrices:[{productId:'p',unit:'pack',unitLabel:'pack',pricePaise:b?58000:68000,source:'wellwith',reviewRequired:false},{productId:'p',unit:'piece',unitLabel:'piece',pricePaise:5500,source:'wellwith',reviewRequired:false}],lookupStatus:'complete',message:''}};
 };`;
-const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,strictPort:true},plugins:[{name:'pos-price-fixture',enforce:'pre',resolveId(id){if(['firebase/firestore','firebase/functions','firebase/auth'].includes(id))return '\0fixture-data';},load(id){if(id==='\0fixture-data')return fixtures;},transform(source,id){if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import PosHome from './modules/pos/PosHome.svelte';import './styles/global.css';import './styles/mobile-foundation.css';document.getElementById('app').innerHTML='<div class="app-frame"><main class="main-area"><div class="page-content" id="fixture"></div></main></div>';mount(PosHome,{target:document.getElementById('fixture')});`;if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:{uid:'fixture'}},db={},functions={},app={options:{projectId:'demo-pos-price'}},hasConfig=true;`;if(id.endsWith('/services/firebase/componentAuth.ts'))return `export function observeComponentAuth(auth,cb){queueMicrotask(()=>cb(auth.currentUser));return ()=>{};}`;if(id.endsWith('/services/offline/connectivityMonitor.ts'))return `export const createConnectivityMonitor=({onStateChange})=>({start(){onStateChange('online')},stop(){}});`;if(id.endsWith('/services/offline/offlineOrderQueue.ts'))return `export const getOfflineOrderQueue=async()=>[],enqueueOfflineOrder=async()=>{throw Error('Fixture denies queued orders')},getOfflineSaleDocumentId=()=>'',updateOfflineOrder=enqueueOfflineOrder;`;}},svelte()]});await vite.listen();
+const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,strictPort:true},plugins:[{name:'pos-price-fixture',enforce:'pre',resolveId(id){if(['firebase/firestore','firebase/functions','firebase/auth'].includes(id))return '\0fixture-data';},load(id){if(id==='\0fixture-data')return fixtures;},transform(source,id){if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import PosHome from './modules/pos/PosHome.svelte';import './styles/global.css';import './styles/mobile-foundation.css';document.getElementById('app').innerHTML='<div class="app-frame"><main class="main-area"><div class="page-content" id="fixture"></div></main></div>';mount(PosHome,{target:document.getElementById('fixture')});`;if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:{uid:'fixture'}},db={},functions={},app={options:{projectId:'demo-pos-price'}},hasConfig=true;`;if(id.endsWith('/services/firebase/componentAuth.ts'))return `export function observeComponentAuth(auth,cb){window.__switchFixtureUser=uid=>{auth.currentUser=uid?{uid}:null;cb(auth.currentUser);};queueMicrotask(()=>cb(auth.currentUser));return ()=>{};}`;if(id.endsWith('/services/offline/connectivityMonitor.ts'))return `export const createConnectivityMonitor=({onStateChange})=>({start(){onStateChange('online')},stop(){}});`;if(id.endsWith('/services/offline/offlineOrderQueue.ts'))return `export const getOfflineOrderQueue=async()=>[],enqueueOfflineOrder=async()=>{throw Error('Fixture denies queued orders')},getOfflineSaleDocumentId=()=>'',updateOfflineOrder=enqueueOfflineOrder;`;}},svelte()]});await vite.listen();
 const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox']});
 try{
  for(const width of [320,390,768,1280]){
@@ -99,5 +120,62 @@ try{
   console.log('PASS POS quick customer save and credit review at '+width);
   console.log('PASS POS exact invoice/next price, customer switch, unavailable, piece manual at '+width);
  }
+
+ // Actual POS discard interaction, with mock receipt persistence across page
+ // refresh and hard denial of all direct browser Firestore writes.
+ for(const width of [320,390,768,1280]){
+  const p=await browser.newPage({viewport:{width,height:950}});p.setDefaultTimeout(20000);
+  await p.addInitScript(()=>{window.__fixtureHeldDiscard=true;window.__discardMode='lost';});
+  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());await p.goto(`http://127.0.0.1:${port}/`);
+  const held=p.locator(width<=760?'.mobile-held-bills-panel':'.held-bills-panel');await held.locator('summary').click();await held.getByText('Synthetic held draft').waitFor();
+  const discard=held.getByRole('button',{name:'Discard held bill'}),resume=held.getByRole('button',{name:'Resume'});
+  await p.waitForFunction(()=>[...document.querySelectorAll('.held-bill-discard')].some(e=>e.getClientRects().length&&!e.disabled));
+  p.once('dialog',d=>d.dismiss());await discard.click();await p.waitForFunction(()=>window.__calls?.some(c=>c.payload?.action==='reviewDiscard'));await discard.isEnabled();
+  assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.payload?.action==='discard').length),0);await held.getByText('Synthetic held draft').waitFor();
+  // Unrelated cart is left in place even while the discard receipt is uncertain.
+  await p.getByRole('button',{name:'Add Fixture pack to current bill'}).click();
+  p.once('dialog',d=>d.accept());await discard.click();await p.getByText('Held bill discard awaiting confirmation.',{exact:false}).waitFor();await p.getByText('Discard outcome not confirmed. Retry the same saved request.').waitFor();
+  assert.equal(await resume.isEnabled(),false);assert.equal(await discard.isEnabled(),false);
+  const marker=await p.evaluate(()=>JSON.parse(sessionStorage.getItem('wellwith-pos-held-discard-v1:fixture')));assert.deepEqual(Object.keys(marker).sort(),['payload','uid']);assert.equal(marker.uid,'fixture');assert.deepEqual(Object.keys(marker.payload).sort(),['action','heldBillId','requestId','version']);assert.equal(marker.payload.heldBillId,'held-fixture');
+  assert.equal(await p.evaluate(()=>window.__writes??0),0);
+  const cart=width<=760?p.locator('.mobile-cart-drawer'):p.locator('.cart-panel');if(width<=760)await p.locator('.mobile-checkout-button').click();
+  assert.equal(await cart.getByLabel('Selling price for Fixture pack').inputValue(),'900');
+  // Refresh after server commit but lost response. Only the same stored request
+  // may retry; the server's draft no longer appears and is never recreated.
+  await p.reload();await p.getByRole('button',{name:'Retry same discard'}).waitFor();await p.waitForFunction(()=>[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='Retry same discard'&&!e.disabled));
+  await p.getByRole('button',{name:'Retry same discard'}).click();await p.getByText('Held bill discarded.',{exact:true}).waitFor();
+  assert.deepEqual(await p.evaluate(()=>window.__calls.find(c=>c.payload?.action==='discard').payload),marker.payload);assert.equal(await p.evaluate(()=>sessionStorage.getItem('wellwith-pos-held-discard-v1:fixture')),null);assert.equal(await p.evaluate(()=>window.__writes??0),0);
+  console.log('PASS held discard confirm/cancel, unchanged cart, lost-response receipt retry across refresh, no direct writes at '+width);await p.close();
+ }
+ // Storage failure and stale review must fail safe; a changed account cannot
+ // complete an old in-flight review or erase another account's recovery marker.
+ for(const mode of ['storage','stale','account','invalid-marker','review-unavailable']){
+  const p=await browser.newPage({viewport:{width:390,height:950}});p.setDefaultTimeout(20000);
+  await p.addInitScript(mode=>{window.__fixtureHeldDiscard=true;window.__discardMode=mode;if(mode==='storage'){const old=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(k.startsWith('wellwith-pos-held-discard-v1:'))throw Error('Storage unavailable');return old.call(this,k,v);};}if(mode==='account')window.__holdDiscardReview=true;if(mode==='invalid-marker')sessionStorage.setItem('wellwith-pos-held-discard-v1:fixture','not json');},mode);
+  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());await p.goto(`http://127.0.0.1:${port}/`);const held=p.locator('.mobile-held-bills-panel');await held.locator('summary').click();await held.getByText('Synthetic held draft').waitFor();
+  if(mode==='invalid-marker'){await p.getByText(/Held draft recovery unavailable/).waitFor();assert.equal(await held.getByRole('button',{name:'Discard held bill'}).isEnabled(),false);assert.equal(await held.getByRole('button',{name:'Resume'}).isEnabled(),false);}
+  else{
+   await p.waitForFunction(()=>[...document.querySelectorAll('.held-bill-discard')].some(e=>e.getClientRects().length&&!e.disabled));
+   if(!['account','review-unavailable'].includes(mode))p.once('dialog',d=>d.accept());
+   await held.getByRole('button',{name:'Discard held bill'}).click();
+   if(mode==='review-unavailable')await p.getByText('Review service unavailable',{exact:true}).waitFor();
+   if(mode==='storage')await p.getByText(/Discard not sent: recovery storage is unavailable/).waitFor();
+   if(mode==='stale'){await p.getByText(/Held bill changed or is no longer available/).waitFor();await held.getByText('Synthetic held draft').waitFor();assert.equal(await p.evaluate(()=>sessionStorage.getItem('wellwith-pos-held-discard-v1:fixture')),null);}
+   if(mode==='account'){await p.waitForFunction(()=>typeof window.__releaseDiscardReview==='function');await p.evaluate(()=>{window.__switchFixtureUser('other-fixture');window.__releaseDiscardReview();});await p.waitForFunction(()=>window.__calls?.some(c=>c.payload?.action==='reviewDiscard'));await p.getByRole('button',{name:'Add Fixture pack to current bill'}).waitFor();assert.equal(await p.evaluate(()=>sessionStorage.getItem('wellwith-pos-held-discard-v1:fixture')),null);}
+  }
+  assert.equal(await p.evaluate(()=>window.__calls?.filter(c=>c.payload?.action==='discard').length??0),mode==='stale'?1:0);assert.equal(await p.evaluate(()=>window.__writes??0),0);console.log('PASS held discard '+mode+' is fail-closed with no direct writes');await p.close();
+ }
+
+ const switched=await browser.newPage({viewport:{width:390,height:950}});switched.setDefaultTimeout(20000);
+ await switched.addInitScript(()=>{window.__fixtureHeldDiscard=true;window.__discardMode='account-save';});
+ await switched.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());await switched.goto(`http://127.0.0.1:${port}/`);
+ const sh=switched.locator('.mobile-held-bills-panel');await sh.locator('summary').click();await sh.getByText('Synthetic held draft').waitFor();await switched.waitForFunction(()=>[...document.querySelectorAll('.held-bill-discard')].some(e=>e.getClientRects().length&&!e.disabled));
+ switched.once('dialog',d=>d.accept());await sh.getByRole('button',{name:'Discard held bill'}).click();await switched.waitForFunction(()=>typeof window.__releaseDiscardCommit==='function');
+ const previous=await switched.evaluate(()=>JSON.parse(sessionStorage.getItem('wellwith-pos-held-discard-v1:fixture')));
+ await switched.evaluate(()=>{window.__switchFixtureUser('other-fixture');window.__releaseDiscardCommit();});assert.equal(await switched.getByRole('button',{name:'Retry same discard'}).count(),0);
+ assert.deepEqual(await switched.evaluate(()=>JSON.parse(sessionStorage.getItem('wellwith-pos-held-discard-v1:fixture'))),previous);assert.equal(await switched.evaluate(()=>sessionStorage.getItem('wellwith-pos-held-discard-v1:other-fixture')),null);
+ await switched.evaluate(()=>window.__switchFixtureUser('fixture'));await switched.getByRole('button',{name:'Retry same discard'}).waitFor();await switched.waitForFunction(()=>[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='Retry same discard'&&!e.disabled));
+ await switched.getByRole('button',{name:'Retry same discard'}).click();await switched.getByText('Held bill discarded.',{exact:true}).waitFor();
+ assert.deepEqual(await switched.evaluate(()=>window.__calls.filter(c=>c.payload?.action==='discard').map(c=>c.payload)),[previous.payload,previous.payload]);assert.equal(await switched.evaluate(()=>window.__writes??0),0);await switched.close();console.log('PASS held discard committed response after account switch preserves owner marker and same-request replay only');
 }finally{await browser.close();await vite.close();}
 
