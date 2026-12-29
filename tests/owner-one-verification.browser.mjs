@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createServer} from 'vite';
 import {svelte} from '@sveltejs/vite-plugin-svelte';
 import {chromium} from 'playwright-core';
-const port=Number(process.env.OWNER_ONE_BROWSER_PORT||5241);
+const port=Number(process.env.OWNER_PILOT_BROWSER_PORT||5244);
 const prefill='Hi, I want to order WELLWITH Sea Buckthorn.';
 const copy='ನಮಸ್ಕಾರ! 🌿 Welcome to WELLWITH Store!\nSea Buckthorn order ಮಾಡಬೇಕಾ? Order details ಇಲ್ಲೇ confirm ಮಾಡಿ. Secure paymentಗಾಗಿ Razorpay link ಕಳುಹಿಸುತ್ತೇವೆ.';
 const fixture=`
@@ -28,16 +28,16 @@ export const httpsCallable=(_f,name)=>async payload=>{
   if(w.__offerLost){w.__offerLost=false;throw Error('Synthetic lost offer response');}
   return {data:{saved:true,appliedOfferVersion:w.__offerVersion,offerVersion:w.__offerVersion,alreadyReviewed:true,collectionEnabled:false,codEnabled:false}};
  }
- if(name==='manageWhatsAppOwnerPaymentLinkVerification'){
-  if(!w.__owner)throw denied();
-  const reference='wwt_'+ 'a'.repeat(30), reviewToken='b'.repeat(64);
-  if(payload.action==='status')return {data:{state:w.__oneState,notSale:true,orderCollectionEnabled:false,...(w.__oneState==='not_created'?{}:{reference,amountPaise:100,currency:'INR'})}};
-  if(payload.action==='review'){if(w.__oneHoldReview){await new Promise(r=>w.__releaseOneReview=r);}if(w.__oneBlocked)throw Object.assign(Error('off'),{code:'functions/failed-precondition'});return {data:{state:'review',reference,reviewToken,amountPaise:100,currency:'INR',ownerPhoneLast4:'1234',realPayment:true,notSale:true,orderCollectionEnabled:false}};}
-  if(payload.action!=='create'||payload.confirmed!==true||payload.reviewToken!==reviewToken||Object.keys(payload).length!==3)throw Error('Unexpected create payload');
-  if(w.__oneHoldCreate)await new Promise(r=>w.__releaseOneCreate=r);
-  if(w.__oneState==='not_created'){w.__onePost++;w.__oneState='link_created';}
-  if(w.__oneLost){w.__oneLost=false;throw Error('Synthetic lost response');}
-  return {data:{state:w.__oneState,reference,notSale:true,...(w.__oneState==='link_created'?{url:w.__oneInvalidUrl?'https://rzp.io/i/synthetic?redirect=evil':'https://rzp.io/i/synthetic'}:{})}};
+ if(name==='manageWhatsAppOwnerPaymentPilot'){
+  if(!w.__owner||!w.__superAdmin)throw denied();
+  const common={state:w.__pilotState,verificationState:w.__pilotVerify,amountPaise:100,currency:'INR',notSale:true,orderCollectionEnabled:false,profileLast4:w.__pilotState==='not_armed'?null:'1234',...(w.__pilotState==='armed'?{...(w.__pilotExpiry>Date.now()?{keyword:'WW OWNER INR1 TEST '+'a'.repeat(32)}:{}),expiresAtMs:w.__pilotExpiry}:{} )};
+  if(payload.action==='status')return {data:{...common,automationEnabled:!w.__pilotBlocked}};
+  if(payload.action!=='arm'||payload.confirmed!==true||payload.recipient!=='9876541234'||Object.keys(payload).length!==3)throw Error('Unexpected arm payload');
+  if(w.__pilotBlocked)throw Object.assign(Error('Disabled'),{code:'functions/failed-precondition'});
+  if(w.__pilotHold)await new Promise(r=>w.__releasePilot=r);
+  if(w.__pilotState==='not_armed'){w.__pilotArms++;w.__pilotState='armed';}
+  if(w.__pilotLost){w.__pilotLost=false;throw Error('Synthetic lost arm response');}
+  return {data:{...common,state:'armed',profileLast4:'1234',keyword:'WW OWNER INR1 TEST '+'a'.repeat(32),expiresAtMs:w.__pilotExpiry}};
  }
  if(name!=='manageWhatsAppCtwaOrdering')throw Error('Unexpected fixture call');
  if(!w.__owner)throw denied();
@@ -57,40 +57,39 @@ export const httpsCallable=(_f,name)=>async payload=>{
  return {data:{...applied,replayed:false}};
 };
 `;
-const vite=await createServer({configFile:false,cacheDir:'/tmp/wellwith-owner-one-browser-vite',server:{host:'127.0.0.1',port,strictPort:true},plugins:[{name:'ctwa-owner-fixture',enforce:'pre',resolveId(id){if(['firebase/functions','firebase/auth','firebase/firestore'].includes(id))return '\0ctwa-fixture';},load(id){if(id==='\0ctwa-fixture')return fixture;},transform(source,id){
- if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Workflows from './modules/whatsapp/WhatsAppWorkflows.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';import {auth} from './services/firebase/client';document.getElementById('app').innerHTML='<div class="app-frame"><main class="main-area"><section class="page-content" id="fixture"></section></main></div>';mount(Workflows,{target:document.getElementById('fixture')});window.__switch=(owner,uid='other-owner')=>{window.__owner=owner;auth.currentUser={uid};window.dispatchEvent(new Event('fixture-auth'));};`;
- if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:{uid:'fixture-owner'}},functions={},db={},app=null;`;
+const vite=await createServer({configFile:false,cacheDir:'/tmp/wellwith-owner-pilot-browser-vite',server:{host:'127.0.0.1',port,strictPort:true},plugins:[{name:'ctwa-owner-fixture',enforce:'pre',resolveId(id){if(['firebase/functions','firebase/auth','firebase/firestore'].includes(id))return '\0ctwa-fixture';},load(id){if(id==='\0ctwa-fixture')return fixture;},transform(source,id){
+ if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Workflows from './modules/whatsapp/WhatsAppWorkflows.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';import {auth} from './services/firebase/client';document.getElementById('app').innerHTML='<div class="app-frame"><main class="main-area"><section class="page-content" id="fixture"></section></main></div>';mount(Workflows,{target:document.getElementById('fixture')});window.__switch=(owner,uid='other-owner')=>{window.__owner=owner;auth.currentUser={uid,getIdTokenResult:async()=>({claims:{role:window.__superAdmin?'super_admin':'owner'}})};window.dispatchEvent(new Event('fixture-auth'));};`;
+ if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:{uid:'fixture-owner',getIdTokenResult:async()=>({claims:{role:window.__superAdmin?'super_admin':'owner'}})}},functions={},db={},app=null;`;
 }},svelte()]});await vite.listen();
 let browser;
 try{
  browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
- async function open(width,owner=true){
+ async function open(width,owner=true,superAdmin=owner){
   const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(30000);
-  await p.addInitScript(({copy,prefill,owner})=>{window.__calls=[];window.__oneState='not_created';window.__onePost=0;window.__productReads=[];window.__owner=owner;window.__ready=false;window.__receipts={};window.__offerVersion=0;window.__offerReviewed=false;window.__offerReceipt=null;window.__status={paymentMode:'razorpay_link',enabled:false,version:0,adId:'',productId:'',sku:'',copy,prefill,buttons:['Order Now','Product Info','Talk to Us'],prepaidOnly:true,recent:[],recentRuns:[]};},{copy,prefill,owner});
+  await p.addInitScript(({copy,prefill,owner,superAdmin})=>{window.__calls=[];window.__superAdmin=superAdmin;window.__pilotState='not_armed';window.__pilotVerify='not_created';window.__pilotExpiry=Date.now()+1800000;window.__pilotArms=0;window.__productReads=[];window.__owner=owner;window.__ready=false;window.__receipts={};window.__offerVersion=0;window.__offerReviewed=false;window.__offerReceipt=null;window.__status={paymentMode:'razorpay_link',enabled:false,version:0,adId:'',productId:'',sku:'',copy,prefill,buttons:['Order Now','Product Info','Talk to Us'],prepaidOnly:true,recent:[],recentRuns:[]};},{copy,prefill,owner,superAdmin});
   await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
   await p.goto('http://127.0.0.1:'+port+'/',{waitUntil:'domcontentloaded'});
   await p.getByRole('heading',{name:'Saved workflows'}).waitFor();return p;
  }
- const calls=p=>p.evaluate(()=>window.__calls.filter(x=>x.name==='manageWhatsAppOwnerPaymentLinkVerification').map(x=>x.payload));
- const opener=p=>p.getByRole('button',{name:/Owner payment verification/});
+ const calls=p=>p.evaluate(()=>window.__calls.filter(x=>x.name==='manageWhatsAppOwnerPaymentPilot').map(x=>x.payload));
+ const opener=p=>p.getByRole('button',{name:/Automated owner payment test/});
  for(const width of [320,390,768,1280]){
   const p=await open(width);await opener(p).waitFor();assert.equal((await calls(p)).length,0);
-  await opener(p).click();await p.getByRole('button',{name:'Review ₹1 test',exact:true}).waitFor();assert.deepEqual(await calls(p),[{action:'status'}]);
-  await p.getByRole('button',{name:'Review ₹1 test',exact:true}).click();await p.getByText('Verified WhatsApp ···· 1234',{exact:true}).waitFor();
-  assert.equal((await calls(p)).filter(x=>x.action==='create').length,0);
-  if(width===320)await p.evaluate(()=>window.__oneLost=true);
-  if(width===768)await p.evaluate(()=>window.__oneInvalidUrl=true);
-  await p.getByRole('button',{name:'Confirm and create one ₹1 link',exact:true}).click();
-  if(width===320||width===768){await p.getByRole('button',{name:'Recover same request',exact:true}).waitFor();assert.equal(await p.getByRole('link',{name:'Open secure Razorpay link'}).count(),0);await p.evaluate(()=>window.__oneInvalidUrl=false);await p.getByRole('button',{name:'Recover same request',exact:true}).click();}
-  const external=p.getByRole('link',{name:'Open secure Razorpay link'});await external.waitFor();assert.equal(await external.getAttribute('href'),'https://rzp.io/i/synthetic');assert.equal(await external.getAttribute('rel'),'noopener noreferrer');
-  const sent=(await calls(p)).filter(x=>x.action==='create');assert.equal(sent.length,width===320||width===768?2:1);assert.equal(await p.evaluate(()=>window.__onePost),1);assert.deepEqual(sent[0],{action:'create',confirmed:true,reviewToken:'b'.repeat(64)});if(sent.length===2)assert.deepEqual(sent[0],sent[1]);
-  assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  assert.equal(await p.getByText('₹1 payment verified',{exact:true}).count(),0);
-  await p.evaluate(()=>window.__oneState='verified_capture');await p.getByRole('button',{name:'Check payment status',exact:true}).click();await p.getByText('₹1 payment verified',{exact:true}).waitFor();assert.equal(await p.getByRole('link',{name:'Open secure Razorpay link'}).count(),0);assert.equal(await p.evaluate(()=>sessionStorage.getItem('ww-owner-inr1-pending-v1:fixture-owner')),null);await p.close();console.log('Owner one real INR1 responsive, exact amount, explicit creation, no auto sends, safe recovery PASS '+width);
+  await opener(p).click();const arm=p.getByRole('button',{name:'Arm one real ₹1 test',exact:true});await arm.waitFor();assert.deepEqual(await calls(p),[{action:'status'}]);assert(await arm.isDisabled());
+  await p.getByLabel('Your own mobile (10 digits)').fill('123');assert(await arm.isDisabled());await p.getByLabel('Your own mobile (10 digits)').fill('9876541234');assert(await arm.isEnabled());
+  if(width===320)await p.evaluate(()=>window.__pilotLost=true);
+  await arm.click();
+  if(width===320){await p.getByText('Previous arm request needs confirmation.',{exact:false}).waitFor();assert.equal((await calls(p)).filter(x=>x.action==='arm').length,1);await p.getByRole('button',{name:'Check pilot status',exact:true}).click();}
+  await p.getByText('Verified mobile ···· 1234',{exact:true}).waitFor();const copy=p.getByRole('button',{name:'Copy private keyword',exact:true});await copy.waitFor();assert.equal(await p.getByText('WW OWNER INR1 TEST '+'a'.repeat(32),{exact:true}).count(),1);
+  assert.equal(await p.getByRole('link',{name:/Razorpay/}).count(),0);assert.equal(await p.getByRole('button',{name:/Confirm and create/}).count(),0);
+  const sent=(await calls(p)).filter(x=>x.action==='arm');assert.deepEqual(sent,[{action:'arm',recipient:'9876541234',confirmed:true}]);assert.equal(await p.evaluate(()=>window.__pilotArms),1);assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await p.evaluate(()=>{window.__pilotState='pay_sent';window.__pilotVerify='link_created';});await p.getByRole('button',{name:'Check pilot status',exact:true}).click();await p.getByText('Pay Now sent',{exact:true}).waitFor();assert.equal(await copy.count(),0);assert.equal(await p.getByText('₹1 payment verified',{exact:true}).count(),0);
+  await p.evaluate(()=>window.__pilotVerify='verified_capture');await p.getByRole('button',{name:'Check pilot status',exact:true}).click();await p.getByText('₹1 payment verified',{exact:true}).waitFor();assert.equal(await p.evaluate(()=>sessionStorage.getItem('ww-owner-inr1-pilot-pending-v1:fixture-owner')),null);await p.close();console.log('Automated owner pilot four-width no auto call, one arm, private keyword, capture status PASS '+width);
  }
- const denied=await open(390,false);assert.equal(await opener(denied).count(),0);assert.equal((await calls(denied)).length,0);await denied.close();
- const b=await open(390);await opener(b).click();await b.getByRole('button',{name:'Review ₹1 test',exact:true}).waitFor();await b.evaluate(()=>window.__oneBlocked=true);await b.getByRole('button',{name:'Review ₹1 test',exact:true}).click();await b.getByRole('alert').filter({hasText:'Verification is not enabled'}).waitFor();assert.equal((await calls(b)).filter(x=>x.action==='create').length,0);await b.close();
- const p=await open(390);await opener(p).click();await p.getByRole('button',{name:'Review ₹1 test',exact:true}).waitFor();await p.evaluate(()=>window.__oneHoldReview=true);await p.getByRole('button',{name:'Review ₹1 test',exact:true}).click();await p.waitForFunction(()=>typeof window.__releaseOneReview==='function');await p.evaluate(()=>{window.__switch(false);window.__releaseOneReview();});await opener(p).waitFor({state:'detached'});assert.equal((await calls(p)).filter(x=>x.action==='create').length,0);await p.close();
- const a=await open(390);await opener(a).click();await a.getByRole('button',{name:'Review ₹1 test',exact:true}).click();await a.getByRole('button',{name:'Confirm and create one ₹1 link',exact:true}).waitFor();await a.evaluate(()=>window.__oneHoldCreate=true);await a.getByRole('button',{name:'Confirm and create one ₹1 link',exact:true}).click();await a.waitForFunction(()=>typeof window.__releaseOneCreate==='function');await a.evaluate(()=>{window.__switch(false);window.__releaseOneCreate();});await opener(a).waitFor({state:'detached'});await a.waitForFunction(()=>window.__onePost===1);assert.equal((await calls(a)).filter(x=>x.action==='create').length,1);
- await a.evaluate(()=>window.__switch(true,'fixture-owner'));await opener(a).click();await a.getByRole('button',{name:'Recover same request',exact:true}).waitFor();assert.equal((await calls(a)).filter(x=>x.action==='create').length,1);await a.evaluate(()=>window.__oneHoldCreate=false);await a.getByRole('button',{name:'Recover same request',exact:true}).click();await a.getByRole('link',{name:'Open secure Razorpay link'}).waitFor();assert.equal(await a.evaluate(()=>window.__onePost),1);const sent=(await calls(a)).filter(x=>x.action==='create');assert.deepEqual(sent[0],sent[1]);await a.close();console.log('Owner denied, hard-off, delayed review and account switch exact recovery PASS');
+ const denied=await open(390,false,false);assert.equal(await opener(denied).count(),0);assert.equal((await calls(denied)).length,0);await denied.close();
+ const owner=await open(390,true,false);await owner.getByRole('button',{name:/Prepaid ad orders/}).waitFor();assert.equal(await opener(owner).count(),0);assert.equal((await calls(owner)).length,0);await owner.close();
+ const b=await open(390);await b.evaluate(()=>window.__pilotBlocked=true);await opener(b).click();await b.getByText('The automated pilot is not enabled.',{exact:true}).waitFor();assert.equal(await b.getByRole('button',{name:'Arm one real ₹1 test',exact:true}).count(),0);await b.close();
+ const expired=await open(390);await expired.evaluate(()=>{window.__pilotState='armed';window.__pilotExpiry=Date.now()-1000;});await opener(expired).click();await expired.getByText('The keyword is unavailable or expired.',{exact:false}).waitFor();assert.equal(await expired.getByRole('button',{name:'Copy private keyword'}).count(),0);assert.equal(await expired.getByText('WW OWNER INR1 TEST '+'a'.repeat(32),{exact:true}).count(),0);await expired.close();
+ const a=await open(390);await opener(a).click();await a.getByLabel('Your own mobile (10 digits)').fill('9876541234');await a.evaluate(()=>window.__pilotHold=true);await a.getByRole('button',{name:'Arm one real ₹1 test',exact:true}).click();await a.waitForFunction(()=>typeof window.__releasePilot==='function');await a.evaluate(()=>{window.__switch(false);window.__releasePilot();});await opener(a).waitFor({state:'detached'});await a.waitForFunction(()=>window.__pilotArms===1);assert.equal((await calls(a)).filter(x=>x.action==='arm').length,1);
+ await a.evaluate(()=>window.__switch(true,'fixture-owner'));await opener(a).click();await a.getByRole('button',{name:'Copy private keyword',exact:true}).waitFor();assert.equal((await calls(a)).filter(x=>x.action==='arm').length,1);assert.equal(await a.evaluate(()=>sessionStorage.getItem('ww-owner-inr1-pilot-pending-v1:fixture-owner')),null);await a.close();console.log('Super Admin only, owner denied, disabled, expired and account-switch status-only recovery PASS');
 }finally{await browser?.close();await vite.close();}

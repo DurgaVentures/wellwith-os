@@ -7,6 +7,7 @@ import { messageContent, messagePreview } from './messageContent.js';
 import { publishTemplateStatusSignal } from './templateSync.js';
 import { captureInvoiceConsentEvidence, INVOICE_PERMISSION_TEXT } from './invoiceConsentIntake.js';
 import {inspectSignedCtwa,writeSignedCtwa} from './ctwaPrepaidRuntime.js';
+import {inspectOwnerPaymentPilotInbound,writeOwnerPaymentPilotInbound} from './ownerPaymentPilot.js';
 import { captureInvoiceProviderStatus } from './invoiceProviderStatus.js';
 
 const REGION = 'asia-south1';
@@ -50,7 +51,8 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
       transaction.get(conversationRef)
     ]);
     if (existingMessage.exists) return false;
-    const ctwa=await inspectSignedCtwa(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),now:Date.now()});
+    const ownerPilot=await inspectOwnerPaymentPilotInbound(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,conversationId,messageId,wamid,message,atMs:messageAt.toMillis(),now:Date.now()});
+    const ctwa=ownerPilot?null:await inspectSignedCtwa(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),now:Date.now()});
 
     // Only the explicit permission text or exact withdrawal command needs the
     // server-only config read. Missing config is disabled. This is evidence
@@ -67,12 +69,14 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
     }
 
     if(ctwa)writeSignedCtwa(db,transaction,ctwa);
+    if(ownerPilot)writeOwnerPaymentPilotInbound(db,transaction,ownerPilot);
     transaction.create(messageRef, {
       wamid,
       direction: 'inbound',
       type: String(message.type ?? 'unknown'),
       content,
       ...(ctwa?{adInquiryEvidenceId:messageId}:{}),
+      ...(ownerPilot?{ownerPaymentPilotEvidenceId:messageId}:{}),
       status: 'received',
       phoneNumberId,
       waId,
@@ -267,4 +271,3 @@ export const whatsappWebhook = onRequest(
     }
   }
 );
-

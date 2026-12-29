@@ -1,4 +1,4 @@
-name: WhatsApp owner one-rupee payment verification UI
+name: WhatsApp automated owner INR1 pilot UI
 on:
   pull_request:
     branches: [main]
@@ -23,7 +23,7 @@ jobs:
           node-version: '22'
       - run: npm ci --no-audit --no-fund
       - run: npm install --no-save --no-package-lock playwright-core@1.51.1
-      - name: Responsive owner-only review, exact recovery and no automatic link creation
+      - name: Responsive Super Admin-only arming, private keyword and status recovery
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
           test -x "$CHROMIUM_PATH"
