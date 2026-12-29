@@ -3,6 +3,7 @@
   import OwnerPaymentVerification from './OwnerPaymentVerification.svelte';
   import { onMount, tick } from 'svelte';
   import WorkflowCanvas from './WorkflowCanvas.svelte';
+  import TemplateJourneyBuilder from './TemplateJourneyBuilder.svelte';
   import { httpsCallable } from 'firebase/functions';
   import { auth,functions } from '../../services/firebase/client';
   import { onAuthStateChanged } from 'firebase/auth';
@@ -30,11 +31,11 @@
   type Runtime={canReviewIdentity?:boolean;enabled:boolean;version:number;draftId:string;draftRevision:number;routingMode?:RoutingMode;recent?:Run[];applied?:Applied};
   type Activation={action:'enable'|'disable'|'setRoutingMode';draftId?:string;draftRevision?:number;expectedVersion:number;requestId:string;routingMode?:RoutingMode};
   type Preview={simulation:boolean;matched:boolean;conditionMet:boolean;executed:boolean;actions:Array<Step&{result:string;reason:string}>};
-  type Template={name:string;language:string;status:string;category:string};
+  type Template={id?:string;name:string;language:string;status:string;category:string;bodyVariableCount?:number;buttonMetadataState?:string;workflowButtons?:{index:number;kind:'reply'|'external_url'|'phone'|'unsupported';label:string}[]};
   type Save={action:'save';id:string;revision:number;definition:Definition};
   let drafts=$state<Draft[]>([]), templates=$state<Template[]>([]);
   let loading=$state(true), ready=$state(false), hasMore=$state(false), saving=$state(false), testing=$state(false);
-  let templateLoading=$state(false), templatesLoaded=$state(false), templateError=$state('');
+  let templateLoading=$state(false), templatesLoaded=$state(false), templateError=$state(''),catalogueHasMore=$state(false);
   let error=$state(''), notice=$state(''), id=$state(''), revision=$state(0), editor=$state(false);
   let pending=$state<Save|null>(null), preview=$state<Preview|null>(null);
   const empty=():Definition=>({name:'',trigger:{kind:'message_received',match:'',template:''},requireConsent:false,steps:[{kind:'reply_text',value:'',language:''}]});
@@ -143,7 +144,7 @@
         // Never carry a previous actor's activation retry or editable values.
         resumeSharedActiveId=editor&&!pending&&runtime?.enabled===true&&runtime.draftId===id?id:'';
         if(runtimeActorUid&&editor&&!resumeSharedActiveId)editorSessions.set(runtimeActorUid,{id,revision,definition:cloned(definition),sample:cloned(sample),confirmedDefinition,pending:pending?cloned(pending):null});
-        editor=false;definition=empty();sample={kind:'message_received',value:'',template:'',windowOpen:true,consent:false,existingLead:false};id='';revision=0;confirmedDefinition='';pending=null;preview=null;visualSelected='trigger';drafts=[];templates=[];templatesLoaded=false;templateLoading=false;templateError='';saving=false;testing=false;ready=false;loading=!!next;hasMore=false;error='';notice='';review=null;reviewId='';inspecting='';reviewError='';
+        editor=false;definition=empty();sample={kind:'message_received',value:'',template:'',windowOpen:true,consent:false,existingLead:false};id='';revision=0;confirmedDefinition='';pending=null;preview=null;visualSelected='trigger';drafts=[];templates=[];templatesLoaded=false;templateLoading=false;templateError='';catalogueHasMore=false;saving=false;testing=false;ready=false;loading=!!next;hasMore=false;error='';notice='';review=null;reviewId='';inspecting='';reviewError='';
         runtimeGeneration++;runtimeActorUid=next;runtime=null;runtimeCheckedAt='';runtimeError='';runtimeLoading=false;
         activationPending=null;pendingActivationUid='';activating=false;enableRoutingMode='legacy_default';
         if(next){void load();void loadRuntime();}
@@ -207,7 +208,7 @@
     templateLoading=true;templateError='';
     try {
       const value=await httpsCallable(functions,'manageWhatsAppTemplates',{timeout:20000})({action:'list'});
-      if(editorCurrent(uid,generation)){templates=(value.data as {templates?:Template[]}).templates??[];templatesLoaded=true;}
+      if(editorCurrent(uid,generation)){templates=(value.data as {templates?:Template[]}).templates??[];catalogueHasMore=(value.data as {catalogueHasMore?:boolean}).catalogueHasMore===true;templatesLoaded=true;}
     }catch{if(editorCurrent(uid,generation))templateError='Could not load approved templates. Retry before selecting a reference.';}
     finally{if(editorCurrent(uid,generation))templateLoading=false;}
   }
@@ -338,7 +339,7 @@
       {#if preview}<div class="wa-wf-result" role="status"><b>{preview.matched?'Trigger matched':'Trigger did not match'} · {preview.conditionMet?'Condition passed':'Condition blocked'}</b>{#each preview.actions as action}<p><strong>{label(actionTypes,action.kind)}:</strong> {action.result==='preview'?'Would proceed (preview only)':action.reason}</p>{/each}<small>No action executed.</small></div>{/if}
     </div>
   {:else}
-    {#if verifiedOwner}{#key runtimeActorUid}<CtwaOrderingControl actorUid={runtimeActorUid}/><OwnerPaymentVerification actorUid={runtimeActorUid}/>{/key}{/if}
+    {#if verifiedOwner}{#key runtimeActorUid}<CtwaOrderingControl actorUid={runtimeActorUid}/><OwnerPaymentVerification actorUid={runtimeActorUid}/><TemplateJourneyBuilder actorUid={runtimeActorUid} {templates} {templatesLoaded} {templateLoading} {templateError} {catalogueHasMore} onLoadTemplates={loadTemplates}/>{/key}{/if}
     <div class="wa-wf-list-heading"><div><h3>Saved workflows</h3><small>{drafts.length}{hasMore?'+':''} draft{drafts.length===1?'':'s'} · {runtime ? (runtime.enabled?'1 active':'0 active') : 'Live status unknown'}</small></div><button class="wa-wf-primary" onclick={()=>newDraft()}>＋ New workflow</button></div>
     {#if drafts.length}<div class="wa-wf-draft-list">{#each drafts as draft (draft.id)}<button class="wa-wf-draft-row" onclick={()=>edit(draft)}><span><strong>{draft.definition.name}</strong><small>{label(triggers,draft.definition.trigger.kind)} · {draft.definition.steps.length} action(s)</small></span><span class="wa-wf-draft-chip">{runtime?.enabled&&runtime.draftId===draft.id?'Active ›':'Draft ›'}</span></button>{/each}</div>{:else}<p class="wa-wf-empty">No saved workflows yet. Choose a starting point below.</p>{/if}
     {#if hasMore}<p class="wa-wf-hint">Showing 100 most recently updated drafts.</p>{/if}
