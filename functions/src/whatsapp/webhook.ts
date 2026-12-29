@@ -9,6 +9,8 @@ import { captureInvoiceConsentEvidence, INVOICE_PERMISSION_TEXT } from './invoic
 import {inspectSignedCtwa,writeSignedCtwa} from './ctwaPrepaidRuntime.js';
 import {inspectOwnerPaymentPilotInbound,writeOwnerPaymentPilotInbound} from './ownerPaymentPilot.js';
 import { captureInvoiceProviderStatus } from './invoiceProviderStatus.js';
+import {captureBroadcastProviderStatus} from './exhibitionBroadcastRepository.js';
+import {BROADCAST_RUNTIME_ENABLED} from './exhibitionBroadcastModel.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -158,6 +160,9 @@ export async function storeMessageStatus(phoneNumberId: string, status: Record<s
   const eventId = digest(`${phoneNumberId}:${wamid}:${state}:${String(status.timestamp ?? '')}`);
   const eventRef = db.collection('whatsappMessageStatusEvents').doc(eventId);
 
+  // Broadcast projection uses its own signed transaction; invoice status and inbox
+  // transaction remain unchanged. Disabled until independently approved release.
+  if(BROADCAST_RUNTIME_ENABLED && typeof signedAccountId==='string')await db.runTransaction(tx=>captureBroadcastProviderStatus(db,tx,signedAccountId,phoneNumberId,status));
   await db.runTransaction(async transaction => {
     const [event, message] = await Promise.all([
       transaction.get(eventRef),

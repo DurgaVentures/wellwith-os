@@ -135,3 +135,5 @@ export {manageWhatsAppOwnerPaymentPilot,dispatchOwnerPaymentPilotReply} from './
 export {manageWhatsAppPaymentLinkReadiness} from './whatsapp/paymentLinkReadinessWriter.js';
 
 export {manageWhatsAppPaymentLinkActivation} from './whatsapp/paymentLinkActivation.js';
+
+export {manageWhatsAppBroadcastCentre} from './whatsapp/exhibitionBroadcastCallable.js';
