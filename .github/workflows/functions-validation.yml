@@ -58,6 +58,12 @@ jobs:
       - name: Test registered read-only CRM link with authenticated Functions transport
         run: bash functions/test/run-whatsapp-crm-context-transport.sh
 
+      - name: Validate disconnected native WhatsApp payment payload and configuration parser
+        run: node --test functions/test/nativePaymentPreparation.test.mjs
+
+      - name: Test registered read-only native WhatsApp payment readiness
+        run: bash functions/test/run-whatsapp-native-payment-readiness-transport.sh
+
       - name: Test registered Owner attendance routing activation and exact retry
         run: bash functions/test/run-whatsapp-attendance-activation-transport.sh
 

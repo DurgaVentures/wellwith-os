@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { requiresNativePaymentSender } from './nativePaymentPreparation.js';
 import { buildTemplatePayload, getReviewedOrderTemplate, assertReviewedTemplateNameAvailable } from './reviewedOrderTemplates.js';
 import { claimReviewedTemplateSubmission, recordReviewedTemplateOutcome } from './reviewedOrderTemplateSubmission.js';
 import { reviewedTemplateProvider, runReviewedTemplateSubmission } from './reviewedOrderTemplateOrchestration.js';
@@ -420,6 +421,7 @@ async function readApprovedTemplateSnapshot(name: string, language: string, toke
   }
   const template = matches[0];
   const components = template.components;
+  if (requiresNativePaymentSender(name,components)) throw new HttpsError('failed-precondition','Native Review and Pay needs a verified order. Payment sending is not enabled. No message was sent.');
   const componentText = (kind:string) => {
     const value = components.find((part:any) => part?.type === kind)?.text;
     return typeof value === 'string' ? value.slice(0,4096) : '';
@@ -460,6 +462,7 @@ export const sendApprovedWhatsAppTemplate = onCall(
       if (name !== INVOICE_TEMPLATE_NAME) throw new HttpsError('invalid-argument','Choose the invoice template.');
       return manualInvoiceAttachment(request.data,phoneNumberId,staff.uid);
     }
+    if (requiresNativePaymentSender(name,null)) throw new HttpsError('failed-precondition','Native Review and Pay needs a verified order. Payment sending is not enabled. No message was sent.');
     const deliveryGate = (await getFirestore().doc('whatsappInvoiceConfig/delivery').get()).data();
     if (name === INVOICE_TEMPLATE_NAME || name === deliveryGate?.templateName) throw new HttpsError('failed-precondition','Select the customer’s verified invoice instead of uploading a separate file.');
     const snapshot = await readApprovedTemplateSnapshot(name, language, token, request.data);
