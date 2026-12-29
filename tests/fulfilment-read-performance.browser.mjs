@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {createServer} from 'vite';
 import {svelte} from '@sveltejs/vite-plugin-svelte';
 import {chromium} from 'playwright-core';
-assert.ok(process.env.BASELINE_FILE,'Set BASELINE_FILE to the exact PR-base Fulfilment source.');
+assert.ok(process.env.BASELINE_FILE,'Set BASELINE_FILE to the exact pre-optimization Fulfilment source from PR #622.');
 const baseline=readFileSync(process.env.BASELINE_FILE,'utf8');
 assert.ok(baseline.includes('const histories: Record<string, DispatchEvent[]> = {}'),'Benchmark baseline must be the pre-optimization Fulfilment source.');
 const fixture=`

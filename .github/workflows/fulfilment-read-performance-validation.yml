@@ -19,7 +19,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          # Keep the exact original pre-optimization baseline from PR #622.
+          ref: 92cb303ac25993d954c3400724a539ad33659d08
           path: .comparison-base
           sparse-checkout: src/modules/fulfilment/Fulfilment.svelte
           sparse-checkout-cone-mode: false

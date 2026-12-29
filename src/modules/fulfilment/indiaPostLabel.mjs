@@ -55,7 +55,68 @@ function wrap(value,chars){
  if(line)result.push(line);return result;
 }
 function wrapFields(fields,size){const count=Math.floor(344/size);return fields.flatMap(v=>wrap(v,count));}
-export function createLabelModel(draft,sale,placement='a5'){
+
+/** A compact 100×140 mm parcel-face panel centred in an existing A5 sticker slot.
+ * Same document/paper size and same article, confirmation and payment semantics.
+ * All non-barcode lines are conservatively wrapped; do not truncate delivery data.
+ */
+const BOX_W=100*72/25.4, BOX_H=140*72/25.4;
+// Conservative character widths in em for Helvetica/Arial and Unicode fallback.
+// Leave additional column margin; fixed recipient font sizes are never reduced.
+function widthEm(value){
+ return Array.from(value).reduce((sum,c)=>sum+(
+  c===' '? .38 : /[0-9]/.test(c)? .63 : /[ilIjtfr.,:;!'|]/.test(c)? .43 :
+  /[MWmw@%&]/.test(c)? 1.02 : /[A-Z]/.test(c)? .82 : /[a-z]/.test(c)? .7 :
+  /^[\x20-\x7e]$/.test(c)? .72 : 1.12),0);
+}
+function wrapMeasured(value,size,maxWidth){
+ const result=[];let line='';
+ for(const word of clean(value).split(' ')){
+  let remaining=Array.from(word);
+  while(remaining.length){
+   if(widthEm(line+(line?' ':'')+remaining.join(''))*size<=maxWidth){line+=(line?' ':'')+remaining.join('');remaining=[];}
+   else if(line){result.push(line);line='';}
+   else{
+    let take=0;while(take<remaining.length&&widthEm(remaining.slice(0,take+1).join(''))*size<=maxWidth)take++;
+    if(!take)throw Error('A character is too wide for the compact parcel label. Choose Full A5.');
+    result.push(remaining.splice(0,take).join(''));
+   }
+  }
+ }
+ if(line)result.push(line);return result;
+}
+function boxedLabelOps({name,mobile,address,city,state,pin,locality,invoice,payment,article,isCod}){
+ const ops=[box(4,4,BOX_W-8,14),text('INDIA POST / PARCEL LABEL',9,6,9,true),
+ box(4,22,132,34),box(140,22,BOX_W-144,34),
+ text('CUSTOMER ID',9,25,7,true),text(INDIA_POST_LABEL_CONFIG.customerId,9,35,14,true),
+ text('DESTINATION PIN',145,25,7,true),text(pin,145,32,19,true),
+ box(4,60,161,42),box(169,60,BOX_W-173,42),text('RECIPIENT NAME',9,63,7,true),text('MOBILE NUMBER',174,63,7,true)];
+ const nameFont=13,nameLines=wrapMeasured(name,nameFont,150);
+ if(nameLines.length>2)throw Error('Recipient name is too long for the large-text parcel label. Choose Full A5; the name will not be truncated.');
+ nameLines.forEach((line,i)=>ops.push(text(line,9,71+i*14,nameFont,true)));
+ const mobileFont=12;
+ if(widthEm(mobile)*mobileFont>BOX_W-184)throw Error('Recipient mobile number is too long for this parcel label. Choose Full A5.');
+ ops.push(text(mobile,174,74,mobileFont,true),box(4,106,BOX_W-8,107),text('DELIVERY ADDRESS',9,109,8,true));
+ const font=12,lines=[address,[locality,city,state].filter(Boolean).join(', ')].flatMap(value=>wrapMeasured(value,font,BOX_W-20));
+ if(lines.length>6)throw Error('Recipient address is too long for this large-text 100 × 140 mm parcel label. Choose Full A5; no delivery details have been removed.');
+ let y=120;for(const line of lines){ops.push(text(line,9,y,font));y+=14;}
+ const codText=isCod?payment.replace(/^COD - /,''):'N/A',payFont=Math.min(11,Math.floor(128/(codText.length*.7)));
+ if(payFont<9)throw Error('Payment amount is too long for the compact parcel label. Choose Full A5.');
+ ops.push(box(4,217,132,26),box(140,217,BOX_W-144,26),text('PAYMENT TYPE',9,220,7,true),text(isCod?'COD':'PREPAID',9,229,11,true),text('COD AMOUNT',145,220,7,true),text(codText,145,229,payFont,true));
+ const invoiceLines=wrap(invoice,Math.floor((BOX_W-20)/9));
+ if(invoiceLines.length>1)throw Error('Invoice number is too long for this compact layout. Choose Full A5.');
+ ops.push(box(4,247,BOX_W-8,22),text('INVOICE NUMBER',9,250,7,true),text(invoiceLines[0],9,257,9,true));
+ ops.push(box(4,273,BOX_W-8,62),text('FROM / SENDER',9,275,7,true),text('WELLWITH / '+INDIA_POST_LABEL_CONFIG.sender,9,284,9,true));
+ INDIA_POST_LABEL_CONFIG.address.forEach((line,i)=>ops.push(text(line,9,294+i*9.5,7.5)));
+ ops.push(text('Mobile: '+INDIA_POST_LABEL_CONFIG.mobile,9,325,7),text('GSTIN: 29ABAFD3264A1ZV',132,325,7,true));
+ ops.push(box(4,339,BOX_W-8,BOX_H-343),text('CONSIGNMENT: '+article,9,342,10,true));
+ const bits=code128Modules(article),unit=Math.min(.96,(BOX_W-30)/bits.length),left=(BOX_W-bits.length*unit)/2;
+ const barHeight=Math.max(36,Math.ceil((bits.length-20)*unit*.15));
+ bits.forEach((bar,i)=>{if(bar)ops.push(box(left+i*unit,355,unit,barHeight,true));});
+ if(355+barHeight>BOX_H-4)throw Error('Barcode exceeds the compact parcel panel.');
+ return ops.map(op=>({...op,x:op.x+(W-BOX_W)/2,y:op.y+(H-BOX_H)/2}));
+}
+export function createLabelModel(draft,sale,placement='a5',layout='full'){
  const article=normalizeArticle(draft.trackingNumber);if(!article.value)throw Error(article.error);
  const name=clean(draft.recipientName),mobile=clean(draft.recipientMobile),address=clean(draft.addressLine),city=clean(draft.city),state=clean(draft.state),pin=clean(draft.pincode),locality=clean(draft.postOffice),invoice=clean(sale.invoiceNo);
  if(!name||!mobile||!address||!city||!state||!invoice||!/^\d{6}$/.test(pin))throw Error('Complete the recipient and 6-digit PIN before generating the label.');
@@ -63,6 +124,13 @@ export function createLabelModel(draft,sale,placement='a5'){
  const cod=Number(draft.codAmount||sale.total);if(isCod&&(!Number.isFinite(cod)||cod<=0))throw Error('Confirm COD amount before generating the label.');
  const payment=isCod?'COD - Rs. '+cod.toFixed(2):'PREPAID';
  if(!['a5','left','right'].includes(placement))throw Error('Choose A4 Left, A4 Right or A5.');
+ if(!['full','boxed'].includes(layout))throw Error('Choose Full A5 or Compact parcel box.');
+ if(layout==='boxed'){
+  const ops=boxedLabelOps({name,mobile,address,city,state,pin,locality,invoice,payment,article:article.value,isCod});
+  if(placement==='a5')return {width:W,height:H,article:article.value,ops,placement};
+  const pageWidth=841.89,half=pageWidth/2,offset=(placement==='right'?half:0)+(half-W)/2;
+  return {width:pageWidth,height:H,article:article.value,ops:ops.map(op=>({...op,x:op.x+offset})),placement};
+ }
  // Conservative 1em width wrapping; never truncate text. Shrink only as far as readable 9pt.
  let font=12,lines=[];
  for(;font>=9;font--){lines=wrapFields([name,'Mobile: '+mobile,address,[locality,city,state].filter(Boolean).join(', ')],font);if(lines.length*(font+3)<=194)break;}
@@ -95,7 +163,7 @@ const winansi={'€':128,'‚':130,'ƒ':131,'„':132,'…':133,'†':134,'‡':
 function hexPdf(value){return Array.from(value,c=>{const n=c.charCodeAt(0);const cp=winansi[c]??(n>=32&&n<=126||n>=160&&n<=255?n:undefined);if(cp===undefined||c.length!==1)throw Error('Unicode print rendering required.');return cp.toString(16).padStart(2,'0');}).join('');}
 const enc=new TextEncoder();
 function assemblePdf(objects){let pdf='%PDF-1.4\n',offsets=[0];for(let i=0;i<objects.length;i++){offsets.push(enc.encode(pdf).length);pdf+=(i+1)+' 0 obj\n'+objects[i]+'\nendobj\n';}const xref=enc.encode(pdf).length;pdf+='xref\n0 '+offsets.length+'\n0000000000 65535 f \n'+offsets.slice(1).map(o=>String(o).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size '+offsets.length+' /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF';return enc.encode(pdf);}
-export function buildBulkLabelModels(orders,oddSide='left'){
+export function buildBulkLabelModels(orders,oddSide='left',layout='full'){
  if(!Array.isArray(orders)||orders.length<1||orders.length>50||!['left','right'].includes(oddSide))throw Error('Select 1–50 confirmed orders and choose the final sticker side.');
  const articles=new Set(),invoices=new Set(),saleIds=new Set(),models=[];
  for(const row of orders){
@@ -105,8 +173,8 @@ export function buildBulkLabelModels(orders,oddSide='left'){
  }
  for(let i=0;i<orders.length;i+=2){
   const a=orders[i],b=orders[i+1];
-  if(!b)models.push(createLabelModel(a.saved,a.sale,oddSide));
-  else models.push(combineA4Labels(createLabelModel(a.saved,a.sale,'left'),createLabelModel(b.saved,b.sale,'right')));
+  if(!b)models.push(createLabelModel(a.saved,a.sale,oddSide,layout));
+  else models.push(combineA4Labels(createLabelModel(a.saved,a.sale,'left',layout),createLabelModel(b.saved,b.sale,'right',layout)));
  }
  return models;
 }

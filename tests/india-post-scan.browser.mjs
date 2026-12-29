@@ -8,7 +8,7 @@ const fixture=`
 const base={channel:'online',status:'completed',paymentMode:'UPI',customerName:'Synthetic Customer',customerMobile:'9000000000',customerAddress:'Fixture address',shippingAddress:'Fixture address',shippingCity:'Mangaluru',shippingState:'Karnataka',shippingPincode:'575002',shippingPostOffice:'Kadri',total:100,saleDate:'2026-12-28'};
 const sales=[{...base,id:'sale-a',invoiceNo:'ONL-FIXTURE-A'},{...base,id:'sale-b',invoiceNo:'ONL-FIXTURE-B'}];
 const dispatchBase={recipientName:'Synthetic Customer',recipientMobile:'9000000000',addressLine:'Fixture address',city:'Mangaluru',state:'Karnataka',pincode:'575002',postOffice:'Kadri',courier:'India Post',status:'pending',codAmount:0,shippingCharge:0,notes:'',rtoReason:'',rtoStatus:'not_started',rtoTrackingNumber:'',rtoReceivedCondition:'',rtoStockDisposition:'',rtoRemarks:''};
-const dispatch=[{...dispatchBase,id:'sale-a',saleId:'sale-a',invoiceNo:'ONL-FIXTURE-A',trackingNumber:''},{...dispatchBase,id:'sale-b',saleId:'sale-b',invoiceNo:'ONL-FIXTURE-B',trackingNumber:'EA123456785IN'}];
+const dispatch=[{...dispatchBase,id:'sale-a',saleId:'sale-a',invoiceNo:'ONL-FIXTURE-A',trackingNumber:''},{...dispatchBase,id:'sale-b',saleId:'sale-b',invoiceNo:'ONL-FIXTURE-B',trackingNumber:'EA123456785IN',addressLine:'Long locality landmark and apartment wing, '.repeat(7)}];
 const datasets={sales,dispatchOrders:dispatch};
 export const doc=(_db,...p)=>p.join('/');export const collection=doc;export const query=(ref,...filters)=>({ref,filters});export const where=(field,op,value)=>({field,op,value});export const limit=n=>({limit:n});export const serverTimestamp=()=>({seconds:1});export class Timestamp{};
 const snap=v=>({id:v?.id,data:()=>v??{},exists:()=>!!v});
@@ -40,7 +40,7 @@ try{
   try{await p.getByLabel('Search orders').fill('ONL-FIXTURE-A',{timeout:20000});}catch(e){console.error('Synthetic page body:',await p.locator('body').innerText());throw e;}
   const manage=p.getByRole('button',{name:width<=950?'Manage shipment':'Manage',exact:true});await manage.click();
   const dialog=p.getByRole('dialog',{name:'Dispatch order details'});
-  const download=dialog.getByRole('button',{name:'Download label PDF'});assert.ok(await download.isDisabled());
+  const download=dialog.getByRole('button',{name:'Download label PDF'});assert.ok(await download.isDisabled());assert.equal(await dialog.getByLabel('Label layout').inputValue(),'boxed');
   const scan=dialog.getByRole('button',{name:'Scan India Post sticker'});await p.evaluate(()=>window.__denyCamera=true);await scan.click();await dialog.getByText(/Camera unavailable/).waitFor();await p.evaluate(()=>window.__denyCamera=false);await scan.click();
   await p.waitForFunction(()=>typeof window.__emitScan==='function');
   await p.evaluate(()=>window.__emitScan('https://invalid'));assert.ok(await dialog.getByText(/13-character article number/).isVisible());
@@ -54,8 +54,13 @@ try{
   await dialog.getByRole('button',{name:'Confirm article number'}).click();assert.ok(await download.isDisabled());
   await dialog.getByRole('button',{name:'Save dispatch details'}).click();await download.waitFor({state:'visible'});await p.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Download label PDF'&&!b.disabled));
   assert.ok(await download.isEnabled());const writes=await p.evaluate(()=>window.__writes);assert.equal(writes.length,1);assert.equal(writes[0].ref,'dispatchOrders/sale-a');assert.equal(writes[0].payload.status,'pending');assert.equal(writes[0].payload.trackingNumber,'1234567890123');
+  await dialog.getByLabel('Label layout').selectOption('boxed');assert.ok(await download.isEnabled());
+  const compactDownload=p.waitForEvent('download');await download.click();const compactFile=await compactDownload;assert.ok(compactFile.suggestedFilename().endsWith('.pdf'));assert.equal(await p.evaluate(()=>window.__writes.length),1);
   await dialog.getByLabel('Sticker sheet / placement').selectOption('two');assert.ok(await download.isDisabled());
   await dialog.getByLabel('Second saved order (right sticker)').selectOption('sale-b');p.once('dialog',d=>d.accept());await dialog.getByRole('button',{name:'Confirm second physical sticker'}).click();assert.ok(await download.isEnabled());assert.equal(await p.evaluate(()=>window.__writes.length),1);
+  await download.click();await dialog.getByText(/Choose Full A5; no delivery details have been removed/).waitFor();assert.equal(await p.evaluate(()=>window.__writes.length),1);
+  await dialog.getByLabel('Label layout').selectOption('full');assert.ok(!await dialog.getByText(/Choose Full A5; no delivery details have been removed/).isVisible());
+  const fallbackPromise=p.waitForEvent('download');await download.click();await fallbackPromise;assert.equal(await p.evaluate(()=>window.__writes.length),1);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
   console.log(width+'px: invalid/duplicate/cancel/manual/confirm/save gate, no status/incentive mutation');
   await p.close();

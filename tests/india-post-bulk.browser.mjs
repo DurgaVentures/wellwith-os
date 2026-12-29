@@ -41,6 +41,7 @@ try{
   await p.getByRole('button',{name:'Bulk print labels',exact:true}).click();
   const dialog=p.getByRole('dialog',{name:'Bulk India Post labels'});
   const download=dialog.getByRole('button',{name:'Download bulk PDF'});
+  assert.equal(await dialog.getByLabel('Label layout').inputValue(),'boxed');await dialog.getByLabel('Label layout').selectOption('full');
   assert.ok(await download.isDisabled());assert.equal(await dialog.getByRole('checkbox').count(),3);
   const checks=dialog.getByRole('checkbox');for(let n=0;n<3;n++)await checks.nth(n).check();
   assert.ok(await dialog.getByText('3 selected · 2 A4 sheets').isVisible());
@@ -51,6 +52,14 @@ try{
   await dialog.getByRole('button',{name:'Next sheet'}).click();assert.ok(await dialog.getByText('Sheet 2 of 2').isVisible());
   const downloadPromise=p.waitForEvent('download');await download.click();const file=await downloadPromise,path=await file.path();assert.match(execFileSync('pdfinfo',[path],{encoding:'utf8'}),/Pages:\s+2/);const last=execFileSync('pdftotext',['-f','2','-l','2','-layout',path,'-'],{encoding:'utf8'});assert.ok(last.includes('ONL-FIXTURE-D'));
   assert.equal(await p.evaluate(()=>window.__writes.length),0);
+  await dialog.getByLabel('Label layout').selectOption('boxed');assert.ok(await download.isDisabled());
+  await dialog.getByRole('button',{name:'Review selected stickers'}).click();await p.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Download bulk PDF'&&!b.disabled));
+  assert.equal(await p.evaluate(()=>window.__serverReads.length),18);
+  await dialog.getByRole('button',{name:'Next sheet'}).click();
+  const compactPromise=p.waitForEvent('download');await download.click();const compactFile=await compactPromise,compactPath=await compactFile.path();assert.match(execFileSync('pdfinfo',[compactPath],{encoding:'utf8'}),/Pages:\s+2/);
+  const compactLast=execFileSync('pdftotext',['-f','2','-l','2','-layout',compactPath,'-'],{encoding:'utf8'});assert.ok(compactLast.includes('ONL-FIXTURE-D'));assert.ok(compactLast.includes('1234567890124'));
+  assert.equal(await p.evaluate(()=>window.__writes.length),0);
+  await dialog.getByLabel('Label layout').selectOption('full');assert.ok(await download.isDisabled());
   await checks.nth(0).uncheck();assert.ok(await download.isDisabled());assert.ok(await dialog.getByText('2 selected · 1 A4 sheets').isVisible());
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));console.log(width+'px bulk selection, fresh review, odd-right PDF and no writes passed');
   await p.close();
