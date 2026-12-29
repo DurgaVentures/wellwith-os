@@ -4,6 +4,7 @@ import { defineSecret } from 'firebase-functions/params';
 import { HttpsError, onCall, onRequest } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
 import { priceCustomerCart } from './checkoutPricing.js';
+import {capturedPaymentAction,canRecordFailedPayment} from './orderStatusRegressionGuard.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -153,15 +154,15 @@ export const verifyCustomerCheckoutPayment = onCall(
         String(payment.currency) !== 'INR' || String(payment.status) !== 'captured') {
       throw new HttpsError('failed-precondition', 'Payment is not captured for the exact order amount. If money was debited, contact WELLWITH.');
     }
-    await db.runTransaction(async tx => {
+    const resultStatus = await db.runTransaction(async tx => {
       const latest = await tx.get(ref);
       const customerLatest = await tx.get(customerRef);
       if (!customerLatest.exists) throw new HttpsError('not-found', 'Customer profile not found.');
       if (!latest.exists || latest.data()?.customerId !== customerId) throw new HttpsError('not-found', 'Checkout order not found.');
-      if (latest.data()?.status === 'paid_pending_stock_check') {
-        if (latest.data()?.payment?.paymentId !== paymentId) throw new HttpsError('already-exists', 'Order is already linked to another payment.');
-        return;
-      }
+      const current=latest.data()!;
+      const action=capturedPaymentAction(current,{orderId:gatewayOrderId,paymentId,amount:Number(payment.amount),currency:String(payment.currency),status:String(payment.status)});
+      if(action==='already_captured')return String(current.status);
+      if(action!=='apply')throw new HttpsError('failed-precondition','Order payment or status changed. Contact WELLWITH before retrying payment.');
       tx.update(customerRef, {
         shippingAddress: String(latest.data()?.deliveryAddressLine ?? ''),
         city: String(latest.data()?.deliveryCity ?? ''),
@@ -174,10 +175,45 @@ export const verifyCustomerCheckoutPayment = onCall(
         payment: { provider: 'razorpay', orderId: gatewayOrderId, paymentId, status: 'captured', method: String(payment.method ?? ''), verifiedAt: FieldValue.serverTimestamp() },
         paidAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
       });
+      return 'paid_pending_stock_check';
     });
-    return { verified: true, orderId: internalId, paymentId, total: Number(order.total), status: 'paid_pending_stock_check' };
+    return { verified: true, orderId: internalId, paymentId, total: Number(order.total), status: resultStatus };
   }
 );
+
+// Called only after the webhook signature and required event fields have been checked.
+export async function recordVerifiedRazorpayWebhookEvent(eventId:string,name:string,payment:Record<string,any>){
+    const db=getFirestore();
+    const found = await db.collection('customerStoreOrders').where('payment.orderId', '==', String(payment.order_id)).limit(1).get();
+    if (found.empty) return 'Unknown order';
+    const orderRef = found.docs[0].ref;
+    const eventRef = db.collection('razorpayWebhookEvents').doc(eventId);
+    await db.runTransaction(async tx => {
+      const [seen, current] = await Promise.all([tx.get(eventRef), tx.get(orderRef)]);
+      if (seen.exists || !current.exists) return;
+      const order = current.data()!;
+      // New receipts preserve only a fixed outcome; no provider payload or customer details.
+      let outcome:'capture_applied'|'capture_already_recorded'|'capture_review_required'|'failed_payment_recorded'|'failed_payment_not_pending'|'event_ignored'='event_ignored';
+      if (name === 'payment.captured') {
+        const action=capturedPaymentAction(order,{orderId:String(payment.order_id),paymentId:String(payment.id),amount:Number(payment.amount),currency:String(payment.currency),status:String(payment.status)});
+        if(action==='apply'){
+          tx.update(orderRef, {
+            status: 'paid_pending_stock_check',
+            payment: { provider: 'razorpay', orderId: String(payment.order_id), paymentId: String(payment.id), status: 'captured', method: String(payment.method ?? ''), verifiedAt: FieldValue.serverTimestamp() },
+            paidAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
+          });
+          outcome='capture_applied';
+        }else outcome=action==='already_captured'?'capture_already_recorded':'capture_review_required';
+      } else if (name === 'payment.failed') {
+        if(canRecordFailedPayment(order,String(payment.order_id))){
+          tx.update(orderRef, { payment: { ...order.payment, status: 'failed', paymentId: String(payment.id) }, updatedAt: FieldValue.serverTimestamp() });
+          outcome='failed_payment_recorded';
+        }else outcome='failed_payment_not_pending';
+      }
+      tx.create(eventRef, { event: name, outcome, receivedAt: FieldValue.serverTimestamp() });
+    });
+    return 'OK';
+}
 
 export const razorpayCustomerWebhook = onRequest(
   { region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [webhookSecret] },
@@ -194,28 +230,8 @@ export const razorpayCustomerWebhook = onRequest(
     const payment = event.payload?.payment?.entity;
     if (!eventId || !payment?.order_id || !payment?.id) { res.status(200).send('Ignored'); return; }
 
-    const db = getFirestore();
-    const found = await db.collection('customerStoreOrders').where('payment.orderId', '==', String(payment.order_id)).limit(1).get();
-    if (found.empty) { res.status(200).send('Unknown order'); return; }
-    const orderRef = found.docs[0].ref;
-    const eventRef = db.collection('razorpayWebhookEvents').doc(eventId);
-    await db.runTransaction(async tx => {
-      const [seen, current] = await Promise.all([tx.get(eventRef), tx.get(orderRef)]);
-      if (seen.exists || !current.exists) return;
-      const order = current.data()!;
-      if (name === 'payment.captured' && Number(payment.amount) === Math.round(Number(order.total) * 100) &&
-          payment.currency === 'INR' && payment.status === 'captured') {
-        tx.update(orderRef, {
-          status: 'paid_pending_stock_check',
-          payment: { provider: 'razorpay', orderId: String(payment.order_id), paymentId: String(payment.id), status: 'captured', method: String(payment.method ?? ''), verifiedAt: FieldValue.serverTimestamp() },
-          paidAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
-        });
-      } else if (name === 'payment.failed' && order.status !== 'paid_pending_stock_check') {
-        tx.update(orderRef, { payment: { ...order.payment, status: 'failed', paymentId: String(payment.id) }, updatedAt: FieldValue.serverTimestamp() });
-      }
-      tx.create(eventRef, { event: name, receivedAt: FieldValue.serverTimestamp() });
-    });
-    res.status(200).send('OK');
+    const result=await recordVerifiedRazorpayWebhookEvent(eventId,name,payment);
+    res.status(200).send(result);
   }
 );
 

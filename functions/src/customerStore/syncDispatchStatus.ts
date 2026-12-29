@@ -1,5 +1,6 @@
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import {preserveLaterOrderStatus} from './orderStatusRegressionGuard.js';
 
 const REGION = 'asia-south1';
 
@@ -48,16 +49,19 @@ export const syncCustomerOrderDispatchStatus = onDocumentWritten(
       const status = CUSTOMER_STATUS[String(latestDispatch.status ?? '')];
       if (!status) return;
       const current = orderSnap.data()!;
+      // A pending dispatch record is not evidence that a later order returned to Accepted.
+      const keepStatus=preserveLaterOrderStatus(String(current.status),String(latestDispatch.status));
+      const mirroredStatus=keepStatus?String(current.status):status;
       const patch: Record<string, unknown> = {
         dispatchStatus: String(latestDispatch.status),
-        fulfilmentStatus: status,
+        fulfilmentStatus: keepStatus?String(current.fulfilmentStatus??current.status):status,
         courier: String(latestDispatch.courier ?? ''),
         trackingNumber: String(latestDispatch.trackingNumber ?? ''),
         dispatchUpdatedAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp()
       };
-      if (current.status !== status) patch.status = status;
-      const same = current.status === status &&
+      if (current.status !== mirroredStatus) patch.status = mirroredStatus;
+      const same = current.status === mirroredStatus &&
         current.dispatchStatus === patch.dispatchStatus &&
         current.courier === patch.courier &&
         current.trackingNumber === patch.trackingNumber;

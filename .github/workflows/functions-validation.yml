@@ -209,6 +209,10 @@ jobs:
 
       - name: Test staff paid online-order alert (synthetic provider)
         run: firebase emulators:exec --config firebase.json --project demo-staff-order-alert --only firestore "GCLOUD_PROJECT=demo-staff-order-alert node functions/test/staffOrderPush.emulator.mjs"
+      - name: Verify order status regression guard (synthetic only)
+        run: |
+          node --test functions/test/orderStatusRegressionGuard.test.mjs
+          firebase emulators:exec --config firebase.json --project demo-order-status-guard --only firestore "GCLOUD_PROJECT=demo-order-status-guard node functions/test/orderStatusRegression.emulator.mjs"
 
       - name: Authenticated current exhibition activation transport
         run: firebase emulators:exec --config firebase.json --project demo-current-exhibition --only auth,firestore,functions "GCLOUD_PROJECT=demo-current-exhibition node functions/test/currentExhibitionActivation.transport.mjs"
