@@ -6,6 +6,7 @@ import {getFirestore,type DocumentSnapshot} from 'firebase-admin/firestore';
 import {onCall,HttpsError} from 'firebase-functions/v2/https';
 import {createHash} from 'node:crypto';
 import {readBroadcastResults} from './exhibitionBroadcastRepository.js';
+import {readCrmExhibitionRosterCounts} from './exhibitionBroadcastRosterReader.js';
 import {BROADCAST_RUNTIME_ENABLED} from './exhibitionBroadcastModel.js';
 const owner=(d:any)=>d?.status==='active'&&['owner','super_admin'].includes(d.role);
 const safe=(v:any)=>typeof v==='string'?v:'';
@@ -21,9 +22,10 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',serviceA
   const data=await db.runTransaction(async tx=>{const [actor,events,legacy,campaigns]=await Promise.all([tx.get(role),tx.get(db.collection('exhibitionEvents').limit(51)),tx.get(db.doc('businessSettings/invoice')),tx.get(db.collection('whatsappBroadcastCampaigns').orderBy('createdAt','desc').limit(25))]);if(!owner(actor.data()))throw new HttpsError('permission-denied','Owner authorization changed.');
    if(events.size>50)throw new HttpsError('resource-exhausted','Exhibition manifest requires bounded review.');
    const rows=events.docs.map(d=>({id:d.id,eventName:safe(d.get('eventName')),startDate:safe(d.get('startDate')),endDate:safe(d.get('endDate')),revision:rev(d),legacy:false}));const l=legacy.get('activeExhibition');if(l?.enabled===true)rows.push({id:'__legacy_pos_exhibition__',eventName:safe(l.name),startDate:safe(l.startDate),endDate:safe(l.endDate),revision:rev(legacy),legacy:true});
-   return {events:rows,campaigns:campaigns.docs.map(d=>({id:d.id,templateName:safe(d.get('templateName')),state:safe(d.get('state')),count:Number(d.get('count')??0),createdAt:Number(d.get('createdAt')??0)})),runtimeEnabled:BROADCAST_RUNTIME_ENABLED,previewEnabled:false};
+   return {events:rows,campaigns:campaigns.docs.map(d=>({id:d.id,templateName:safe(d.get('templateName')),state:safe(d.get('state')),count:Number(d.get('count')??0),createdAt:Number(d.get('createdAt')??0)})),runtimeEnabled:BROADCAST_RUNTIME_ENABLED,previewEnabled:true};
   },{readOnly:true});await requireOwner();return data;
  }
- if(['preview','approve','schedule','send'].includes(i.action))return {state:'review_required',reason:'verified_evidence_reader_and_sender_release_required',marketingEligible:0,sendEnabled:false};
+ if(i.action==='preview')return readCrmExhibitionRosterCounts(db,uid,{audience:i.audience,events:i.events});
+ if(['approve','schedule','send','stagePaperReview'].includes(i.action))return {state:'review_required',reason:'verified_evidence_reader_and_sender_release_required',marketingEligible:0,sendEnabled:false};
  throw new HttpsError('invalid-argument','Unknown Broadcast Centre action.');
 });

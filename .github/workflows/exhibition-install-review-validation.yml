@@ -25,10 +25,14 @@ jobs:
           node-version: '22'
       - run: npm --prefix functions ci --no-audit --no-fund
       - run: npm --prefix functions run build
-      - run: node --test functions/test/exhibitionInstallTemplateDraft.test.mjs functions/test/exhibitionInstallAudiencePreviewPlan.test.mjs functions/test/exhibitionInstallReview.test.mjs functions/test/exhibitionInstallCrossEventReview.test.mjs functions/test/exhibitionBroadcastModel.test.mjs
+      - run: node --test functions/test/exhibitionInstallTemplateDraft.test.mjs functions/test/exhibitionInstallAudiencePreviewPlan.test.mjs functions/test/exhibitionInstallReview.test.mjs functions/test/exhibitionInstallCrossEventReview.test.mjs functions/test/exhibitionBroadcastModel.test.mjs functions/test/exhibitionBroadcastRosterCounts.test.mjs
       - run: npm ci --no-audit --no-fund
       - run: npm run check
       - name: Isolated read-only audience fixture
         run: |
           printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18494},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/ex-install-preview.json
           ./node_modules/.bin/firebase emulators:exec --config /tmp/ex-install-preview.json --project demo-ex-install-preview --only firestore "GCLOUD_PROJECT=demo-ex-install-preview node --test functions/test/exhibitionInstallAudienceReader.emulator.mjs"
+      - name: Isolated CRM exhibition roster registered callable fixture
+        run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18496},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/broadcast-roster.json
+          ./node_modules/.bin/firebase emulators:exec --config /tmp/broadcast-roster.json --project demo-broadcast-roster --only firestore "GCLOUD_PROJECT=demo-broadcast-roster node --test functions/test/exhibitionBroadcastRosterReader.emulator.mjs"

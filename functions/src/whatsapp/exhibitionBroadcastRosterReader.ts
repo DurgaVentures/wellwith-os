@@ -1,0 +1,40 @@
+/** Real protected Firestore counts source. Read-only snapshot, owner checked
+ * before/inside/after. No consent writes, provider or phone/name outputs. */
+import {createHash} from 'node:crypto';
+import {type Firestore,type DocumentSnapshot} from 'firebase-admin/firestore';
+import {HttpsError} from 'firebase-functions/v2/https';
+import {LEGACY_POS_EVENT_ID,type EventSnapshot,type RosterRow} from './exhibitionInstallAudiencePreviewPlan.js';
+import {MAX_CRM_ROSTER,MAX_CRM_EVENT_SOURCE,MAX_CRM_SOURCE_TOTAL,planCrmExhibitionRosterCounts,type CrmRosterRow} from './exhibitionBroadcastRosterCounts.js';
+const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
+const rev=(d:DocumentSnapshot)=>d.updateTime?hash(d.id+':'+d.updateTime.seconds+':'+d.updateTime.nanoseconds):'';
+const safe=(v:unknown)=>typeof v==='string'?v:'';
+const owner=(d:any)=>d?.status==='active'&&['owner','super_admin'].includes(d.role);
+const allowedId=(v:unknown):v is string=>typeof v==='string'&&(/^[A-Za-z0-9_-]{1,150}$/.test(v)&&!/^__.*__$/.test(v)||v===LEGACY_POS_EVENT_ID);
+const held=(reason:string)=>({state:'review_required' as const,reason,marketingEligible:0,sendEnabled:false,phonesExposed:false});
+function row(source:RosterRow['source'],d:any,id:string):RosterRow{
+ if(source==='capture')return {source,eventId:safe(d.exhibitionId),customerId:safe(d.customerId),mobile:safe(d.mobile),mobileNormalized:safe(d.mobileNormalized),eventName:safe(d.exhibitionName),location:safe(d.exhibitionLocation),startDate:safe(d.exhibitionStartDate),endDate:safe(d.exhibitionEndDate)};
+ if(source==='sale')return {source,eventId:safe(d.exhibitionId),customerId:safe(d.customerId),mobile:safe(d.customerMobile),eventName:safe(d.exhibitionName),venue:safe(d.exhibitionVenue),city:safe(d.exhibitionCity),startDate:safe(d.exhibitionStartDate),endDate:safe(d.exhibitionEndDate),status:safe(d.status),channel:safe(d.channel)};
+ return {source,eventId:safe(d.acquisitionEventId),customerId:id,mobile:safe(d.mobile),mobileNormalized:safe(d.mobileNormalized),eventName:safe(d.acquisitionEventName),city:safe(d.acquisitionEventCity),status:safe(d.status)};
+}
+export async function readCrmExhibitionRosterCounts(db:Firestore,uid:string,input:{audience:'exhibitions_all'|'exhibitions_selected';events:{id:string;revision:string}[]}){
+ if(!input||!['exhibitions_all','exhibitions_selected'].includes(input.audience)||!Array.isArray(input.events)||input.events.length<1||input.events.length>51||input.events.some(e=>!allowedId(e?.id)||!(/^[a-f0-9]{64}$/).test(e.revision))||new Set(input.events.map(e=>e.id)).size!==input.events.length)return held('exact_event_manifest_required');
+ const actor=db.doc('users/'+uid),requireOwner=async()=>{if(!owner((await actor.get()).data()))throw new HttpsError('permission-denied','Active Owner or Super Admin only.');};await requireOwner();
+ const result=await db.runTransaction(async tx=>{
+  const [profile,events,settings,customers]=await Promise.all([tx.get(actor),tx.get(db.collection('exhibitionEvents').limit(51)),tx.get(db.doc('businessSettings/invoice')),tx.get(db.collection('customers').select('mobile','mobileNormalized','crmSegmentChannel','acquisitionChannel','acquisitionSource','type','lastInvoiceNo','status').limit(MAX_CRM_ROSTER+1))]);
+  if(!owner(profile.data()))throw new HttpsError('permission-denied','Owner authorization changed.');
+  if(events.size>50||customers.size>MAX_CRM_ROSTER)return held('source_cap');
+  const e:EventSnapshot[]=events.docs.map(d=>({id:d.id,eventName:safe(d.get('eventName')),venue:safe(d.get('venue')),city:safe(d.get('city')),startDate:safe(d.get('startDate')),endDate:safe(d.get('endDate')),revision:rev(d)}));
+  const l=settings.get('activeExhibition');if(l?.enabled===true)e.push({id:LEGACY_POS_EVENT_ID,eventName:safe(l.name),venue:safe(l.venue),city:safe(l.city),startDate:safe(l.startDate),endDate:safe(l.endDate),revision:rev(settings)});
+  const selected=e.filter(x=>input.events.some(i=>i.id===x.id&&i.revision===x.revision));
+  if(selected.length!==input.events.length||input.audience==='exhibitions_all'&&selected.length!==e.length)return held('event_manifest_changed');
+  const rows:RosterRow[]=[];
+  for(const event of selected)for(const source of ['capture','sale','acquisition'] as const){
+   const coll=source==='capture'?'exhibitionCaptures':source==='sale'?'sales':'customers',field=source==='acquisition'?'acquisitionEventId':'exhibitionId';
+   const fields=source==='capture'?[field,'customerId','mobile','mobileNormalized','exhibitionName','exhibitionLocation','exhibitionStartDate','exhibitionEndDate']:source==='sale'?[field,'customerId','customerMobile','exhibitionName','exhibitionVenue','exhibitionCity','exhibitionStartDate','exhibitionEndDate','status','channel']:[field,'mobile','mobileNormalized','acquisitionEventName','acquisitionEventCity','status'];
+   const snap=await tx.get(db.collection(coll).where(field,'==',event.id).select(...fields).limit(MAX_CRM_EVENT_SOURCE+1));
+   if(snap.size>MAX_CRM_EVENT_SOURCE||rows.length+snap.size>MAX_CRM_SOURCE_TOTAL)return held('source_cap');
+   rows.push(...snap.docs.map(d=>row(source,d.data(),d.id)));
+  }
+  return planCrmExhibitionRosterCounts(customers.docs.map(d=>({id:d.id,...d.data()} as CrmRosterRow)),selected,rows,true);
+ },{readOnly:true});await requireOwner();return result;
+}
