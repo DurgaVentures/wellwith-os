@@ -13,7 +13,7 @@ const db=getFirestore(app);
 process.env.WHATSAPP_PHONE_NUMBER_ID='456';
 test('registered owner callable and actual Firestore counts, exact identity and legacy separation',async()=>{
  const docs={
- 'users/fixture-owner':{role:'owner',status:'active'},'users/fixture-cashier':{role:'cashier',status:'active'},'users/fixture-inactive':{role:'owner',status:'inactive'},
+ 'users/fixture-owner':{role:'owner',status:'active'},'users/fixture-super':{role:'super_admin',status:'active'},'users/fixture-cashier':{role:'cashier',status:'active'},'users/fixture-inactive':{role:'owner',status:'inactive'},
  'exhibitionEvents/ex-1':{eventName:'Bangalore Jathre',venue:'Fixture Ground',city:'Bangalore',startDate:'2026-12-05',endDate:'2026-12-13'},
  'exhibitionEvents/ex-2':{eventName:'Mysuru Mela',venue:'Fixture Hall',city:'Mysuru',startDate:'2026-12-16',endDate:'2026-12-20'},
  'businessSettings/invoice':{activeExhibition:{enabled:true,name:'Bangalore Jathre',venue:'Fixture Ground',city:'Bangalore',startDate:'2026-12-05',endDate:'2026-12-14'}},
@@ -31,8 +31,10 @@ test('registered owner callable and actual Firestore counts, exact identity and 
  'sales/voided':{channel:'exhibition',status:'cancelled',exhibitionId:'ex-1',customerId:'c1',customerMobile:'9000000001'}
  };
  const batch=db.batch();for(const [path,data] of Object.entries(docs))batch.set(db.doc(path),data);await batch.commit();
- const invoke=(uid,data)=>manageWhatsAppBroadcastCentre.run({auth:{uid,token:{}},data});
- await assert.rejects(()=>invoke('fixture-cashier',{action:'list'}),/Owner/);await assert.rejects(()=>invoke('fixture-inactive',{action:'list'}),/Owner/);await assert.rejects(()=>manageWhatsAppBroadcastCentre.run({data:{action:'list'}}),/Sign in/);
+ const invoke=(uid,data,role=uid==='fixture-owner'?'owner':uid==='fixture-super'?'super_admin':'cashier')=>manageWhatsAppBroadcastCentre.run({auth:{uid,token:{role}},data});
+ await assert.rejects(()=>invoke('fixture-cashier',{action:'list'}),/Owner/);await assert.rejects(()=>invoke('fixture-inactive',{action:'list'},'owner'),/Owner/);await assert.rejects(()=>manageWhatsAppBroadcastCentre.run({data:{action:'list'}}),/Sign in/);
+ for(const action of ['list','preview','results','previewPaperBatch','physicalRosterPage']){await assert.rejects(()=>invoke('fixture-owner',{action},''),/Refresh Owner/);await assert.rejects(()=>invoke('fixture-owner',{action},'super_admin'),/Refresh Owner/);await assert.rejects(()=>invoke('fixture-cashier',{action},'owner'),/Refresh Owner/);}
+ const superList=await invoke('fixture-super',{action:'list'});assert.equal(superList.events.length,3);
  const list=await invoke('fixture-owner',{action:'list'});assert.equal(list.events.length,3);assert.equal(list.runtimeEnabled,false);
  const manifest=list.events.map(({id,revision})=>({id,revision}));
  const args={audience:'exhibitions_all',events:manifest};
@@ -61,7 +63,7 @@ test('registered owner callable and actual Firestore counts, exact identity and 
  const physicalSources=[{eventId:event.id,eventRevision:event.revision,sourceLocation:'Fixture physical binder',batchReference:'batch1',captureStartDate:'2026-12-05',captureEndDate:'2026-12-13',exactScopeText:'I agree to receive WELLWITH reorder offers and app-install marketing on WhatsApp'}];
  const invokeClaim=(uid,role,data)=>manageWhatsAppBroadcastCentre.run({auth:{uid,token:{role}},data});
  const physicalArgs={audience:selected.audience,events:selected.events,sources:physicalSources};
- await assert.rejects(()=>invoke('fixture-owner',{action:'previewPhysicalPaper',...physicalArgs}),/Refresh Owner/);
+ await assert.rejects(()=>invoke('fixture-owner',{action:'previewPhysicalPaper',...physicalArgs},''),/Refresh Owner/);
  await assert.rejects(()=>invokeClaim('fixture-cashier','owner',{action:'physicalRosterPage',...physicalArgs,digest:'a'.repeat(64),page:1}),/Owner/);
  const physical=await invokeClaim('fixture-owner','owner',{action:'previewPhysicalPaper',...physicalArgs});assert.equal(physical.state,'review_only');assert.equal(physical.importEligible,1);assert.equal(physical.suppressed,1);assert.ok(!JSON.stringify(physical).includes('9000000001'));
  const detail=await invokeClaim('fixture-owner','owner',{action:'physicalRosterPage',...physicalArgs,digest:physical.digest,page:1});assert.equal(detail.total,1);assert.equal(detail.rows[0].mobile,'9000000001');assert.equal(detail.rows[0].name,'Fixture One');assert.equal(detail.rows[0].eventId,event.id);
