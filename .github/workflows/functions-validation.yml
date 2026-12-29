@@ -143,6 +143,10 @@ jobs:
 
       - name: Test registered HR store GPS settings callable in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-hr-store --only auth,firestore,functions "GCLOUD_PROJECT=demo-hr-store node functions/test/geofence.emulator.mjs"
+      - name: Test guarded Super Admin attendance correction on isolated Firestore
+        run: firebase emulators:exec --config firebase.json --project demo-admin-attendance-correction --only firestore "GCLOUD_PROJECT=demo-admin-attendance-correction node --test functions/test/adminAttendanceCorrection.test.mjs"
+      - name: Test registered Super Admin attendance correction transport
+        run: firebase emulators:exec --config firebase.json --project demo-admin-attendance-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-admin-attendance-transport node functions/test/adminAttendanceCorrection.transport.mjs"
 
       - name: Test registered supplier ledger callables in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-supplier-ledger-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-supplier-ledger-transport node functions/test/supplierLedger.transport.mjs"

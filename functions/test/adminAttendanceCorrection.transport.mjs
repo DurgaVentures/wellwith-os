@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {initializeApp as admin} from 'firebase-admin/app';
+import {getFirestore,Timestamp} from 'firebase-admin/firestore';
+import {getAuth as adminAuth} from 'firebase-admin/auth';
+import {initializeApp,deleteApp} from 'firebase/app';
+import {getAuth,connectAuthEmulator,signInAnonymously} from 'firebase/auth';
+import {getFunctions,connectFunctionsEmulator,httpsCallable} from 'firebase/functions';
+import {getFirestore as clientFirestore,connectFirestoreEmulator,doc,getDoc,setDoc,terminate} from 'firebase/firestore';
+const projectId='demo-admin-attendance-transport';
+assert.equal(process.env.GCLOUD_PROJECT,projectId);
+assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8080');
+assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST,'127.0.0.1:9099');
+const appAdmin=admin({projectId}),db=getFirestore(appAdmin);
+const app=initializeApp({projectId,apiKey:'demo-key'}),auth=getAuth(app);
+connectAuthEmulator(auth,'http://127.0.0.1:9099',{disableWarnings:true});
+const fn=getFunctions(app,'asia-south1');connectFunctionsEmulator(fn,'127.0.0.1',5001);
+const client=clientFirestore(app);connectFirestoreEmulator(client,'127.0.0.1',8080);
+const call=httpsCallable(fn,'manageHrRecords',{timeout:30000});
+const date='2026-01-12',eid='synthetic-employee',staffId='synthetic-staff',sessionId=staffId+'_20260112';
+const lookup={action:'reviewAdminAttendanceCorrection',employeeId:eid,date};
+const deny=(p,code)=>assert.rejects(call(p),{code:'functions/'+code});
+try{
+ await deny(lookup,'unauthenticated');
+ const {user}=await signInAnonymously(auth);
+ const profile=db.doc('users/'+user.uid);
+ await profile.set({role:'super_admin',status:'active'});
+ await deny(lookup,'permission-denied'); // matching claim required
+ await adminAuth(appAdmin).setCustomUserClaims(user.uid,{role:'super_admin'});await user.getIdToken(true);
+ await db.doc('hrRecords/'+eid).set({recordType:'employee',employeeCode:'DEMO',name:'Synthetic employee',joiningDate:'2025-01-01',status:'active'});
+ const shift=db.doc('staffShiftSessions/'+sessionId);
+ const original={employeeId:eid,staffUid:staffId,date,status:'completed',checkInAt:Timestamp.fromDate(new Date(date+'T09:00:00+05:30')),checkOutAt:Timestamp.fromDate(new Date(date+'T17:00:00+05:30')),checkInSite:{siteId:'synthetic'}};
+ await shift.set(original);
+ const p=(await call(lookup)).data;assert.equal(p.effectiveAttendance.checkIn,'09:00');
+ const request={...lookup,action:'saveAdminAttendanceCorrection',requestId:randomUUID(),expected:p.expected,attendance:{status:'Present',checkIn:'09:10',checkOut:'17:00',remarks:'Verified sample'},lunch:null,reason:'Verified synthetic correction'};
+ const pair=await Promise.all([call(request),call(request)]);
+ assert.deepEqual(pair.map(r=>r.data.replayed).sort(),[false,true]);
+ assert.deepEqual((await shift.get()).data(),original);
+ const receipt=doc(client,'adminAttendanceCorrectionReceipts/'+user.uid+'_'+request.requestId);
+ await assert.rejects(getDoc(receipt),{code:'permission-denied'});await assert.rejects(setDoc(receipt,{fake:true}),{code:'permission-denied'});
+ await profile.set({role:'cashier',status:'active'});await deny(request,'permission-denied');
+ console.log('PASS actual authenticated callable, claim/profile, replay, protected receipt and immutable physical punch');
+}finally{await terminate(client);await deleteApp(app);await db.terminate();}
