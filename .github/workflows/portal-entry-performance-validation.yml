@@ -10,10 +10,12 @@ on:
       - 'vite.config.ts'
       - 'tsconfig.json'
       - 'public/sw.js'
+      - 'public/integration-privacy-policy.html'
       - 'public/icons/wellwith-store-*'
       - 'public/manifest-store-v1.webmanifest'
       - 'tests/store-pwa-branding.test.mjs'
       - 'tests/portal-entry.test.mjs'
+      - 'tests/integration-privacy-policy.test.mjs'
       - 'tests/portal-entry.browser.mjs'
       - '.github/workflows/portal-entry-performance-validation.yml'
 permissions:
@@ -37,7 +39,9 @@ jobs:
           npm run check
           npx vite build --mode app --outDir dist-app
           npx vite build --mode store --outDir dist-store
-          node --experimental-strip-types --test tests/portal-entry.test.mjs tests/pwa-shell-update.test.mjs tests/customer-store-push-worker.test.mjs tests/store-pwa-branding.test.mjs
+          node --experimental-strip-types --test tests/portal-entry.test.mjs tests/pwa-shell-update.test.mjs tests/customer-store-push-worker.test.mjs tests/store-pwa-branding.test.mjs tests/integration-privacy-policy.test.mjs
+          cmp public/integration-privacy-policy.html dist-app/integration-privacy-policy.html
+          cmp public/integration-privacy-policy.html dist-store/integration-privacy-policy.html
           npm run test:offline
       - name: Verify actual cold/warm shell, public routes, and offline POS asset closure
         run: |
