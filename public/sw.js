@@ -144,6 +144,9 @@ self.addEventListener('fetch', event => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.includes('/__/') || /firestore|firebase|googleapis|identitytoolkit/i.test(url.hostname + url.pathname)) return;
 
+  // Keep the standalone integration privacy document out of the cached SPA shell.
+  if (request.mode === 'navigate' && url.pathname === new URL('integration-privacy-policy.html', APP_BASE).pathname) return;
+
   if (request.mode === 'navigate') {
     event.respondWith((async () => {
       try {
