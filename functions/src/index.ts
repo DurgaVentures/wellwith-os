@@ -127,3 +127,5 @@ export {manageWhatsAppPulpCampaignOffer} from './whatsapp/paymentLinkCampaignOff
 
 export {manageWhatsAppCtwaOrdering} from './whatsapp/ctwaConfiguration.js';
 export {dispatchQueuedCtwaReply} from './whatsapp/ctwaReplyWorker.js';
+
+export {manageWhatsAppOwnerPaymentLinkVerification} from "./whatsapp/paymentLinkOwnerLiveVerification.js";
