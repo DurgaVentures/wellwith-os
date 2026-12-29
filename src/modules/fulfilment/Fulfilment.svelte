@@ -42,8 +42,8 @@
   let error = $state(''); let notice = $state(''); let search = $state(''); let filter = $state('all');
   let selected = $state<Sale | null>(null); let draft = $state<DispatchRecord | null>(null);
   let cameraOpen = $state(false); let cameraError = $state(''); let videoElement = $state<HTMLVideoElement>(); let cameraStream: MediaStream | null = null; let scanEpoch=0; let scannerControls: {stop:()=>void}|null=null; let confirmedTracking=$state(''); let scanOpening=$state(false);
-  let labelPlacement=$state<'left'|'right'|'two'|'a5'>('left');let secondSaleId=$state('');let secondConfirmed=$state('');
-  let bulkOpen=$state(false),bulkSearch=$state(''),bulkSelected=$state<Record<string,string>>({}),oddSide=$state<'left'|'right'>('left'),bulkError=$state(''),bulkReview=$state(false),bulkBusy=$state(false),bulkReviewAt=0,previewPage=$state(0);
+  let labelLayout=$state<'full'|'boxed'>('boxed');let labelPlacement=$state<'left'|'right'|'two'|'a5'>('left');let secondSaleId=$state('');let secondConfirmed=$state('');
+  let bulkLayout=$state<'full'|'boxed'>('boxed');let bulkOpen=$state(false),bulkSearch=$state(''),bulkSelected=$state<Record<string,string>>({}),oddSide=$state<'left'|'right'>('left'),bulkError=$state(''),bulkReview=$state(false),bulkBusy=$state(false),bulkReviewAt=0,previewPage=$state(0);
   const bulkEligible=$derived(sales.filter(s=>{const r=records[s.id];return !!r&&s.status==='completed'&&s.channel==='online'&&isIndiaPostCourier(r.courier)&&!!normalizeArticle(r.trackingNumber).value&&!['returned','cancelled'].includes(r.status)&&!findDuplicateArticle(records,s.id,r.trackingNumber);}));
   const bulkVisible=$derived(bulkEligible.filter(s=>[s.invoiceNo,s.customerName,records[s.id].trackingNumber].join(' ').toLowerCase().includes(bulkSearch.trim().toLowerCase())));
   const bulkCount=$derived(Object.keys(bulkSelected).length);
@@ -53,12 +53,12 @@
   function bulkModels(){
     if(isTelecaller||!authorized||auth?.currentUser?.uid!==currentUid)throw Error('Sign in with an authorized dispatch account.');
     const selectedRows=Object.keys(bulkSelected).map(id=>{const sale=bulkEligible.find(s=>s.id===id),saved=records[id];if(!sale||!saved||bulkSelected[id]!==bulkFingerprint(saved))throw Error('A selected dispatch record changed. Reselect and reconfirm the sticker.');return {saved,sale,confirmed:normalizeArticle(saved.trackingNumber).value};});
-    return buildBulkLabelModels(selectedRows,oddSide);
+    return buildBulkLabelModels(selectedRows,oddSide,bulkLayout);
   }
   const bulkPreview=$derived.by(()=>{if(!bulkReview)return '';try{return labelSvg(bulkModels()[previewPage]);}catch{return '';}});
   async function reviewBulk(){
     if(bulkBusy||!db||!currentUid)return;
-    bulkError='';bulkReview=false;bulkBusy=true;const uid=currentUid,selection=JSON.stringify(bulkSelected),ids=Object.keys(bulkSelected),reviewOddSide=oddSide;
+    bulkError='';bulkReview=false;bulkBusy=true;const uid=currentUid,selection=JSON.stringify(bulkSelected),ids=Object.keys(bulkSelected),reviewOddSide=oddSide,reviewLayout=bulkLayout;
     try{
       bulkModels();
       const firestore=db;
@@ -70,7 +70,7 @@
           if(!dispatchDoc.exists()||!saleDoc.exists()||bulkSelected[id]!==bulkFingerprint(dispatchDoc.data())||saleDoc.data().status!=='completed'||saleDoc.data().channel!=='online'||saleDoc.data().invoiceNo!==records[id]?.invoiceNo||String(saleDoc.data().paymentMode??'')!==sale.paymentMode||Number(saleDoc.data().total??0)!==sale.total||articleDocs.docs.length!==1||articleDocs.docs[0].id!==id)throw Error('A selected order or saved article changed or is duplicated on the server. Refresh and compare the original sticker again.');
         }));
       }
-      if(!bulkOpen||currentUid!==uid||auth?.currentUser?.uid!==uid||selection!==JSON.stringify(bulkSelected)||reviewOddSide!==oddSide)throw Error('Selection changed. Review the labels again.');
+      if(!bulkOpen||currentUid!==uid||auth?.currentUser?.uid!==uid||selection!==JSON.stringify(bulkSelected)||reviewOddSide!==oddSide||reviewLayout!==bulkLayout)throw Error('Selection changed. Review the labels again.');
       bulkModels();previewPage=0;bulkReviewAt=Date.now();bulkReview=true;
     }catch(e){bulkError=e instanceof Error?e.message:'Unable to review labels.';}finally{bulkBusy=false;}
   }
@@ -391,9 +391,9 @@
     if(!draft||!selected||!readyForOutput)throw Error('Confirm and save all required article numbers first.');
     if(labelPlacement==='two'){
       if(!secondRecord||!secondSale)throw Error('Select a second saved order.');
-      return combineA4Labels(createLabelModel(draft,selected,'left'),createLabelModel(secondRecord,secondSale,'right'));
+      return combineA4Labels(createLabelModel(draft,selected,'left',labelLayout),createLabelModel(secondRecord,secondSale,'right',labelLayout));
     }
-    return createLabelModel(draft,selected,labelPlacement);
+    return createLabelModel(draft,selected,labelPlacement,labelLayout);
   }
   function openLabelPrint(model:ReturnType<typeof createLabelModel>){
     const preview=window.open('','_blank');
@@ -601,6 +601,7 @@
         {:else}<p>No eligible saved sticker numbers. Scan or enter and save them first.</p>{/each}
       </div>
       <p>{bulkCount} selected · {Math.ceil(bulkCount/2)} A4 sheets</p>
+      <label>Label layout<select bind:value={bulkLayout} onchange={()=>{bulkReview=false;bulkError='';previewPage=0;}}><option value="boxed">Large-text parcel box · 100 × 140 mm</option><option value="full">Full A5</option></select><span class="field-help">Choose compact only if the parcel has a flat face at least 100 × 140 mm. Trim away unused margins; never fold the barcode over an edge.</span></label>
       {#if bulkCount%2===1}<label>Final sheet sticker<select bind:value={oddSide} onchange={()=>bulkReview=false}><option value="left">Left</option><option value="right">Right</option></select></label>{/if}
       <p class="field-help">Print at actual size (100%). Re-feed partially used label sheets only if your laser printer and label manufacturer permit it.</p>
       {#if bulkError}<p class="message error" role="alert">{bulkError}</p>{/if}
@@ -625,6 +626,7 @@
         <label>Courier / service<input bind:value={draft.courier} placeholder="Enter courier / service name"/></label>
         <label class="wide">Tracking / Consignment number<input value={draft.trackingNumber} oninput={onTrackingInput} placeholder="Scan or enter courier tracking number" disabled={saving}/><span class="field-help">Scan the physical India Post sticker, or enter its 13-character number manually. Confirm, then save dispatch details.</span></label>
         <div class="scan-actions wide"><button type="button" class="secondary" onclick={startCameraScan} disabled={saving||cameraOpen||scanOpening}>▣ Scan India Post sticker</button><button type="button" class="secondary" onclick={confirmArticleNumber} disabled={saving||!draft.trackingNumber.trim()}>Confirm article number</button><button type="button" class="secondary" onclick={downloadParcelLabel} disabled={!readyForOutput||saving}>Download label PDF</button><button type="button" class="secondary" onclick={printParcelLabel} disabled={!readyForOutput||saving}>Print label</button></div>
+        <label class="wide">Label layout<select bind:value={labelLayout} onchange={()=>{if(cameraError.includes('Choose Full A5'))cameraError='';}}><option value="boxed">Large-text parcel box · 100 × 140 mm</option><option value="full">Full A5</option></select><span class="field-help">Choose compact only if the parcel has a flat face at least 100 × 140 mm. Trim away unused margins; never fold the barcode over an edge.</span></label>
         <label class="wide">Sticker sheet / placement<select bind:value={labelPlacement} onchange={()=>{secondSaleId='';secondConfirmed='';}}><option value="left">A4 landscape - left A5 sticker</option><option value="right">A4 landscape - right A5 sticker</option><option value="two">A4 landscape - two orders (left + right)</option><option value="a5">A5 - one portrait label</option></select><span class="field-help">A4 landscape · two portrait A5 stickers. Print at Actual size / 100%. Re-feed a partial sheet only if its label stock and laser printer allow it.</span></label>
         {#if labelPlacement==='two'}
           <label class="wide">Second saved order (right sticker)<select bind:value={secondSaleId} onchange={()=>secondConfirmed=''}><option value="">Choose another order with saved tracking</option>{#each secondCandidates as row}<option value={row.id}>{row.invoiceNo} · {records[row.id].trackingNumber}</option>{/each}</select></label>
