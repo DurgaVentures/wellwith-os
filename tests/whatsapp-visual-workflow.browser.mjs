@@ -82,6 +82,7 @@ try{
  for(const width of [320,390,768,1280]){
   const p=await open(width);await p.getByRole('button',{name:'＋ New workflow',exact:true}).click();
   const canvas=graph(p);await canvas.waitFor();await p.getByLabel('Workflow name').fill('Synthetic visual workflow');
+  const board=await canvas.locator('.canvas-scroll').boundingBox();assert.ok(board);if(width===1280){assert.ok(board.width>=900);const main=await p.locator('.wa-wf-editor-main').boundingBox(),side=await p.locator('.wa-wf-editor-side').boundingBox();assert.ok(main&&side&&Math.abs(main.y-side.y)<5&&side.x>=main.x+main.width);}if(width<=390)assert.ok(board.height<=180);
   await canvas.getByRole('button',{name:'Configure trigger',exact:true}).click();assert.equal(await p.locator('#workflow-config-trigger select').evaluate(el=>el===document.activeElement),true);
   await p.getByLabel('Reply text').fill('Sample reply');
   await canvas.getByRole('button',{name:'Add action node',exact:true}).click();await p.getByLabel('Tag name').first().fill('First tag');
