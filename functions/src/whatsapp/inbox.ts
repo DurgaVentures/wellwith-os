@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import { buildTemplatePayload, getReviewedOrderTemplate, assertReviewedTemplateNameAvailable } from './reviewedOrderTemplates.js';
+import { claimReviewedTemplateSubmission, recordReviewedTemplateOutcome } from './reviewedOrderTemplateSubmission.js';
+import { reviewedTemplateProvider, runReviewedTemplateSubmission } from './reviewedOrderTemplateOrchestration.js';
 import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import { defineSecret } from 'firebase-functions/params';
@@ -326,6 +329,9 @@ export const manageWhatsAppTemplates = onCall(
       if (!/^[a-z0-9_]{1,512}$/.test(name) || !['UTILITY', 'MARKETING', 'AUTHENTICATION'].includes(category) || !/^[a-zA-Z]{2,3}(?:_[A-Z]{2})?$/.test(language)) {
         throw new HttpsError('invalid-argument', 'Check the template name, category and language.');
       }
+      let payload: ReturnType<typeof buildTemplatePayload>;
+      try { payload = buildTemplatePayload({name,category,language,body,reviewedOrderTemplate:request.data?.reviewedOrderTemplate}); }
+      catch (e) { throw new HttpsError('invalid-argument', e instanceof Error ? e.message : 'Check the template preset.'); }
       // Preflight the WABA object and token scopes before submitting a template.
       const permissionsResponse = await fetch('https://graph.facebook.com/v27.0/me/permissions', {
         headers: { Authorization: 'Bearer ' + token }
@@ -347,9 +353,20 @@ export const manageWhatsAppTemplates = onCall(
       if (!wabaResponse.ok || String(wabaResult?.id ?? '') !== WHATSAPP_BUSINESS_ACCOUNT_ID) {
         throw new HttpsError('failed-precondition', 'Meta WABA access check failed: ' + String(wabaResult?.error?.message ?? 'The configured WABA ID is not accessible with this token.'));
       }
+      if (getReviewedOrderTemplate(name)) {
+        const provider=reviewedTemplateProvider({token,wabaId:WHATSAPP_BUSINESS_ACCOUNT_ID,name,payload});
+        const {id}=await runReviewedTemplateSubmission({
+          catalogue:async()=>{try{return await provider.catalogue();}catch{throw new HttpsError('failed-precondition','Could not verify whether this template already exists. Refresh before retrying.');}},
+          assertAvailable:result=>{try{assertReviewedTemplateNameAvailable(result,name);}catch(e){throw new HttpsError('failed-precondition',e instanceof Error?e.message:'Could not verify template name.');}},
+          claim:()=>claimReviewedTemplateSubmission(getFirestore(),staff.uid,name,STAFF_ROLES),
+          submit:provider.submit,recordOutcome:recordReviewedTemplateOutcome
+        });
+        if (!id) throw new HttpsError('failed-precondition','Meta submission outcome is not confirmed. Refresh the template catalogue. Do not resubmit; manual review is required if missing.');
+        return {submitted:true,id,status:'PENDING',name};
+      }
       const response = await fetch('https://graph.facebook.com/v27.0/' + WHATSAPP_BUSINESS_ACCOUNT_ID + '/message_templates', {
         method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, category, language, components: [{ type: 'BODY', text: body }] })
+        body: JSON.stringify(payload)
       });
       const result = await response.json().catch(() => ({})) as any;
       if (!response.ok) throw new HttpsError('failed-precondition', String(result?.error?.error_user_msg ?? result?.error?.message ?? 'Meta could not submit this template.'));
