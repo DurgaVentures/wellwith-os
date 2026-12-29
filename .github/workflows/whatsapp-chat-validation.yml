@@ -6,6 +6,7 @@ on:
       - 'src/modules/whatsapp/WhatsAppHub.svelte'
       - 'functions/src/whatsapp/reviewedOrderTemplates.ts'
       - 'tests/whatsapp-reviewed-templates.browser.mjs'
+      - 'tests/whatsapp-template-media.browser.mjs'
       - 'src/modules/whatsapp/WhatsAppInbox.svelte'
       - 'src/modules/whatsapp/WhatsAppCrmContext.svelte'
       - 'src/modules/whatsapp/crmLeadLink.ts'
@@ -37,3 +38,5 @@ jobs:
           node tests/whatsapp-chat.browser.mjs
           node tests/whatsapp-crm-context.browser.mjs
           node --experimental-strip-types tests/whatsapp-reviewed-templates.browser.mjs
+          if ! command -v ffmpeg >/dev/null; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
+          node tests/whatsapp-template-media.browser.mjs
