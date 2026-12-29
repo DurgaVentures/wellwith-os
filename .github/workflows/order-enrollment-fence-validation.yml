@@ -28,15 +28,16 @@ jobs:
           distribution: temurin
           java-version: '21'
       - run: npm ci --no-audit --no-fund
-      - run: npm ci --prefix functions --no-audit --no-fund
+      - run: npm install --prefix functions --no-audit --no-fund
       - run: npm ci --prefix tests/firestore --no-audit --no-fund
+      - run: npm install --global firebase-tools@15.38.1
       - run: npm run rules:check && npm --prefix functions run build
       - run: node functions/test/orderEnrollmentChallengePlan.test.mjs
       - name: Synthetic direct credential writes only
         run: |
           printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":8787},"ui":{"enabled":false},"singleProjectMode":false}}' > "$RUNNER_TEMP/order-enrollment.json"
-          npx firebase emulators:exec --config "$RUNNER_TEMP/order-enrollment.json" --project demo-wa-enroll-ci --only firestore "node --test functions/test/orderEnrollmentFence.emulator.mjs"
+          firebase emulators:exec --config "$RUNNER_TEMP/order-enrollment.json" --project demo-wa-enroll-ci --only firestore "node --test functions/test/orderEnrollmentFence.emulator.mjs"
       - name: Synthetic authenticated callable transport
-        run: npx firebase emulators:exec --config firebase.json --project demo-wa-enrollment-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-wa-enrollment-transport node functions/test/orderEnrollmentFence.transport.mjs"
+        run: firebase emulators:exec --config firebase.json --project demo-wa-enrollment-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-wa-enrollment-transport node functions/test/orderEnrollmentFence.transport.mjs"
       - name: Synthetic rules bypass and legacy metadata checks
-        run: npx firebase emulators:exec --config firebase.json --project demo-wa-enrollment-rules --only firestore "cd tests/firestore && node --test order-enrollment-fence.rules.test.js"
+        run: firebase emulators:exec --config firebase.json --project demo-wa-enrollment-rules --only firestore "cd tests/firestore && node --test order-enrollment-fence.rules.test.js"
