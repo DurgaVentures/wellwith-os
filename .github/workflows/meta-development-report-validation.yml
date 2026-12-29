@@ -1,0 +1,41 @@
+name: Meta development report browser validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/marketing/Marketing.svelte'
+      - 'src/modules/marketing/MetaDevelopmentReports.svelte'
+      - 'src/modules/marketing/metaDevelopmentReport.mjs'
+      - 'tests/meta-development-report*'
+      - '.github/workflows/meta-development-report-validation.yml'
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Verify parser and actual isolated Marketing UI
+        env:
+          META_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node tests/meta-development-report.test.mjs
+          node tests/meta-development-report.browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-meta-report-responsive-proof
+          path: meta-ui-proof/
+          if-no-files-found: ignore
