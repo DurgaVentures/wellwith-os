@@ -1,3 +1,4 @@
+import {WHATSAPP_PAYMENT_LINK_ENABLED} from './paymentLinkRuntimeConfig.js';
 import {refreshReleasedPaymentLink,linkRefreshSecrets} from './paymentLinkReachability.js';
 import {createHash} from 'node:crypto';
 import {FieldValue,getFirestore,Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
@@ -15,7 +16,7 @@ const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{
 const numeric=(x:unknown):x is string=>typeof x==='string'&&/^[1-9]\d{0,31}$/.test(x);
 const docId=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(x)&&!/^__.*__$/.test(x);
 type Readiness={ready:true;product:Product;versionHash:string;offer:ReviewedOffer}|{ready:false;blocker:string};
-export type PrepaidReadinessCheck=(tx:Transaction,input:{accountId:string;phoneNumberId:string;productId:string;sku:string})=>Promise<Readiness>;
+export type PrepaidReadinessCheck=(tx:Transaction,input:{accountId:string;phoneNumberId:string;productId:string;sku:string;adId:string})=>Promise<Readiness>;
 type Actor={uid:string;role:string};
 const readVersion=(x:FirebaseFirestore.DocumentData|undefined)=>x===undefined?0:Number.isSafeInteger(x.version)&&x.version>=0?x.version:null;
 function requireActor(a:Actor,p:FirebaseFirestore.DocumentData|undefined){if(!a.uid||!['owner','super_admin'].includes(a.role)||p?.status!=='active'||p.role!==a.role)throw new HttpsError('permission-denied','Only an active owner or super administrator can manage prepaid ordering.');}
@@ -27,7 +28,7 @@ async function crmReady(db:Firestore,tx:Transaction){
  const p=actor.data();return p?.status==='active'&&['owner','super_admin'].includes(p.role)&&draft.get('status')==='draft'&&draft.get('revision')===state.draftRevision;
 }
 const publicState=(d:FirebaseFirestore.DocumentData|undefined)=>({paymentMode:'razorpay_link' as const,enabled:d?.paymentMode==='razorpay_link'&&d?.enabled===true&&d?.prepaidEnabled===true,version:readVersion(d),adId:typeof d?.adIds?.[0]==='string'?d.adIds[0]:'',productId:typeof d?.product?.productId==='string'?d.product.productId:'',sku:typeof d?.product?.sku==='string'?d.product.sku:'',...(validReviewedOffer(d?.offer)?{offer:d.offer}:{}),copy:WELCOME_BODY,prefill:PROPOSED_PREFILL,buttons:[BUTTONS.ww_order_now,BUTTONS.ww_product_info,BUTTONS.ww_talk_team],prepaidOnly:true});
-export async function manageCtwaConfig(db:Firestore,actor:Actor,input:any,phoneNumberId:string,providerReadiness?:PrepaidReadinessCheck){
+export async function manageCtwaConfig(db:Firestore,actor:Actor,input:any,phoneNumberId:string,providerReadiness?:PrepaidReadinessCheck,requirePlannedAd=false){
  if(!input||typeof input!=='object'||Array.isArray(input))throw new HttpsError('invalid-argument','Invalid request.');
  const action=input.action,ref=db.doc(path),profile=db.doc('users/'+actor.uid);
  if(action==='status'){
@@ -41,8 +42,9 @@ export async function manageCtwaConfig(db:Firestore,actor:Actor,input:any,phoneN
    const [p,d]=await Promise.all([tx.get(profile),tx.get(ref)]);requireActor(actor,p.data());
    if(!numeric(phoneNumberId))throw new HttpsError('failed-precondition','Configured WhatsApp line requires review.');
    const current=readVersion(d.data());if(current===null)throw new HttpsError('failed-precondition','Existing configuration version requires review.');
-   const providerResult=d.get('enabled')===true&&d.get('paymentMode')!=='razorpay_link'?{ready:false as const,blocker:'other_payment_mode_active'}:providerReadiness?await providerReadiness(tx,{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId,productId:choice.productId,sku:choice.sku}):{ready:false as const,blocker:'payment_link_not_ready'};
-   const provider=providerResult.ready&&!validReviewedOffer(providerResult.offer)?{ready:false as const,blocker:'campaign_offer_unverified'}:providerResult.ready&&!await crmReady(db,tx)?{ready:false as const,blocker:'crm_workflow_not_ready'}:providerResult;
+   const providerResult=d.get('enabled')===true&&d.get('paymentMode')!=='razorpay_link'?{ready:false as const,blocker:'other_payment_mode_active'}:providerReadiness?await providerReadiness(tx,{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId,productId:choice.productId,sku:choice.sku,adId:choice.adId}):{ready:false as const,blocker:'payment_link_not_ready'};
+   const planned=providerResult.ready&&requirePlannedAd?await tx.get(db.doc('whatsappPaymentLinkRuntime/config')):null;
+   const provider=planned&&(planned.get('enabled')!==true||planned.get('reviewedAdId')!==choice.adId||planned.get('activationVersion')!==1)?{ready:false as const,blocker:'ad_activation_review_required'}:providerResult.ready&&!validReviewedOffer(providerResult.offer)?{ready:false as const,blocker:'campaign_offer_unverified'}:providerResult.ready&&!await crmReady(db,tx)?{ready:false as const,blocker:'crm_workflow_not_ready'}:providerResult;
    return {...publicState(d.data()),proposal:choice,ready:provider.ready,blocker:provider.ready?'':provider.blocker,...(provider.ready?{offer:provider.offer,reviewHash:hash(JSON.stringify(['ctwa-link-owner-review-v1',actor.uid,current,WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId,choice,provider.product,provider.offer,provider.versionHash,WELCOME_BODY,PROPOSED_PREFILL]))}:{}),expectedVersion:current};
   },{readOnly:true});
  }
@@ -59,8 +61,9 @@ export async function manageCtwaConfig(db:Firestore,actor:Actor,input:any,phoneN
   if(current>=Number.MAX_SAFE_INTEGER-1)throw new HttpsError('failed-precondition','Version requires review.');
   const stamp=FieldValue.serverTimestamp(),nextVersion=current+1;
   if(enable){
+   if(requirePlannedAd){const p=await tx.get(db.doc('whatsappPaymentLinkRuntime/config'));if(p.get('enabled')!==true||p.get('reviewedAdId')!==choice!.adId||p.get('activationVersion')!==1)throw new HttpsError('failed-precondition','Exact ad activation review required.');}
    if(!await crmReady(db,tx))throw new HttpsError('failed-precondition','Existing CRM workflow requires review.');
-   const provider=await providerReadiness!(tx,{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId,productId:choice!.productId,sku:choice!.sku});
+   const provider=await providerReadiness!(tx,{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId,productId:choice!.productId,sku:choice!.sku,adId:choice!.adId});
    if(!provider.ready||!validReviewedOffer(provider.offer)||provider.product.productId!==choice!.productId||provider.product.sku!==choice!.sku||provider.product.quantity!==1||typeof provider.versionHash!=='string'||!(/^[a-f0-9]{64}$/).test(provider.versionHash))throw new HttpsError('failed-precondition','Razorpay payment-link readiness and current product require review.');
    const expected=hash(JSON.stringify(['ctwa-link-owner-review-v1',actor.uid,current,WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId,choice,provider.product,provider.offer,provider.versionHash,WELCOME_BODY,PROPOSED_PREFILL]));
    if(expected!==input.reviewHash)throw new HttpsError('aborted','Reviewed configuration changed. Review again.');
@@ -76,6 +79,6 @@ export async function manageCtwaConfig(db:Firestore,actor:Actor,input:any,phoneN
 export const manageWhatsAppCtwaOrdering=onCall({cors:callableCors,region:'asia-south1',serviceAccount:runtime,secrets:[phone,...linkRefreshSecrets]},async request=>{
  const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in first.');
  const db=getFirestore();
- if(['owner','super_admin'].includes(String(request.auth?.token.role??''))&&['review','enable'].includes(request.data?.action)&&Object.keys(request.data).sort().join(',')===(request.data.action==='review'?'action,adId,productId,sku':'action,adId,expectedVersion,productId,requestId,reviewHash,sku')&&numeric(request.data.adId)&&request.data.sku==='pulp'&&typeof request.data?.productId==='string'&&await refreshReleasedPaymentLink(db,{kind:'owner',uid,role:String(request.auth?.token.role??''),productId:request.data.productId},phone.value().trim())==='retry')throw new HttpsError('unavailable','Scoped payment connection is refreshing. Retry.');
- return manageCtwaConfig(db,{uid,role:String(request.auth?.token.role??'')},request.data,phone.value(),(tx,input)=>paymentLinkCtwaReadiness(db,tx,input));
+ if(['owner','super_admin'].includes(String(request.auth?.token.role??''))&&['review','enable'].includes(request.data?.action)&&Object.keys(request.data).sort().join(',')===(request.data.action==='review'?'action,adId,productId,sku':'action,adId,expectedVersion,productId,requestId,reviewHash,sku')&&numeric(request.data.adId)&&request.data.sku==='pulp'&&typeof request.data?.productId==='string'&&await refreshReleasedPaymentLink(db,{kind:'owner',uid,role:String(request.auth?.token.role??''),productId:request.data.productId,adId:request.data.adId},phone.value().trim())==='retry')throw new HttpsError('unavailable','Scoped payment connection is refreshing. Retry.');
+ return manageCtwaConfig(db,{uid,role:String(request.auth?.token.role??'')},request.data,phone.value(),(tx,input)=>paymentLinkCtwaReadiness(db,tx,input),WHATSAPP_PAYMENT_LINK_ENABLED);
 });
