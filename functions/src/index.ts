@@ -120,3 +120,7 @@ export {manageStaffOrderPush,notifyStaffPaidOnlineOrder} from './customerStore/s
 export {manageQrCodes,resolveQrCode} from "./qr/manageQrCodes.js";
 
 export {advanceExistingInvoiceSequence} from './pos/advanceExistingInvoiceSequence.js';
+
+export {dispatchWhatsAppPaymentLink} from './whatsapp/paymentLinkRuntime.js';
+
+export {manageWhatsAppPulpCampaignOffer} from './whatsapp/paymentLinkCampaignOffer.js';

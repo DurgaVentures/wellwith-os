@@ -4,6 +4,7 @@ import { defineSecret } from 'firebase-functions/params';
 import { HttpsError, onCall, onRequest } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
 import { priceCustomerCart } from './checkoutPricing.js';
+import {handleWhatsAppPaymentLinkEvent,linkCaptureSecrets} from '../whatsapp/paymentLinkRuntime.js';
 import {capturedPaymentAction,canRecordFailedPayment} from './orderStatusRegressionGuard.js';
 
 const REGION = 'asia-south1';
@@ -216,7 +217,7 @@ export async function recordVerifiedRazorpayWebhookEvent(eventId:string,name:str
 }
 
 export const razorpayCustomerWebhook = onRequest(
-  { region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [webhookSecret] },
+  { region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [webhookSecret,...linkCaptureSecrets] },
   async (req, res) => {
     if (req.method !== 'POST') { res.status(405).send('Method not allowed'); return; }
     const signature = String(req.get('x-razorpay-signature') ?? '');
@@ -227,6 +228,8 @@ export const razorpayCustomerWebhook = onRequest(
     const eventId = String(req.get('x-razorpay-event-id') ?? '');
     const event = JSON.parse(raw.toString('utf8')) as Record<string, any>;
     const name = String(event.event ?? '');
+    const linkResult=await handleWhatsAppPaymentLinkEvent(event,raw,signature,webhookSecret.value(),eventId);
+    if(linkResult!==null){res.status(linkResult==='provider_unavailable'?503:200).send(linkResult==='provider_unavailable'?'Try again':'OK');return;}
     const payment = event.payload?.payment?.entity;
     if (!eventId || !payment?.order_id || !payment?.id) { res.status(200).send('Ignored'); return; }
 

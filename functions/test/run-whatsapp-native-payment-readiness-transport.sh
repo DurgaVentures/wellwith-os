@@ -19,8 +19,8 @@ globalThis.fetch=async(input,options)=>{
  if(url.pathname.endsWith('/message_templates')&&url.searchParams.get('name')==='wellwith_order_payment_v1'&&url.searchParams.get('fields')==='name,status,category,sub_category,language,components')return Response.json({data:[{name:'wellwith_order_payment_v1',status:'APPROVED',category:'UTILITY',sub_category:'ORDER_DETAILS',language:'en',components:[{type:'BODY',text:'private-fixture text'},{type:'BUTTONS',buttons:[{type:'PAYMENT_REQUEST',text:'Review and Pay'}]}]}]});
  throw Error('Unexpected provider route');
 };
-const {checkWhatsAppPaymentConfiguration,sendApprovedWhatsAppTemplate}=require('../lib/index.js');
-module.exports={checkWhatsAppPaymentConfiguration,sendApprovedWhatsAppTemplate};
+const {checkWhatsAppPaymentConfiguration,sendApprovedWhatsAppTemplate,manageWhatsAppPulpCampaignOffer,dispatchWhatsAppPaymentLink,razorpayCustomerWebhook}=require('../lib/index.js');
+module.exports={checkWhatsAppPaymentConfiguration,sendApprovedWhatsAppTemplate,manageWhatsAppPulpCampaignOffer,dispatchWhatsAppPaymentLink,razorpayCustomerWebhook};
 JS
 printf '%s\n' 'WHATSAPP_PHONE_NUMBER_ID=999000111' 'WHATSAPP_ACCESS_TOKEN=synthetic-native-meta' 'RAZORPAY_KEY_ID=rzp_test_synthetic' 'RAZORPAY_KEY_SECRET=synthetic-key' 'RAZORPAY_WEBHOOK_SECRET=synthetic-webhook' > "$fixture/.secret.local"
 printf '{"functions":{"source":"%s","runtime":"nodejs22"},"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"auth":{"host":"127.0.0.1","port":9099},"firestore":{"host":"127.0.0.1","port":8080},"functions":{"host":"127.0.0.1","port":5001},"ui":{"enabled":false},"singleProjectMode":true}}\n' "$fixture" > "$config"
