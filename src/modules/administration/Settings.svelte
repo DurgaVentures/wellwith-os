@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
+  import { inspectInvoiceSequence, sequenceFinancialYearAt, validSequenceRequest, verifiedPrefix, type SequenceRequest, type SequenceReader, type SequenceProof } from './invoiceSequenceReview';
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { collection, doc, getCountFromServer, getDoc, getDocs, limit, orderBy, query, runTransaction, setDoc, updateDoc, where, writeBatch, serverTimestamp } from 'firebase/firestore';
+  import { collection, doc, getCountFromServer, getDoc, getDocFromServer, getDocs, limit, orderBy, query, runTransaction, setDoc, updateDoc, where, writeBatch, serverTimestamp } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
   import { httpsCallable } from 'firebase/functions';
   import WarehouseMaster from './WarehouseMaster.svelte';
@@ -163,12 +165,7 @@
     }
   }
 
-  function currentInvoiceFinancialYear(): string {
-    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit' }).formatToParts(new Date());
-    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
-    const year = Number(values.year), month = Number(values.month);
-    return month >= 4 ? `${year}-${String(year + 1).slice(-2)}` : `${year - 1}-${String(year).slice(-2)}`;
-  }
+  function currentInvoiceFinancialYear(): string { return sequenceFinancialYearAt(); }
 
   async function loadInvoiceSequences() {
     if (!db || !isSuperAdmin) return;
@@ -194,65 +191,140 @@
     invoiceSequenceRows = invoiceSequenceRows.map(row => row.channel === channel ? { ...row, inputNext: value, error: '', notice: '' } : row);
   }
 
-  async function saveNextInvoiceNumber(channel: InvoiceSeries) {
-    if(pendingSettings||settingsRecoveryBlocked)return;
-    if (!db || !auth?.currentUser || !isSuperAdmin) return;
-    const row = invoiceSequenceRows.find(item => item.channel === channel);
-    if (!row || row.saving) return;
-    const requested = Number(row.inputNext);
-    if (!Number.isSafeInteger(requested) || requested < 1 || requested > 999999) {
-      invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, error: 'Enter a whole number between 1 and 999999.' } : item);
-      return;
+  type PendingSequence={uid:string;payload:SequenceRequest};
+  let sequencePending=$state<PendingSequence|null>(null),sequenceRecoveryBlocked=$state(false),sequenceBusy=$state(false),sequenceMessage=$state(''),sequenceMessageOk=$state(false);
+  let sequenceGeneration=0,sequenceDisposed=false;
+  const sequenceKey=(uid:string)=>'wellwith-invoice-sequence-recovery-v1:'+uid;
+  const sequenceLocked=()=>sequenceBusy||!!sequencePending||sequenceRecoveryBlocked;
+  onDestroy(()=>{sequenceDisposed=true;sequenceGeneration++;});
+  function restoreSequence(uid:string){
+    sequencePending=null;sequenceRecoveryBlocked=false;sequenceBusy=false;sequenceMessage='';sequenceMessageOk=false;
+    try{const raw=sessionStorage.getItem(sequenceKey(uid));if(!raw)return;const p=JSON.parse(raw);
+      if(p?.uid!==uid||!validSequenceRequest(p.payload))throw new Error('Invalid recovery marker');
+      sequencePending=p;
+    }catch{sequenceRecoveryBlocked=true;}
+  }
+  const sameSequenceActor=(uid:string,generation:number)=>!sequenceDisposed&&auth?.currentUser?.uid===uid&&sequenceGeneration===generation&&authorized&&isSuperAdmin;
+  function assertSequenceActor(uid:string,generation:number){
+    if(!sameSequenceActor(uid,generation))throw new Error('Account or module changed. Refresh current numbering before continuing.');
+  }
+  async function verifySequenceClaim(uid:string,generation:number){
+    assertSequenceActor(uid,generation);if(!navigator.onLine)throw new Error('Connect to the internet to verify the invoice sequence.');
+    const user=auth!.currentUser!;const token=await user.getIdTokenResult(true);
+    assertSequenceActor(uid,generation);
+    if(token.claims.role!=='super_admin')throw new Error('Active Super Admin authorization is required. Refresh your sign-in.');
+  }
+  const freshSequenceReader:SequenceReader=async(collectionName,id)=>{
+    const snap=await getDocFromServer(doc(db!,collectionName,id));
+    if(snap.metadata.fromCache||snap.metadata.hasPendingWrites)throw new Error('Current server numbering evidence is unavailable. Nothing was sent.');
+    return {exists:snap.exists(),data:snap.data()??{}};
+  };
+  function rowSequenceMessage(channel:InvoiceSeries,message:string,ok=false){
+    invoiceSequenceRows=invoiceSequenceRows.map(item=>item.channel===channel?{...item,error:ok?'':message,notice:ok?message:''}:item);
+  }
+  async function refreshConfirmedSequence(payload:SequenceRequest,uid:string,generation:number){
+    try{
+      const sequenceId=payload.channel+'_'+payload.financialYear.replace('-','_');
+      const [profile,settings,counter]=await Promise.all([freshSequenceReader('users',uid),freshSequenceReader('businessSettings','invoice'),freshSequenceReader('invoiceSequences',sequenceId)]);
+      assertSequenceActor(uid,generation);
+      if(profile.data.status!=='active'||profile.data.role!=='super_admin'||payload.financialYear!==currentInvoiceFinancialYear())throw new Error('Current account or financial year changed.');
+      const next=counter.data.lastNumber, prefix=verifiedPrefix(settings.data,$state.snapshot(form),payload.channel);
+      if(!counter.exists||counter.data.series!==payload.channel||counter.data.financialYear!==payload.financialYear||typeof next!=='number'||!Number.isSafeInteger(next)||next<0||prefix!==payload.prefix)throw new Error('Current sequence changed.');
+      invoiceSequenceRows=invoiceSequenceRows.map(row=>row.channel===payload.channel?{...row,initialized:true,prefix,currentNext:next+1,inputNext:String(next+1),error:'',notice:'Adjustment confirmed. Current next bill: '+prefix+payload.financialYear+'/'+String(next+1).padStart(6,'0')+'.'}:row);
+      sequenceMessage='Invoice number request confirmed. Current next bill: '+prefix+payload.financialYear+'/'+String(next+1).padStart(6,'0')+'.';sequenceMessageOk=true;
+    }catch{if(sameSequenceActor(uid,generation)){sequenceMessage='Invoice number request confirmed. Refresh invoice sequences to see the current next number.';sequenceMessageOk=true;}}
+  }
+  async function sendSequence(uid:string,generation:number){
+    if(!sequencePending||sequencePending.uid!==uid)return;
+    if(!functions){sequenceMessage='Numbering service unavailable. The reviewed request is retained; retry when connected.';sequenceMessageOk=false;return;}
+    const pending=$state.snapshot(sequencePending);const payload=pending.payload;
+    try{
+      await verifySequenceClaim(uid,generation);
+      const actor=await freshSequenceReader('users',uid);assertSequenceActor(uid,generation);
+      if(actor.data.status!=='active'||actor.data.role!=='super_admin')throw new Error('Active Super Admin access required.');
+      const result=(await httpsCallable<SequenceRequest,{sequenceId:string;nextNumber:number;replayed:boolean}>(functions,'advanceExistingInvoiceSequence')(payload)).data;
+      if(result?.sequenceId!==payload.channel+'_'+payload.financialYear.replace('-','_')||result.nextNumber!==payload.nextNumber||typeof result.replayed!=='boolean')throw new Error('Numbering confirmation unavailable.');
+      // Only this account's immutable saved marker is removed. Account switches never apply stale UI.
+      const raw=sessionStorage.getItem(sequenceKey(uid));const recorded=raw?JSON.parse(raw):null;
+      if(recorded&&(recorded.uid!==uid||JSON.stringify(recorded.payload)!==JSON.stringify(payload)))throw new Error('Saved numbering recovery marker changed. Retry the original reviewed request.');
+      sessionStorage.removeItem(sequenceKey(uid));
+      if(!sameSequenceActor(uid,generation))return;
+      sequencePending=null;sequenceRecoveryBlocked=false;await refreshConfirmedSequence(payload,uid,generation);
+    }catch(e){
+      if(!sameSequenceActor(uid,generation))return;
+      const code=(e as {code?:string})?.code;
+      // A server precondition/argument rejection is definitive; no legacy fallback.
+      if(['functions/invalid-argument','functions/failed-precondition','functions/already-exists','functions/not-found'].includes(code??'')){
+        try{const raw=sessionStorage.getItem(sequenceKey(uid));const recorded=raw?JSON.parse(raw):null;
+          if(recorded&&(recorded.uid!==uid||JSON.stringify(recorded.payload)!==JSON.stringify(payload)))throw new Error('Recovery marker changed');
+          sessionStorage.removeItem(sequenceKey(uid));sequencePending=null;sequenceMessage=(e instanceof Error?e.message:'Adjustment rejected.')+' Refresh and review. No legacy save was attempted.';sequenceMessageOk=false;
+        }catch{sequenceRecoveryBlocked=true;sequenceMessage='Unable to clear the saved numbering request safely. Keep this account and reload this tab to recover it.';sequenceMessageOk=false;}
+      }else{sequenceMessage='Invoice number request outcome not confirmed. Retry the same reviewed request; no legacy save was attempted.';sequenceMessageOk=false;}
     }
-    if (requested < row.currentNext) {
-      invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, error: `Cannot move backwards or reuse a number. Minimum next number: ${row.currentNext}.` } : item);
-      return;
-    }
-    invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, saving: true, error: '', notice: '' } : item);
-    const sequenceRef = doc(db, 'invoiceSequences', row.sequenceId);
-    const uid = auth.currentUser.uid;
-    try {
-      if (!row.initialized) {
-        await runTransaction(db, async tx => {
-          const snap = await tx.get(sequenceRef);
-          if (!snap.exists()) {
-            tx.set(sequenceRef, {
-              series: row.channel, financialYear: row.financialYear, lastNumber: 0,
-              lastInvoiceNo: '', lastSaleId: '',
-              createdAt: serverTimestamp(), createdBy: uid,
-              updatedAt: serverTimestamp(), updatedBy: uid
-            });
-          }
-        });
-      }
-      await runTransaction(db, async tx => {
-        const snap = await tx.get(sequenceRef);
-        if (!snap.exists()) throw new Error('Invoice sequence could not be initialized. Refresh and retry.');
-        const data = snap.data();
-        if (data.series !== row.channel || data.financialYear !== row.financialYear) throw new Error('The invoice sequence belongs to a different channel or financial year.');
-        const currentLast = Number(data.lastNumber ?? 0);
-        if (!Number.isSafeInteger(currentLast) || currentLast < 0) throw new Error('Stored invoice sequence is invalid.');
-        const minimumNext = currentLast + 1;
-        if (requested < minimumNext) throw new Error(`Another invoice was numbered while this page was open. Refresh; the next available number is ${minimumNext}.`);
-        if (requested === minimumNext) return;
-        tx.update(sequenceRef, {
-          lastNumber: requested - 1,
-          updatedAt: serverTimestamp(),
-          updatedBy: uid,
-          lastManualAdjustmentAt: serverTimestamp(),
-          lastManualAdjustmentBy: uid,
-          lastManualAdjustmentFrom: minimumNext,
-          lastManualAdjustmentTo: requested
-        });
+  }
+  async function retrySequence(){
+    if(sequenceBusy||sequenceRecoveryBlocked||!sequencePending||pendingSettings||settingsRecoveryBlocked||!auth?.currentUser||!isSuperAdmin||!authorized)return;
+    const uid=auth.currentUser.uid,generation=sequenceGeneration;
+    if(sequencePending.uid!==uid)return;
+    sequenceBusy=true;try{await sendSequence(uid,generation);}finally{if(sameSequenceActor(uid,generation))sequenceBusy=false;}
+  }
+  async function saveLegacyInvoiceNumber(row:InvoiceSequenceRow,requested:number,proof:SequenceProof,uid:string,generation:number,config:Record<string,unknown>){
+    // Preserve existing deliberately separate zero initialization (rules require a zero create)
+    // and forward-only direct adjustment. Recheck the exact classified evidence inside each
+    // transaction so a concurrent checkout cannot silently turn this into a canonical edit.
+    const ref=doc(db!,'invoiceSequences',row.sequenceId);
+    let reviewed=row,expected=proof;
+    if(proof.kind==='legacy-missing'){
+      await runTransaction(db!,async tx=>{
+        const reader:SequenceReader=async(c,i)=>{const v=await tx.get(doc(db!,c,i));return {exists:v.exists(),data:v.data()??{}};};
+        const live=await inspectInvoiceSequence(reader,uid,row,config);
+        assertSequenceActor(uid,generation);
+        if(live.kind!=='legacy-missing'||live.signature!==proof.signature)throw new Error('Sequence changed. Refresh and review.');
+        tx.set(ref,{series:row.channel,financialYear:row.financialYear,lastNumber:0,lastInvoiceNo:'',lastSaleId:'',createdAt:serverTimestamp(),createdBy:uid,updatedAt:serverTimestamp(),updatedBy:uid});
       });
-      await loadInvoiceSequences();
-      invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, notice: `Next bill number set to ${item.prefix}${item.financialYear}/${String(requested).padStart(6, '0')}.` } : item);
-    } catch (e) {
-      const message = e instanceof Error ? e.message : 'Unable to update invoice sequence.';
-      invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, error: message } : item);
-    } finally {
-      invoiceSequenceRows = invoiceSequenceRows.map(item => item.channel === channel ? { ...item, saving: false } : item);
+      assertSequenceActor(uid,generation);
+      reviewed={...row,initialized:true,currentNext:1};
+      expected={kind:'canonical',signature:JSON.stringify([0,['string',''],['string',''],[]]),expectedLast:0,prefix:proof.prefix};
     }
+    await runTransaction(db!,async tx=>{
+      const reader:SequenceReader=async(c,i)=>{const v=await tx.get(doc(db!,c,i));return {exists:v.exists(),data:v.data()??{}};};
+      const live=await inspectInvoiceSequence(reader,uid,reviewed,config);
+      assertSequenceActor(uid,generation);
+      if(live.kind!==expected.kind||live.signature!==expected.signature||live.expectedLast!==expected.expectedLast)throw new Error('Sequence evidence changed. Refresh and review.');
+      const minimumNext=live.expectedLast+1;
+      if(requested<minimumNext)throw new Error('Another invoice was numbered. Refresh and review.');
+      if(requested===minimumNext)return;
+      tx.update(ref,{lastNumber:requested-1,updatedAt:serverTimestamp(),updatedBy:uid,lastManualAdjustmentAt:serverTimestamp(),lastManualAdjustmentBy:uid,lastManualAdjustmentFrom:minimumNext,lastManualAdjustmentTo:requested});
+    });
+  }
+  async function saveNextInvoiceNumber(channel: InvoiceSeries) {
+    if(pendingSettings||settingsRecoveryBlocked||sequenceLocked()||saving||loading||leadSequenceSaving||!db||!auth?.currentUser||!isSuperAdmin||!authorized)return;
+    const row=invoiceSequenceRows.find(item=>item.channel===channel);if(!row||row.saving)return;
+    const requested=Number(row.inputNext);
+    if(!Number.isSafeInteger(requested)||requested<1||requested>999999||requested<row.currentNext){rowSequenceMessage(channel,'Enter a whole number between '+row.currentNext+' and 999999. Numbers cannot move backwards.');return;}
+    const uid=auth.currentUser.uid,generation=sequenceGeneration,config=$state.snapshot(form);
+    sequenceBusy=true;sequenceMessage='';sequenceMessageOk=false;let legacyAttempted=false;
+    invoiceSequenceRows=invoiceSequenceRows.map(item=>item.channel===channel?{...item,saving:true,error:'',notice:''}:item);
+    try{
+      await verifySequenceClaim(uid,generation);
+      const proof=await inspectInvoiceSequence(freshSequenceReader,uid,row,config);
+      assertSequenceActor(uid,generation);
+      const payload:SequenceRequest={requestId:crypto.randomUUID(),channel,financialYear:row.financialYear,prefix:proof.prefix,expectedLast:proof.expectedLast,nextNumber:requested};
+      if(proof.kind==='canonical'){
+        if(!functions)throw new Error('Numbering service unavailable. Nothing was sent.');
+        const record={uid,payload};
+        try{sessionStorage.setItem(sequenceKey(uid),JSON.stringify(record));}catch{sequenceRecoveryBlocked=true;throw new Error('Recovery storage unavailable. No numbering request was sent.');}
+        sequencePending=record;
+        await sendSequence(uid,generation);
+        return;
+      }
+      const reason=proof.kind==='legacy-missing'?'The current financial year counter is not initialized.':'The existing counter has a noncanonical previous-invoice pointer.';
+      if(!window.confirm(reason+' Continue using the existing legacy numbering workflow? The verified server adjustment is not available for this record.')){rowSequenceMessage(channel,'Legacy numbering not submitted.');return;}
+      assertSequenceActor(uid,generation);
+      legacyAttempted=true;await saveLegacyInvoiceNumber(row,requested,proof,uid,generation,config);
+      if(sameSequenceActor(uid,generation))await refreshConfirmedSequence(payload,uid,generation);
+    }catch(e){if(sameSequenceActor(uid,generation))rowSequenceMessage(channel,(e instanceof Error?e.message:'Unable to verify numbering.')+(legacyAttempted?' Legacy initialization or adjustment may be incomplete. Refresh the actual counter before retrying.':' Refresh and review; no automatic alternative was sent.'));}
+    finally{if(sameSequenceActor(uid,generation)){sequenceBusy=false;invoiceSequenceRows=invoiceSequenceRows.map(item=>item.channel===channel?{...item,saving:false}:item);}}
   }
 
   function leadCreatedAtValue(value: unknown): number {
@@ -310,7 +382,7 @@
   }
 
   async function saveNextLeadNumber() {
-    if(pendingSettings||settingsRecoveryBlocked)return;
+    if(pendingSettings||settingsRecoveryBlocked||sequenceLocked())return;
     if (!db || !auth?.currentUser || !isSuperAdmin) {
       leadNumberError = 'Only Super Admin can change the next lead number.';
       return;
@@ -363,7 +435,7 @@
   }
 
   async function renumberExistingLeads() {
-    if(pendingSettings||settingsRecoveryBlocked)return;
+    if(pendingSettings||settingsRecoveryBlocked||sequenceLocked())return;
     if (!db || !auth?.currentUser || !isSuperAdmin) {
       leadNumberError = 'Only Super Admin can renumber existing leads.';
       return;
@@ -497,7 +569,7 @@
   }
 
   async function save(){
-    if(saving||loading||settingsRecoveryBlocked)return;
+    if(saving||loading||settingsRecoveryBlocked||sequenceLocked())return;
     if(pendingSettings){await submitSettings();return;}
     error='';notice='';
     if(!functions||!auth?.currentUser||!authorized)return;
@@ -513,7 +585,7 @@
     await submitSettings();
   }
   async function submitSettings(){
-    if(!functions||!auth?.currentUser||!pendingSettings||saving||loading||!authorized||settingsRecoveryBlocked)return;
+    if(!functions||!auth?.currentUser||!pendingSettings||saving||loading||!authorized||settingsRecoveryBlocked||sequenceLocked())return;
     if(auth.currentUser.uid!==pendingSettings.uid){error='Sign in with the account that reviewed these settings.';return;}
     const p=$state.snapshot(pendingSettings);saving=true;error='';notice='';
     try{
@@ -546,7 +618,7 @@
     notice = 'Defaults loaded into the form. Click Save changes to store them.';
   }
 
-  if (auth) observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(uid)restoreSettings(uid);else{pendingSettings=null;settingsRecoveryBlocked=false;expectedSettings=null;}void load();});
+  if (auth) observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;sequenceGeneration++;if(uid){restoreSettings(uid);restoreSequence(uid);}else{pendingSettings=null;settingsRecoveryBlocked=false;expectedSettings=null;sequencePending=null;sequenceRecoveryBlocked=false;sequenceBusy=false;sequenceMessage='';}void load();});
   else { loading = false; error = 'Firebase Authentication is not configured.'; }
   import './Settings.css';
 </script>
@@ -554,10 +626,14 @@
 <div class="settings-module">
 <div class="page-heading">
   <div><p class="eyebrow">ADMINISTRATION</p><h1>Settings</h1><p class="muted">Company identity, GST, invoices, printer and operating defaults.</p></div>
-  <div class="head-actions"><span class="saved-label">{dirty ? 'Unsaved changes' : loadedAt ? `Loaded ${loadedAt}` : 'Firestore settings'}</span><button class="secondary" onclick={load} disabled={loading || saving || !!pendingSettings || settingsRecoveryBlocked}>↻ Refresh</button><button class="primary" onclick={save} disabled={loading || saving || !authorized || settingsRecoveryBlocked || (!pendingSettings&&(!dirty||!expectedSettings))}>{saving?'Saving…':pendingSettings?'Retry same settings':'Save changes'}</button></div>
+  <div class="head-actions"><span class="saved-label">{dirty ? 'Unsaved changes' : loadedAt ? `Loaded ${loadedAt}` : 'Firestore settings'}</span><button class="secondary" onclick={load} disabled={loading || saving || !!pendingSettings || settingsRecoveryBlocked || sequenceLocked()}>↻ Refresh</button><button class="primary" onclick={save} disabled={loading || saving || !authorized || settingsRecoveryBlocked || sequenceLocked() || (!pendingSettings&&(!dirty||!expectedSettings))}>{saving?'Saving…':pendingSettings?'Retry same settings':'Save changes'}</button></div>
 </div>
 
-{#if pendingSettings}<div class="message error">Business settings request awaiting confirmation. Retry the same saved settings above.</div>{/if}
+{#if sequencePending&&pendingSettings}<div class="message error">Both numbering and business settings have unresolved recovery markers. No new action can be sent from this tab; ask Super Admin support to review the saved requests.</div>{/if}
+ {#if sequencePending}<div class="message error">Invoice numbering request awaiting confirmation. <button type="button" class="secondary" onclick={retrySequence} disabled={sequenceBusy||sequenceRecoveryBlocked||loading||!authorized||!isSuperAdmin||!!pendingSettings}>Retry same numbering request</button></div>{/if}
+ {#if sequenceRecoveryBlocked}<div class="message error">Invoice numbering recovery storage unavailable. Changes are blocked in this tab.</div>{/if}
+ {#if sequenceMessage}<div class={sequenceMessageOk?'message success':'message error'}>{sequenceMessage}</div>{/if}
+ {#if pendingSettings}<div class="message error">Business settings request awaiting confirmation. Retry the same saved settings above.</div>{/if}
 {#if settingsRecoveryBlocked}<div class="message error">Recovery storage unavailable. Settings changes are blocked in this tab.</div>{/if}
 {#if error}<div class="message error">{error}</div>{/if}
 {#if notice}<div class="message success">{notice}</div>{/if}
@@ -566,7 +642,7 @@
 {:else if !authorized}
   <section class="panel"><h2>Access required</h2><p class="muted">Sign in with an active Owner or Super Admin profile to manage business settings.</p></section>
 {:else}
-  <div class="settings-layout" inert={saving||!!pendingSettings||settingsRecoveryBlocked}>
+  <div class="settings-layout" inert={saving||!!pendingSettings||settingsRecoveryBlocked||sequenceLocked()}>
     <div class="settings-mobile-select"><label for="settings-section">Settings section</label><select id="settings-section" bind:value={activeTab}><option value="company">Company &amp; GST</option><option value="billing">Billing &amp; invoices</option><option value="exhibition">Exhibition workspace</option><option value="printer">Printer</option><option value="operations">Operations</option><option value="warehouses">Warehouse master</option>{#if isSuperAdmin}<option value="lead-numbering">Lead numbering</option>{/if}</select></div>
     <nav class="settings-nav" aria-label="Settings sections">
       <button class:active={activeTab==='company'} onclick={()=>activeTab='company'}><span>01</span><b>Company & GST</b><small>Legal identity and registration</small></button>
@@ -622,7 +698,7 @@
                 {/each}
               </div>
             {/if}
-            <div class="info-note">Numbers can only move forward. Existing invoices are never renumbered and an already-used number cannot be reused. If a series has not been used in this financial year, saving initializes its counter safely. POS always allocates the final number inside the checkout transaction.</div>
+            <div class="info-note">Numbers can only move forward. Existing invoices are never renumbered and an already-used number cannot be reused. Existing canonical counters are checked online before saving. Missing or historical noncanonical counters retain a separate legacy confirmation. POS always allocates the final number inside the checkout transaction.</div>
             <div class="panel-footer"><button class="secondary" onclick={loadInvoiceSequences}>Refresh invoice sequences</button></div>
           </div>
         {/if}
