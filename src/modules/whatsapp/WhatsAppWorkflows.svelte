@@ -57,6 +57,7 @@
   let visualSelected=$state('trigger');
   type EditorSession={id:string;revision:number;definition:Definition;sample:Sample;confirmedDefinition:string;pending:Save|null};
   const editorSessions=new Map<string,EditorSession>();
+  let resumeSharedActiveId='';
   const editorCurrent=(uid:string,generation:number)=>runtimeMounted&&!!uid&&runtimeActorUid===uid&&runtimeGeneration===generation&&auth?.currentUser?.uid===uid;
   const reasonText:Record<string,string>={
     invalid_link:'The saved sender link has an invalid lead reference.',
@@ -113,6 +114,13 @@
     if (/invalid-argument|failed-precondition|not-found/.test(code)) return e instanceof Error?e.message:'Review the draft fields.';
     return 'Connection unavailable. Try again.';
   }
+  function resumeSharedActive(){
+    if(!resumeSharedActiveId||!ready||runtimeLoading||!runtime||!editorCurrent(runtimeActorUid,runtimeGeneration))return;
+    const draftId=resumeSharedActiveId;resumeSharedActiveId='';
+    if(editor||runtime.canReviewIdentity!==true||runtime.enabled!==true||runtime.draftId!==draftId)return;
+    const fresh=drafts.find(d=>d.id===draftId&&d.revision===runtime?.draftRevision);
+    if(fresh)edit(fresh);
+  }
   async function load(){
     const uid=runtimeActorUid,generation=runtimeGeneration;if(!editorCurrent(uid,generation))return;
     loading=true;error='';ready=false;
@@ -123,14 +131,18 @@
       const previous=editorSessions.get(uid);
       if(previous&&!editor){editorSessions.delete(uid);id=previous.id;revision=previous.revision;definition=cloned(previous.definition);sample=cloned(previous.sample);confirmedDefinition=previous.confirmedDefinition;pending=previous.pending?cloned(previous.pending):null;editor=true;visualSelected='trigger';if(pending)error='Save not confirmed. Retry the identical draft to avoid duplication.';if(definition.trigger.kind==='button_reply'||definition.steps.some(step=>step.kind==='send_template'))void loadTemplates();}
     } catch(e){if(editorCurrent(uid,generation)){drafts=[];error=describe(e);}}
-    finally{if(editorCurrent(uid,generation))loading=false;}
+    finally{if(editorCurrent(uid,generation)){loading=false;resumeSharedActive();}}
   }
   onMount(()=>{
     runtimeMounted=true;
     const stop=auth?onAuthStateChanged(auth,user=>{
       const next=user?.uid??'';
       if(next!==runtimeActorUid){
-        if(runtimeActorUid&&editor)editorSessions.set(runtimeActorUid,{id,revision,definition:cloned(definition),sample:cloned(sample),confirmedDefinition,pending:pending?cloned(pending):null});
+        // Active CRM drafts are shared, locked server records. Carry only the ID
+        // across accounts; reload the new actor's authorized draft and runtime.
+        // Never carry a previous actor's activation retry or editable values.
+        resumeSharedActiveId=editor&&!pending&&runtime?.enabled===true&&runtime.draftId===id?id:'';
+        if(runtimeActorUid&&editor&&!resumeSharedActiveId)editorSessions.set(runtimeActorUid,{id,revision,definition:cloned(definition),sample:cloned(sample),confirmedDefinition,pending:pending?cloned(pending):null});
         editor=false;definition=empty();sample={kind:'message_received',value:'',template:'',windowOpen:true,consent:false,existingLead:false};id='';revision=0;confirmedDefinition='';pending=null;preview=null;visualSelected='trigger';drafts=[];templates=[];templatesLoaded=false;templateLoading=false;templateError='';saving=false;testing=false;ready=false;loading=!!next;hasMore=false;error='';notice='';review=null;reviewId='';inspecting='';reviewError='';
         runtimeGeneration++;runtimeActorUid=next;runtime=null;runtimeCheckedAt='';runtimeError='';runtimeLoading=false;
         activationPending=null;pendingActivationUid='';activating=false;enableRoutingMode='legacy_default';
@@ -157,7 +169,7 @@
       if(current()){runtime=status;runtimeCheckedAt=new Date().toISOString();}
     }catch{
       if(current()){runtime=null;runtimeCheckedAt='';runtimeError='Could not read live CRM workflow status. Retry before enabling.';}
-    }finally{if(current())runtimeLoading=false;}
+    }finally{if(current()){runtimeLoading=false;resumeSharedActive();}}
   }
   async function changeActivation(action:Activation['action'],mode?:RoutingMode){
     const uid=runtimeActorUid,generation=runtimeGeneration;
