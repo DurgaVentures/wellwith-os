@@ -7,6 +7,7 @@ import {mergePreviousRetailPrices} from './previousPurchasePricing.js';
 import {activeOffer,indiaOfferDate,repeatPurchaseUnitPrice,toPaise} from './quantityPricing.js';
 import {manageQuantityOffers,normalizedQuantityOffers,QUANTITY_CONFIG} from './quantityOfferAdmin.js';
 import {historicalReorderProductId} from './historyReorder.js';
+import {readEnrollmentFence,revokeEnrollmentFence} from '../whatsapp/orderEnrollmentFence.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -54,28 +55,23 @@ export const manageCustomerStoreAccess = onCall(
     if (!customerId || customerId.includes('/')) throw new HttpsError('invalid-argument', 'Select a valid customer.');
     const customerRef = db.collection('customers').doc(customerId);
     const credentialRef = db.collection('customerStoreCredentials').doc(customerId);
-    const [customerSnap, credentialSnap] = await Promise.all([customerRef.get(), credentialRef.get()]);
-    if (!customerSnap.exists || customerSnap.data()?.status === 'inactive') throw new HttpsError('not-found', 'An active customer record is required.');
-    const customer = customerSnap.data()!;
-    const mobile = normalizeMobile(String(customer.mobileNormalized ?? customer.mobile ?? ''));
-    const now = FieldValue.serverTimestamp();
-    if (action === 'disable') {
-      if (credentialSnap.exists) await credentialRef.set({ enabled: false, updatedAt: now, updatedBy: uid }, { merge: true });
-      return { action: 'disabled' };
-    }
-    if (action === 'issuePin' && credentialSnap.exists && credentialSnap.data()?.enabled === true) {
-      throw new HttpsError('already-exists', 'Customer store access already exists. Use Reset PIN instead.');
-    }
-    const pin = temporaryPin();
-    const salt = randomBytes(16).toString('hex');
-    await credentialRef.set({
-      customerId, mobile, pinSalt: salt, pinHash: hashPin(pin, salt),
-      enabled: true, mustChangePin: true, failedAttempts: 0, lockedUntil: null,
-      createdAt: credentialSnap.exists ? credentialSnap.data()?.createdAt ?? now : now,
-      createdBy: credentialSnap.exists ? credentialSnap.data()?.createdBy ?? uid : uid,
-      updatedAt: now, updatedBy: uid
+    const pin = action === 'disable' ? '' : temporaryPin(), salt = randomBytes(16).toString('hex');
+    const pinHash = action === 'disable' ? '' : hashPin(pin,salt);
+    return db.runTransaction(async tx=>{
+      const [actor,customerSnap,credentialSnap,fence]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(customerRef),tx.get(credentialRef),readEnrollmentFence(db,tx,customerId)]);
+      if(actor.data()?.status!=='active'||!STAFF_ROLES.has(String(actor.data()?.role??'')))throw new HttpsError('permission-denied','Your role cannot manage customer store access.');
+      if (!customerSnap.exists || customerSnap.data()?.status === 'inactive') throw new HttpsError('not-found', 'An active customer record is required.');
+      const customer=customerSnap.data()!,mobile=normalizeMobile(String(customer.mobileNormalized??customer.mobile??'')),now=FieldValue.serverTimestamp();
+      if(action==='disable'){
+        if(credentialSnap.exists)tx.set(credentialRef,{enabled:false,updatedAt:now,updatedBy:uid},{merge:true});
+        revokeEnrollmentFence(tx,fence,'disable',uid);
+        return {action:'disabled'};
+      }
+      if(action==='issuePin'&&credentialSnap.exists&&credentialSnap.data()?.enabled===true)throw new HttpsError('already-exists','Customer store access already exists. Use Reset PIN instead.');
+      tx.set(credentialRef,{customerId,mobile,pinSalt:salt,pinHash,enabled:true,mustChangePin:true,failedAttempts:0,lockedUntil:null,createdAt:credentialSnap.exists?credentialSnap.data()?.createdAt??now:now,createdBy:credentialSnap.exists?credentialSnap.data()?.createdBy??uid:uid,updatedAt:now,updatedBy:uid});
+      revokeEnrollmentFence(tx,fence,action==='issuePin'?'issue_pin':'reset_pin',uid);
+      return {action:action==='issuePin'?'issued':'reset',temporaryPin:pin};
     });
-    return { action: action === 'issuePin' ? 'issued' : 'reset', temporaryPin: pin };
   }
 );
 
@@ -106,9 +102,12 @@ export const updateCustomerStoreMobile = onCall(
     const oldMobile = normalizeMobile(String(credentialSnap.data()?.mobile ?? ''));
     if (oldMobile === mobile && !updateInvoices) return { updated: false, updatedInvoices: 0, mobile };
     await db.runTransaction(async tx => {
-      const latest = await tx.get(credentialRef);
-      if (!latest.exists || latest.data()?.enabled !== true) throw new HttpsError('failed-precondition', 'Customer store access changed. Refresh and retry.');
+      const [latest,actor,latestCustomer,latestMatches,fence]=await Promise.all([tx.get(credentialRef),tx.get(db.doc('users/'+uid)),tx.get(customerRef),tx.get(db.collection('customerStoreCredentials').where('mobile','==',mobile).limit(2)),readEnrollmentFence(db,tx,customerId)]);
+      if(actor.data()?.status!=='active'||!STAFF_ROLES.has(String(actor.data()?.role??'')))throw new HttpsError('permission-denied','Your role cannot update customer store mobile numbers.');
+      if (!latest.exists || latest.data()?.enabled !== true || !latestCustomer.exists || latestCustomer.data()?.status==='inactive' || normalizeMobile(String(latest.data()?.mobile??''))!==oldMobile) throw new HttpsError('failed-precondition', 'Customer store access changed. Refresh and retry.');
+      if(latestMatches.docs.some(d=>d.id!==customerId))throw new HttpsError('already-exists','This mobile number is already assigned to another customer store account.');
       tx.update(credentialRef, { mobile, updatedAt: FieldValue.serverTimestamp(), updatedBy: uid, mobileUpdatedAt: FieldValue.serverTimestamp(), mobileUpdatedBy: uid });
+      if(oldMobile!==mobile)revokeEnrollmentFence(tx,fence,'mobile_change',uid);
     });
     let updatedInvoices = 0;
     if (updateInvoices) {
@@ -304,7 +303,8 @@ export const createCustomerStorePin = onCall(
     const ref = db.collection('customerStoreCredentials').doc(customer.id);
     const salt = randomBytes(16).toString('hex');
     await db.runTransaction(async tx => {
-      const current = await tx.get(ref);
+      const [current,freshCustomer,fence]=await Promise.all([tx.get(ref),tx.get(db.doc('customers/'+customer.id)),readEnrollmentFence(db,tx,customer.id)]);
+      if(!freshCustomer.exists||freshCustomer.data()?.status==='inactive'||(fence&&normalizeMobile(String(freshCustomer.data()?.mobileNormalized??freshCustomer.data()?.mobile??''))!==mobile))throw new HttpsError('failed-precondition','Customer contact changed. Refresh and retry.');
       if (current.exists && current.data()?.enabled === true && typeof current.data()?.pinHash === 'string') {
         throw new HttpsError('already-exists', 'A PIN is already set. Please sign in with your PIN.');
       }
@@ -314,6 +314,7 @@ export const createCustomerStorePin = onCall(
         createdAt: current.exists ? current.data()?.createdAt ?? FieldValue.serverTimestamp() : FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(), onboarding: 'customer_self_service'
       });
+      revokeEnrollmentFence(tx,fence,'recreate_pin','customer_'+customer.id);
     });
     const customToken = await issueCustomerToken(customer.id, String(customer.data()?.name ?? 'WELLWITH Customer'));
     return { customToken };
@@ -337,8 +338,8 @@ export const registerCustomerStoreAccount = onCall(
     const credentialRef = db.collection('customerStoreCredentials').doc(customerId);
     const salt = randomBytes(16).toString('hex');
     await db.runTransaction(async tx => {
-      const [customerSnap, credentialSnap] = await Promise.all([tx.get(customerRef), tx.get(credentialRef)]);
-      if (customerSnap.exists || credentialSnap.exists) throw new HttpsError('already-exists', 'This mobile number already has a WELLWITH customer account. Please sign in.');
+      const [customerSnap, credentialSnap, priorFence] = await Promise.all([tx.get(customerRef), tx.get(credentialRef),readEnrollmentFence(db,tx,customerId)]);
+      if (customerSnap.exists || credentialSnap.exists || priorFence) throw new HttpsError('already-exists', 'This mobile number already has a WELLWITH customer account. Please sign in.');
       tx.set(customerRef, {
         name, mobile, mobileNormalized: mobile, type: 'retail', email: '', gstin: '',
         billingAddress: '', shippingAddress: '', city: '', state: 'Karnataka', stateCode: '29',
@@ -452,9 +453,13 @@ export const changeCustomerStorePin = onCall(
     }
     await attemptsRef.delete().catch(() => undefined);
     const salt = randomBytes(16).toString('hex');
-    await ref.update({
-      pinSalt: salt, pinHash: hashPin(nextPin, salt), mustChangePin: false,
-      failedAttempts: 0, lockedUntil: null, updatedAt: FieldValue.serverTimestamp()
+    const newHash=hashPin(nextPin,salt),customerId=claims.customerId;
+    await db.runTransaction(async tx=>{
+      const [latest,fence]=await Promise.all([tx.get(ref),readEnrollmentFence(db,tx,customerId)]);
+      const current=latest.data();
+      if(!current||current.enabled!==true||current.mobile!==credential.mobile||current.pinSalt!==credential.pinSalt||current.pinHash!==credential.pinHash||!matchesPin(currentPin,String(current.pinSalt),String(current.pinHash)))throw new HttpsError('failed-precondition','Customer store access changed. Sign in again.');
+      tx.update(ref,{pinSalt:salt,pinHash:newHash,mustChangePin:false,failedAttempts:0,lockedUntil:null,updatedAt:FieldValue.serverTimestamp()});
+      revokeEnrollmentFence(tx,fence,'pin_change',uid);
     });
     return { changed: true };
   }
