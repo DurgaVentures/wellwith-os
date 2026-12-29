@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm --prefix functions ci --no-audit --no-fund
+      - run: npm --prefix functions install --no-audit --no-fund
       - run: npm --prefix functions run build
       - run: node --test functions/test/exhibitionInstallTemplateDraft.test.mjs functions/test/exhibitionInstallAudiencePreviewPlan.test.mjs functions/test/exhibitionInstallReview.test.mjs functions/test/exhibitionInstallCrossEventReview.test.mjs functions/test/exhibitionBroadcastModel.test.mjs functions/test/exhibitionBroadcastRosterCounts.test.mjs functions/test/exhibitionBroadcastPaperBatch.test.mjs functions/test/exhibitionBroadcastPhysicalPaper.test.mjs
       - run: npm ci --no-audit --no-fund
