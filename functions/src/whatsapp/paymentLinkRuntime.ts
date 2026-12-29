@@ -1,3 +1,4 @@
+import {refreshReleasedPaymentLink} from './paymentLinkReachability.js';
 /** Registered, hard-off production integration; no direct browser create/send.
  * Payment Link worker receives only exact signed confirmed CTWA attestation.
  * Existing website checkout remains unchanged. */
@@ -13,6 +14,7 @@ function provider(){const base=razorpayPaymentLinkProvider(key.value(),secret.va
 export const dispatchWhatsAppPaymentLink=onDocumentCreated({document:'whatsappPaymentLinkConfirmations/{digest}',region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com',secrets:[key,secret,waToken,waLine],retry:true},async event=>{
  if(!WHATSAPP_PAYMENT_LINK_ENABLED)return;
  const c=event.data?.data();if(c?.paymentMode!=='razorpay_link'||c.accountId!==WHATSAPP_BUSINESS_ACCOUNT_ID||c.phoneNumberId!==waLine.value()||!waToken.value()||!await verifyCurrentKey())return;
+ if(await refreshReleasedPaymentLink(getFirestore(),{kind:'confirmation',digest:event.params.digest},waLine.value().trim())==='retry')throw Error('Scoped payment connection refresh pending');
  try{const result=await runLinkPipeline(getFirestore(),event.params.digest,Date.now(),provider(),true);if(result.state==='create_unknown'&&Date.now()-Number(c.confirmedAtMs)<15*60000)throw Error('Link creation recovery pending');}catch(e){if(e instanceof LinkPaymentReviewError)return;throw Error('Payment link processing unavailable');}
 });
 /** Invoked by existing raw signed Razorpay webhook after signature check. Only

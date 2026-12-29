@@ -28,6 +28,12 @@ export const httpsCallable=(_f,name)=>async payload=>{
   if(w.__offerLost){w.__offerLost=false;throw Error('Synthetic lost offer response');}
   return {data:{saved:true,appliedOfferVersion:w.__offerVersion,offerVersion:w.__offerVersion,alreadyReviewed:true,collectionEnabled:false,codEnabled:false}};
  }
+ if(name==='manageWhatsAppPaymentLinkReadiness'){
+  if(!w.__owner)throw denied();if(payload.action==='status')return {data:{state:w.__connectionSaved?'staged_off':'not_staged',version:w.__connectionSaved?1:0,collectionEnabled:false}};
+  if(payload.action==='review')return {data:{reviewToken:'d'.repeat(64),expectedVersion:0,offerVersion:1,ownerAmountPaise:100,prepaidPaise:74900,currency:'INR',signedCaptureVerified:true,providerCheckRequired:true,collectionEnabled:false}};
+  if(payload.action!=='commit'||payload.confirmed!==true||payload.expectedVersion!==0||payload.reviewToken!=='d'.repeat(64))throw Error('Unexpected connection mutation');
+  w.__connectionSaved=true;if(w.__connectionLost){w.__connectionLost=false;throw Error('Synthetic lost connection response');}return {data:{saved:true,version:1,collectionEnabled:false}};
+ }
  if(name!=='manageWhatsAppCtwaOrdering')throw Error('Unexpected fixture call');
  if(!w.__owner)throw denied();
  if(payload.action==='status')return {data:{...w.__status}};
@@ -65,6 +71,12 @@ try{
   const p=await open(width),head=p.getByRole('button',{name:/Prepaid ad orders/});
   await head.waitFor();assert.equal(await p.evaluate(()=>window.__calls.filter(x=>x.name==='manageWhatsAppCtwaOrdering').length),0);
   await head.click();await p.getByText('Ordering is off',{exact:true}).waitFor();await p.getByRole('option',{name:/Synthetic Pulp/}).waitFor({state:'attached'});
+  await p.getByRole('button',{name:'Verify payment connection',exact:true}).click();
+  await p.getByRole('button',{name:'Save verified connection',exact:true}).waitFor();assert.equal(await p.evaluate(()=>window.__calls.filter(x=>x.name==='manageWhatsAppPaymentLinkReadiness'&&x.payload.action==='commit').length),0);
+  if(width===320)await p.evaluate(()=>window.__connectionLost=true);
+  await p.getByRole('button',{name:'Save verified connection',exact:true}).click();
+  if(width===320){await p.getByText('Result not confirmed. Retry the exact reviewed connection, or check status. Do not activate ordering.',{exact:true}).waitFor();await p.getByRole('button',{name:'Save verified connection',exact:true}).click();const exact=await p.evaluate(()=>window.__calls.filter(x=>x.name==='manageWhatsAppPaymentLinkReadiness'&&x.payload.action==='commit').map(x=>x.payload));assert.deepEqual(exact[0],exact[1]);}
+  await p.getByText('Verified connection saved. Customer ordering is off.',{exact:true}).waitFor();assert.equal((await writes(p)).length,0);
   const a=p.getByLabel('Specific Meta ad ID'),review=p.getByRole('button',{name:'Review readiness',exact:true});
   assert(await review.isDisabled());await a.fill('12345');assert(await review.isDisabled());
   await p.getByRole('button',{name:'Review offer',exact:true}).click();await p.getByText('₹749',{exact:true}).waitFor();assert.equal(await p.evaluate(()=>window.__calls.filter(x=>x.name==='manageWhatsAppPulpCampaignOffer'&&x.payload.action==='save').length),0);

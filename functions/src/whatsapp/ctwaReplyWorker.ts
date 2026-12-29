@@ -1,3 +1,4 @@
+import {refreshReleasedPaymentLink,linkRefreshSecrets} from './paymentLinkReachability.js';
 import {getFirestore} from 'firebase-admin/firestore';
 import {defineSecret} from 'firebase-functions/params';
 import {onDocumentCreated} from 'firebase-functions/v2/firestore';
@@ -36,8 +37,9 @@ export async function sendCtwaServiceReply(line:string,payload:unknown,access:st
 /** Registered provider worker, unreachable unless the independently reviewed
  * Razorpay payment-link readiness and exact CTWA owner gate both pass the atomic claim.
  * Provider uncertainty is never blindly retried; no raw provider response logged. */
-export const dispatchQueuedCtwaReply=onDocumentCreated({document:'whatsappAdOrderOutbox/{replyHash}',region:'asia-south1',serviceAccount:runtime,secrets:[token,phone],timeoutSeconds:60,retry:true,maxInstances:3},async event=>{
+export const dispatchQueuedCtwaReply=onDocumentCreated({document:'whatsappAdOrderOutbox/{replyHash}',region:'asia-south1',serviceAccount:runtime,secrets:[token,phone,...linkRefreshSecrets],timeoutSeconds:60,retry:true,maxInstances:3},async event=>{
  const db=getFirestore(),line=phone.value();
  if(!/^[1-9]\d{0,31}$/.test(line))return;
+ if(await refreshReleasedPaymentLink(db,{kind:'reply',replyHash:event.params.replyHash},line.trim())==='retry')throw Error('Scoped payment connection refresh pending');
  await dispatchCtwaReply(db,event.params.replyHash,payload=>sendCtwaServiceReply(line,payload,token.value()),Date.now,(tx,input)=>paymentLinkCtwaReadiness(db,tx,input),line);
 });

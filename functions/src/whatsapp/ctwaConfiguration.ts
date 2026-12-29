@@ -1,3 +1,4 @@
+import {refreshReleasedPaymentLink,linkRefreshSecrets} from './paymentLinkReachability.js';
 import {createHash} from 'node:crypto';
 import {FieldValue,getFirestore,Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {defineSecret} from 'firebase-functions/params';
@@ -72,8 +73,9 @@ export async function manageCtwaConfig(db:Firestore,actor:Actor,input:any,phoneN
   return {enabled:enable,version:nextVersion,replayed:false};
  });
 }
-export const manageWhatsAppCtwaOrdering=onCall({cors:callableCors,region:'asia-south1',serviceAccount:runtime,secrets:[phone]},async request=>{
+export const manageWhatsAppCtwaOrdering=onCall({cors:callableCors,region:'asia-south1',serviceAccount:runtime,secrets:[phone,...linkRefreshSecrets]},async request=>{
  const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in first.');
  const db=getFirestore();
+ if(['owner','super_admin'].includes(String(request.auth?.token.role??''))&&['review','enable'].includes(request.data?.action)&&Object.keys(request.data).sort().join(',')===(request.data.action==='review'?'action,adId,productId,sku':'action,adId,expectedVersion,productId,requestId,reviewHash,sku')&&numeric(request.data.adId)&&request.data.sku==='pulp'&&typeof request.data?.productId==='string'&&await refreshReleasedPaymentLink(db,{kind:'owner',uid,role:String(request.auth?.token.role??''),productId:request.data.productId},phone.value().trim())==='retry')throw new HttpsError('unavailable','Scoped payment connection is refreshing. Retry.');
  return manageCtwaConfig(db,{uid,role:String(request.auth?.token.role??'')},request.data,phone.value(),(tx,input)=>paymentLinkCtwaReadiness(db,tx,input));
 });

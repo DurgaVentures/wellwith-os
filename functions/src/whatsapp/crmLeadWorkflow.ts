@@ -1,3 +1,4 @@
+import {refreshReleasedPaymentLink,linkRefreshSecrets} from './paymentLinkReachability.js';
 import {paymentLinkCtwaQuote,paymentLinkCtwaReadiness} from './ctwaPaymentLinkBridge.js';
 import {processCtwaInbound} from './ctwaPrepaidRuntime.js';
 import {createHash} from 'node:crypto';
@@ -259,10 +260,10 @@ export async function processIncomingCrmLead(db:Firestore,conversationId:string,
  });
 }
 const phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
-export const captureWhatsAppCrmLead=onDocumentCreated({document:'whatsappConversations/{conversationId}/messages/{messageId}',region:'asia-south1',serviceAccount:runtimeAccount,secrets:[phone],retry:true},async event=>{
+export const captureWhatsAppCrmLead=onDocumentCreated({document:'whatsappConversations/{conversationId}/messages/{messageId}',region:'asia-south1',serviceAccount:runtimeAccount,secrets:[phone,...linkRefreshSecrets],retry:true},async event=>{
  // Exact owner verification messages are server-marked only by the signed webhook.
  if(event.data?.data()?.ownerPaymentPilotEvidenceId===event.params.messageId)return;
  await processIncomingCrmLead(getFirestore(),event.params.conversationId,event.params.messageId,phone.value());
  // Explicit signed evidence + default-off server gate. Existing CRM capture is committed first.
- if(event.data?.data()?.adInquiryEvidenceId===event.params.messageId){const db=getFirestore();await processCtwaInbound(db,event.params.conversationId,event.params.messageId,phone.value(),Date.now,(tx,state,gate)=>paymentLinkCtwaQuote(db,tx,state,gate),(tx,input)=>paymentLinkCtwaReadiness(db,tx,input));}
+ if(event.data?.data()?.adInquiryEvidenceId===event.params.messageId){const db=getFirestore();if(await refreshReleasedPaymentLink(db,{kind:'inbound',conversationId:event.params.conversationId,messageId:event.params.messageId},phone.value().trim())==='retry')throw Error('Scoped payment connection refresh pending');await processCtwaInbound(db,event.params.conversationId,event.params.messageId,phone.value(),Date.now,(tx,state,gate)=>paymentLinkCtwaQuote(db,tx,state,gate),(tx,input)=>paymentLinkCtwaReadiness(db,tx,input));}
 });

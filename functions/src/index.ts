@@ -131,3 +131,5 @@ export {dispatchQueuedCtwaReply} from './whatsapp/ctwaReplyWorker.js';
 export {manageWhatsAppOwnerPaymentLinkVerification} from "./whatsapp/paymentLinkOwnerLiveVerification.js";
 
 export {manageWhatsAppOwnerPaymentPilot,dispatchOwnerPaymentPilotReply} from './whatsapp/ownerPaymentPilot.js';
+
+export {manageWhatsAppPaymentLinkReadiness} from './whatsapp/paymentLinkReadinessWriter.js';
