@@ -1,7 +1,8 @@
 <script lang="ts">
   import CtwaOrderingControl from './CtwaOrderingControl.svelte';
   import OwnerPaymentVerification from './OwnerPaymentVerification.svelte';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
+  import WorkflowCanvas from './WorkflowCanvas.svelte';
   import { httpsCallable } from 'firebase/functions';
   import { auth,functions } from '../../services/firebase/client';
   import { onAuthStateChanged } from 'firebase/auth';
@@ -53,6 +54,10 @@
   const recentReview=$derived(recentRuns.filter(r=>!['created_assigned','created_unassigned','existing_lead'].includes(r.result)).length);
   type Review={conversation:string; recorded:string|null; current:string; candidates:string[]};
   let inspecting=$state(''), reviewId=$state(''), review=$state<Review|null>(null), reviewError=$state('');
+  let visualSelected=$state('trigger');
+  type EditorSession={id:string;revision:number;definition:Definition;sample:Sample;confirmedDefinition:string;pending:Save|null};
+  const editorSessions=new Map<string,EditorSession>();
+  const editorCurrent=(uid:string,generation:number)=>runtimeMounted&&!!uid&&runtimeActorUid===uid&&runtimeGeneration===generation&&auth?.currentUser?.uid===uid;
   const reasonText:Record<string,string>={
     invalid_link:'The saved sender link has an invalid lead reference.',
     missing_lead:'The saved sender link points to a missing lead.',
@@ -109,21 +114,27 @@
     return 'Connection unavailable. Try again.';
   }
   async function load(){
+    const uid=runtimeActorUid,generation=runtimeGeneration;if(!editorCurrent(uid,generation))return;
     loading=true;error='';ready=false;
     try {
       const value=await call({action:'list'}) as {drafts:Draft[];hasMore:boolean};
+      if(!editorCurrent(uid,generation))return;
       drafts=value.drafts??[];hasMore=value.hasMore;ready=true;
-    } catch(e){drafts=[];error=describe(e);}
-    finally{loading=false;}
+      const previous=editorSessions.get(uid);
+      if(previous&&!editor){editorSessions.delete(uid);id=previous.id;revision=previous.revision;definition=cloned(previous.definition);sample=cloned(previous.sample);confirmedDefinition=previous.confirmedDefinition;pending=previous.pending?cloned(previous.pending):null;editor=true;visualSelected='trigger';if(pending)error='Save not confirmed. Retry the identical draft to avoid duplication.';if(definition.trigger.kind==='button_reply'||definition.steps.some(step=>step.kind==='send_template'))void loadTemplates();}
+    } catch(e){if(editorCurrent(uid,generation)){drafts=[];error=describe(e);}}
+    finally{if(editorCurrent(uid,generation))loading=false;}
   }
   onMount(()=>{
-    runtimeMounted=true;void load();
+    runtimeMounted=true;
     const stop=auth?onAuthStateChanged(auth,user=>{
       const next=user?.uid??'';
       if(next!==runtimeActorUid){
+        if(runtimeActorUid&&editor)editorSessions.set(runtimeActorUid,{id,revision,definition:cloned(definition),sample:cloned(sample),confirmedDefinition,pending:pending?cloned(pending):null});
+        editor=false;definition=empty();sample={kind:'message_received',value:'',template:'',windowOpen:true,consent:false,existingLead:false};id='';revision=0;confirmedDefinition='';pending=null;preview=null;visualSelected='trigger';drafts=[];templates=[];templatesLoaded=false;templateLoading=false;templateError='';saving=false;testing=false;ready=false;loading=!!next;hasMore=false;error='';notice='';review=null;reviewId='';inspecting='';reviewError='';
         runtimeGeneration++;runtimeActorUid=next;runtime=null;runtimeCheckedAt='';runtimeError='';runtimeLoading=false;
         activationPending=null;pendingActivationUid='';activating=false;enableRoutingMode='legacy_default';
-        if(next)void loadRuntime();
+        if(next){void load();void loadRuntime();}
       }
     }):()=>{};
     function refreshVisible(){if(!document.hidden&&navigator.onLine&&!activating&&!activationPending)void loadRuntime();}
@@ -180,13 +191,13 @@
     if(locked)return;newDraft('message_received');definition.name='New WhatsApp inquiry → CRM lead';definition.steps=[{kind:'create_crm_lead',value:'default',language:''}];definition.requireConsent=false;resetSample();
   }
   async function loadTemplates(){
-    if(!functions||templateLoading)return;
+    const uid=runtimeActorUid,generation=runtimeGeneration;if(!functions||templateLoading||!editorCurrent(uid,generation))return;
     templateLoading=true;templateError='';
     try {
       const value=await httpsCallable(functions,'manageWhatsAppTemplates',{timeout:20000})({action:'list'});
-      templates=(value.data as {templates?:Template[]}).templates??[];templatesLoaded=true;
-    }catch{templateError='Could not load approved templates. Retry before selecting a reference.';}
-    finally{templateLoading=false;}
+      if(editorCurrent(uid,generation)){templates=(value.data as {templates?:Template[]}).templates??[];templatesLoaded=true;}
+    }catch{if(editorCurrent(uid,generation))templateError='Could not load approved templates. Retry before selecting a reference.';}
+    finally{if(editorCurrent(uid,generation))templateLoading=false;}
   }
   function resetSample(){
     sample={kind:definition.trigger.kind,value:definition.trigger.match,template:definition.trigger.template,windowOpen:true,consent:definition.requireConsent,existingLead:false};
@@ -194,16 +205,16 @@
   }
   function newDraft(kind='message_received'){
     enableRoutingMode='legacy_default';
-    if(locked)return;
-    id=crypto.randomUUID();revision=0;confirmedDefinition='';definition=empty();definition.trigger.kind=kind;
+    if(locked||!ready||!editorCurrent(runtimeActorUid,runtimeGeneration))return;
+    visualSelected='trigger';id=crypto.randomUUID();revision=0;confirmedDefinition='';definition=empty();definition.trigger.kind=kind;
     if(kind==='order_dispatched'||kind==='payment_verified'||kind==='follow_up_due'){definition.steps=[{kind:'send_template',value:'',language:''}];definition.requireConsent=true;void loadTemplates();}
     if(kind==='button_reply')void loadTemplates();
     editor=true;notice='';error='';resetSample();
   }
   function edit(d:Draft){
     enableRoutingMode='legacy_default';
-    if(locked)return;
-    id=d.id;revision=d.revision;definition=cloned(d.definition);confirmedDefinition=JSON.stringify(definition);editor=true;notice='';error='';resetSample();
+    if(locked||!ready||!editorCurrent(runtimeActorUid,runtimeGeneration))return;
+    visualSelected='trigger';id=d.id;revision=d.revision;definition=cloned(d.definition);confirmedDefinition=JSON.stringify(definition);editor=true;notice='';error='';resetSample();
     if(definition.trigger.kind==='button_reply'||definition.steps.some(s=>s.kind==='send_template'))void loadTemplates();
   }
   function triggerChanged(){
@@ -223,29 +234,33 @@
   }
   function closeEditor(){if(saving||pending||testing||activating||activationPending)return;editor=false;preview=null;notice='';error='';}
   async function save(){
-    if(saving||(!pending&&!valid))return;
+    const uid=runtimeActorUid,generation=runtimeGeneration;if(!editorCurrent(uid,generation)||saving||(!pending&&!valid))return;
     const payload=pending??{action:'save' as const,id,revision,definition:cloned(definition)};
     pending=cloned(payload);saving=true;error='';notice='';
     try{
       const result=await call(cloned(payload)) as {id:string;revision:number;status:string};
+      if(!editorCurrent(uid,generation))return;
       if(result.id!==id||result.status!=='draft'||result.revision!==payload.revision+1)throw new Error('Unconfirmed save.');
       revision=result.revision;confirmedDefinition=JSON.stringify(payload.definition);pending=null;notice='Draft saved. This draft is not active.';
       await load();
     } catch(e){
+      if(!editorCurrent(uid,generation))return;
       const code=String((e as {code?:string})?.code??'');
       if(/invalid-argument|permission-denied|unauthenticated|not-found|aborted|failed-precondition/.test(code)){
         pending=null;error=describe(e);
       } else error='Save not confirmed. Retry the identical draft to avoid duplication.';
-    }finally{saving=false;}
+    }finally{if(editorCurrent(uid,generation))saving=false;}
   }
   async function testWorkflow(){
-    if(locked||!valid)return;
+    const uid=runtimeActorUid,generation=runtimeGeneration;if(!editorCurrent(uid,generation)||locked||!valid)return;
     testing=true;preview=null;error='';
-    try {preview=await call({action:'simulate',definition:cloned(definition),event:cloned(sample)}) as Preview;}
-    catch(e){error=describe(e);}finally{testing=false;}
+    try {const result=await call({action:'simulate',definition:cloned(definition),event:cloned(sample)}) as Preview;if(editorCurrent(uid,generation))preview=result;}
+    catch(e){if(editorCurrent(uid,generation))error=describe(e);}finally{if(editorCurrent(uid,generation))testing=false;}
   }
-  function addStep(){if(!locked&&!crmRecipe&&definition.steps.length<5){definition.steps.push({kind:'add_tag',value:'',language:''});preview=null;}}
-  function removeStep(index:number){if(!locked&&definition.steps.length>1){definition.steps.splice(index,1);preview=null;}}
+  function addStep(){if(editorCurrent(runtimeActorUid,runtimeGeneration)&&!locked&&!crmRecipe&&definition.steps.length<5){definition.steps.push({kind:'add_tag',value:'',language:''});preview=null;}}
+  function removeStep(index:number){if(editorCurrent(runtimeActorUid,runtimeGeneration)&&!locked&&definition.steps.length>1){definition.steps.splice(index,1);preview=null;}}
+  function moveCanvasStep(from:number,to:number){if(locked||crmRecipe||!editorCurrent(runtimeActorUid,runtimeGeneration)||!Number.isInteger(from)||!Number.isInteger(to)||from<0||to<0||from>=definition.steps.length||to>=definition.steps.length||from===to)return;const steps=cloned(definition.steps);const [step]=steps.splice(from,1);steps.splice(to,0,step);definition.steps=steps;preview=null;visualSelected='action-'+to;}
+  async function configureCanvasNode(key:string){const uid=runtimeActorUid,generation=runtimeGeneration;visualSelected=key;await tick();if(!editorCurrent(uid,generation)||!editor)return;const target=document.getElementById('workflow-config-'+key);if(!target)return;target.scrollIntoView({block:'nearest',behavior:'auto'});const input=target.querySelector<HTMLElement>('input:not(:disabled),select:not(:disabled),textarea:not(:disabled)');if(input)input.focus({preventScroll:true});}
   function label(items:{value:string;label:string}[],v:string){return items.find(t=>t.value===v)?.label??v;}
 </script>
 
@@ -258,22 +273,23 @@
   {:else if !ready && !editor}<button class="wa-wf-secondary" onclick={()=>void load()}>Retry</button>
   {:else if editor}
     <div class="wa-wf-editor-heading"><button class="wa-wf-secondary" disabled={saving||testing||activating||!!pending||!!activationPending} onclick={closeEditor}>← Drafts</button><strong>{revision?'Edit workflow':'New workflow'}</strong><span class="wa-wf-draft-chip">{activeDraft?'Active':'Draft'}</span></div>
+    <WorkflowCanvas {definition} {triggers} {actionTypes} {locked} {crmRecipe} onSelect={configureCanvasNode} onMove={moveCanvasStep} onAdd={addStep}/>
     <fieldset disabled={locked} oninput={()=>preview=null} onchange={()=>preview=null}>
       <label class="wa-wf-workflow-name">Workflow name<input maxlength="80" bind:value={definition.name} placeholder="e.g. New inquiry follow-up"/></label>
-      <div class="wa-wf-flow-card"><div class="wa-wf-step-heading"><span>01</span><div><h3>When this happens</h3><p>Choose the trigger</p></div></div>
+      <div class={"wa-wf-flow-card"+(visualSelected==='trigger'?" wa-wf-selected":"")} id="workflow-config-trigger"><div class="wa-wf-step-heading"><span>01</span><div><h3>When this happens</h3><p>Choose the trigger</p></div></div>
         <label>Trigger<select bind:value={definition.trigger.kind} disabled={crmRecipe} onchange={triggerChanged}>{#each triggers as t}<option value={t.value}>{t.label}</option>{/each}</select></label>
         {#if ['keyword','button_reply'].includes(definition.trigger.kind)}<label>{definition.trigger.kind==='keyword'?'Exact keyword (case insensitive)':'Exact button reply payload ID'}<input maxlength="256" bind:value={definition.trigger.match} placeholder={definition.trigger.kind==='keyword'?'hello':'reorder'}/></label>{/if}
         {#if definition.trigger.kind==='button_reply'}<label>Source template name<input maxlength="100" bind:value={definition.trigger.template} placeholder="order_menu" list="source-template-names"/></label><datalist id="source-template-names">{#each approved as t}<option value={t.name}></option>{/each}</datalist><small class="wa-wf-hint">Use the exact originating template and button payload, not the visible button label. Live matching is not enabled.</small>{/if}
       </div>
       <div class="wa-wf-connector" aria-hidden="true">↓</div>
-      <div class="wa-wf-flow-card"><div class="wa-wf-step-heading"><span>02</span><div><h3>Check conditions</h3><p>Protect customer preferences</p></div></div>
+      <div class={"wa-wf-flow-card"+(visualSelected==='condition'?" wa-wf-selected":"")} id="workflow-config-condition"><div class="wa-wf-step-heading"><span>02</span><div><h3>Check conditions</h3><p>Protect customer preferences</p></div></div>
         <label class="wa-wf-check"><input type="checkbox" bind:checked={definition.requireConsent} disabled={crmRecipe||definition.steps.some(s=>s.kind==='send_template')}/><span>Require recorded WhatsApp consent</span></label>
         <small class="wa-wf-hint">{crmRecipe?'Internal CRM capture does not grant consent to send marketing messages. Existing leads are skipped.':'Text replies are always blocked when the 24-hour window is closed. Templates require consent and later live approval verification.'}</small>
       </div>
       <div class="wa-wf-connector" aria-hidden="true">↓</div>
       <div class="wa-wf-flow-card"><div class="wa-wf-step-heading"><span>03</span><div><h3>Then do this</h3><p>One message maximum, up to five steps</p></div></div>
         {#each definition.steps as step,i}
-          <div class="wa-wf-action-row"><div class="wa-wf-action-header"><strong>Action {i+1}</strong>{#if definition.steps.length>1}<button class="wa-wf-secondary wa-wf-small" onclick={()=>removeStep(i)}>Remove</button>{/if}</div>
+          <div class={"wa-wf-action-row"+(visualSelected==='action-'+i?" wa-wf-selected":"")} id={'workflow-config-action-'+i}><div class="wa-wf-action-header"><strong>Action {i+1}</strong>{#if definition.steps.length>1}<button class="wa-wf-secondary wa-wf-small" onclick={()=>removeStep(i)}>Remove</button>{/if}</div>
             <label>Action type<select bind:value={step.kind} onchange={()=>actionChanged(step)}>{#each actionTypes as a}<option value={a.value}>{a.label}</option>{/each}</select></label>
             {#if step.kind==='reply_text'}<label>Reply text<textarea rows="3" maxlength="1024" bind:value={step.value} placeholder="Type the proposed reply…"></textarea></label>
             {:else if step.kind==='send_template'}<label>Approved template<select value={step.value+'|'+step.language} onchange={e=>selectTemplate(step,e)}><option value="|">Choose a template</option>{#if step.value&&!approved.some(t=>t.name===step.value&&t.language===step.language)}<option value={step.value+'|'+step.language}>{step.value} · {step.language} (not verified)</option>{/if}{#each approved as t}<option value={t.name+'|'+t.language}>{t.name} · {t.language}</option>{/each}</select></label>
@@ -373,6 +389,7 @@
 </section>
 
 <style>
+.wa-wf-selected{outline:2px solid #73a081;outline-offset:1px;scroll-margin-top:10px}
 .wa-wf-policy{display:grid;gap:7px;padding:10px;border:1px solid #dce7db;border-radius:10px;background:#f8fbf7;min-width:0}.wa-wf-policy small{font-size:12px;line-height:1.4;color:#536758;overflow-wrap:anywhere}.wa-wf-policy select{min-height:40px;width:100%;border:1px solid #d0ded0;border-radius:8px;background:white;color:#24432c;padding:8px;font-size:13px}
 
 .wa-review:not(:empty){background:#f6f8f3;border-left:3px solid #819364;padding:12px;color:#30432e;font-size:13px;line-height:1.5;overflow-wrap:anywhere}

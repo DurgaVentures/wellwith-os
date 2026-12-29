@@ -1,0 +1,111 @@
+import assert from 'node:assert/strict';
+import {createServer} from 'vite';
+import {svelte} from '@sveltejs/vite-plugin-svelte';
+import {chromium} from 'playwright-core';
+const port=Number(process.env.WORKFLOW_CANVAS_BROWSER_PORT||5246);
+const prefill='Hi, I want to order WELLWITH Sea Buckthorn.';
+const copy='ನಮಸ್ಕಾರ! 🌿 Welcome to WELLWITH Store!\nSea Buckthorn order ಮಾಡಬೇಕಾ? Order details ಇಲ್ಲೇ confirm ಮಾಡಿ. Secure paymentಗಾಗಿ Razorpay link ಕಳುಹಿಸುತ್ತೇವೆ.';
+const fixture=`
+export const onAuthStateChanged=(auth,cb)=>{const run=()=>cb(auth.currentUser);queueMicrotask(run);window.addEventListener('fixture-auth',run);return()=>window.removeEventListener('fixture-auth',run);};
+export const collection=(_db,path)=>({path});
+export const where=(field,op,value)=>({field,op,value});
+export const limit=n=>({n});
+export const query=(...x)=>x;
+export const getDocsFromServer=async(q)=>{window.__productReads.push(q);return {size:1,docs:[{id:'synthetic-product',data:()=>({name:'Synthetic Pulp 300ml',sku:'pulp',status:'active'})}]};};
+const denied=()=>Object.assign(Error('Not authorized'),{code:'functions/permission-denied'});
+export const httpsCallable=(_f,name)=>async payload=>{
+ const w=window;w.__calls.push({name,payload:JSON.parse(JSON.stringify(payload))});
+ if(name==='manageWhatsAppWorkflowDrafts'){
+  if(!w.__owner)throw denied();
+  if(payload.action==='list')return {data:{drafts:w.__workflowList||[],hasMore:false}};
+  if(payload.action==='simulate')return {data:{simulation:true,matched:true,conditionMet:true,executed:false,actions:payload.definition.steps.map(s=>({...s,result:'preview',reason:''}))}};
+  if(payload.action==='save'){if(w.__holdSave)await new Promise(r=>w.__releaseSave=r);return {data:{id:payload.id,revision:payload.revision+1,status:'draft',executionEnabled:false}};}
+  throw Error('Unexpected workflow action');
+ }
+ if(name==='manageWhatsAppCrmLeadWorkflow'&&payload.action==='status')return {data:{enabled:true,version:1,draftId:'synthetic-draft',draftRevision:1,routingMode:'legacy_default',canReviewIdentity:w.__owner,recent:[]}};
+ if(name==='manageWhatsAppPulpCampaignOffer'){
+  if(!w.__owner)throw denied();
+  const preview={productId:'synthetic-product',productName:'Synthetic Pulp 300ml',productRevision:'b'.repeat(64),offerVersion:w.__offerVersion,reviewToken:'c'.repeat(64),mrpPaise:84900,discountPaise:10000,prepaidPaise:74900,floorPaise:70000,alreadyReviewed:w.__offerReviewed,collectionEnabled:false,codEnabled:false};
+  if(payload.action==='review')return {data:preview};
+  if(payload.action!=='save'||payload.confirmed!==true||payload.expectedProductRevision!==preview.productRevision||payload.reviewToken!==preview.reviewToken)throw Error('Unexpected offer mutation');
+  if(w.__offerReceipt)return {data:{saved:true,appliedOfferVersion:w.__offerReceipt,offerVersion:w.__offerVersion,alreadyReviewed:true,collectionEnabled:false,codEnabled:false,replayed:true}};
+  if(payload.expectedOfferVersion!==w.__offerVersion)throw Object.assign(Error('Version changed'),{code:'functions/failed-precondition'});
+  w.__offerReviewed=true;w.__offerVersion++;w.__offerReceipt=w.__offerVersion;
+  if(w.__offerLost){w.__offerLost=false;throw Error('Synthetic lost offer response');}
+  return {data:{saved:true,appliedOfferVersion:w.__offerVersion,offerVersion:w.__offerVersion,alreadyReviewed:true,collectionEnabled:false,codEnabled:false}};
+ }
+ if(name==='manageWhatsAppOwnerPaymentPilot'){
+  if(!w.__owner||!w.__superAdmin)throw denied();
+  const common={state:w.__pilotState,verificationState:w.__pilotVerify,amountPaise:100,currency:'INR',notSale:true,orderCollectionEnabled:false,profileLast4:w.__pilotState==='not_armed'?null:'1234',...(w.__pilotState==='armed'?{...(w.__pilotExpiry>Date.now()?{keyword:'WW OWNER INR1 TEST '+'a'.repeat(32)}:{}),expiresAtMs:w.__pilotExpiry}:{} )};
+  if(payload.action==='status')return {data:{...common,automationEnabled:!w.__pilotBlocked}};
+  if(payload.action!=='arm'||payload.confirmed!==true||payload.recipient!=='9876541234'||Object.keys(payload).length!==3)throw Error('Unexpected arm payload');
+  if(w.__pilotBlocked)throw Object.assign(Error('Disabled'),{code:'functions/failed-precondition'});
+  if(w.__pilotHold)await new Promise(r=>w.__releasePilot=r);
+  if(w.__pilotState==='not_armed'){w.__pilotArms++;w.__pilotState='armed';}
+  if(w.__pilotLost){w.__pilotLost=false;throw Error('Synthetic lost arm response');}
+  return {data:{...common,state:'armed',profileLast4:'1234',keyword:'WW OWNER INR1 TEST '+'a'.repeat(32),expiresAtMs:w.__pilotExpiry}};
+ }
+ if(name!=='manageWhatsAppCtwaOrdering')throw Error('Unexpected fixture call');
+ if(!w.__owner)throw denied();
+ if(payload.action==='status')return {data:{...w.__status}};
+ if(payload.action==='review'){
+  if(w.__hold){await new Promise(resolve=>w.__release=resolve);w.__hold=false;}
+  return {data:{...w.__status,proposal:{adId:payload.adId,productId:payload.productId,sku:payload.sku},expectedVersion:w.__status.version,ready:w.__ready===true,blocker:w.__ready?'':(w.__blocker||'release_disabled'),...(w.__ready?{reviewHash:'a'.repeat(64),offer:{mrpPaise:84900,prepaidPaise:74900,revision:w.__offerVersion||1}}:{})}};
+ }
+ if(!['enable','disable'].includes(payload.action))throw Error('Unexpected mutation');
+ if(w.__holdMutation){await new Promise(resolve=>w.__releaseMutation=resolve);w.__holdMutation=false;}
+ if(w.__receipts[payload.requestId])return {data:{...w.__status,replayed:true,applied:w.__receipts[payload.requestId]}};
+ if(payload.expectedVersion!==w.__status.version)throw Object.assign(Error('Version changed'),{code:'functions/aborted'});
+ if(payload.action==='enable'&&!w.__ready)throw Object.assign(Error('Not ready'),{code:'functions/failed-precondition'});
+ const applied={enabled:payload.action==='enable',version:w.__status.version+1};w.__receipts[payload.requestId]=applied;
+ w.__status={...w.__status,...applied,adId:payload.adId??w.__status.adId,productId:payload.productId??w.__status.productId,sku:payload.sku??w.__status.sku};
+ if(w.__lost){w.__lost=false;throw Error('Synthetic lost response');}
+ return {data:{...applied,replayed:false}};
+};
+`;
+const vite=await createServer({configFile:false,cacheDir:'/tmp/wellwith-workflow-canvas-browser-vite',server:{host:'127.0.0.1',port,strictPort:true},plugins:[{name:'ctwa-owner-fixture',enforce:'pre',resolveId(id){if(['firebase/functions','firebase/auth','firebase/firestore'].includes(id))return '\0ctwa-fixture';},load(id){if(id==='\0ctwa-fixture')return fixture;},transform(source,id){
+ if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Workflows from './modules/whatsapp/WhatsAppWorkflows.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';import {auth} from './services/firebase/client';document.getElementById('app').innerHTML='<div class="app-frame"><main class="main-area"><section class="page-content" id="fixture"></section></main></div>';mount(Workflows,{target:document.getElementById('fixture')});window.__switch=(owner,uid='other-owner')=>{window.__owner=owner;auth.currentUser={uid,getIdTokenResult:async()=>({claims:{role:window.__superAdmin?'super_admin':'owner'}})};window.dispatchEvent(new Event('fixture-auth'));};`;
+ if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:{uid:'fixture-owner',getIdTokenResult:async()=>({claims:{role:window.__superAdmin?'super_admin':'owner'}})}},functions={},db={},app=null;`;
+}},svelte()]});await vite.listen();
+let browser;
+try{
+ browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
+ async function open(width,owner=true,superAdmin=owner){
+  const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(30000);
+  await p.addInitScript(({copy,prefill,owner,superAdmin})=>{window.__calls=[];window.__superAdmin=superAdmin;window.__pilotState='not_armed';window.__pilotVerify='not_created';window.__pilotExpiry=Date.now()+1800000;window.__pilotArms=0;window.__productReads=[];window.__owner=owner;window.__ready=false;window.__receipts={};window.__offerVersion=0;window.__offerReviewed=false;window.__offerReceipt=null;window.__status={paymentMode:'razorpay_link',enabled:false,version:0,adId:'',productId:'',sku:'',copy,prefill,buttons:['Order Now','Product Info','Talk to Us'],prepaidOnly:true,recent:[],recentRuns:[]};},{copy,prefill,owner,superAdmin});
+  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+  await p.goto('http://127.0.0.1:'+port+'/',{waitUntil:'domcontentloaded'});
+  await p.getByRole('heading',{name:'Saved workflows'}).waitFor();return p;
+ }
+ const calls=p=>p.evaluate(()=>window.__calls.filter(x=>x.name==='manageWhatsAppWorkflowDrafts').map(x=>x.payload));
+ const graph=p=>p.getByRole('region',{name:'Visual workflow canvas'});
+ for(const width of [320,390,768,1280]){
+  const p=await open(width);await p.getByRole('button',{name:'＋ New workflow',exact:true}).click();
+  const canvas=graph(p);await canvas.waitFor();await p.getByLabel('Workflow name').fill('Synthetic visual workflow');
+  await canvas.getByRole('button',{name:'Configure trigger',exact:true}).click();assert.equal(await p.locator('#workflow-config-trigger select').evaluate(el=>el===document.activeElement),true);
+  await p.getByLabel('Reply text').fill('Sample reply');
+  await canvas.getByRole('button',{name:'Add action node',exact:true}).click();await p.getByLabel('Tag name').first().fill('First tag');
+  await canvas.getByRole('button',{name:'Add action node',exact:true}).click();await p.getByLabel('Tag name').nth(1).fill('Second tag');
+  await canvas.getByRole('button',{name:'Move action 3 earlier',exact:true}).click();
+  assert.equal(await p.getByLabel('Tag name').first().inputValue(),'Second tag');
+  await canvas.getByRole('button',{name:'Connect first action',exact:true}).click();
+  await canvas.getByRole('button',{name:'Connect to action 3',exact:true}).click();
+  assert.equal(await p.getByLabel('Tag name').first().inputValue(),'First tag');
+  await canvas.getByRole('button',{name:'Connect next action after 1',exact:true}).click();
+  await canvas.getByRole('button',{name:'Connect to action 1',exact:true}).click();
+  await canvas.getByText('An action cannot connect to itself.',{exact:true}).waitFor();
+  if(width===1280){await canvas.locator('.action-node').nth(2).dragTo(canvas.locator('.action-node').first());assert.equal(await p.getByLabel('Tag name').first().inputValue(),'Second tag');await canvas.getByRole('button',{name:'Connect first action',exact:true}).dragTo(canvas.locator('.action-node').nth(2));assert.equal(await canvas.locator('.action-node').first().getByText('Reply with text',{exact:true}).count(),1);}
+  await p.getByRole('button',{name:'Run simulation',exact:true}).click();await p.getByText('No action executed.',{exact:true}).waitFor();
+  await p.getByRole('button',{name:'Save draft',exact:true}).click();await p.getByText('Draft saved. This draft is not active.',{exact:true}).waitFor();
+  const ops=await calls(p),sim=ops.find(x=>x.action==='simulate'),save=ops.find(x=>x.action==='save');
+  assert.deepEqual(sim.definition,save.definition);assert.deepEqual(Object.keys(save.definition).sort(),['name','requireConsent','steps','trigger']);assert(save.definition.steps.every(s=>Object.keys(s).sort().join(',')==='kind,language,value'));
+  const expected=width===1280?['Sample reply','Second tag','First tag']:['First tag','Sample reply','Second tag'];assert.deepEqual(save.definition.steps.map(s=>s.value),expected);
+  assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.name==='sendWhatsAppMessage'||c.name==='sendApprovedWhatsAppTemplate').length),0);
+  await p.close();console.log('Actual visual canvas edit, connect, reorder, exact linear save/simulation PASS '+width);
+ }
+ const crm=await open(390);await crm.getByRole('button',{name:/WhatsApp → CRM lead/}).click();await graph(crm).waitFor();assert(await graph(crm).getByRole('button',{name:'Add action node',exact:true}).isDisabled());assert(await graph(crm).getByRole('button',{name:'Connect first action',exact:true}).isDisabled());await crm.close();
+ const active=await open(390);await active.addInitScript(()=>{window.__workflowList=[{id:'synthetic-draft',revision:1,status:'draft',definition:{name:'Active CRM demo',trigger:{kind:'message_received',match:'',template:''},requireConsent:false,steps:[{kind:'create_crm_lead',value:'default',language:''}]},updatedAt:''}];});await active.reload({waitUntil:'domcontentloaded'});await active.getByRole('button',{name:/Active CRM demo/}).click();await graph(active).waitFor();await graph(active).getByText('Locked',{exact:true}).waitFor();assert(await graph(active).getByRole('button',{name:'Add action node',exact:true}).isDisabled());assert(await active.getByRole('button',{name:'Save draft',exact:true}).isDisabled());await active.close();
+ const p=await open(390);await p.getByRole('button',{name:'＋ New workflow',exact:true}).click();await p.getByLabel('Workflow name').fill('Account-bound sample');await p.getByLabel('Reply text').fill('Synthetic draft');await p.evaluate(()=>window.__holdSave=true);await p.getByRole('button',{name:'Save draft',exact:true}).click();await p.waitForFunction(()=>typeof window.__releaseSave==='function');
+ await p.evaluate(()=>{window.__switch(true,'other-owner');window.__releaseSave();});await p.getByRole('heading',{name:'Saved workflows'}).waitFor();assert.equal(await graph(p).count(),0);assert.equal((await calls(p)).filter(x=>x.action==='save').length,1);
+ await p.evaluate(()=>{window.__holdSave=false;window.__switch(true,'fixture-owner');});await p.getByRole('button',{name:'Retry exact save',exact:true}).waitFor();assert.equal(await p.getByLabel('Workflow name').inputValue(),'Account-bound sample');await p.getByRole('button',{name:'Retry exact save',exact:true}).click();await p.getByText('Draft saved. This draft is not active.',{exact:true}).waitFor();const saves=(await calls(p)).filter(x=>x.action==='save');assert.equal(saves.length,2);assert.deepEqual(saves[0],saves[1]);await p.close();console.log('Fixed CRM recipe and UID-bound pending save recovery PASS');
+}finally{await browser?.close();await vite.close();}
