@@ -1,3 +1,4 @@
+import { adminAttendanceCorrection } from './adminAttendanceCorrection.js';
 import { saveAttendanceGeofence } from './saveAttendanceGeofence.js';
 import { saveExhibitionAttendanceSite } from './attendanceSites.js';
 import { randomUUID } from 'node:crypto';
@@ -52,6 +53,10 @@ export const manageHrRecords = onCall(
     if (!userSnap.exists || user?.status !== 'active') throw new HttpsError('permission-denied', 'An active WELLWITH OS account is required.');
     const role = String(user.role ?? '');
     const isHr = HR_ROLES.has(role);
+
+    if (action === 'reviewAdminAttendanceCorrection' || action === 'saveAdminAttendanceCorrection') {
+      return adminAttendanceCorrection(db, uid, request.auth?.token.role, data);
+    }
 
     if (action === 'saveAttendanceGeofence') {
       if (!isHr) throw new HttpsError('permission-denied', 'HR access required.');
