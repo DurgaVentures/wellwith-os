@@ -11,6 +11,7 @@
   import { buildSalesIntelligence } from './salesIntelligence.mjs';
   import OpeningStock from './OpeningStock.svelte';
   import BulkWarehouseTransfer from './BulkWarehouseTransfer.svelte';
+  import LegacyExhibitionAssignment from './LegacyExhibitionAssignment.svelte';
 
   type Product = { id: string; sku: string; name: string; unit: string; purchaseCost: number; reorderLevel: number; batchTracking: boolean; expiryTracking: boolean; status: string };
   type SupplierOption = { id: string; name: string; supplierCode: string; status: string };
@@ -69,8 +70,6 @@
   let selectedRtoAllocations = $state<RtoAllocation[]>([]);
   let rtoDraft = $state({movementId:'',quantity:1,disposition:'quarantine',receivedDate:new Date().toISOString().slice(0,10),remarks:''});
   let rtoSaving = $state(false);
-  let warehouseTransferSaving = $state(false);
-  let warehouseTransferResult = $state('');
   let stockTransferSaving = $state(false);
   let showBulkTransfer=$state(false),bulkTransferPending=$state(false),bulkTransferUid=$state('');
   type BulkWarehouse='store'|'exhibition'|'online';
@@ -530,38 +529,6 @@
   }
 
   const legacyExhibitionCandidates = $derived(batches.filter(b => b.remainingQty > 0 && b.status !== 'depleted' && b.warehouseType !== 'exhibition' && !b.warehouseId && !b.warehouseType));
-  const legacyExhibitionUnits = $derived(legacyExhibitionCandidates.reduce((n,b)=>n+b.remainingQty,0));
-  async function transferLegacyStockToExhibition() {
-    if(!coreReady())return;
-    error=''; notice=''; warehouseTransferResult='';
-    if(bulkTransferPending||bulkMarkerExists()){error='Recover the pending bulk transfer before moving legacy stock.';return;}
-    if(!db||!auth?.currentUser||!canReconcileRto||warehouseTransferSaving){error='An authorized Inventory Manager, Manager, Owner or Super Admin account is required.';return;}
-    const candidates=[...legacyExhibitionCandidates];
-    if(!candidates.length){notice='No unassigned legacy stock with remaining quantity was found.';return;}
-    warehouseTransferSaving=true; let moved=0, units=0;
-    try {
-      const uid=auth.currentUser.uid;
-      for(const batch of candidates) {
-        const movementRef=doc(collection(db,'inventoryMovements'));
-        const batchRef=doc(db,'inventoryBatches',batch.id); const posRef=doc(db,'posStockBatches',batch.id);
-        await runTransaction(db,async tx=>{
-          const [batchSnap,posSnap]=await Promise.all([tx.get(batchRef),tx.get(posRef)]);
-          if(!batchSnap.exists()||!posSnap.exists())throw new Error('Batch '+(batch.batchNo||batch.id)+' is missing its paired POS stock record.');
-          const current=batchSnap.data(), projection=posSnap.data(); const qty=Number(current.remainingQty??0);
-          if(qty<=0||Number(projection.remainingQty??-1)!==qty)throw new Error('Batch '+(batch.batchNo||batch.id)+' has zero or mismatched stock.');
-          if(String(current.warehouseId??'')||String(current.warehouseType??''))throw new Error('Batch '+(batch.batchNo||batch.id)+' is already warehouse-assigned.');
-          if(String(projection.warehouseId??'')||String(projection.warehouseType??''))throw new Error('POS projection for '+(batch.batchNo||batch.id)+' is already assigned.');
-          const movement={type:'warehouse_assignment',batchId:batch.id,productId:String(current.productId??''),productName:String(current.productName??''),sku:String(current.sku??''),batchNo:String(current.batchNo??''),quantity:0,movementDate:today,referenceNo:String(current.supplierInvoiceNo??current.referenceNo??current.purchaseNo??''),sourceType:'legacy_stock_allocation',sourceId:batch.id,sourceDocumentNo:String(current.receiptNo??current.goodsReceiptId??current.purchaseNo??''),note:'Assigned existing received stock to shared Exhibition Warehouse. Remaining quantity unchanged.',warehouseFrom:'Unassigned legacy stock',warehouseTo:'Exhibition Warehouse',createdBy:uid,createdAt:serverTimestamp()};
-          tx.set(movementRef,movement);
-          const assignment={warehouseId:'exhibition',warehouseType:'exhibition',warehouseName:'Exhibition Warehouse',exhibitionId:'',exhibitionName:'Shared Exhibition Warehouse',warehouseAssignedAt:serverTimestamp(),warehouseAssignedBy:uid,lastMovementId:movementRef.id,updatedAt:serverTimestamp()};
-          tx.update(batchRef,{...assignment,updatedBy:uid}); tx.update(posRef,{...assignment});
-        });
-        moved++; units+=batch.remainingQty;
-      }
-      warehouseTransferResult='Transferred '+units+' remaining units across '+moved+' batches to Exhibition Warehouse.'; notice=warehouseTransferResult; await loadData();
-    } catch(e) { error=e instanceof Error?e.message:'Legacy stock transfer failed. Check the inventory audit before retrying.'; }
-    finally { warehouseTransferSaving=false; }
-  }
   function openWarehouseTransfer(batch:Batch) {
     if(!coreReady())return;
     error='';notice='';
@@ -976,18 +943,10 @@
 {#if activeInventoryPanel==='opening' && authorized && !loading && ['super_admin','owner'].includes(currentRole)}<OpeningStock {products} {batches} reload={loadData}/>{/if}
 {#if authorized && pendingManualIssue}<div class="panel"><p>One stock issue outcome is unconfirmed. Retry the saved request before creating another.</p><button class="secondary-action" onclick={exposeManualIssueRetry} disabled={issuing}>Review pending issue</button></div>{/if}
 {#if authorized && canReconcileRto && pendingWarehouseTransfer}<div class="panel"><p>One warehouse transfer outcome is unconfirmed. Retry the saved request before creating another.</p><button class="secondary-action" onclick={exposeWarehouseRetry} disabled={stockTransferSaving}>Review pending transfer</button></div>{/if}
-{#if authorized && canReconcileRto && !isReadOnlyStockViewer && activeInventoryPanel==='audit'}
-<section class="panel">
-  <div class="panel-title"><div><h2>Legacy stock → Exhibition Warehouse</h2><p>Assign already-received, unassigned GRN stock without creating a purchase or changing quantities.</p></div><span class="status-pill">{legacyExhibitionCandidates.length} batches · {legacyExhibitionUnits} units</span></div>
-  {#if legacyExhibitionCandidates.length}
-    <p class="muted">Transfers the remaining quantity of every eligible unassigned legacy batch. Existing warehouse-assigned, depleted, zero-quantity, or mismatched batches are excluded.</p>
-    <div class="table-scroll"><table class="batch-table"><thead><tr><th>Product</th><th>Batch</th><th>GRN / reference</th><th>Remaining units</th></tr></thead><tbody>
-      {#each legacyExhibitionCandidates as b (b.id)}<tr><td><strong>{b.productName}</strong><small>{b.sku}</small></td><td>{b.batchNo||'—'}</td><td>{b.receiptNo||b.goodsReceiptId||b.referenceNo||b.purchaseNo||'Legacy GRN'}</td><td>{b.remainingQty}</td></tr>{/each}
-    </tbody></table></div>
-    <button class="primary-action" onclick={transferLegacyStockToExhibition} disabled={loading||warehouseTransferSaving}>{warehouseTransferSaving?'Transferring…':('Transfer all '+legacyExhibitionUnits+' remaining units to Exhibition Warehouse')}</button>
-  {:else}<p class="muted">No eligible unassigned legacy stock was found.</p>{/if}
-  {#if warehouseTransferResult}<p class="success-message">{warehouseTransferResult}</p>{/if}
-</section>
+{#if authorized && canReconcileRto && !isReadOnlyStockViewer && auth?.currentUser?.uid}
+  {#key auth.currentUser.uid+':'+currentRole}
+    <LegacyExhibitionAssignment batches={legacyExhibitionCandidates} uid={auth.currentUser.uid} role={currentRole} active={activeInventoryPanel==='audit'} blocked={loading||!!pendingWarehouseTransfer||!!pendingManualIssue||transferRecoveryBlocked||issueRecoveryBlocked||stockTransferSaving||bulkTransferPending||bulkMarkerExists()} onShow={()=>setInventoryPanel('audit')} onComplete={async(message)=>{notice=message;await loadData();if(error)throw Error(error);}}/>
+  {/key}
 {/if}
 {#if activeInventoryPanel==='operations' && authorized && canApproveStockCount}
 <section class="panel"><div class="panel-title"><div><h2>Pending physical counts</h2><p>Submitted counts awaiting manager review and approval</p></div></div>{#if pendingStockCounts.length===0}<div class="empty">No submitted counts awaiting approval.</div>{:else}<div class="table-wrap"><table><thead><tr><th>Count date</th><th>Batch lines</th><th>Remarks</th><th></th></tr></thead><tbody>{#each pendingStockCounts as session (session.id)}<tr><td>{session.countDate}</td><td>{session.lines.length}</td><td>{session.remarks||'—'}</td><td><button class="secondary-action" onclick={()=>reviewPendingStockCount(session)} disabled={loading}>Review count</button></td></tr>{/each}</tbody></table></div>{/if}</section>
