@@ -34,6 +34,11 @@ export const httpsCallable=(_f,name)=>async payload=>{
   if(payload.action!=='commit'||payload.confirmed!==true||payload.expectedVersion!==0||payload.reviewToken!=='d'.repeat(64))throw Error('Unexpected connection mutation');
   w.__connectionSaved=true;if(w.__connectionLost){w.__connectionLost=false;throw Error('Synthetic lost connection response');}return {data:{saved:true,version:1,collectionEnabled:false}};
  }
+ if(name==='manageWhatsAppPaymentLinkActivation'){
+  if(!w.__owner)throw denied();if(payload.action==='status')return {data:{state:w.__adActivated?'enabled':'off',createSendReleaseEnabled:w.__adRelease===true,captureReconciliationEnabled:true,ctwaEnrollmentChanged:false}};
+  if(payload.action==='review')return {data:{reviewToken:'e'.repeat(64),adId:payload.adId,expectedActivationVersion:0,prepaidPaise:74900,currency:'INR',createSendReleaseEnabled:w.__adRelease===true,captureReconciliationEnabled:true,ctwaEnrollmentChanged:false}};
+  if(payload.action!=='commit'||w.__adRelease!==true||payload.confirmed!==true||payload.expectedActivationVersion!==0||payload.reviewToken!=='e'.repeat(64))throw Error('Activation must not commit while protected release OFF');w.__adActivated=true;return {data:{saved:true,activationVersion:1,createSendReleaseEnabled:true,captureReconciliationEnabled:true,ctwaEnrollmentChanged:false}};
+ }
  if(name!=='manageWhatsAppCtwaOrdering')throw Error('Unexpected fixture call');
  if(!w.__owner)throw denied();
  if(payload.action==='status')return {data:{...w.__status}};
@@ -78,7 +83,8 @@ try{
   if(width===320){await p.getByText('Result not confirmed. Retry the exact reviewed connection, or check status. Do not activate ordering.',{exact:true}).waitFor();await p.getByRole('button',{name:'Save verified connection',exact:true}).click();const exact=await p.evaluate(()=>window.__calls.filter(x=>x.name==='manageWhatsAppPaymentLinkReadiness'&&x.payload.action==='commit').map(x=>x.payload));assert.deepEqual(exact[0],exact[1]);}
   await p.getByText('Verified connection saved. Customer ordering is off.',{exact:true}).waitFor();assert.equal((await writes(p)).length,0);
   const a=p.getByLabel('Specific Meta ad ID'),review=p.getByRole('button',{name:'Review readiness',exact:true});
-  assert(await review.isDisabled());await a.fill('12345');assert(await review.isDisabled());
+  assert(await review.isDisabled());const adReview=p.getByRole('button',{name:'Review exact ad activation',exact:true});assert(await adReview.isDisabled());await a.fill('12345');assert(await review.isDisabled());await adReview.click();await p.getByText('Protected customer collection release is OFF. No activation can be saved yet.',{exact:true}).waitFor();assert(await p.getByRole('button',{name:'Confirm reviewed ad activation',exact:true}).isDisabled());assert.equal(await p.evaluate(()=>window.__calls.filter(x=>x.name==='manageWhatsAppPaymentLinkActivation'&&x.payload.action==='commit').length),0);await a.fill('99999');assert.equal(await p.getByRole('button',{name:'Confirm reviewed ad activation',exact:true}).count(),0);await a.fill('12345');
+  if(width===390){await p.evaluate(()=>window.__adRelease=true);await p.getByRole('button',{name:'Check activation status',exact:true}).click();await adReview.click();const commit=p.getByRole('button',{name:'Confirm reviewed ad activation',exact:true});await commit.waitFor();assert(await commit.isEnabled());assert.equal(await p.evaluate(()=>window.__calls.filter(x=>x.name==='manageWhatsAppPaymentLinkActivation'&&x.payload.action==='commit').length),0);await commit.click();await p.getByText('Payment connection configured for the reviewed ad. Review readiness before opening customer ordering.',{exact:true}).waitFor();assert.equal((await writes(p)).length,0);}
   await p.getByRole('button',{name:'Review offer',exact:true}).click();await p.getByText('₹749',{exact:true}).waitFor();assert.equal(await p.evaluate(()=>window.__calls.filter(x=>x.name==='manageWhatsAppPulpCampaignOffer'&&x.payload.action==='save').length),0);
   if(width===320)await p.evaluate(()=>window.__offerLost=true);
   await p.getByRole('button',{name:'Save reviewed offer',exact:true}).click();

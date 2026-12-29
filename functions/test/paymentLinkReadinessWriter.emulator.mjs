@@ -17,7 +17,7 @@ const configCount=async()=>((await runtime.get()).docs.filter(x=>x.id!=='pulpOff
 const business=['customerStoreOrders','customers','sales','leads','inventoryMovements','journalEntries','customerReceipts','whatsappPaymentLinkIntents','whatsappPaymentLinkConfirmations','whatsappPaymentLinkCaptureReceipts','whatsappWorkflowRuntime'];
 async function businessSnapshot(){return Promise.all(business.map(async k=>[k,(await db.collection(k).get()).size]));}
 test('real isolated captured owner INR1 receipt stages private readiness only, provider GET/replay/role/version gates',async()=>{
- assert.equal(WHATSAPP_PAYMENT_LINK_ENABLED,false);assert.equal(WHATSAPP_PAYMENT_LINK_CAPTURE_ENABLED,true);
+ assert.equal(WHATSAPP_PAYMENT_LINK_ENABLED,true);assert.equal(WHATSAPP_PAYMENT_LINK_CAPTURE_ENABLED,true);
  await owner.set({status:'active',role:'super_admin'});await db.doc('users/fixture_cashier').set({status:'active',role:'cashier'});await db.doc('users/fixture_other').set({status:'active',role:'super_admin'});
  await product.set({sku:'pulp',name:'Synthetic Sea Buckthorn Pulp',status:'active',mrp:849,minimumOnlinePrice:700,onlinePrice:799});
  const saveOffer=async()=>offer.set({schema:1,reviewed:true,policy:'whatsapp_pulp_mrp_discount_v1',productId:product.id,sku:'pulp',productRevision:revision(await product.get()),mrpPaise:84900,discountPaise:10000,prepaidPaise:74900,version:1});
@@ -41,6 +41,6 @@ test('real isolated captured owner INR1 receipt stages private readiness only, p
  const r3=await call({action:'review'}),c3={...commit,reviewToken:r3.reviewToken};
  const results=await Promise.all([call(c3),call(c3)]);assert.deepEqual(results.map(r=>r.replayed).sort(),[false,true]);assert.ok(results.every(r=>r.saved===true&&r.version===1&&r.collectionEnabled===false));const afterGets=gets;assert.deepEqual(await call(c3),{saved:true,replayed:true,version:1,collectionEnabled:false});assert.equal(gets,afterGets);
  assert.equal(await configCount(),3);assert.deepEqual(await call({action:'status'}),{state:'staged_off',version:1,reachabilityFresh:true,collectionEnabled:false});const config=(await db.doc('whatsappPaymentLinkRuntime/config').get()).data(),proof=(await db.doc('whatsappPaymentLinkRuntime/providerProof').get()).data();assert.equal(config.enabled,false);assert.equal(proof.ownerVerificationReference,reference);assert.equal(proof.ownerCaptureEventDigest,(await receipt.get()).get('eventDigest'));assert.equal(proof.acceptedPayNowHash,(await pilot.get()).get('payWamidHash'));assert.equal((await db.collection('whatsappPaymentLinkReadinessReceipts').get()).size,1);
- assert.equal((await db.runTransaction(tx=>readPaymentLinkGate(db,tx,{accountId:scope.accountId,phoneNumberId:scope.phoneNumberId,productId:product.id,sku:'pulp'},now),{readOnly:true})).blocker,'release_disabled');
+ assert.equal((await db.runTransaction(tx=>readPaymentLinkGate(db,tx,{accountId:scope.accountId,phoneNumberId:scope.phoneNumberId,productId:product.id,sku:'pulp',adId:'12345'},now),{readOnly:true})).blocker,'configuration_disabled');
  assert.deepEqual(await businessSnapshot(),before);
 });

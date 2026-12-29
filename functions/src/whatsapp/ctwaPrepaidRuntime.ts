@@ -59,7 +59,7 @@ export async function processCtwaInbound(db:Firestore,conversationId:string,mess
  const raw=gate.data(),g=readGate(raw),e=ev.data(),m=msg.data(),cd=c.data(),saved=s.data() as State|undefined;
  if(!g||g.phoneNumberId!==expectedPhone||!e||!m||!cd||m.adInquiryEvidenceId!==messageId||e.accountId!==g.accountId||e.paymentMode!==g.paymentMode||e.providerBindingHash!==g.providerBindingHash||e.gateVersion!==g.version||e.source!=='signed_whatsapp_webhook'||e.phoneNumberId!==expectedPhone||typeof m.waId!=='string'||e.waIdHash!==hash(m.waId)||e.conversationId!==conversationId||e.messageId!==messageId||m.direction!=='inbound'||m.waId!==cd.waId||m.phoneNumberId!==expectedPhone||!(m.messageAt instanceof Timestamp)||m.messageAt.toMillis()!==e.eventAtMs||cd.ctwaLatestInboundId!==messageId)return 'ignored';
  const actor=await tx.get(db.doc('users/'+raw!.enabledBy));if(!owner(actor.data()))return 'ignored';
- const provider=await readiness(tx,{accountId:g.accountId,phoneNumberId:g.phoneNumberId,productId:g.product.productId,sku:g.product.sku});
+ const provider=await readiness(tx,{accountId:g.accountId,phoneNumberId:g.phoneNumberId,productId:g.product.productId,sku:g.product.sku,adId:g.adIds[0]});
  if(!provider.ready||provider.versionHash!==raw!.providerBindingHash||provider.product.productId!==g.product.productId||provider.product.sku!==g.product.sku||provider.product.label!==g.product.label||provider.product.quantity!==g.product.quantity||!sameOffer(provider.offer,g.offer)){tx.create(runRef,{conversationId,messageId,result:'provider_not_ready',createdAt:FieldValue.serverTimestamp()});return 'provider_not_ready';}
  const crmResult=crm.data(),leadId=saved?.leadId??crmResult?.leadId;
  if(!id(leadId))return 'crm_review_required';
@@ -108,7 +108,7 @@ export async function processCtwaInbound(db:Firestore,conversationId:string,mess
     const [s,c,gate,stop,invoiceStop]=await Promise.all([tx.get(stateRef),tx.get(conv),tx.get(db.doc(gatePath)),tx.get(db.doc('whatsappAdStops/'+conversationId)),tx.get(db.doc('whatsappInvoiceStops/'+conversationId))]);
     const current=s.data() as State|undefined,g=readGate(gate.data());
     if(!current||!g||current.revision!==st.revision||current.lastInboundId!==messageId||c.get('ctwaLatestInboundId')!==messageId||stop.exists||invoiceStop.exists)return 'quote_review_required';
-    const provider=await readiness(tx,{accountId:g.accountId,phoneNumberId:g.phoneNumberId,productId:g.product.productId,sku:g.product.sku});
+    const provider=await readiness(tx,{accountId:g.accountId,phoneNumberId:g.phoneNumberId,productId:g.product.productId,sku:g.product.sku,adId:g.adIds[0]});
     if(!provider.ready||provider.versionHash!==gate.get('providerBindingHash')||provider.product.productId!==g.product.productId||provider.product.sku!==g.product.sku||provider.product.label!==g.product.label||provider.product.quantity!==g.product.quantity||!sameOffer(provider.offer,g.offer))return 'provider_not_ready';
     const q=await quoteAdapter(tx,current,g);
     if(!q){tx.update(runRef,{result:'quote_review_required'});return 'quote_review_required';}
@@ -131,7 +131,7 @@ export async function dispatchCtwaReply(db:Firestore,replyHash:string,transport:
  const [s,c,stop,invoiceStop,actor]=await Promise.all([tx.get(db.doc('whatsappAdOrderStates/'+q.conversationId)),tx.get(db.doc('whatsappConversations/'+q.conversationId)),tx.get(db.doc('whatsappAdStops/'+q.conversationId)),tx.get(db.doc('whatsappInvoiceStops/'+q.conversationId)),tx.get(db.doc('users/'+raw.enabledBy))]);
  const state=s.data() as State|undefined,now=clock();
  if(!state||state.paymentMode!==g.paymentMode||state.providerBindingHash!==g.providerBindingHash||!sameOffer(state.offer,g.offer)||!owner(actor.data())||stop.exists||invoiceStop.exists||state.revision!==q.revision||state.pendingReplyHash!==replyHash||state.lastInboundId!==c.get('ctwaLatestInboundId')||state.lastInboundId!==q.messageId||now-state.lastInboundMs>=86400000||now<state.lastInboundMs||hash(JSON.stringify([q.conversationId,q.revision,q.payload]))!==replyHash)return null;
- const provider=await readiness(tx,{accountId:g.accountId,phoneNumberId:g.phoneNumberId,productId:g.product.productId,sku:g.product.sku});
+ const provider=await readiness(tx,{accountId:g.accountId,phoneNumberId:g.phoneNumberId,productId:g.product.productId,sku:g.product.sku,adId:g.adIds[0]});
  if(!provider.ready||provider.versionHash!==raw.providerBindingHash||provider.product.productId!==g.product.productId||provider.product.sku!==g.product.sku||provider.product.label!==g.product.label||provider.product.quantity!==g.product.quantity||!sameOffer(provider.offer,g.offer))return null;
  tx.update(ref,{state:'claimed',claimedAt:FieldValue.serverTimestamp()});return {q,state};
  });

@@ -11,7 +11,7 @@ import {razorpayPaymentLinkProvider} from './paymentLinkProvider.js';
 const key=defineSecret('RAZORPAY_KEY_ID'),secret=defineSecret('RAZORPAY_KEY_SECRET');
 export const linkRefreshSecrets=[key,secret];
 const base='whatsappPaymentLinkRuntime/',path='whatsappWorkflowRuntime/adInquiryEvidence';
-type Scope={kind:'owner';uid:string;role:string;productId:string}|{kind:'inbound';conversationId:string;messageId:string}|{kind:'reply';replyHash:string}|{kind:'confirmation';digest:string};
+type Scope={kind:'owner';uid:string;role:string;productId:string;adId:string}|{kind:'inbound';conversationId:string;messageId:string}|{kind:'reply';replyHash:string}|{kind:'confirmation';digest:string};
 type Result='fresh'|'refreshed'|'retry'|'ignored';
 const owner=(x:any)=>x?.status==='active'&&['owner','super_admin'].includes(x.role);
 const id=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(x)&&!/^__.*__$/.test(x);
@@ -19,14 +19,14 @@ const keyDigest=(k:string)=>hash('wa-link-key-binding-v1:'+k);
 async function inspect(db:Firestore,tx:Transaction,scope:Scope,line:string,k:string,now:number){
  const [cfg,proof,reach,g,products,offer,lease]=await Promise.all([tx.get(db.doc(base+'config')),tx.get(db.doc(base+'providerProof')),tx.get(db.doc(base+'reachability')),tx.get(db.doc(path)),tx.get(db.collection('products').where('sku','==','pulp').limit(2)),tx.get(db.doc(base+'pulpOffer')),tx.get(db.doc(base+'reachabilityLease'))]);
  const c=cfg.data(),p=proof.data(),state=g.data(),product=products.docs[0],review=product&&verifiedPulpOffer(product,offer);
- if(!c||!p||!review||products.size!==1||c.productId!==product.id||c.accountId!==WHATSAPP_BUSINESS_ACCOUNT_ID||c.phoneNumberId!==line||!/^rzp_live_[A-Za-z0-9]{4,80}$/.test(k)||p.keyBindingDigest!==keyDigest(k)||!validHash(p.ownerCaptureEventDigest)||!validHash(p.acceptedPayNowHash))return null;
- const gate=validatePaymentLinkGate({accountId:c.accountId,phoneNumberId:line,productId:product.id,sku:'pulp'},now,c,p,product.data(),review.productRevision,review.offerRevision,review.offerVersion,reach.data());
+ if(!c||!p||!review||products.size!==1||c.productId!==product.id||!/^\d{1,32}$/.test(String(c.reviewedAdId??''))||c.activationVersion!==1||c.accountId!==WHATSAPP_BUSINESS_ACCOUNT_ID||c.phoneNumberId!==line||!/^rzp_live_[A-Za-z0-9]{4,80}$/.test(k)||p.keyBindingDigest!==keyDigest(k)||!validHash(p.ownerCaptureEventDigest)||!validHash(p.acceptedPayNowHash))return null;
+ const gate=validatePaymentLinkGate({accountId:c.accountId,phoneNumberId:line,productId:product.id,sku:'pulp',adId:c.reviewedAdId},now,c,p,product.data(),review.productRevision,review.offerRevision,review.offerVersion,reach.data());
  if(!gate.ready&&gate.blocker!=='provider_reachability_stale')return null;
  let actorUid:string,sourceRevision:string;
- if(scope.kind==='owner'){if(!id(scope.uid)||scope.productId!==product.id)return null;actorUid=scope.uid;sourceRevision='owner';}
+ if(scope.kind==='owner'){if(!id(scope.uid)||scope.productId!==product.id||scope.adId!==c.reviewedAdId)return null;actorUid=scope.uid;sourceRevision='owner';}
  else{
-  if(!state||state.enabled!==true||state.prepaidEnabled!==true||state.paymentMode!=='razorpay_link'||state.prepaidProviderReady!==true||state.quoteRuntimeReviewed!==true||state.dispatchReviewed!==true||state.phoneNumberId!==line||state.accountId!==c.accountId||state.product?.productId!==product.id||state.product?.sku!=='pulp'||!validHash(state.providerBindingHash)||!id(state.enabledBy))return null;
-  const binding=hash(JSON.stringify(['wa-link-gate-v1',c.version,p.keyBindingDigest,review.productRevision,review.offerRevision]));if(state.providerBindingHash!==binding)return null;
+  if(!state||state.enabled!==true||state.prepaidEnabled!==true||state.paymentMode!=='razorpay_link'||state.prepaidProviderReady!==true||state.quoteRuntimeReviewed!==true||state.dispatchReviewed!==true||state.phoneNumberId!==line||state.accountId!==c.accountId||state.product?.productId!==product.id||state.product?.sku!=='pulp'||!Array.isArray(state.adIds)||state.adIds.length!==1||state.adIds[0]!==c.reviewedAdId||!validHash(state.providerBindingHash)||!id(state.enabledBy))return null;
+  const binding=hash(JSON.stringify(['wa-link-gate-v2',c.version,c.activationVersion,c.reviewedAdId,p.keyBindingDigest,review.productRevision,review.offerRevision]));if(state.providerBindingHash!==binding)return null;
   actorUid=state.enabledBy;
   let conversationId:string,messageId:string,expectedRevision:string;
   if(scope.kind==='inbound'){conversationId=scope.conversationId;messageId=scope.messageId;expectedRevision='inbound';}

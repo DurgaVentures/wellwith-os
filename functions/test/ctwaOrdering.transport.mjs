@@ -25,7 +25,7 @@ try{
  const owner=await login('owner'),root=await login('super_admin'),cashier=await login('cashier'),stale=await login('owner','manager'),inactive=await login('owner','owner','inactive');
  deny(await call({action:'status'}),'UNAUTHENTICATED');for(const u of [cashier,stale,inactive])deny(await call({action:'status'},u.idToken),'PERMISSION_DENIED');
  const proposal={adId:'12345',productId:'synthetic-product',sku:'pulp'};
- for(const u of [owner,root]){const r=await call({action:'review',...proposal},u.idToken);assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.result.ready,false);assert.equal(r.body.result.blocker,'release_disabled');}
+ for(const u of [owner,root]){const r=await call({action:'review',...proposal},u.idToken);assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.result.ready,false);assert.equal(r.body.result.blocker,'configuration_disabled');}
  deny(await call({action:'enable',...proposal,expectedVersion:0,requestId:randomUUID(),reviewHash:'a'.repeat(64)},owner.idToken),'FAILED_PRECONDITION');
  assert.equal((await db.doc('whatsappWorkflowRuntime/adInquiryEvidence').get()).exists,false);
  const m={from:'919000000001',id:'wamid.synthetic.ctwa',type:'text',text:{body:PROPOSED_PREFILL},referral:{source_type:'ad',source_id:proposal.adId,ctwa_clid:'synthetic-click'}};

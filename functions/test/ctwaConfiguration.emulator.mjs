@@ -34,7 +34,7 @@ test('synthetic native proof binds exact ad/product/version; retry once, changed
 test('actual server payment-link readiness adapter cannot be enabled even with synthetic reviewed product',async()=>{
  const actual=(tx,input)=>paymentLinkCtwaReadiness(db,tx,input);
  const p=await manageCtwaConfig(db,actor,{action:'review',...proposal},phone,actual);
- assert.equal(p.ready,false);assert.equal(p.blocker,'release_disabled');
+ assert.equal(p.ready,false);assert.equal(p.blocker,'configuration_disabled');
  await assert.rejects(manageCtwaConfig(db,actor,{action:'enable',...proposal,expectedVersion:p.expectedVersion,requestId:randomUUID(),reviewHash:'a'.repeat(64)},phone,actual),e=>e.code==='failed-precondition');
  assert.equal((await ref.get()).get('enabled'),false);
 });

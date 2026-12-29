@@ -1,5 +1,5 @@
 import {refreshReleasedPaymentLink} from './paymentLinkReachability.js';
-/** Registered, hard-off production integration; no direct browser create/send.
+/** Registered, gated production integration; no direct browser create/send.
  * Payment Link worker receives only exact signed confirmed CTWA attestation.
  * Existing website checkout remains unchanged. */
 import {getFirestore} from 'firebase-admin/firestore';import {defineSecret} from 'firebase-functions/params';import {onDocumentCreated} from 'firebase-functions/v2/firestore';

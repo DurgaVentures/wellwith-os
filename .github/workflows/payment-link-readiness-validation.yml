@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - 'functions/src/whatsapp/paymentLinkReadinessWriter.ts'
+      - 'functions/src/whatsapp/paymentLinkActivation.ts'
+      - 'functions/test/paymentLinkActivation.*'
+      - 'functions/test/run-payment-link-activation-transport.sh'
       - 'functions/src/whatsapp/paymentLinkReachability.ts'
       - 'functions/test/paymentLinkReachability.emulator.mjs'
       - 'functions/test/paymentLinkReadinessWriter.*'
@@ -35,3 +38,10 @@ jobs:
           printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18499},"ui":{"enabled":false},"singleProjectMode":true}}' > .wa-refresh-ci.json
           trap 'rm -f .wa-refresh-ci.json' EXIT
           firebase emulators:exec --config .wa-refresh-ci.json --project demo-wa-link-refresh --only firestore "GCLOUD_PROJECT=demo-wa-link-refresh node --test functions/test/paymentLinkReachability.emulator.mjs"
+      - name: Review exact ad activation without enrolling customer orders
+        run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18500},"ui":{"enabled":false},"singleProjectMode":true}}' > .wa-activation-ci.json
+          trap 'rm -f .wa-activation-ci.json' EXIT
+          firebase emulators:exec --config .wa-activation-ci.json --project demo-wa-link-activation --only firestore "GCLOUD_PROJECT=demo-wa-link-activation node --test functions/test/paymentLinkActivation.emulator.mjs"
+      - name: Registered owner exact ad review and hard-off commit
+        run: bash functions/test/run-payment-link-activation-transport.sh
