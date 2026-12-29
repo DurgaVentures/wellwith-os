@@ -77,6 +77,15 @@ jobs:
       - name: Test reviewed order template submission locks in isolated Firestore
         run: firebase emulators:exec --config firebase.json --project demo-wa-reviewed-template --only firestore "GCLOUD_PROJECT=demo-wa-reviewed-template node functions/test/reviewedOrderTemplateSubmission.emulator.mjs"
 
+      - name: Verify real synthetic media sample codecs and mock provider creation
+        working-directory: functions
+        run: |
+          if ! command -v ffmpeg >/dev/null; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
+          node --experimental-strip-types --test test/mediaTemplateValidation.test.mjs
+
+      - name: Test owner-only media template receipt and fresh role gate
+        run: firebase emulators:exec --config firebase.json --project demo-wa-media-template --only firestore "GCLOUD_PROJECT=demo-wa-media-template node functions/test/mediaTemplateSubmission.emulator.mjs"
+
       - name: Test synthetic invoice document template upload and safe approval submission
         run: firebase emulators:exec --config firebase.json --project demo-wa-invoice-template-submission --only firestore "GCLOUD_PROJECT=demo-wa-invoice-template-submission node functions/test/whatsappInvoiceTemplateSubmission.emulator.mjs"
 
