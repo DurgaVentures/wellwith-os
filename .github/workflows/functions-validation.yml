@@ -61,8 +61,26 @@ jobs:
       - name: Validate disconnected native WhatsApp payment payload and configuration parser
         run: node --test functions/test/nativePaymentPreparation.test.mjs
 
+      - name: Validate separate catalogue-free Razorpay link proof and synthetic transactions
+        run: |
+          node --test functions/test/paymentLinkProvider.test.mjs
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18497},"ui":{"enabled":false},"singleProjectMode":true}}' > .wa-link-ci.json
+          trap 'rm -f .wa-link-ci.json' EXIT
+          firebase emulators:exec --config .wa-link-ci.json --project demo-wa-payment-link --only firestore "GCLOUD_PROJECT=demo-wa-payment-link node --test functions/test/paymentLinkIntent.emulator.mjs"
+
       - name: Test registered read-only native WhatsApp payment readiness
         run: bash functions/test/run-whatsapp-native-payment-readiness-transport.sh
+      - name: Validate signed prepaid link CTWA conversation plans
+        run: node --test functions/test/ctwaPrepaidConversationPlan.test.mjs functions/test/ctwaReplyWorker.test.mjs
+      - name: Test prepaid CTWA transactional customer adoption, owner review and signed order rehearsal
+        run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18882},"ui":{"enabled":false},"singleProjectMode":true}}' > .ctwa-local-ci.json
+          trap 'rm -f .ctwa-local-ci.json' EXIT
+          firebase emulators:exec --config .ctwa-local-ci.json --project demo-ctwa-prepaid --only firestore "GCLOUD_PROJECT=demo-ctwa-prepaid node --test functions/test/ctwaCustomerAdoption.emulator.mjs"
+          firebase emulators:exec --config .ctwa-local-ci.json --project demo-ctwa-runtime --only firestore "GCLOUD_PROJECT=demo-ctwa-runtime node --test functions/test/ctwaPrepaidRuntime.emulator.mjs"
+          firebase emulators:exec --config .ctwa-local-ci.json --project demo-ctwa-config --only firestore "GCLOUD_PROJECT=demo-ctwa-config node --test functions/test/ctwaConfiguration.emulator.mjs"
+      - name: Test registered CTWA owner configuration and signed webhook fail-closed transport
+        run: bash functions/test/run-ctwa-ordering-transport.sh
 
       - name: Test registered Owner attendance routing activation and exact retry
         run: bash functions/test/run-whatsapp-attendance-activation-transport.sh

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHmac} from 'node:crypto';
 import {initializeApp} from 'firebase-admin/app';
 import {getAuth} from 'firebase-admin/auth';
 import {getFirestore} from 'firebase-admin/firestore';
@@ -31,6 +31,15 @@ try{
  await db.doc('users/'+owner.uid).update({role:'manager'});deny(await call(payload,owner.idToken),'PERMISSION_DENIED');
  const payment={to:'919999999999',name:'wellwith_order_payment_v1',language:'en'};
  const blocked=await call(payment,cashier.idToken,'sendApprovedWhatsAppTemplate');deny(blocked,'FAILED_PRECONDITION');assert.match(blocked.body.error.message,/Payment sending is not enabled/);
+
+ const offerFn='manageWhatsAppPulpCampaignOffer';await db.doc('products/fixture-pulp').set({sku:'pulp',status:'active',name:'Synthetic Juice',mrp:849,onlinePrice:750,minimumOnlinePrice:700});
+ deny(await call({action:'review'},undefined,offerFn),'UNAUTHENTICATED');for(const u of [owner,manager,inactive,cashier])deny(await call({action:'review'},u.idToken,offerFn),'PERMISSION_DENIED');
+ const offer=ok(await call({action:'review'},root.idToken,offerFn));assert.equal(offer.mrpPaise,84900);assert.equal(offer.prepaidPaise,74900);assert.equal(offer.collectionEnabled,false);
+ const save={action:'save',confirmed:true,expectedOfferVersion:offer.offerVersion,expectedProductRevision:offer.productRevision,reviewToken:offer.reviewToken};assert.equal(ok(await call(save,root.idToken,offerFn)).saved,true);assert.equal(ok(await call(save,root.idToken,offerFn)).replayed,true);assert.equal(ok(await call({action:'review'},root.idToken,offerFn)).alreadyReviewed,true);
+ const docUrl='http://127.0.0.1:8080/v1/projects/'+projectId+'/databases/(default)/documents/whatsappPaymentLinkRuntime/pulpOffer';assert.equal((await fetch(docUrl,{headers:{Authorization:'Bearer '+root.idToken}})).status,403);
+ const webhook='http://127.0.0.1:5001/'+projectId+'/asia-south1/razorpayCustomerWebhook',raw=JSON.stringify({entity:'event',event:'payment_link.paid',payload:{payment_link:{entity:{reference_id:'wwl_'+'a'.repeat(30)}}}}),signed=createHmac('sha256','synthetic-webhook').update(raw).digest('hex');
+ const post=sig=>fetch(webhook,{method:'POST',headers:{'Content-Type':'application/json','x-razorpay-signature':sig,'x-razorpay-event-id':'fixture-event'},body:raw});assert.equal((await post('0'.repeat(64))).status,401);assert.equal((await post(signed)).status,200);
+ await db.doc('whatsappPaymentLinkConfirmations/'+'a'.repeat(64)).set({fixture:true,paymentMode:'razorpay_link'});await new Promise(r=>setTimeout(r,1000));assert.equal((await db.collection('whatsappPaymentLinkIntents').get()).size,0);assert.equal((await db.collection('whatsappPaymentLinkCaptureReceipts').get()).size,0);
  for(const collection of ['customerStoreOrders','customerReorderOrders','sales','whatsappConversations','razorpayWebhookEvents'])assert.equal((await db.collection(collection).get()).size,0);
  console.log('Registered native readiness exact owner/super_admin, role revocation, reserved payment template denied, zero order/message writes PASS');
 }finally{await db.terminate();}

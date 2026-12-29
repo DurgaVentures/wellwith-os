@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import {randomUUID,createHmac,createHash} from 'node:crypto';
+import {initializeApp} from 'firebase-admin/app';
+import {getAuth} from 'firebase-admin/auth';
+import {getFirestore,Timestamp} from 'firebase-admin/firestore';
+import {WHATSAPP_BUSINESS_ACCOUNT_ID} from '../lib/whatsapp/templateSync.js';
+import {PROPOSED_PREFILL} from '../lib/whatsapp/ctwaPrepaidConversationPlan.js';
+const project='demo-ctwa-registered',phone='999000111',hash=x=>createHash('sha256').update(x).digest('hex'),secret='synthetic-ctwa-hmac';
+assert.equal(process.env.GCLOUD_PROJECT,project);assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:18882');assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST,'127.0.0.1:18883');
+const app=initializeApp({projectId:project},'ctwa-http'),db=getFirestore(app),auth=getAuth(app);
+const fn=name=>'http://127.0.0.1:18884/'+project+'/asia-south1/'+name;
+async function login(role,profileRole=role,status='active'){
+ const uid='fixture-'+randomUUID();await auth.createUser({uid,email:uid+'@example.test',password:'synthetic-password'});await auth.setCustomUserClaims(uid,{role});await db.doc('users/'+uid).set({role:profileRole,status});
+ const tok=await auth.createCustomToken(uid);
+ const r=await fetch('http://127.0.0.1:18883/identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=fake-api-key',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:tok,returnSecureToken:true})});
+ const {idToken}=await r.json();assert(r.ok&&idToken);return {uid,idToken};
+}
+async function call(data,token){const r=await fetch(fn('manageWhatsAppCtwaOrdering'),{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify({data})});return {status:r.status,body:await r.json()};}
+const deny=(r,code)=>{assert(r.status>=400,JSON.stringify(r.body));assert.equal(r.body.error?.status,code)};
+async function inbound(message,signed=true){
+ const body=JSON.stringify({object:'whatsapp_business_account',entry:[{id:WHATSAPP_BUSINESS_ACCOUNT_ID,changes:[{field:'messages',value:{metadata:{phone_number_id:phone,display_phone_number:'synthetic'},messages:[{...message,timestamp:String(Math.floor(Date.now()/1000))}]}}]}]});
+ return fetch(fn('whatsappWebhook'),{method:'POST',headers:{'Content-Type':'application/json','x-hub-signature-256':signed?'sha256='+createHmac('sha256',secret).update(body).digest('hex'):'sha256='+'0'.repeat(64)},body});
+}
+try{
+ const owner=await login('owner'),root=await login('super_admin'),cashier=await login('cashier'),stale=await login('owner','manager'),inactive=await login('owner','owner','inactive');
+ deny(await call({action:'status'}),'UNAUTHENTICATED');for(const u of [cashier,stale,inactive])deny(await call({action:'status'},u.idToken),'PERMISSION_DENIED');
+ const proposal={adId:'12345',productId:'synthetic-product',sku:'pulp'};
+ for(const u of [owner,root]){const r=await call({action:'review',...proposal},u.idToken);assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.result.ready,false);assert.equal(r.body.result.blocker,'release_disabled');}
+ deny(await call({action:'enable',...proposal,expectedVersion:0,requestId:randomUUID(),reviewHash:'a'.repeat(64)},owner.idToken),'FAILED_PRECONDITION');
+ assert.equal((await db.doc('whatsappWorkflowRuntime/adInquiryEvidence').get()).exists,false);
+ const m={from:'919000000001',id:'wamid.synthetic.ctwa',type:'text',text:{body:PROPOSED_PREFILL},referral:{source_type:'ad',source_id:proposal.adId,ctwa_clid:'synthetic-click'}};
+ assert.equal((await inbound(m,false)).status,401);
+ assert.equal((await inbound(m)).status,200);assert.equal((await db.doc('whatsappAdInboundEvidence/'+hash(phone+':'+m.id)).get()).exists,false);
+ // Even a synthetic server-admin seeded gate cannot override compile-disabled native capability.
+ await db.doc('whatsappWorkflowRuntime/adInquiryEvidence').set({paymentMode:'razorpay_link',enabled:true,prepaidEnabled:true,prepaidProviderReady:true,quoteRuntimeReviewed:true,dispatchReviewed:true,copyReviewed:true,productVerified:true,providerBindingHash:'b'.repeat(64),offer:{mrpPaise:84900,prepaidPaise:74900,revision:1},version:1,accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:phone,adIds:[proposal.adId],exactPrefill:PROPOSED_PREFILL,product:{productId:proposal.productId,sku:'pulp',label:'Synthetic Pulp',quantity:1},enabledBy:owner.uid,enabledAt:Timestamp.fromMillis(Date.now()-10000)});
+ const n={...m,from:'919000000002',id:'wamid.synthetic.ctwa.2'};
+ assert.equal((await inbound(n)).status,200);const id=hash(phone+':'+n.id);
+ for(let retry=0;retry<60;retry++){if((await db.doc('whatsappAdOrderRuns/'+id).get()).exists)break;await new Promise(r=>setTimeout(r,500));}
+ assert.equal((await db.doc('whatsappAdOrderRuns/'+id).get()).get('result'),'provider_not_ready');
+ const testClick={from:'919000000003',id:'wamid.synthetic.testbutton',type:'interactive',interactive:{type:'button_reply',button_reply:{id:'ww_test_order',title:'Order Now'}}};
+ assert.equal((await inbound(testClick)).status,200);assert.equal((await db.doc('whatsappAdInboundEvidence/'+hash(phone+':'+testClick.id)).get()).exists,false);
+ for(const collection of ['whatsappAdOrderStates','whatsappAdOrderOutbox','whatsappPaymentLinkConfirmations','customerReorderOrders','customerStoreOrders','sales','paymentTransactions'])assert.equal((await db.collection(collection).get()).size,0);
+ // Rules must protect private evidence/config/order state even from an authenticated owner.
+ const url='http://127.0.0.1:18882/v1/projects/'+project+'/databases/(default)/documents/whatsappAdInboundEvidence/'+id;
+ const denied=await fetch(url,{headers:{Authorization:'Bearer '+owner.idToken}});assert.equal(denied.status,403);
+ console.log('Registered owner review fail-closed; signed ingress/default-off CRM trigger; ww_test_* excluded; rules denial; zero sends/orders PASS');
+}finally{await db.terminate();}

@@ -13,8 +13,10 @@ const tokenOk=(v:unknown):v is string=>typeof v==='string'&&v.length>=40&&v.leng
 const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
 const TOKENS='staffOrderPushTokens',RECEIPTS='staffOrderPushReceipts';
 type Notice={orderId:string;customerId:string;paymentId:string;gatewayOrderId:string};
-export function staffPaidOrderNotice(orderId:string,before:DocumentData,after:DocumentData):Notice|null{
- if(!id(orderId)||!id(after.customerId)||before.customerId!==after.customerId||before.status!=='payment_pending'||after.status!=='paid_pending_stock_check'||before.payment?.provider!=='razorpay'||after.payment?.provider!=='razorpay'||before.payment?.status==='captured'||after.payment?.status!=='captured'||!id(after.payment?.paymentId)||!id(after.payment?.orderId)||before.payment?.orderId!==after.payment?.orderId)return null;
+export function staffPaidOrderNotice(orderId:string,before:DocumentData,after:DocumentData,linkReceipt?:DocumentData):Notice|null{
+ const verifiedLink=before.source==='whatsapp_razorpay_link'&&after.source===before.source&&typeof before.whatsappPaymentLink?.reference==='string'&&before.whatsappPaymentLink.reference===after.whatsappPaymentLink?.reference&&typeof before.whatsappPaymentLink?.linkId==='string'&&before.whatsappPaymentLink.linkId===after.whatsappPaymentLink?.linkId&&linkReceipt?.source==='verified_razorpay_payment_link'&&linkReceipt.outcome==='capture_applied'&&linkReceipt.orderId===orderId&&linkReceipt.reference===before.whatsappPaymentLink.reference&&linkReceipt.linkId===before.whatsappPaymentLink.linkId&&linkReceipt.paymentId===after.payment?.paymentId&&linkReceipt.gatewayOrderId===after.payment?.orderId&&linkReceipt.verifiedTotalPaise===Math.round(Number(after.total)*100);
+ if(after.source==='whatsapp_razorpay_link'&&!verifiedLink)return null;
+ if(!id(orderId)||!id(after.customerId)||before.customerId!==after.customerId||before.status!=='payment_pending'||after.status!=='paid_pending_stock_check'||before.payment?.provider!=='razorpay'||after.payment?.provider!=='razorpay'||before.payment?.status==='captured'||after.payment?.status!=='captured'||!id(after.payment?.paymentId)||!id(after.payment?.orderId)||(!verifiedLink&&before.payment?.orderId!==after.payment?.orderId))return null;
  return {orderId,customerId:after.customerId,paymentId:after.payment.paymentId,gatewayOrderId:after.payment.orderId};
 }
 function currentOrder(row:DocumentData|undefined,n:Notice){
@@ -64,5 +66,6 @@ export async function dispatchStaffPaidOrder(db:Firestore,n:Notice,send:Send){
 export const manageStaffOrderPush=onCall({cors:callableCors,region:REGION,serviceAccount:SERVICE_ACCOUNT},req=>manageStaffOrderPushRegistration(getFirestore(),req.auth?.uid??'',req.data));
 export const notifyStaffPaidOnlineOrder=onDocumentUpdated({document:'customerStoreOrders/{orderId}',region:REGION,serviceAccount:SERVICE_ACCOUNT,retry:true},async e=>{
  const before=e.data?.before.data(),after=e.data?.after.data();if(!before||!after)return;
- const notice=staffPaidOrderNotice(e.params.orderId,before,after);if(notice)await dispatchStaffPaidOrder(getFirestore(),notice,m=>getMessaging().sendEach(m));
+ const receiptId=after.whatsappPaymentLink?.captureReceiptId;const receipt=before.status==='payment_pending'&&after.status==='paid_pending_stock_check'&&after.source==='whatsapp_razorpay_link'&&typeof receiptId==='string'&&/^[a-f0-9]{64}$/.test(receiptId)?(await getFirestore().doc('whatsappPaymentLinkCaptureReceipts/'+receiptId).get()).data():undefined;
+ const notice=staffPaidOrderNotice(e.params.orderId,before,after,receipt);if(notice)await dispatchStaffPaidOrder(getFirestore(),notice,m=>getMessaging().sendEach(m));
 });
