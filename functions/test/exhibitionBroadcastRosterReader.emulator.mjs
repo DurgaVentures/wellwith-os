@@ -1,20 +1,25 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
 import {initializeApp,getApps} from 'firebase-admin/app';import {getFirestore} from 'firebase-admin/firestore';
 import {manageWhatsAppBroadcastCentre} from '../lib/whatsapp/exhibitionBroadcastCallable.js';
+import {createHash} from 'node:crypto';
+import {digestPaperRows} from '../lib/whatsapp/exhibitionBroadcastPaperBatch.js';
+import {previewPaperBatch,commitPaperBatch} from '../lib/whatsapp/exhibitionBroadcastPaperBatchReader.js';
+import {MARKETING_SCOPE} from '../lib/whatsapp/exhibitionInstallReview.js';
 import {readCrmExhibitionRosterCounts} from '../lib/whatsapp/exhibitionBroadcastRosterReader.js';
 const project='demo-broadcast-roster';
 if(process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:18496'||process.env.GCLOUD_PROJECT!==project)throw Error('Exact isolated demo emulator required');
 const app=getApps()[0]??initializeApp({projectId:project});if(app.options.projectId!==project)throw Error('Wrong project');
 const db=getFirestore(app);
+process.env.WHATSAPP_PHONE_NUMBER_ID='456';
 test('registered owner callable and actual Firestore counts, exact identity and legacy separation',async()=>{
  const docs={
  'users/fixture-owner':{role:'owner',status:'active'},'users/fixture-cashier':{role:'cashier',status:'active'},'users/fixture-inactive':{role:'owner',status:'inactive'},
  'exhibitionEvents/ex-1':{eventName:'Bangalore Jathre',venue:'Fixture Ground',city:'Bangalore',startDate:'2026-12-05',endDate:'2026-12-13'},
  'exhibitionEvents/ex-2':{eventName:'Mysuru Mela',venue:'Fixture Hall',city:'Mysuru',startDate:'2026-12-16',endDate:'2026-12-20'},
  'businessSettings/invoice':{activeExhibition:{enabled:true,name:'Bangalore Jathre',venue:'Fixture Ground',city:'Bangalore',startDate:'2026-12-05',endDate:'2026-12-14'}},
- 'customers/c1':{mobile:'9000000001',mobileNormalized:'9000000001',crmSegmentChannel:'exhibition',acquisitionEventId:'ex-1',acquisitionEventName:'Bangalore Jathre',acquisitionEventCity:'Bangalore'},
+ 'customers/c1':{name:'Fixture One',mobile:'9000000001',mobileNormalized:'9000000001',crmSegmentChannel:'exhibition',acquisitionEventId:'ex-1',acquisitionEventName:'Bangalore Jathre',acquisitionEventCity:'Bangalore',status:'active'},
  'customers/c2':{mobile:'9000000002',acquisitionChannel:'Exhibition',status:'active'},
- 'customers/c3':{mobile:'9000000003',lastInvoiceNo:'EX-100',status:'active'},
+ 'customers/c3':{name:'Fixture Three',mobile:'9000000003',lastInvoiceNo:'EX-100',status:'active'},
  'customers/c4':{mobile:'9000000004',crmSegmentChannel:'store',acquisitionChannel:'Exhibition'},
  'customers/c5':{mobile:'9000000002',crmSegmentChannel:'store'},
  'customers/c6':{mobile:'',crmSegmentChannel:'exhibition'},
@@ -36,4 +41,31 @@ test('registered owner callable and actual Firestore counts, exact identity and 
  const stale=await invoke('fixture-owner',{action:'preview',audience:'exhibitions_all',events:manifest.slice(0,2)});assert.equal(stale.reason,'event_manifest_changed');
  const forged=await invoke('fixture-owner',{action:'approve',confirmed:true,recipientList:[{mobile:'9000000001'}]});assert.equal(forged.sendEnabled,false);
  assert.equal((await db.collection('whatsappBroadcastCampaigns').get()).size,0);
+ // Exact protected paper sources and independently reviewed withdrawal ledger
+ // are synthetic server-only fixture documents, never browser input.
+ const hash=s=>createHash('sha256').update(s).digest('hex'),line='456',now=Date.now();
+ const event=manifest.find(e=>e.id==='ex-1'),selected={audience:'exhibitions_selected',events:[event]},paper={manifest:selected,documentRefs:['fixture-paper']};
+ assert.equal((await previewPaperBatch(db,'fixture-owner',paper,line,now)).reason,'paper_source_not_verified');
+ const signed=[{rowReference:'row-1',customerId:'c1',mobile:'9000000001',capturedDate:'2026-12-06',proofDigest:'a'.repeat(64),explicitMarketingWordingVerified:true,signatureOrRecordedExplicitYesVerified:true},{rowReference:'row-2',customerId:'c3',mobile:'9000000003',capturedDate:'2026-12-07',proofDigest:'b'.repeat(64),explicitMarketingWordingVerified:true,signatureOrRecordedExplicitYesVerified:true}];
+ const proof=db.doc('whatsappBroadcastPaperSources/fixture-paper');await proof.set({schema:1,documentRef:'fixture-paper',documentDigest:'c'.repeat(64),eventId:event.id,eventRevision:event.revision,scope:MARKETING_SCOPE,sourceObjectRef:'fixture-actual-source',wordingDigest:'d'.repeat(64),reviewedBy:'fixture-owner',sourceReviewComplete:true,rowCount:signed.length,rosterDigest:digestPaperRows(signed)});
+ for(const row of signed){await proof.collection('signedRows').doc(row.rowReference).set(row);await db.doc('whatsappBroadcastWithdrawalReviews/'+hash(row.customerId+':'+row.mobile)).set({schema:1,customerId:row.customerId,mobileHash:hash(row.mobile),line,sourceDigest:'e'.repeat(64),reviewedBy:'fixture-owner',reviewedThrough:now,knownWithdrawalSourcesComplete:true,paperWithdrawalReviewComplete:true,withdrawn:false});}
+ const verified=await previewPaperBatch(db,'fixture-owner',paper,line,now);assert.equal(verified.state,'review_only');assert.equal(verified.importEligible,2);assert.equal(verified.uniqueImportCandidates,2);assert.equal(verified.marketingEligible,0);assert.ok(!JSON.stringify(verified).includes('9000000001'));
+ const registeredPaper=await invoke('fixture-owner',{action:'previewPaperBatch',audience:selected.audience,events:selected.events,documentRefs:paper.documentRefs});assert.deepEqual(registeredPaper,verified);
+ await assert.rejects(()=>invoke('fixture-cashier',{action:'previewPaperBatch',audience:selected.audience,events:selected.events,documentRefs:paper.documentRefs}),/Owner/);
+ await db.doc('whatsappInvoiceStops/'+hash(line+':919000000003')).set({fixture:true});
+ const later=await previewPaperBatch(db,'fixture-owner',paper,line,now);assert.equal(later.suppressed,1);assert.equal(later.importEligible,1);assert.notEqual(later.digest,verified.digest);
+ assert.equal((await previewPaperBatch(db,'fixture-owner',{manifest:args,documentRefs:['fixture-paper']},line,now)).reason,'legacy_mapping_review_required');
+ assert.equal((await commitPaperBatch(db,'fixture-owner',paper,line,{digest:later.digest,count:1,requestId:'req-1',confirmed:true},now)).state,'release_disabled');
+ assert.equal((await invoke('fixture-owner',{action:'commitPaperBatch',audience:selected.audience,events:selected.events,documentRefs:paper.documentRefs,digest:later.digest,count:1,requestId:'req-1',confirmed:true})).state,'release_disabled');
+ assert.equal((await db.collection('whatsappBroadcastPaperEvidence').get()).size,0);assert.equal((await db.collection('whatsappBroadcastPaperBatchReceipts').get()).size,0);
+ const physicalSources=[{eventId:event.id,eventRevision:event.revision,sourceLocation:'Fixture physical binder',batchReference:'batch1',captureStartDate:'2026-12-05',captureEndDate:'2026-12-13',exactScopeText:'I agree to receive WELLWITH reorder offers and app-install marketing on WhatsApp'}];
+ const invokeClaim=(uid,role,data)=>manageWhatsAppBroadcastCentre.run({auth:{uid,token:{role}},data});
+ const physicalArgs={audience:selected.audience,events:selected.events,sources:physicalSources};
+ await assert.rejects(()=>invoke('fixture-owner',{action:'previewPhysicalPaper',...physicalArgs}),/Refresh Owner/);
+ await assert.rejects(()=>invokeClaim('fixture-cashier','owner',{action:'physicalRosterPage',...physicalArgs,digest:'a'.repeat(64),page:1}),/Owner/);
+ const physical=await invokeClaim('fixture-owner','owner',{action:'previewPhysicalPaper',...physicalArgs});assert.equal(physical.state,'review_only');assert.equal(physical.importEligible,1);assert.equal(physical.suppressed,1);assert.ok(!JSON.stringify(physical).includes('9000000001'));
+ const detail=await invokeClaim('fixture-owner','owner',{action:'physicalRosterPage',...physicalArgs,digest:physical.digest,page:1});assert.equal(detail.total,1);assert.equal(detail.rows[0].mobile,'9000000001');assert.equal(detail.rows[0].name,'Fixture One');assert.equal(detail.rows[0].eventId,event.id);
+ await assert.rejects(()=>invokeClaim('fixture-owner','owner',{action:'physicalRosterPage',...physicalArgs,digest:'a'.repeat(64),page:1}),/changed/);
+ const disabled=await invokeClaim('fixture-owner','owner',{action:'commitPhysicalPaper',...physicalArgs,digest:physical.digest,count:1,requestId:'p1',scopeConfirmed:true,everyListedRowMatched:true,allKnownOfflineWithdrawalsReviewed:true});assert.equal(disabled.state,'release_disabled');
+ assert.equal((await db.collection('whatsappBroadcastPhysicalPaperEvidence').get()).size,0);assert.equal((await db.collection('whatsappBroadcastPhysicalPaperReceipts').get()).size,0);
 });

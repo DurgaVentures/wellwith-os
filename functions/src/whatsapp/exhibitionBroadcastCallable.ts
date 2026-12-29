@@ -3,6 +3,9 @@
  * No client-supplied permission, phone, recipient list or template definition
  * is accepted. No provider calls here. */
 import {getFirestore,type DocumentSnapshot} from 'firebase-admin/firestore';
+import {defineSecret} from 'firebase-functions/params';
+import {previewPhysicalPaper,readPhysicalPaperRosterPage,commitPhysicalPaper} from './exhibitionBroadcastPhysicalPaperReader.js';
+import {previewPaperBatch,commitPaperBatch} from './exhibitionBroadcastPaperBatchReader.js';
 import {onCall,HttpsError} from 'firebase-functions/v2/https';
 import {createHash} from 'node:crypto';
 import {readBroadcastResults} from './exhibitionBroadcastRepository.js';
@@ -12,7 +15,8 @@ const owner=(d:any)=>d?.status==='active'&&['owner','super_admin'].includes(d.ro
 const safe=(v:any)=>typeof v==='string'?v:'';
 const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
 const rev=(d:DocumentSnapshot)=>d.updateTime?hash(d.id+':'+d.updateTime.seconds+':'+d.updateTime.nanoseconds):'';
-export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'},async request=>{
+const BROADCAST_LINE=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
+export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com',secrets:[BROADCAST_LINE]},async request=>{
  const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in first.');
  const db=getFirestore(),role=db.doc('users/'+uid);
  const requireOwner=async()=>{if(!owner((await role.get()).data()))throw new HttpsError('permission-denied','Owner or Super Admin only.');};await requireOwner();
@@ -26,6 +30,16 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',serviceA
   },{readOnly:true});await requireOwner();return data;
  }
  if(i.action==='preview')return readCrmExhibitionRosterCounts(db,uid,{audience:i.audience,events:i.events});
+ if(['previewPhysicalPaper','physicalRosterPage','commitPhysicalPaper'].includes(i.action)){
+  // Detailed current names/mobiles require both current role claim and active server profile.
+  if(!['owner','super_admin'].includes(String(request.auth?.token?.role??'')))throw new HttpsError('permission-denied','Refresh Owner or Super Admin sign-in.');
+  const input={manifest:{audience:i.audience,events:i.events},sources:i.sources},line=BROADCAST_LINE.value();
+  if(i.action==='previewPhysicalPaper')return previewPhysicalPaper(db,uid,input,line);
+  if(i.action==='physicalRosterPage')return readPhysicalPaperRosterPage(db,uid,input,line,i.digest,i.page);
+  return commitPhysicalPaper(db,uid,input,line,{digest:i.digest,count:i.count,requestId:i.requestId,scopeConfirmed:i.scopeConfirmed,everyListedRowMatched:i.everyListedRowMatched,allKnownOfflineWithdrawalsReviewed:i.allKnownOfflineWithdrawalsReviewed});
+ }
+ if(i.action==='previewPaperBatch')return previewPaperBatch(db,uid,{manifest:{audience:i.audience,events:i.events},documentRefs:i.documentRefs},BROADCAST_LINE.value());
+ if(i.action==='commitPaperBatch')return commitPaperBatch(db,uid,{manifest:{audience:i.audience,events:i.events},documentRefs:i.documentRefs},BROADCAST_LINE.value(),{digest:i.digest,count:i.count,requestId:i.requestId,confirmed:i.confirmed});
  if(['approve','schedule','send','stagePaperReview'].includes(i.action))return {state:'review_required',reason:'verified_evidence_reader_and_sender_release_required',marketingEligible:0,sendEnabled:false};
  throw new HttpsError('invalid-argument','Unknown Broadcast Centre action.');
 });

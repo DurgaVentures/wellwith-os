@@ -4,7 +4,7 @@
 import type {EventSnapshot,RosterRow} from './exhibitionInstallAudiencePreviewPlan.js';
 import {LEGACY_POS_EVENT_ID} from './exhibitionInstallAudiencePreviewPlan.js';
 export const MAX_CRM_ROSTER=10000,MAX_CRM_EVENT_SOURCE=1000,MAX_CRM_SOURCE_TOTAL=20000;
-export type CrmRosterRow={id:string;mobile:unknown;mobileNormalized?:unknown;crmSegmentChannel?:unknown;acquisitionChannel?:unknown;acquisitionSource?:unknown;type?:unknown;lastInvoiceNo?:unknown;status?:unknown};
+export type CrmRosterRow={id:string;name?:unknown;mobile:unknown;mobileNormalized?:unknown;alternateMobile?:unknown;crmSegmentChannel?:unknown;acquisitionChannel?:unknown;acquisitionSource?:unknown;type?:unknown;lastInvoiceNo?:unknown;status?:unknown};
 const s=(v:unknown)=>String(v??'');
 export function crmExhibitionSegment(row:CrmRosterRow){
  const assigned=s(row.crmSegmentChannel).trim().toLowerCase();
@@ -22,10 +22,11 @@ const held=(reason:string)=>({state:'review_required' as const,reason,marketingE
 function contradiction(r:RosterRow,e:EventSnapshot){
  return (r.eventName!==undefined&&r.eventName!==''&&r.eventName!==e.eventName)||(r.startDate!==undefined&&r.startDate!==''&&r.startDate!==e.startDate)||(r.endDate!==undefined&&r.endDate!==''&&r.endDate!==e.endDate)||(r.venue!==undefined&&r.venue!==''&&r.venue!==e.venue)||(r.city!==undefined&&r.city!==''&&r.city!==e.city)||(r.location!==undefined&&r.location!==''&&r.location!==e.venue+', '+e.city);
 }
-export function planCrmExhibitionRosterCounts(customers:CrmRosterRow[],events:EventSnapshot[],sources:RosterRow[],complete:boolean){
+type ExactMember={customerId:string;name:string;mobile:string;eventId:string;eventRevision:string;active:boolean};
+function planPrivate(onMember:((m:ExactMember)=>void)|null,customers:CrmRosterRow[],events:EventSnapshot[],sources:RosterRow[],complete:boolean){
  if(complete!==true||!Array.isArray(customers)||!Array.isArray(events)||!Array.isArray(sources)||customers.length>MAX_CRM_ROSTER||events.length<1||events.length>51||sources.length>MAX_CRM_SOURCE_TOTAL||events.some(e=>!validEvent(e))||new Set(events.map(e=>e.id)).size!==events.length)return held('incomplete_or_invalid_manifest');
  const byId=new Map<string,CrmRosterRow>(),byPhone=new Map<string,Set<string>>();
- for(const c of customers){if(!c||!id(c.id)||byId.has(c.id))return held('ambiguous_customer_roster');byId.set(c.id,c);const n=phone(c.mobile);if(n){const ids=byPhone.get(n)??new Set<string>();ids.add(c.id);byPhone.set(n,ids);}}
+ for(const c of customers){if(!c||!id(c.id)||byId.has(c.id))return held('ambiguous_customer_roster');byId.set(c.id,c);for(const n of [phone(c.mobile),phone(c.mobileNormalized),phone(c.alternateMobile)])if(n){const ids=byPhone.get(n)??new Set<string>();ids.add(c.id);byPhone.set(n,ids);}}
  const selected=customers.filter(crmExhibitionSegment),selectedIds=new Set(selected.map(c=>c.id)),candidateNumbers=new Set<string>();
  let missingMobile=0,invalidMobile=0,validMobileRows=0,identityHeld=0,inactive=0;
  for(const c of selected){const n=phone(c.mobile);if(!s(c.mobile).trim()){missingMobile++;continue;}if(!n){invalidMobile++;continue;}validMobileRows++;candidateNumbers.add(n);if((c.mobileNormalized!==undefined&&c.mobileNormalized!==''&&phone(c.mobileNormalized)!==n)||byPhone.get(n)?.size!==1)identityHeld++;if(s(c.status||'active')!=='active')inactive++;}
@@ -41,9 +42,14 @@ export function planCrmExhibitionRosterCounts(customers:CrmRosterRow[],events:Ev
   if(!c||!n){unlinkedRows++;continue;}
   if(phone(c.mobile)!==n||byPhone.get(n)?.size!==1||(c.mobileNormalized!==undefined&&c.mobileNormalized!==''&&phone(c.mobileNormalized)!==n)||(row.mobileNormalized!==undefined&&row.mobileNormalized!==''&&phone(row.mobileNormalized)!==n)){foreignIdentityRows++;continue;}
   if(!selectedIds.has(c.id)){notCrmSegmentRows++;continue;}
+  if(!eventMembers.get(e.id)!.has(c.id))onMember?.({customerId:c.id,name:s(c.name).slice(0,150),mobile:n,eventId:e.id,eventRevision:e.revision,active:c.status==='active'});
   eventMembers.get(e.id)!.add(c.id);const found=byCustomerEvent.get(c.id)??new Set<string>();found.add(e.id);byCustomerEvent.set(c.id,found);
  }
  const exactAssignedCustomers=byCustomerEvent.size;
  const perEvent=events.map(e=>({eventId:e.id,eventLabel:e.eventName,eventRevision:e.revision,eventStart:e.startDate,eventEnd:e.endDate,legacy:e.id===LEGACY_POS_EVENT_ID,exactAssignedCustomers:eventMembers.get(e.id)!.size,sourceRows:{capture:bucket.get('capture:'+e.id)??0,sale:bucket.get('sale:'+e.id)??0,acquisition:bucket.get('acquisition:'+e.id)??0}}));
  return {state:'counts_only' as const,crmExhibitionRows:selected.length,validMobileRows,uniqueCandidateNumbers:candidateNumbers.size,duplicateMobileRows:validMobileRows-candidateNumbers.size,missingMobile,invalidMobile,identityHeld,inactive,exactAssignedCustomers,eventAssignmentPending:selected.length-exactAssignedCustomers,multiEventCustomers:[...byCustomerEvent.values()].filter(e=>e.size>1).length,legacyRows,legacyExactRows,legacyMappingRequired:events.some(e=>e.id===LEGACY_POS_EVENT_ID),foreignIdentityRows,contradictoryRows,unlinkedRows,excludedSaleRows,notCrmSegmentRows,perEvent,marketingEligible:0,sendEnabled:false,phonesExposed:false};
 }
+
+export function planCrmExhibitionRosterCounts(...input:Parameters<typeof planPrivate> extends [unknown,...infer Rest]?Rest:never){return planPrivate(null,...input);}
+/** Server-only private exact source-membership index. Never callable output. */
+export function prepareCrmExhibitionRosterMembers(...input:Parameters<typeof planCrmExhibitionRosterCounts>){const members:ExactMember[]=[];const counts=planPrivate(m=>members.push(m),...input);return {counts,members:counts.state==='counts_only'?members:[]};}
