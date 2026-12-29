@@ -11,6 +11,8 @@
  type Result={id:string;state:string;counts:Record<string,number>;failures:{recipientId:string;mobileSuffix:string;state:string;eventLabel:string;errorCode:number|null}[];failureListTruncated:boolean};
  let events=$state<EventChoice[]>([]),templates=$state<Template[]>([]),history=$state<History[]>([]),results=$state<Result|null>(null);
  let audience=$state<AudienceMode>('exhibitions_all'),templateId=$state(''),selectedIds=$state<string[]>([]),mapping=$state<VariableSource|' '>(' '),uid=$state(''),busy=$state(false),error=$state(''),notice=$state('');
+  const chosenEvents=$derived(audience==='exhibitions_all'?events:events.filter(e=>selectedIds.includes(e.id)));
+ const currentManifest=$derived(JSON.stringify([audience,chosenEvents.map(e=>[e.id,e.revision]).sort()]));
  type RosterCounts={state:string;reason?:string;crmExhibitionRows?:number;validMobileRows?:number;uniqueCandidateNumbers?:number;duplicateMobileRows?:number;missingMobile?:number;invalidMobile?:number;identityHeld?:number;inactive?:number;exactAssignedCustomers?:number;eventAssignmentPending?:number;multiEventCustomers?:number;legacyRows?:number;legacyExactRows?:number;legacyMappingRequired?:boolean;perEvent?:{eventId:string;eventLabel:string;eventRevision:string;exactAssignedCustomers:number;legacy:boolean}[]};
  let rosterCounts=$state<RosterCounts|null>(null),rosterManifest=$state('');
  type PaperPreview={state:string;reason?:string;digest?:string;totalRows?:number;documents?:number;uniqueImportCandidates?:number;importEligible?:number;identityHeld?:number;scopeHeld?:number;suppressed?:number;withdrawalHeld?:number;duplicateRows?:number;writeEnabled?:boolean};
@@ -28,8 +30,6 @@
  const exactPhysicalPage=$derived(physicalPage?.digest===exactPhysical?.digest?physicalPage:null);
  let generation=0;
  const chosen=$derived(templates.find(t=>t.id===templateId));
- const chosenEvents=$derived(audience==='exhibitions_all'?events:events.filter(e=>selectedIds.includes(e.id)));
- const currentManifest=$derived(JSON.stringify([audience,chosenEvents.map(e=>[e.id,e.revision]).sort()]));
  const exactCounts=$derived(rosterManifest===currentManifest&&rosterCounts?.state==='counts_only'?rosterCounts:null);
  const inspect=$derived(chosen?inspectBroadcastTemplateVariables(chosen,audience):null);
  const sample=$derived(chosen&&mapping!==' '?mapVerifiedBroadcastVariables(chosen,audience,[{index:1,source:mapping}],chosenEvents.find(e=>!e.legacy)?.eventName??''):null);
