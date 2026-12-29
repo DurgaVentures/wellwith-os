@@ -865,7 +865,7 @@ Enter the reason for this correction (minimum 8 characters):`,'Verified attendan
   <section class="panel register-panel">
     <div class="panel-title"><div><h2>Lunch reconciliation</h2><p>Review unfinished or over-allowance breaks before monthly payroll sign-off.</p></div><span class="counter">{lunchExceptionsForMonth.length} exception(s)</span></div>
     <div class="attendance-lunch-summary"><div><strong>{lunchSessionsForMonth.length}</strong><span>Total sessions</span></div><div><strong>{openLunchSessionsToday.length}</strong><span>Open today</span></div><div><strong>{lunchExceptionsForMonth.length}</strong><span>Needs review</span></div></div>
-    <div class="callout warning">Lunch duration is an operational review signal only. It does not automatically change attendance status, paid days, salary or deductions. Use Lunch Corrections for timestamp amendments.</div>
+    <div class="callout warning">Lunch duration is an operational review signal only. It does not automatically change attendance status, paid days, salary or deductions. Super Admin can use Staff attendance & lunch for audited timestamp amendments.</div>
     <div class="table-wrap"><table><thead><tr><th>Date</th><th>Employee</th><th>Lunch start</th><th>Lunch end</th><th>Duration</th><th>Allowance</th><th>Review</th><th>Correction</th></tr></thead><tbody>
       {#each lunchSessionsForMonth as lunch (lunch.id)}
         {@const duration=lunchDuration(lunch)}

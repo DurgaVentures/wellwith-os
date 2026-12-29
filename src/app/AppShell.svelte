@@ -163,7 +163,7 @@
     { key: 'attendancePeriodReview', label: 'Attendance Period Review', group: 'Finance & People' },
     { key: 'shiftSchedules', label: 'Shift & Weekly-off Calendar', group: 'Finance & People' },
     { key: 'shiftAttendanceReview', label: 'Shift-aware Attendance Review', group: 'Finance & People' },
-    { key: 'lunchAdmin', label: 'Lunch Corrections', group: 'Administration' },
+    { key: 'lunchAdmin', label: 'Staff attendance & lunch', group: 'Administration' },
     { key: 'marketing', label: 'Marketing', group: 'Management' },
     { key: 'reports', label: 'Reports & Analytics', group: 'Management' },
     { key: 'settings', label: 'Settings', group: 'Administration' },
