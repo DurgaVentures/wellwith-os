@@ -18,10 +18,19 @@
  const visible=$derived(onboarding&&!profile&&!skipped&&!loading&&saved!==null&&!saved.recorded);
  const deferKey=()=>`wellwith-store-communication-defer-v${STORE_COMMUNICATION_VERSION}:${uid}`;
  // This is a same-tab UI deferral, never a consent record.
- function later(){if(busy)return;skipped=true;try{sessionStorage.setItem(deferKey(),'1');}catch{}}
- async function onboardingChanged(event:Event){
-  if(!current()||busy||!saved||saved.recorded||!(event.currentTarget as HTMLInputElement).checked)return;
-  onboardingSelected=true;
+ function later(){skipped=true;try{sessionStorage.setItem(deferKey(),'1');}catch{}}
+ // Top-layer dialog avoids store header/grid positioning. Opening does not
+ // ask for device permission or save a preference. Closing only defers this tab.
+ function presentOnboarding(node:HTMLDialogElement){
+  const previous=document.activeElement instanceof HTMLElement?document.activeElement:null;
+  if(typeof node.showModal==='function')node.showModal();else node.setAttribute('open','');
+  node.querySelector<HTMLButtonElement>('.onboarding-close')?.focus({preventScroll:true});
+  return {destroy(){if(node.open&&typeof node.close==='function')node.close();const restore=previous&&previous!==document.body&&previous.isConnected?previous:document.querySelector<HTMLElement>('.home-search-shortcut');if(restore?.isConnected)restore.focus({preventScroll:true});}};
+ }
+ function cancelOnboarding(event:Event){event.preventDefault();later();}
+ function onboardingChanged(event:Event){if(current()&&!busy&&saved&&!saved.recorded)onboardingSelected=(event.currentTarget as HTMLInputElement).checked;}
+ async function continueOnboarding(){
+  if(!current()||busy||!saved||saved.recorded||!onboardingSelected)return;
   // App order/support updates are the required app-notification opt-in;
   // WhatsApp invoices/service are NOT included in this onboarding choice.
   choices={appOrder:true,appOffers:true,whatsappService:false,whatsappOffers:true};
@@ -101,14 +110,15 @@
 {/snippet}
 
 {#if visible}
- <section class="communication-onboarding" aria-label="WELLWITH offers and updates">
+ <dialog class="communication-onboarding" aria-label="WELLWITH offers and updates" use:presentOnboarding oncancel={cancelOnboarding} onkeydown={(event)=>{if(event.key==='Escape'){event.preventDefault();later();}}}>
+   <div class="onboarding-head"><div class="onboarding-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></div><button type="button" class="onboarding-close" aria-label="Close and continue shopping" onclick={later}>×</button></div>
    <h2>Stay updated with WELLWITH</h2>
    <label class="onboarding-choice"><input type="checkbox" checked={onboardingSelected} onchange={onboardingChanged} disabled={busy}/><span><strong>Yes, I agree to receive WELLWITH offers and updates through app notifications and WhatsApp.</strong><small>App: order, payment, delivery and support updates, offers and reorder reminders. WhatsApp: offers and reorder reminders only, subject to number verification and valid sending permission.</small></span></label>
    <p class="choice-note">Optional. Device permission is separate. Keep shopping or change your choices in Account. <a href="?store=1&amp;policy=terms" target="_blank" rel="noopener noreferrer">Terms</a> · <a href="?store=1&amp;policy=privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a></p>
    {#if busy}<p class="choice-note" role="status">Saving your choice…</p>{/if}
    {#if error}<p class="communication-error" role="alert">{error} <button type="button" class="text" onclick={()=>void load()} disabled={busy}>Reload choices</button></p>{/if}
-   <div class="onboarding-actions"><button type="button" class="decline-link" disabled={busy} onclick={declineOnboarding}>No thanks</button>{#if error}<button type="button" class="secondary" disabled={busy} onclick={later}>Continue shopping for now</button>{/if}</div>
- </section>
+   <button type="button" class="onboarding-continue" disabled={busy||!onboardingSelected} onclick={continueOnboarding}>{busy?'Saving…':'Continue'}</button><div class="onboarding-actions"><button type="button" class="decline-link" disabled={busy} onclick={declineOnboarding}>No thanks</button><button type="button" class="decline-link" onclick={later}>Skip for now</button></div>
+ </dialog>
 {/if}
 {#if children}{@render children()}{/if}
 {#if profile}
@@ -161,12 +171,18 @@
  .communication-card .all-choices{border:1px solid #dce7df;background:#fff;box-shadow:none;padding:8px 10px;min-height:44px;gap:9px;border-radius:9px}
  .communication-card .all-choices input{width:16px;height:16px;margin-top:2px}.communication-card .all-choices strong{font-size:13px}.communication-card .all-choices small{font-size:12px;line-height:1.45}
  .communication-card .preferences-link{min-height:44px;font-size:12px}.communication-card .device-inline{padding:4px 8px;background:transparent;border:0}.communication-card .choice-note{font-size:12px}
- .communication-onboarding{width:min(100%,620px);margin:0 auto 12px;padding:12px 14px;border:1px solid #cbded0;border-radius:14px;background:#fff;display:grid;gap:8px;color:#17342b;box-sizing:border-box}
- .communication-onboarding h2{font-size:17px;letter-spacing:-.02em}
+ .communication-onboarding{position:fixed;inset:0;margin:auto;width:min(calc(100% - 28px),440px);max-height:calc(100dvh - 28px);max-width:100%;overflow:auto;overscroll-behavior:contain;padding:20px;border:1px solid #cbded0;border-radius:22px;background:#fff;color:#17342b;box-sizing:border-box;box-shadow:0 16px 64px #15352b40;z-index:1000;}
+ .communication-onboarding[open]{display:grid;gap:12px}
+ .communication-onboarding::backdrop{background:#142b2385}
+ .onboarding-head{display:flex;justify-content:space-between;align-items:center;gap:12px}
+ .onboarding-icon{display:grid;place-items:center;width:46px;height:46px;border-radius:14px;background:#e5f2ea;color:#17634b}.onboarding-icon svg{width:25px;height:25px}
+ .onboarding-close{width:44px;height:44px;flex:none;border:0;border-radius:50%;background:#f5f8f4;color:#17342b;font-size:25px;line-height:1;cursor:pointer}
+ .onboarding-close:focus-visible,.onboarding-actions button:focus-visible,.onboarding-choice input:focus-visible{outline:2px solid #17634b;outline-offset:3px}
+ .communication-onboarding h2{font-size:22px;letter-spacing:-.02em}
  .onboarding-choice{display:flex;align-items:flex-start;gap:10px;padding:10px;border-radius:10px;background:#e5f2ea;min-height:44px;cursor:pointer}
  .onboarding-choice input{width:20px;height:20px;flex:none;margin:2px 0 0;accent-color:#17634b}
  .onboarding-choice strong{display:block;font-size:13px;line-height:1.4}.onboarding-choice small{display:block;margin-top:5px;font-size:12px;line-height:1.4;color:#53645c}
- .onboarding-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px}
+ .onboarding-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}.onboarding-continue{min-height:44px;border:1px solid #17634b;background:#17634b;color:white;font-weight:750;border-radius:11px;padding:12px;cursor:pointer;font-size:15px}.onboarding-continue:disabled{background:#dce7df;border-color:#dce7df;color:#456357;cursor:not-allowed}.onboarding-continue:focus-visible{outline:2px solid #17634b;outline-offset:3px}
  .onboarding-actions .decline-link{padding:6px 10px;font-size:13px;min-height:44px}
- @media(max-width:360px){.communication-onboarding{padding:10px}.onboarding-choice{padding:8px}}
+ @media(max-width:360px){.communication-onboarding{padding:14px;border-radius:17px}.communication-onboarding[open]{gap:9px}.communication-onboarding h2{font-size:20px}.onboarding-choice{padding:8px}}
 </style>
