@@ -133,6 +133,107 @@ try {
   for(const row of committedBody.result.results){docs.push(['warehouseTransfers',row.transferId],['inventoryBatches',row.destinationBatchId],['posStockBatches',row.destinationBatchId]);const out=await db.collection('inventoryMovements').where('sourceId','==',row.transferId).get();assert.equal(out.size,2);for(const mv of out.docs)docs.push(['inventoryMovements',mv.id]);}
   const requests=await db.collection('warehouseBulkTransferRequests').where('requestId','==',bulk.requestId).get();assert.equal(requests.size,1);for(const request of requests.docs)docs.push(['warehouseBulkTransferRequests',request.id]);
   assert.equal((await db.doc('inventoryBatches/'+batchId).get()).get('remainingQty'),4);assert.equal((await db.doc('inventoryBatches/'+secondId).get()).get('remainingQty'),2);
+
+  // Existing unassigned legacy stock assignment (not a purchase or transfer).
+  // Use genuine emulator-issued role claims, and preserve the old callable tests above.
+  await auth.setCustomUserClaims(ownerUid,{role:'owner'});
+  await auth.setCustomUserClaims(cashierUid,{role:'cashier'});
+  await auth.setCustomUserClaims(inactiveUid,{role:'inventory_manager'});
+  const legacyOwner=await tokenFor(ownerUid),legacyCashier=await tokenFor(cashierUid),legacyInactive=await tokenFor(inactiveUid);
+  const managerUid='legacy-manager-'+suffix;
+  await identity(managerUid,'manager');await auth.setCustomUserClaims(managerUid,{role:'manager'});const managerToken=await tokenFor(managerUid);
+  async function seedLegacy(key,patch={},posPatch={}){
+    const id=key+'-'+suffix,movementId=id+'-origin';
+    const common={productId:'legacy-product',productName:'Synthetic legacy product',sku:'LEGACY-PROD',batchNo:key,expiryDate:'2025-12-31',receivedDate:'2025-01-01',remainingQty:3.5,status:'active'};
+    const inventory={...common,quantityReceived:7,unitCost:125.25,mfgDate:'2024-12-01',supplier:'Synthetic supplier',supplierId:'legacy-supplier',referenceNo:'Synthetic legacy receipt',initialMovementId:movementId,createdBy:ownerUid,...patch};
+    const projection={...common,...posPatch};
+    if(inventory.unitCost===null)delete inventory.unitCost;
+    await Promise.all([db.doc('inventoryBatches/'+id).set(inventory),db.doc('posStockBatches/'+id).set(projection),db.doc('inventoryMovements/'+movementId).set({type:'purchase_inward',batchId:id,productId:common.productId,quantity:7,sourceType:'manual_goods_receipt',sourceId:id,unitCost:125.25,createdBy:ownerUid})]);
+    docs.push(['inventoryBatches',id],['posStockBatches',id],['inventoryMovements',movementId]);
+    return{id,inventory,projection,movementId};
+  }
+  async function success(token,data){const response=await call(token,data),body=await response.json();assert.equal(response.ok,true,JSON.stringify(body));return body.result;}
+  function preview(ids){return{action:'legacy_exhibition_assignment_preview',batchIds:ids,movementDate:new Date().toISOString().slice(0,10)};}
+  function commit(data,review){return{...data,action:'legacy_exhibition_assignment',requestId:randomUUID(),reviewDigest:review.reviewDigest};}
+  const collectionNames=['purchaseInvoices','purchaseGoodsReceipts','sales','journalEntries','supplierPayments','warehouseTransfers'];
+  const untouchedBefore=await Promise.all(collectionNames.map(n=>db.collection(n).get().then(x=>x.size)));
+  const a=await seedLegacy('legacy-active'),b=await seedLegacy('legacy-quarantine',{remainingQty:2,unitCost:null,status:'quarantine'},{remainingQty:2,status:'quarantine'});
+  const selection=preview([a.id,b.id]);
+  for(const role of ['super_admin','inventory_manager']){const id='legacy-'+role+'-'+suffix;await identity(id,role);await auth.setCustomUserClaims(id,{role});assert.equal((await success(await tokenFor(id),selection)).status,'preview');}
+  await rejected(await call(null,selection),'legacy unauthenticated');
+  await rejected(await call(ownerToken,selection),'legacy absent claim');
+  await rejected(await call(legacyCashier,selection),'legacy cashier claim');
+  await rejected(await call(legacyInactive,selection),'legacy inactive staff');
+  const staleRoleUid='legacy-stale-'+suffix;
+  await identity(staleRoleUid,'cashier');await auth.setCustomUserClaims(staleRoleUid,{role:'manager'});const staleRoleToken=await tokenFor(staleRoleUid);
+  await rejected(await call(staleRoleToken,selection),'stale legacy role claim');
+  await rejected(await call(legacyOwner,{...selection,batchIds:[a.id,a.id]}),'repeated legacy batch');
+  await rejected(await call(legacyOwner,{...selection,batchIds:Array.from({length:61},(_,i)=>'excess-'+i)}),'legacy request bound');
+  await rejected(await call(legacyOwner,{...selection,extraField:'not allowed'}),'strict legacy payload');
+  await rejected(await call(legacyOwner,{...selection,movementDate:'2020-01-01'}),'legacy arbitrary backdate');
+  const mismatch=await seedLegacy('legacy-mismatch',{}, {remainingQty:2});
+  const wrongProduct=await seedLegacy('legacy-wrong-product',{}, {productId:'another-product'});
+  const wrongBatch=await seedLegacy('legacy-wrong-batch',{}, {batchNo:'different-batch'});
+  const wrongStatus=await seedLegacy('legacy-wrong-status',{}, {status:'quarantine'});
+  const closed=await seedLegacy('legacy-closed',{openingStockClosedId:'historic-closed'});
+  const assigned=await seedLegacy('legacy-assigned',{warehouseId:'store',warehouseType:'store'},{warehouseId:'store',warehouseType:'store'});
+  for(const invalid of [mismatch,wrongProduct,wrongBatch,wrongStatus,closed,assigned])await rejected(await call(legacyOwner,preview([a.id,invalid.id])),'legacy partial/mismatch '+invalid.id);
+  assert.deepEqual((await db.doc('inventoryBatches/'+a.id).get()).data(),a.inventory);
+  assert.deepEqual((await db.doc('posStockBatches/'+a.id).get()).data(),a.projection);
+
+  // Valid active warehouse gate, preview is read-only. Stale exact batch or
+  // POS metadata, or stale warehouse configuration, denies entire commit.
+  const beforeA=await db.doc('inventoryBatches/'+a.id).get(),beforePos=await db.doc('posStockBatches/'+a.id).get();
+  let legacyReview=await success(legacyOwner,selection);assert.equal(legacyReview.status,'preview');assert.equal(legacyReview.rows.length,2);assert.equal(legacyReview.rows.find(r=>r.batchId===a.id).unitCost,125.25);assert.equal(legacyReview.rows.find(r=>r.batchId===b.id).unitCost,null);
+  assert.ok(beforeA.updateTime.isEqual((await db.doc('inventoryBatches/'+a.id).get()).updateTime));assert.ok(beforePos.updateTime.isEqual((await db.doc('posStockBatches/'+a.id).get()).updateTime));
+  await db.doc('posStockBatches/'+b.id).update({auditNote:'changed after preview'});
+  await rejected(await call(legacyOwner,commit(selection,legacyReview)),'stale POS version denies all');
+  assert.deepEqual((await db.doc('inventoryBatches/'+a.id).get()).data(),a.inventory);
+  legacyReview=await success(legacyOwner,selection);await db.doc('inventoryBatches/'+b.id).update({auditNote:'batch changed after preview'});
+  await rejected(await call(legacyOwner,commit(selection,legacyReview)),'stale batch version denies all');
+  legacyReview=await success(legacyOwner,selection);await bulkMaster.update({'locations.exhibition.status':'inactive'});
+  await rejected(await call(legacyOwner,commit(selection,legacyReview)),'disabled destination denies all');
+  await rejected(await call(legacyOwner,selection),'disabled destination preview');
+  await bulkMaster.update({'locations.exhibition.status':'active'});
+  await bulkMaster.update({'channelIsolation.status':'invalid'});await rejected(await call(legacyOwner,selection),'malformed isolation gate');await bulkMaster.update({'channelIsolation.status':'active'});
+  await rejected(await call(legacyOwner,commit(selection,legacyReview)),'stale restored warehouse version denies all');
+  legacyReview=await success(legacyOwner,selection);
+  const originalA={...(await db.doc('inventoryBatches/'+a.id).get()).data()},originalAPos={...(await db.doc('posStockBatches/'+a.id).get()).data()},originalB={...(await db.doc('inventoryBatches/'+b.id).get()).data()},originalBPos={...(await db.doc('posStockBatches/'+b.id).get()).data()};
+  const sourceMovementBefore=(await db.doc('inventoryMovements/'+a.movementId).get()).data();
+  const assignment=commit(selection,legacyReview);
+  const results=await Promise.all([success(legacyOwner,assignment),success(legacyOwner,assignment)]);
+  assert.deepEqual(new Set(results.map(x=>x.replayed)),new Set([false,true]));assert.deepEqual(results[0].results,results[1].results);assert.equal(results[0].results.length,2);
+  const ignored=['warehouseId','warehouseType','warehouseName','exhibitionId','exhibitionName','warehouseAssignedAt','warehouseAssignedBy','lastMovementId','updatedAt','updatedBy'];
+  const withoutAssignment=o=>Object.fromEntries(Object.entries(o).filter(([k])=>!ignored.includes(k)));
+  for(const [row,inventory,pos] of [[a,originalA,originalAPos],[b,originalB,originalBPos]]){
+   const after=(await db.doc('inventoryBatches/'+row.id).get()).data(),projection=(await db.doc('posStockBatches/'+row.id).get()).data();
+   assert.deepEqual(withoutAssignment(after),withoutAssignment(inventory));assert.deepEqual(withoutAssignment(projection),withoutAssignment(pos));
+   assert.equal(after.warehouseId,'exhibition');assert.equal(after.warehouseType,'exhibition');assert.equal(after.warehouseName,'Exhibition Warehouse');assert.equal(after.exhibitionId,'');assert.equal(projection.lastMovementId,after.lastMovementId);
+   assert.equal(after.remainingQty,inventory.remainingQty);assert.equal(projection.remainingQty,pos.remainingQty);assert.equal(after.status,inventory.status);assert.equal(after.unitCost,inventory.unitCost);
+   const mov=await db.doc('inventoryMovements/'+after.lastMovementId).get();assert.equal(mov.get('quantity'),0);assert.equal(mov.get('type'),'warehouse_assignment');assert.equal(mov.get('sourceType'),'legacy_stock_allocation');assert.equal(mov.get('batchId'),row.id);assert.equal(mov.get('sourceId'),row.id);assert.equal(mov.get('createdBy'),ownerUid);assert.equal(mov.get('warehouseFrom'),'Unassigned legacy stock');assert.equal(mov.get('warehouseTo'),'Exhibition Warehouse');
+   docs.push(['inventoryMovements',mov.id]);const q=await db.collection('inventoryMovements').where('sourceId','==',row.id).get();assert.equal(q.docs.filter(x=>x.get('type')==='warehouse_assignment').length,1);
+  }
+  assert.deepEqual((await db.doc('inventoryMovements/'+a.movementId).get()).data(),sourceMovementBefore);
+  const receipts=await db.collection('legacyExhibitionAssignmentRequests').where('requestId','==',assignment.requestId).get();assert.equal(receipts.size,1);docs.push(['legacyExhibitionAssignmentRequests',receipts.docs[0].id]);
+  // This new server receipt has no client rule grant, even for inventory leadership.
+  const receiptUrl='http://'+process.env.FIRESTORE_EMULATOR_HOST+'/v1/projects/'+projectId+'/databases/(default)/documents/legacyExhibitionAssignmentRequests/'+receipts.docs[0].id;
+  const forbiddenRead=await fetch(receiptUrl,{headers:{Authorization:'Bearer '+legacyOwner}});assert.equal(forbiddenRead.status,403,'legacy receipt client read must be denied');
+  const forbiddenWrite=await fetch(receiptUrl,{method:'PATCH',headers:{Authorization:'Bearer '+legacyOwner,'Content-Type':'application/json'},body:JSON.stringify({fields:{status:{stringValue:'tampered'}}})});assert.equal(forbiddenWrite.status,403,'legacy receipt client write must be denied');
+  const conflict=await call(legacyOwner,{...assignment,batchIds:[a.id]});assert.equal(conflict.ok,false);assert.equal((await conflict.json()).error.status,'ALREADY_EXISTS');
+  await db.doc('users/'+ownerUid).update({status:'inactive'});await rejected(await call(legacyOwner,assignment),'revoked legacy privilege on retry');await db.doc('users/'+ownerUid).update({status:'active'});
+
+  // Pre-isolation legacy behavior still exists, with exactly one winner
+  // between concurrent authorized actors; no newly allocated transfer lot.
+  await bulkMaster.delete();
+  const race=await seedLegacy('legacy-race',{remainingQty:1,unitCost:0,status:'active'},{remainingQty:1,status:'active'});
+  const racePreview=preview([race.id]);
+  const [reviewOwner,reviewManager]=await Promise.all([success(legacyOwner,racePreview),success(managerToken,racePreview)]);
+  const [r1,r2]=await Promise.all([call(legacyOwner,commit(racePreview,reviewOwner)),call(managerToken,commit(racePreview,reviewManager))]);assert.equal([r1,r2].filter(r=>r.ok).length,1);
+  const raceAfter=(await db.doc('inventoryBatches/'+race.id).get()).data();assert.equal(raceAfter.remainingQty,1);assert.equal(raceAfter.unitCost,0);assert.equal(raceAfter.warehouseId,'exhibition');docs.push(['inventoryMovements',raceAfter.lastMovementId]);
+  const raceMoves=await db.collection('inventoryMovements').where('sourceId','==',race.id).get();assert.equal(raceMoves.docs.filter(x=>x.get('type')==='warehouse_assignment').length,1);
+  const raceReceipts=await db.collection('legacyExhibitionAssignmentRequests').get();for(const r of raceReceipts.docs)if(r.get('results')?.some(x=>x.batchId===race.id))docs.push(['legacyExhibitionAssignmentRequests',r.id]);
+  assert.deepEqual(await Promise.all(collectionNames.map(n=>db.collection(n).get().then(x=>x.size))),untouchedBefore,'assignment must not write purchases, sales, finance or transfer records');
+  console.log('PASS: legacy assignment transport role claims/profile, paired identity/qty/cost, stale preview/gate, all-or-nothing, zero-qty history, pre-gate, concurrent/replay and no financial writes.');
   console.log('PASS: inventory callable auth, role/status, payload validation, warehouse constraints, atomic ledger/projection writes, and idempotent retry.');
 } finally {
   if(previousBulkMaster){if(previousBulkMaster.exists)await bulkMaster.set(previousBulkMaster.data());else await bulkMaster.delete();}
