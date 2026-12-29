@@ -73,16 +73,18 @@
   const needsNote=$derived(!!closeSummary&&([countVariance,upiVariance,cardVariance].some(value=>value!==null&&value!==0)||closeSummary.otherCashMovements>0||closeSummary.unresolvedPayments>0||closeSummary.businessDayChanged));
   function invalidateSummary(){summaryGeneration++;closeSummary=null;summaryLoading=false;summaryError='';showAllExpenses=false;}
   async function refreshClosingSummary(){
-    if(!active||!functions||active.cashierUid!==currentUid||active.status!=='open'||auth?.currentUser?.uid!==currentUid)return;
-    const shiftId=active.id,uid=currentUid,opening=toPaise(active.openingCash),generation=++summaryGeneration;
+    if(!active||!functions||!mayReadCurrentSummary||loading||auth?.currentUser?.uid!==currentUid)return;
+    const shiftId=active.id,uid=currentUid,cashierUid=active.cashierUid,opening=toPaise(active.openingCash),wasManager=canManage,generation=++summaryGeneration;
     summaryLoading=true;closeSummary=null;summaryError='';
-    const current=()=>generation===summaryGeneration&&currentUid===uid&&auth?.currentUser?.uid===uid&&active?.id===shiftId&&active?.cashierUid===uid&&active?.status==='open';
+    const current=()=>generation===summaryGeneration&&allowed&&currentUid===uid&&auth?.currentUser?.uid===uid&&active?.id===shiftId&&active?.cashierUid===cashierUid&&active?.status==='open'&&toPaise(active?.openingCash)===opening&&canManage===wasManager&&(cashierUid===uid||canManage);
     try{
       const r=await httpsCallable<{shiftId:string},CounterClosingSummary>(functions,'getCashierClosingSummary')({shiftId});
       if(!current())return;
       const d=r.data;
-      if(d.version!==1||d.shiftId!==shiftId||d.openingCashPaise!==opening||!Number.isSafeInteger(d.expectedCashPaise)||![d.shift?.cash,d.shift?.upi,d.shift?.card,d.today?.cash,d.today?.upi,d.today?.card,d.today?.bank,d.todayPettyCashPaise,d.pettyCashPaise,d.pettyCount,d.otherCashMovements,d.unresolvedPayments].every(n=>Number.isSafeInteger(n)&&n>=0)||d.expectedCashPaise!==d.openingCashPaise+d.shift.cash-d.pettyCashPaise||!Number.isFinite(d.asOf)||typeof d.businessDayChanged!=='boolean'||!/^[a-f0-9]{64}$/.test(d.reviewDigest))throw Error('Counter payment summary could not be verified.');
-      closeSummary=d;
+      if(d.version!==1||d.shiftId!==shiftId||d.openingCashPaise!==opening||!Number.isSafeInteger(d.expectedCashPaise)||![d.shift?.cash,d.shift?.upi,d.shift?.card,d.today?.cash,d.today?.upi,d.today?.card,d.today?.bank,d.todayPettyCashPaise,d.pettyCashPaise,d.pettyCount,d.otherCashMovements,d.unresolvedPayments].every(n=>Number.isSafeInteger(n)&&n>=0)||d.expectedCashPaise!==d.openingCashPaise+d.shift.cash-d.pettyCashPaise||!countOrPaise(d.shiftStartedAt)||!countOrPaise(d.asOf)||d.asOf<d.shiftStartedAt||typeof d.businessDayChanged!=='boolean'||!/^[a-f0-9]{64}$/.test(d.reviewDigest))throw Error('Counter payment summary could not be verified.');
+      // Leadership already has server-authorized aggregate access; do not retain
+      // the foreign shift's itemized expense rows in this dashboard state.
+      closeSummary=cashierUid===uid?d:{...d,expenseEvidence:undefined,automaticCloseEvidence:undefined};
     }catch{if(current())summaryError='Cash estimate unavailable. Refresh counter; no new amount confirmed.';}
     finally{if(current())summaryLoading=false;}
   }
@@ -115,6 +117,7 @@
   let currentUid = $state('');
   let currentName = $state('');
   let canManage = $state(false);
+  const mayReadCurrentSummary=$derived(allowed&&!!active&&active.status==='open'&&!!currentUid&&(active.cashierUid===currentUid||canManage));
 
   const money = (n: number) =>
     new Intl.NumberFormat('en-IN', {
@@ -135,7 +138,7 @@
     invalidateSummary();
 
     if (!db || !user) {
-      allowed = false;
+      allowed = false;canManage=false;
       active = null;
       onShiftAccessChange(false);
       loading = false;
@@ -154,7 +157,7 @@
         profile.data().status !== 'active' ||
         !canAccessModule(profile.data().role, 'pos')
       ) {
-        allowed = false;
+        allowed = false;canManage=false;
         active = null;
         onShiftAccessChange(false);
         return;
@@ -237,10 +240,9 @@
       onShiftAccessChange(false);
 
     } finally {
-      if(current()){loading=false;ready=true;if(active?.cashierUid===currentUid&&active?.status==='open'){
-        if(!pendingDrawer&&!pendingManager&&staffExpenseRecoveryUnresolved())showStaffExpenseRecovery();
-        void refreshClosingSummary();
-      }}
+      if(current()){loading=false;ready=true;if(active?.cashierUid===currentUid&&active?.status==='open'&&!pendingDrawer&&!pendingManager&&staffExpenseRecoveryUnresolved())showStaffExpenseRecovery();
+        if(mayReadCurrentSummary)void refreshClosingSummary();
+      }
     }
   }
 
@@ -331,7 +333,7 @@
   }
 
   if (auth) {
-    observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(uid!==currentUid){active=null;previousShift=null;foreignOpen=false;mismatchRows=[];mismatchMore=false;resetClosing();openingCash='';closingCash='';closingNote='';pettyAmount='';pettyDescription='';pettyCategory='Food';mismatchReason='';notice='';error='';}if(uid){restoreDrawer(uid);restoreManagerAction(uid);}else{pendingDrawer=null;drawerRecoveryBlocked=false;pendingManager=null;managerRecoveryBlocked=false;}void refresh();});
+    observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(uid!==currentUid){allowed=false;canManage=false;active=null;previousShift=null;foreignOpen=false;mismatchRows=[];mismatchMore=false;resetClosing();openingCash='';closingCash='';closingNote='';pettyAmount='';pettyDescription='';pettyCategory='Food';mismatchReason='';notice='';error='';}if(uid){restoreDrawer(uid);restoreManagerAction(uid);}else{pendingDrawer=null;drawerRecoveryBlocked=false;pendingManager=null;managerRecoveryBlocked=false;}void refresh();});
   } else {
     loading = false;
   }
@@ -350,7 +352,7 @@
           {#if loading}
             Checking shift status…
           {:else if active}
-            {active.cashierUid===currentUid?!expanded?'Recorded expected cash · '+(closeSummary?money(closeSummary.expectedCashPaise/100):'—'):'Your counter is open':'Open · '+active.cashierName}
+            {active.cashierUid===currentUid?!expanded?'Recorded expected cash · '+(closeSummary?money(closeSummary.expectedCashPaise/100):'—'):'Your counter is open':'Open · '+active.cashierName+(!expanded&&mayReadCurrentSummary?' · Recorded expected '+(closeSummary?money(closeSummary.expectedCashPaise/100):'—'):'')}
           {:else if foreignOpen}
             Another cashier has the counter open
           {:else}
@@ -384,9 +386,9 @@
 
       {:else if active}
         <div class="counter-balance">
-          {#if active.cashierUid===currentUid}
+          {#if mayReadCurrentSummary}
             <div class="balance-hero">
-              <div><small>Recorded expected cash</small><strong aria-live="polite">{closeSummary?money(closeSummary.expectedCashPaise/100):'—'}</strong><small>{summaryLoading?'Updating…':closeSummary?'Updated '+new Date(closeSummary.asOf).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})+' · Not a physical cash count':'Not confirmed'}</small></div>
+              <div><small>Recorded expected cash</small><strong aria-live="polite">{closeSummary?money(closeSummary.expectedCashPaise/100):'—'}</strong><small>{summaryLoading?'Updating…':closeSummary?'Updated '+new Date(closeSummary.asOf).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'})+' · Not a physical cash count':'Not confirmed'}</small></div>
               <button type="button" class="balance-refresh" aria-label="Refresh counter balance" onclick={refresh} disabled={loading||summaryLoading||saving}>↻</button>
             </div>
             {#if closeSummary}
@@ -397,6 +399,7 @@
                 <div><small>UPI</small><b>{compactMoney(closeSummary.shift.upi/100)}</b></div>
                 <div><small>Card</small><b>{compactMoney(closeSummary.shift.card/100)}</b></div>
               </div>
+              {#if active.cashierUid!==currentUid}<p class="closing-hint">Recorded Store receipts since opening, less linked petty cash. Refresh after a new sale. UPI and Card are recorded collections, not bank settlements.</p>{/if}
               {#if closeSummary.otherCashMovements||closeSummary.unresolvedPayments||closeSummary.businessDayChanged}<p class="closing-warn">Review needed · {closeSummary.otherCashMovements} other cash movement(s) · {closeSummary.unresolvedPayments} unclear payment record(s){closeSummary.businessDayChanged?' · Cross-day shift':''}. Not a verified physical count.</p>{/if}
             {:else}
               <div class="balance-metrics"><div><small>Opening float</small><b>{compactMoney(active.openingCash)}</b></div><div><small>Cash received</small><b>—</b></div><div><small>Recorded petty</small><b>—</b></div></div>
