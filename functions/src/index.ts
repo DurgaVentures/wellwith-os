@@ -124,3 +124,6 @@ export {advanceExistingInvoiceSequence} from './pos/advanceExistingInvoiceSequen
 export {dispatchWhatsAppPaymentLink} from './whatsapp/paymentLinkRuntime.js';
 
 export {manageWhatsAppPulpCampaignOffer} from './whatsapp/paymentLinkCampaignOffer.js';
+
+export {manageWhatsAppCtwaOrdering} from './whatsapp/ctwaConfiguration.js';
+export {dispatchQueuedCtwaReply} from './whatsapp/ctwaReplyWorker.js';

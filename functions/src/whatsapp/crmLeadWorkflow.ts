@@ -1,3 +1,5 @@
+import {paymentLinkCtwaQuote,paymentLinkCtwaReadiness} from './ctwaPaymentLinkBridge.js';
+import {processCtwaInbound} from './ctwaPrepaidRuntime.js';
 import {createHash} from 'node:crypto';
 import {FieldValue,getFirestore,Timestamp,type Firestore} from 'firebase-admin/firestore';
 import {defineSecret} from 'firebase-functions/params';
@@ -259,5 +261,7 @@ export async function processIncomingCrmLead(db:Firestore,conversationId:string,
 const phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
 export const captureWhatsAppCrmLead=onDocumentCreated({document:'whatsappConversations/{conversationId}/messages/{messageId}',region:'asia-south1',serviceAccount:runtimeAccount,secrets:[phone],retry:true},async event=>{
  await processIncomingCrmLead(getFirestore(),event.params.conversationId,event.params.messageId,phone.value());
+ // Explicit signed evidence + default-off server gate. Existing CRM capture is committed first.
+ if(event.data?.data()?.adInquiryEvidenceId===event.params.messageId){const db=getFirestore();await processCtwaInbound(db,event.params.conversationId,event.params.messageId,phone.value(),Date.now,(tx,state,gate)=>paymentLinkCtwaQuote(db,tx,state,gate),(tx,input)=>paymentLinkCtwaReadiness(db,tx,input));}
 });
 

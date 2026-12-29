@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$root"
+fixture="$(mktemp -d functions/.ctwa-fixture.XXXXXX)"
+config="$(mktemp .ctwa-config.XXXXXX.json)"
+trap 'rm -rf "$fixture"; rm -f "$config"' EXIT
+printf '%s\n' '{"name":"ctwa-fixture","private":true,"main":"index.js","engines":{"node":"22"},"dependencies":{"firebase-admin":"^13.6.0","firebase-functions":"^6.4.0"}}' > "$fixture/package.json"
+cat > "$fixture/index.js" <<'JS'
+// Full actual registered exports; no network provider can run.
+const original=globalThis.fetch;
+globalThis.fetch=async(input,options)=>{
+ const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url);
+ if(['127.0.0.1','localhost','::1'].includes(url.hostname))return original(input,options);
+ throw Error('Nonfixture provider call denied');
+};
+const {manageWhatsAppCtwaOrdering,whatsappWebhook,captureWhatsAppCrmLead,dispatchQueuedCtwaReply}=require('../lib/index.js');
+module.exports={manageWhatsAppCtwaOrdering,whatsappWebhook,captureWhatsAppCrmLead,dispatchQueuedCtwaReply};
+JS
+printf '%s\n' 'WHATSAPP_PHONE_NUMBER_ID=999000111' 'WHATSAPP_ACCESS_TOKEN=synthetic-ctwa-token' 'WHATSAPP_APP_SECRET=synthetic-ctwa-hmac' 'WHATSAPP_VERIFY_TOKEN=synthetic-ctwa-verify' 'RAZORPAY_KEY_ID=rzp_test_synthetic' 'RAZORPAY_KEY_SECRET=synthetic-key' 'RAZORPAY_WEBHOOK_SECRET=synthetic-webhook' > "$fixture/.secret.local"
+printf '{"functions":{"source":"%s","runtime":"nodejs22"},"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"auth":{"host":"127.0.0.1","port":18883},"firestore":{"host":"127.0.0.1","port":18882},"functions":{"host":"127.0.0.1","port":18884},"ui":{"enabled":false},"singleProjectMode":true}}\n' "$fixture" > "$config"
+FUNCTIONS_DISCOVERY_TIMEOUT=120 firebase emulators:exec --config "$config" --project demo-ctwa-registered --only auth,firestore,functions 'GCLOUD_PROJECT=demo-ctwa-registered node functions/test/ctwaOrdering.transport.mjs'

@@ -6,6 +6,7 @@ import { onRequest } from 'firebase-functions/v2/https';
 import { messageContent, messagePreview } from './messageContent.js';
 import { publishTemplateStatusSignal } from './templateSync.js';
 import { captureInvoiceConsentEvidence, INVOICE_PERMISSION_TEXT } from './invoiceConsentIntake.js';
+import {inspectSignedCtwa,writeSignedCtwa} from './ctwaPrepaidRuntime.js';
 import { captureInvoiceProviderStatus } from './invoiceProviderStatus.js';
 
 const REGION = 'asia-south1';
@@ -49,6 +50,7 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
       transaction.get(conversationRef)
     ]);
     if (existingMessage.exists) return false;
+    const ctwa=await inspectSignedCtwa(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),now:Date.now()});
 
     // Only the explicit permission text or exact withdrawal command needs the
     // server-only config read. Missing config is disabled. This is evidence
@@ -64,11 +66,13 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
       }
     }
 
+    if(ctwa)writeSignedCtwa(db,transaction,ctwa);
     transaction.create(messageRef, {
       wamid,
       direction: 'inbound',
       type: String(message.type ?? 'unknown'),
       content,
+      ...(ctwa?{adInquiryEvidenceId:messageId}:{}),
       status: 'received',
       phoneNumberId,
       waId,
@@ -87,6 +91,7 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
       ...(contactName ? { customerName: contactName.slice(0, 120) } : {}),
       unreadCount: FieldValue.increment(1),
       updatedAt: FieldValue.serverTimestamp(),
+      ...(ctwa?{ctwaTracked:true,...(ctwa.latest?{ctwaLatestInboundId:messageId}:{})}:{}),
       ...(isLatestInbound ? { lastInboundAt: messageAt } : {}),
       ...(isLatest ? {
         lastMessageAt: messageAt,
