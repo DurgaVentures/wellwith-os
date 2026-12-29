@@ -75,6 +75,16 @@ jobs:
           trap 'rm -f .wa-owner-live1-ci.json' EXIT
           firebase emulators:exec --config .wa-owner-live1-ci.json --project demo-wa-owner-live1 --only firestore "GCLOUD_PROJECT=demo-wa-owner-live1 node --test functions/test/ownerLivePaymentVerification.emulator.mjs"
 
+      - name: Validate one-use automated owner INR 1 test (synthetic only)
+        run: |
+          node --test functions/test/ownerPaymentPilot.test.mjs
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18495},"ui":{"enabled":false},"singleProjectMode":true}}' > .wa-owner-pilot-ci.json
+          trap 'rm -f .wa-owner-pilot-ci.json' EXIT
+          firebase emulators:exec --config .wa-owner-pilot-ci.json --project demo-wa-owner-auto-pilot --only firestore "GCLOUD_PROJECT=demo-wa-owner-auto-pilot node --test functions/test/ownerPaymentPilot.emulator.mjs"
+
+      - name: Test registered signed owner INR 1 automation transport
+        run: bash functions/test/run-owner-payment-pilot-transport.sh
+
       - name: Test registered read-only native WhatsApp payment readiness
         run: bash functions/test/run-whatsapp-native-payment-readiness-transport.sh
       - name: Validate signed prepaid link CTWA conversation plans
