@@ -1,0 +1,43 @@
+name: Order update enrollment fence validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'functions/src/whatsapp/orderEnrollment*'
+      - 'functions/src/customerStore/access.ts'
+      - 'functions/test/orderEnrollment*'
+      - 'tests/firestore/order-enrollment-fence.rules.test.js'
+      - 'firestore.rules*'
+      - '.github/workflows/order-enrollment-fence-validation.yml'
+permissions:
+  contents: read
+jobs:
+  enrollment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm ci --prefix tests/firestore --no-audit --no-fund
+      - run: npm install --global firebase-tools@15.38.1
+      - run: npm run rules:check && npm --prefix functions run build
+      - run: node functions/test/orderEnrollmentChallengePlan.test.mjs
+      - name: Synthetic direct credential writes only
+        run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":8787},"ui":{"enabled":false},"singleProjectMode":false}}' > "$RUNNER_TEMP/order-enrollment.json"
+          firebase emulators:exec --config "$RUNNER_TEMP/order-enrollment.json" --project demo-wa-enroll-ci --only firestore "node --test functions/test/orderEnrollmentFence.emulator.mjs"
+      - name: Synthetic authenticated callable transport
+        run: firebase emulators:exec --config firebase.json --project demo-wa-enrollment-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-wa-enrollment-transport node functions/test/orderEnrollmentFence.transport.mjs"
+      - name: Synthetic rules bypass and legacy metadata checks
+        run: firebase emulators:exec --config firebase.json --project demo-wa-enrollment-rules --only firestore "cd tests/firestore && node --test order-enrollment-fence.rules.test.js"

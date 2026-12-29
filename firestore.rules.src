@@ -558,7 +558,21 @@ service cloud.firestore {
     match /customers/{customerId} {
       allow read: if isAllActiveStaff();
       // Cashiers may create a customer record from the Exhibition Desk.
-      allow create: if isAllActiveStaff();
+      // New order-update enrollment is server owned; legacy clients cannot forge markers.
+      allow create: if isAllActiveStaff()
+        && !request.resource.data.keys().hasAny(['whatsappOrderIdentityEpoch','whatsappOrderEnrollment']);
+
+      // Only customers with an active (or malformed) protected enrollment fence
+      // need the audited contact workflow. Existing nonenrolled customers and
+      // normal purchase metadata retain their current permissions.
+      function validOrderEnrollmentIdentityUpdate() {
+        let changed = getChangedKeys();
+        let fencePath = /databases/$(database)/documents/whatsappOrderIdentityEpochs/$(customerId);
+        return !changed.hasAny(['whatsappOrderIdentityEpoch','whatsappOrderEnrollment'])
+          && (!changed.hasAny(['mobile','mobileNormalized','alternateMobile','status'])
+            || !exists(fencePath)
+            || get(fencePath).data.get('status','') == 'revoked');
+      }
 
       // POS staff may append purchase-history metadata to an existing customer
       // during checkout. Identity, GST, acquisition source, notes and other
@@ -590,7 +604,7 @@ service cloud.firestore {
 
       // Only management can edit customer-master identity and profile fields.
       // All active staff may append the tightly-scoped POS purchase metadata above.
-      allow update: if isManagementTeam() || validCashierPosPurchaseUpdate();
+      allow update: if validOrderEnrollmentIdentityUpdate() && (isManagementTeam() || validCashierPosPurchaseUpdate());
 
     }
 
