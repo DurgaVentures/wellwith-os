@@ -263,3 +263,11 @@ test('invoice picker lists historical and other-channel bills without extending 
 });
 
 test('cashier may send an approved existing template, not create a Meta template',async t=>{const {manageWhatsAppTemplates}=await import('../lib/whatsapp/inbox.js');const f=t.mock.method(globalThis,'fetch',async(url,init)=>init?.method!=='POST'?catalog():new Response(JSON.stringify({messages:[{id:'synthetic-cashier-send'}]})));await assert.rejects(manageWhatsAppTemplates.run({data:{action:'create'},auth:{uid:'cashier'}}),{code:'permission-denied'});assert.equal(f.mock.callCount(),0);const r=await run(data,'cashier');assert.equal(r.sent,true);assert.equal(f.mock.callCount(),2);});
+
+test('native payment request name and button fail closed before any send or media upload',async t=>{
+ const before=await count(),mock=t.mock.method(globalThis,'fetch',async(url,init)=>{
+  assert.notEqual(init?.method,'POST');return catalog({components:[{type:'BODY',text:'Fixture'},{type:'BUTTONS',buttons:[{type:'PAYMENT_REQUEST',text:'Review and Pay'}]}]});
+ });
+ await assert.rejects(run({...data,name:'wellwith_order_payment_v1'}),{code:'failed-precondition',message:/Payment sending is not enabled/});assert.equal(mock.mock.callCount(),0);
+ await assert.rejects(run(),{code:'failed-precondition',message:/Payment sending is not enabled/});assert.equal(mock.mock.callCount(),1);assert.equal(await count(),before);
+});
