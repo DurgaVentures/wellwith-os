@@ -34,6 +34,7 @@ export const httpsCallable=(_f,name)=>async payload=>{
   if(payload.action==='status')return {data:{...common,automationEnabled:!w.__pilotBlocked}};
   if(payload.action!=='arm'||payload.confirmed!==true||payload.recipient!=='9876541234'||Object.keys(payload).length!==3)throw Error('Unexpected arm payload');
   if(w.__pilotBlocked)throw Object.assign(Error('Disabled'),{code:'functions/failed-precondition'});
+  if(w.__pilotError)throw Object.assign(Error(w.__pilotError),{code:'functions/failed-precondition',details:{private:'SYNTHETIC_PRIVATE_DETAIL'}});
   if(w.__pilotHold)await new Promise(r=>w.__releasePilot=r);
   if(w.__pilotState==='not_armed'){w.__pilotArms++;w.__pilotState='armed';}
   if(w.__pilotLost){w.__pilotLost=false;throw Error('Synthetic lost arm response');}
@@ -89,6 +90,20 @@ try{
  const denied=await open(390,false,false);assert.equal(await opener(denied).count(),0);assert.equal((await calls(denied)).length,0);await denied.close();
  const owner=await open(390,true,false);await owner.getByRole('button',{name:/Prepaid ad orders/}).waitFor();assert.equal(await opener(owner).count(),0);assert.equal((await calls(owner)).length,0);await owner.close();
  const b=await open(390);await b.evaluate(()=>window.__pilotBlocked=true);await opener(b).click();await b.getByText('The automated pilot is not enabled.',{exact:true}).waitFor();assert.equal(await b.getByRole('button',{name:'Arm one real ₹1 test',exact:true}).count(),0);await b.close();
+ const exact=await open(390);await opener(exact).click();
+ const cases=[
+  ['Exact active Super Admin own phone required.','The test mobile does not match your active Super Admin profile. Check your profile, then check pilot status.'],
+  ['Exact unique active Super Admin phone required.','The test mobile could not be matched to a unique active Super Admin profile. Check your profile and pilot status.'],
+  ['Owner phone belongs to another staff profile.','This mobile is already linked to another staff profile. Use your own verified mobile and check pilot status.'],
+  ['Owner phone uniqueness needs review.','Staff mobile uniqueness could not be verified. Review staff profiles and check pilot status.'],
+  ['Owner Authentication identity needs review.','Your sign-in identity needs verification. Check your account and pilot status.'],
+  ['Owner Authentication phone conflicts with the test recipient.','Your sign-in phone conflicts with the test mobile. Use your own verified mobile and check pilot status.'],
+  ['A signed inbound within the service window from the exact Super Admin own phone is required.','No fresh verified WhatsApp message was found from your own mobile. Send a normal message to WELLWITH, then check pilot status.'],
+  ['SYNTHETIC_PRIVATE_SERVER_ERROR','The pilot could not be armed. Check that your own active Super Admin mobile has sent a fresh message to the business WhatsApp. Check status before trying again.'],
+  ['Owner phone belongs to another staff profile. SYNTHETIC_PRIVATE_DETAIL','The pilot could not be armed. Check that your own active Super Admin mobile has sent a fresh message to the business WhatsApp. Check status before trying again.']
+ ];
+ for(const [backend,expected] of cases){await exact.evaluate(value=>window.__pilotError=value,backend);await exact.getByLabel('Your own mobile (10 digits)').fill('9876541234');await exact.getByRole('button',{name:'Arm one real ₹1 test',exact:true}).click();await exact.getByRole('alert').filter({hasText:expected}).waitFor();assert.equal(await exact.getByText('SYNTHETIC_PRIVATE_DETAIL',{exact:false}).count(),0);assert.equal(await exact.getByText('SYNTHETIC_PRIVATE_SERVER_ERROR',{exact:false}).count(),0);assert.equal(await exact.evaluate(()=>window.__pilotArms),0);await exact.getByRole('button',{name:'Check pilot status',exact:true}).click();await exact.getByRole('button',{name:'Arm one real ₹1 test',exact:true}).waitFor();}
+ await exact.close();console.log('Exact safe pilot error copy and generic unknown/private-detail suppression PASS');
  const expired=await open(390);await expired.evaluate(()=>{window.__pilotState='armed';window.__pilotExpiry=Date.now()-1000;});await opener(expired).click();await expired.getByText('The keyword is unavailable or expired.',{exact:false}).waitFor();assert.equal(await expired.getByRole('button',{name:'Copy private keyword'}).count(),0);assert.equal(await expired.getByText('WW OWNER INR1 TEST '+'a'.repeat(32),{exact:true}).count(),0);await expired.close();
  const a=await open(390);await opener(a).click();await a.getByLabel('Your own mobile (10 digits)').fill('9876541234');await a.evaluate(()=>window.__pilotHold=true);await a.getByRole('button',{name:'Arm one real ₹1 test',exact:true}).click();await a.waitForFunction(()=>typeof window.__releasePilot==='function');await a.evaluate(()=>{window.__switch(false);window.__releasePilot();});await opener(a).waitFor({state:'detached'});await a.waitForFunction(()=>window.__pilotArms===1);assert.equal((await calls(a)).filter(x=>x.action==='arm').length,1);
  await a.evaluate(()=>window.__switch(true,'fixture-owner'));await opener(a).click();await a.getByRole('button',{name:'Copy private keyword',exact:true}).waitFor();assert.equal((await calls(a)).filter(x=>x.action==='arm').length,1);assert.equal(await a.evaluate(()=>sessionStorage.getItem('ww-owner-inr1-pilot-pending-v1:fixture-owner')),null);await a.close();console.log('Super Admin only, owner denied, disabled, expired and account-switch status-only recovery PASS');

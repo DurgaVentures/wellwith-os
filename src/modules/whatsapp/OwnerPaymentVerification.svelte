@@ -34,6 +34,19 @@
   function describe(e:unknown){
     const code=String((e as {code?:string})?.code??'');
     if(/permission-denied|unauthenticated/.test(code)){allowed=false;pilot=null;recipient='';return 'Super Admin verification is required.';}
+    if(code==='functions/failed-precondition'||code==='failed-precondition'){
+      const message=(e as {message?:unknown})?.message;
+      const reviewed:Record<string,string>={
+        'Exact active Super Admin own phone required.':'The test mobile does not match your active Super Admin profile. Check your profile, then check pilot status.',
+        'Exact unique active Super Admin phone required.':'The test mobile could not be matched to a unique active Super Admin profile. Check your profile and pilot status.',
+        'Owner phone belongs to another staff profile.':'This mobile is already linked to another staff profile. Use your own verified mobile and check pilot status.',
+        'Owner phone uniqueness needs review.':'Staff mobile uniqueness could not be verified. Review staff profiles and check pilot status.',
+        'Owner Authentication identity needs review.':'Your sign-in identity needs verification. Check your account and pilot status.',
+        'Owner Authentication phone conflicts with the test recipient.':'Your sign-in phone conflicts with the test mobile. Use your own verified mobile and check pilot status.',
+        'A signed inbound within the service window from the exact Super Admin own phone is required.':'No fresh verified WhatsApp message was found from your own mobile. Send a normal message to WELLWITH, then check pilot status.'
+      };
+      if(typeof message==='string'&&Object.hasOwn(reviewed,message))return reviewed[message];
+    }
     if(/failed-precondition|invalid-argument/.test(code))return 'The pilot could not be armed. Check that your own active Super Admin mobile has sent a fresh message to the business WhatsApp. Check status before trying again.';
     return 'The outcome is not confirmed. Check status; do not arm or send a second test.';
   }
