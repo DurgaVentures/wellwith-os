@@ -5,6 +5,8 @@ on:
     paths:
       - 'src/modules/inventory/Inventory.svelte'
       - 'src/modules/inventory/Inventory.css'
+      - 'src/modules/inventory/LegacyExhibitionAssignment.svelte'
+      - 'tests/legacy-exhibition-assignment.browser.mjs'
       - 'tests/inventory-workspace.browser.mjs'
       - '.github/workflows/inventory-workspace-validation.yml'
 permissions:
@@ -28,3 +30,4 @@ jobs:
           export CHROMIUM_PATH="$(command -v google-chrome)"
           test -x "$CHROMIUM_PATH"
           node tests/inventory-workspace.browser.mjs
+          node tests/legacy-exhibition-assignment.browser.mjs
