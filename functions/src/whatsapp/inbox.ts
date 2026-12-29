@@ -2,6 +2,10 @@ import { createHash } from 'node:crypto';
 import { buildTemplatePayload, getReviewedOrderTemplate, assertReviewedTemplateNameAvailable } from './reviewedOrderTemplates.js';
 import { claimReviewedTemplateSubmission, recordReviewedTemplateOutcome } from './reviewedOrderTemplateSubmission.js';
 import { reviewedTemplateProvider, runReviewedTemplateSubmission } from './reviewedOrderTemplateOrchestration.js';
+import { validateTemplateMedia } from './templateMediaValidation.js';
+import { validateMediaTemplateBody } from './mediaTemplateBody.js';
+import { mediaTemplateProvider, runMediaTemplateSubmission } from './mediaTemplateProvider.js';
+import { claimMediaTemplate, authorizeMediaTemplatePost, recordMediaTemplateOutcome, assertNoMediaTemplateAttempt } from './mediaTemplateSubmission.js';
 import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import { defineSecret } from 'firebase-functions/params';
@@ -312,7 +316,7 @@ export const manageWhatsAppTemplates = onCall(
           ', subcode=' + String(metaError.error_subcode ?? 'none') +
           ', type=' + String(metaError.type ?? 'unknown') + ']');
       }
-      return { templates: (result.data ?? []).map((item: any) => ({
+      return { canCreateMedia:['owner','super_admin'].includes(staff.role), templates: (result.data ?? []).map((item: any) => ({
         id: String(item.id ?? ''), name: String(item.name ?? ''), status: String(item.status ?? 'UNKNOWN'),
         category: String(item.category ?? ''), language: String(item.language ?? 'en'),
         body: String(item.components?.find((part: any) => part.type === 'BODY')?.text ?? ''),
@@ -321,7 +325,8 @@ export const manageWhatsAppTemplates = onCall(
         rejectedReason: String(item.rejected_reason ?? '')
       })) };
     }
-    if (action === 'create') {
+    if (action === 'create' || action === 'createMedia') {
+      if (action === 'createMedia' && !['owner','super_admin'].includes(staff.role)) throw new HttpsError('permission-denied','Only an active Owner or Super Admin can submit media templates.');
       const name = clean(request.data?.name, 'a template name', 512).toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '');
       const category = clean(request.data?.category, 'a template category', 20).toUpperCase();
       const language = clean(request.data?.language ?? 'en', 'a template language', 20);
@@ -329,9 +334,15 @@ export const manageWhatsAppTemplates = onCall(
       if (!/^[a-z0-9_]{1,512}$/.test(name) || !['UTILITY', 'MARKETING', 'AUTHENTICATION'].includes(category) || !/^[a-zA-Z]{2,3}(?:_[A-Z]{2})?$/.test(language)) {
         throw new HttpsError('invalid-argument', 'Check the template name, category and language.');
       }
-      let payload: ReturnType<typeof buildTemplatePayload>;
-      try { payload = buildTemplatePayload({name,category,language,body,reviewedOrderTemplate:request.data?.reviewedOrderTemplate}); }
-      catch (e) { throw new HttpsError('invalid-argument', e instanceof Error ? e.message : 'Check the template preset.'); }
+      let payload: ReturnType<typeof buildTemplatePayload>|undefined;
+      let mediaDraft:ReturnType<typeof validateMediaTemplateBody>|undefined;
+      let sample:ReturnType<typeof validateTemplateMedia>|undefined;
+      try {
+        if(action==='createMedia'){
+          mediaDraft=validateMediaTemplateBody({name,category,language,body,examples:request.data?.bodyExamples,confirmed:request.data?.reviewedMedia});
+          sample=validateTemplateMedia(request.data?.sample);
+        }else payload=buildTemplatePayload({name,category,language,body,reviewedOrderTemplate:request.data?.reviewedOrderTemplate});
+      }catch(e){throw new HttpsError('invalid-argument',e instanceof Error?e.message:'Check the template input.');}
       // Preflight the WABA object and token scopes before submitting a template.
       const permissionsResponse = await fetch('https://graph.facebook.com/v27.0/me/permissions', {
         headers: { Authorization: 'Bearer ' + token }
@@ -353,6 +364,18 @@ export const manageWhatsAppTemplates = onCall(
       if (!wabaResponse.ok || String(wabaResult?.id ?? '') !== WHATSAPP_BUSINESS_ACCOUNT_ID) {
         throw new HttpsError('failed-precondition', 'Meta WABA access check failed: ' + String(wabaResult?.error?.message ?? 'The configured WABA ID is not accessible with this token.'));
       }
+      if (mediaDraft && sample) {
+        const db=getFirestore(),draft=mediaDraft,media=sample;
+        const provider=mediaTemplateProvider(token,WHATSAPP_BUSINESS_ACCOUNT_ID,draft,media);
+        const result=await runMediaTemplateSubmission(provider,{
+          claim:()=>claimMediaTemplate(db,staff.uid,draft,media),
+          authorizePost:claim=>authorizeMediaTemplatePost(db,claim),
+          record:recordMediaTemplateOutcome
+        }).catch(e=>{if(e instanceof HttpsError)throw e;throw new HttpsError('failed-precondition','Media sample or template catalogue could not be verified. Refresh the catalogue; a prior attempt may require manual review.');});
+        if(result.state!=='pending')throw new HttpsError('failed-precondition','Meta media template outcome is not confirmed. Refresh the catalogue; do not resubmit without manual review.');
+        return {submitted:true,id:result.id,status:'PENDING',name};
+      }
+      if(!payload)throw new HttpsError('invalid-argument','Invalid template input.');
       if (getReviewedOrderTemplate(name)) {
         const provider=reviewedTemplateProvider({token,wabaId:WHATSAPP_BUSINESS_ACCOUNT_ID,name,payload});
         const {id}=await runReviewedTemplateSubmission({
@@ -364,6 +387,8 @@ export const manageWhatsAppTemplates = onCall(
         if (!id) throw new HttpsError('failed-precondition','Meta submission outcome is not confirmed. Refresh the template catalogue. Do not resubmit; manual review is required if missing.');
         return {submitted:true,id,status:'PENDING',name};
       }
+      // A prior media attempt on this exact name/language remains locked across formats.
+      await assertNoMediaTemplateAttempt(getFirestore(),name,language);
       const response = await fetch('https://graph.facebook.com/v27.0/' + WHATSAPP_BUSINESS_ACCOUNT_ID + '/message_templates', {
         method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -372,7 +397,7 @@ export const manageWhatsAppTemplates = onCall(
       if (!response.ok) throw new HttpsError('failed-precondition', String(result?.error?.error_user_msg ?? result?.error?.message ?? 'Meta could not submit this template.'));
       return { submitted: true, id: String(result.id ?? ''), status: 'PENDING', name };
     }
-    throw new HttpsError('invalid-argument', 'Choose list or create.');
+    throw new HttpsError('invalid-argument', 'Choose list, create or createMedia.');
   }
 );
 // Fetch the approved template definition from the configured WABA, not from
