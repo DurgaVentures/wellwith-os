@@ -244,3 +244,6 @@ jobs:
 
       - name: Test registered Customer Master same-identity operations in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-customer-master-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-customer-master-transport node functions/test/customerMaster.transport.mjs"
+
+      - name: Test registered canonical invoice sequence advance and actual competing checkout
+        run: firebase emulators:exec --config firebase.json --project demo-sequence-advance --only auth,firestore,functions "GCLOUD_PROJECT=demo-sequence-advance node functions/test/invoiceSequenceAdvance.transport.mjs"
