@@ -255,3 +255,24 @@ test('354-recipient approved image queue stages once and safely recovers same lo
  }finally{globalThis.fetch=originalFetch;if(oldToken===undefined)delete process.env.WHATSAPP_ACCESS_TOKEN;else process.env.WHATSAPP_ACCESS_TOKEN=oldToken;}
  console.log('354 synthetic exact rows: review '+(savedStarted-started)+'ms; stage+idempotent recovery '+(Date.now()-savedStarted)+'ms; complete fixture '+(Date.now()-now)+'ms. No provider POST.');
 });
+
+test('owner-only campaign customer result rows: exact categories, pagination, live transitions and CRM identity',async()=>{
+ const uid='results-owner',claim='owner',campaignId=createHash('sha256').update('synthetic-result-campaign').digest('hex'),ref=db.doc('whatsappBroadcastCampaigns/'+campaignId),now=Date.now();
+ const states=[...Array(26).fill('delivered'),'read','failed','failed','failed','undeliverable','invalid_number','confirmed_no_account','accepted','sent','uncertain','sending','queued','held'];
+ const codes={27:131049,28:131050,29:130472,30:131026};
+ const rows=states.map((state,i)=>{const mobile=String(9000200000+i),customerId='result-'+i,recipientHash=createHash('sha256').update('91'+mobile).digest('hex'),recipientId=createHash('sha256').update(campaignId+':'+recipientHash).digest('hex');return {recipientId,recipientHash,customerId,mobile,eventId:'ex-1',eventRevision:'d'.repeat(64),eventLabel:'Synthetic Exhibition',evidenceDigest:['e'.repeat(64)],state,...(codes[i]?{errorCode:codes[i]}:{}),...(state==='accepted'?{attemptId:'a'.repeat(64),providerMessageId:'wamid.synthetic-result'}:{}),providerStatusAt:now-1000};});
+ const batch=db.batch();batch.set(db.doc('users/'+uid),{role:claim,status:'active'});batch.set(ref,{id:campaignId,state:'approved',count:rows.length,createdBy:uid,accountId:'123',phoneNumberId:'456',createdAt:now-5000});
+ for(const [i,row] of rows.entries()){batch.set(ref.collection('recipients').doc(row.recipientId),row);batch.set(db.doc('customers/'+row.customerId),{name:'Synthetic customer '+i,mobile:row.mobile,mobileNormalized:i===29?'9000200999':row.mobile});}await batch.commit();
+ const invoke=(group,page=1,extra={},actor=uid,role=claim)=>manageWhatsAppBroadcastCentre.run({auth:{uid:actor,token:{role}},data:{action:'resultRows',campaignId,group,page,...extra}});
+ await assert.rejects(()=>invoke('delivered',1,{},'fixture-cashier','cashier'),/Owner/);await assert.rejects(()=>invoke('delivered',1,{},uid,'super_admin'),/Refresh Owner/);await assert.rejects(()=>invoke('bad'),/Select a result page/);
+ const first=await invoke('delivered'),second=await invoke('delivered',2,{revision:first.revision});assert.deepEqual(first.counts,{delivered:27,failed:6,pending:5,held:1});assert.equal(first.stateCounts.read,1);assert.equal(first.rows.length,25);assert.equal(second.rows.length,2);assert.equal(new Set([...first.rows,...second.rows].map(x=>x.recipientId)).size,27);assert.ok(first.rows.every(r=>r.identityMatched&&r.name&&r.mobile));
+ const fail=await invoke('failed');assert.equal(fail.total,6);assert.equal(fail.failureReasons.length,6);assert.deepEqual(new Set(fail.failureReasons.map(x=>x.key)),new Set(['marketing_limit','marketing_optout','marketing_experiment','undeliverable','invalid_number','no_account']));
+ const mismatch=fail.rows.find(r=>r.errorCode===130472);assert.equal(mismatch.identityMatched,false);assert.equal(mismatch.mobile,null);assert.equal(mismatch.name,'');assert.ok(!JSON.stringify(mismatch).includes('9000200029'));
+ const undeliverable=await invoke('failed',1,{reason:'undeliverable'});assert.equal(undeliverable.total,1);assert.equal(undeliverable.rows[0].errorCode,131026);assert.match(undeliverable.rows[0].failureReason,/account status unknown/);
+ const pending=await invoke('pending');assert.deepEqual(new Set(pending.rows.map(r=>r.state)),new Set(['queued','sending','accepted','sent','uncertain']));assert.equal((await invoke('held')).total,1);
+ const {applySignedBroadcastStatus}=await import('../lib/whatsapp/exhibitionBroadcastModel.js'),accepted=rows.find(r=>r.state==='accepted'),updated=applySignedBroadcastStatus({accountId:'123',phoneNumberId:'456',createdAt:now-5000},accepted,'456','123',{status:'delivered',id:accepted.providerMessageId,recipient_id:'91'+accepted.mobile,timestamp:String(Math.floor(now/1000))},now);
+ assert.equal(updated.state,'delivered');await ref.collection('recipients').doc(accepted.recipientId).set(updated);
+ const stale=await invoke('delivered',2,{revision:first.revision});assert.equal(stale.state,'changed');assert.equal(stale.rows.length,0);
+ const latest=await invoke('delivered');assert.equal(latest.counts.delivered,28);assert.equal(latest.counts.pending,4);assert.equal((await invoke('failed',1,{},'fixture-super','super_admin')).total,6);
+ assert.equal((await db.collection('whatsappBroadcastAttempts').where('campaignId','==',campaignId).get()).size,0);
+});

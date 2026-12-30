@@ -3,11 +3,11 @@ import {readFileSync,appendFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 
 const PROJECT='wellwithosnew',REGION='asia-south1',MAX_BATCH=5;
-const REVIEWED_BEFORE='8070cdde32f58d78453959b23e187a5d841e11c3';
+const REVIEWED_BEFORE='0e22602d76f113bcb0218f1da48835f3b5cf8647';
 const MANIFEST_PATH='scripts/functions-deploy-reviewed-scope.json';
 const TRIGGER='functions:materializeTelecallerPosFollowUp';
 const SCOPED_TARGETS=['functions:manageWhatsAppBroadcastCentre'];
-const REVIEWED_SCOPE_KIND='reviewed_recorded_broadcast_cohort_v2';
+const REVIEWED_SCOPE_KIND='reviewed_broadcast_result_rows';
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const exact=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&new Set(a).size===a.length&&a.slice().sort().every((v,i)=>v===b.slice().sort()[i]);
 const reviewed=()=>JSON.parse(readFileSync(new URL('./functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
