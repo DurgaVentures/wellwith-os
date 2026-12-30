@@ -5,9 +5,9 @@ import {createHash} from 'node:crypto';
 import {classifyReviewedScope,deploymentBatches,deploySerial,verifyFunctionOutput} from '../scripts/deploy-functions-serial.mjs';
 const workflow=readFileSync(new URL('../.github/workflows/deploy-role-claim-functions.yml',import.meta.url),'utf8');
 const raw=workflow.match(/node scripts\/deploy-functions-serial[.]mjs deploy (functions:[^\n]+)/)?.[1].trim();
-const manifest={reviewKind:'reviewed_meta_ads_readonly',reviewedExports:['readMetaAdsInsights'],before:'39ecbf4b7b4d3b7ff118da4a80be25ac3b439555',paths:['functions/src/whatsapp/one.ts','scripts/ci.mjs','scripts/functions-deploy-reviewed-scope.json'],blobs:{'functions/src/whatsapp/one.ts':'c'.repeat(40),'scripts/ci.mjs':'d'.repeat(40)}};
+const manifest={reviewKind:'reviewed_recorded_broadcast_centre',reviewedExports:['manageWhatsAppBroadcastCentre'],before:'046f50e0e22b8949873841b5e8e6596f028d2e71',paths:['functions/src/whatsapp/one.ts','scripts/ci.mjs','scripts/functions-deploy-reviewed-scope.json'],blobs:{'functions/src/whatsapp/one.ts':'c'.repeat(40),'scripts/ci.mjs':'d'.repeat(40)}};
 const evidence={event:{ref:'refs/heads/main',forced:false,deleted:false,before:manifest.before,after:'b'.repeat(40)},head:'b'.repeat(40),files:manifest.paths,blobs:manifest.blobs,manifest};
-const scoped=['functions:readMetaAdsInsights'];
+const scoped=['functions:manageWhatsAppBroadcastCentre'];
 const output=(targets)=>targets.filter(t=>t!=='storage').map(t=>'functions['+t.slice(10)+'(asia-south1)] Successful update operation.').join('\n');
 const mock=args=>({status:0,output:output(args[2].split(','))});
 test('full fallback retains complete allowlist once each, bounded batches, storage last and trigger first separately',()=>{
@@ -17,6 +17,7 @@ test('full fallback retains complete allowlist once each, bounded batches, stora
  assert.ok(added.every(target=>b.flat().filter(v=>v===target).length===1));
  assert.equal(createHash('sha256').update(b.flat().filter(v=>!['functions:readMetaAdsInsights','functions:dispatchQueuedPrivateGraphReply','functions:manageWhatsAppPrivateGraphPilot'].includes(v)).join(',')).digest('hex'),'01e2418aaf613490217285c6a0ed889243a3eb1363a634b88073d0415b42d3a9','all existing 149 entries exactly preserved');
  assert.equal(createHash('sha256').update(b.flat().filter(v=>v!=='functions:readMetaAdsInsights').join(',')).digest('hex'),'29be257ccf8c6ca1430bbd64b5403687b020621356d69f95c0d1f8deca70680b','all existing 151 entries exactly preserved');
+ assert.equal(createHash('sha256').update(b.flat().join(',')).digest('hex'),'02b538a7d737efe9aa395d18d820766903d12295ac125201bdd2c6f74db49922','all existing 152 targets exactly unchanged');
  const flat=b.flat();assert.ok(flat.indexOf('functions:dispatchQueuedPrivateGraphReply')<flat.indexOf('functions:whatsappWebhook')&&flat.indexOf('functions:manageWhatsAppPrivateGraphPilot')>flat.indexOf('functions:captureWhatsAppCrmLead')&&flat.indexOf('functions:manageWhatsAppPrivateGraphPilot')>flat.indexOf('functions:whatsappWebhook'));const activation=flat.indexOf('functions:manageWhatsAppOrderServiceActivation');assert.ok(activation>flat.indexOf('functions:notifyWhatsAppOrderService')&&activation>flat.indexOf('functions:whatsappWebhook')&&activation>flat.indexOf('functions:manageCustomerStoreCommunicationPreferences')&&activation>flat.indexOf('functions:manageWhatsAppOrderServiceMapping')&&activation>flat.indexOf('functions:manageCustomerStoreOrderServiceEnrollment'));
  assert.equal(createHash('sha256').update(b.flat().filter(v=>!added.includes(v)).join(',')).digest('hex'),'4ed43926b3ec6a6809f446fcb3f07fbebb93c232388e70ed78d851ffaf7522aa','all prior production targets retained in their exact order');assert.ok(b.every(x=>x.length<=5));assert.deepEqual(b.at(-1),['storage']);assert.ok(!b.flat().includes('functions:materializeTelecallerPosFollowUp'));
  assert.deepEqual(deploymentBatches(raw,'scoped'),scoped.map(x=>[x]));assert.throws(()=>deploymentBatches(raw.replace(',storage',''),'full'));assert.throws(()=>deploymentBatches(raw.replace(',storage',',functions:saveCustomerMaster,storage'),'full'));
@@ -25,7 +26,7 @@ test('only exact reviewed push/source blobs qualify, all unknown/force/mixed pat
  assert.equal(classifyReviewedScope(evidence),'scoped');
  for(const e of [{...evidence,event:{...evidence.event,forced:true}},{...evidence,event:{...evidence.event,before:'d'.repeat(40)}},{...evidence,event:{...evidence.event,ref:'refs/heads/other'}},{...evidence,files:[...evidence.files,'functions/src/index.ts']},{...evidence,files:evidence.files.slice(0,1)},{...evidence,blobs:{'functions/src/whatsapp/one.ts':'d'.repeat(40)}},{...evidence,manifest:{...manifest,reviewedExports:['reviewExhibitionDatedRoster']}},{...evidence,manifest:{...manifest,before:'8ddad93f9373c1bc56968f42d943ba8e06c3dfcf'}},{...evidence,manifest:{...manifest,reviewKind:'unknown'}},{...evidence,manifest:null}])assert.equal(classifyReviewedScope(e),'full');
 });
-test('exact read-only Meta scope run serially, all full-mode and failure invariants preserved',()=>{
+test('exact recorded broadcast scope run serially, all full-mode and failure invariants preserved',()=>{
  const calls=[],logs=[];const run=args=>{calls.push(args);return mock(args);};
  assert.deepEqual(deploySerial(raw,'scoped',run,line=>logs.push(line)),scoped.map(x=>[x]));assert.deepEqual(calls.map(c=>c[2]),scoped);assert.ok(calls.every(c=>c[4]==='wellwithosnew'&&c.includes('--non-interactive')&&c.includes('--force')));
  const fullCalls=[];deploySerial(raw,'full',args=>{fullCalls.push(args);return mock(args);},()=>{});assert.deepEqual(fullCalls.map(c=>c[2]).flatMap(x=>x.split(',')),raw.split(','));assert.ok(fullCalls.every(c=>c[4]==='wellwithosnew'&&c.includes('--non-interactive')&&c.includes('--force')));
