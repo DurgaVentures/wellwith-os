@@ -7,7 +7,30 @@ import { fileURLToPath } from 'node:url';
 const sourceExtensions = new Set(['.ts', '.tsx', '.js', '.jsx', '.svelte', '.mjs']);
 const directPattern = /\b(?:addDoc|setDoc|updateDoc|deleteDoc|runTransaction|writeBatch)\s*\(/g;
 const txnPattern = /\b(?:batch|tx|transaction)\s*\.\s*(?:set|update|delete|create)\s*\(/g;
-const watchedCollections = ['marketingCampaigns', 'expenseCategories'];
+// Exact collection names only; shared stock/finance collections still need manual caller review.
+const watchedCollections = [
+  "marketingCampaigns",
+  "expenseCategories",
+  "attendanceSettings",
+  "suppliers",
+  "supplierPayments",
+  "customerReceipts",
+  "purchaseInvoices",
+  "purchaseOrders",
+  "purchaseOrderReceipts",
+  "purchaseOrderDeliveryProgress",
+  "customerCreditNotes",
+  "salesReturnProgress",
+  "salesReturns",
+  "rtoStockReceipts",
+  "rtoStockReceiptProgress",
+  "inventoryBatches",
+  "posStockBatches",
+  "inventoryMovements",
+  "sales",
+  "users",
+  "auditLogs"
+];
 function linesOfMatches(source, pattern) {
   return [...source.matchAll(new RegExp(pattern.source, pattern.flags))].map((m) => ({
     line: source.slice(0, m.index).split('\n').length,

@@ -12,3 +12,11 @@ test('does not mislabel ordinary queries and handles multi-line call syntax',()=
  assert.deepEqual(result.collections.marketingCampaigns,[1]);
  assert.deepEqual(result.matches,[{line:2,kind:'writeBatch'},{line:3,kind:'batch.set'}]);
 });
+
+test('inventories migrated and shared financial, HR, and stock collection references',()=>{
+ const result=scanClientSource("const refs = ['attendanceSettings','supplierPayments','customerReceipts','purchaseInvoices','salesReturns','rtoStockReceiptProgress'];\nconst value = 'never-log-sensitive-value';\nawait runTransaction(db, async tx => { tx.update(ref, value); });");
+ for (const name of ['attendanceSettings','supplierPayments','customerReceipts','purchaseInvoices','salesReturns','rtoStockReceiptProgress']) assert.deepEqual(result.collections[name],[1]);
+ assert.deepEqual(result.collections.inventoryBatches,[]);
+ assert.deepEqual(result.matches,[{line:3,kind:'runTransaction'},{line:3,kind:'tx.update'}]);
+ assert.ok(!JSON.stringify(result).includes('never-log-sensitive-value'));
+});
