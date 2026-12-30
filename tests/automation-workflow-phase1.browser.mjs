@@ -106,8 +106,8 @@ try{
   await p.getByRole('heading',{name:'Workflows',exact:true}).waitFor();return p;
  }
  for(const width of [320,390,768,1280]){
-  const p=await open(width);const launch=p.getByRole('button',{name:'＋ New visual workflow',exact:true});await launch.click();
-  const dialog=p.getByRole('dialog',{name:'Visual workflow studio'});await dialog.waitFor();const box=await dialog.boundingBox();assert.ok(box&&box.width>=width-1&&box.height>=843);
+  const p=await open(width);const launch=p.getByRole('button',{name:'＋ New visual workflow',exact:true});const draftList=p.getByRole('region',{name:'Visual workflow drafts'});await draftList.getByText('No workflow drafts yet. Create a new workflow to start with a blank board.',{exact:true}).waitFor();assert.equal(await p.getByText('Advanced settings and drafts',{exact:true}).count(),0);assert.equal(await p.locator('.wa-wf-draft-row,.wa-wf-home-grid,.wa-wf-owner-tools').count(),0);assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.name==='manageWhatsAppWorkflowDrafts').length),0);await launch.click();
+  const dialog=p.getByRole('dialog',{name:'Visual workflow studio'});await dialog.waitFor();await dialog.getByText('Blank board · add a trigger from the toolbox',{exact:true}).waitFor();const box=await dialog.boundingBox();assert.ok(box&&box.width>=width-1&&box.height>=843);
   assert.equal(await dialog.getByRole('button',{name:'Publish',exact:true}).isDisabled(),true);
   await dialog.getByLabel('Flow name').fill('Synthetic visual draft');
   const tools=dialog.getByRole('complementary',{name:'Workflow toolbox'});await tools.getByRole('button',{name:/Incoming WhatsApp/}).click();await dialog.getByRole('complementary',{name:'Node inspector'}).waitFor();
@@ -117,7 +117,7 @@ try{
   assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.name==='manageAutomationWorkflowDrafts'&&c.payload.action!=='list').length),0);
   await dialog.getByRole('button',{name:'Save draft',exact:true}).click();await dialog.getByText('Draft saved. No activation or publication.',{exact:true}).waitFor();
   const record=await p.evaluate(()=>window.__phaseDraft);assert.equal(record.graph.nodes.length,2);assert.equal(record.graph.schemaVersion,1);assert.ok(record.graph.nodes.every(n=>Object.keys(n).sort().join(',')==='data,id,position,type'));assert.equal(record.expectedRevision,0);assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-  await dialog.getByRole('button',{name:'← Back',exact:true}).click();await launch.waitFor();await p.close();console.log('Phase1 actual full-screen draft and synthetic preview PASS '+width);
+  await dialog.getByRole('button',{name:'← Back',exact:true}).click();await launch.waitFor();await draftList.getByRole('button',{name:/Synthetic visual draft/}).click();await dialog.getByText('Saved draft loaded.',{exact:true}).waitFor();assert.equal(await dialog.getByLabel('Flow name').inputValue(),'Synthetic visual draft');assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.name==='manageWhatsAppWorkflowDrafts').length),0);await dialog.getByRole('button',{name:'← Back',exact:true}).click();await p.close();console.log('Phase1 isolated new-draft landing, blank board, saved draft reopen, and synthetic preview PASS '+width);
  }
  const deniedPage=await open(390,false,false);assert.equal(await deniedPage.getByRole('button',{name:'＋ New visual workflow',exact:true}).count(),0);await deniedPage.close();
 }finally{await browser?.close();await vite.close();}
