@@ -87,7 +87,8 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input):Promise<Plan|nul
  const payloadDigest=digest([built.payload,built.choices,step]);
  add(jobPath(id),{...ident,schema:2,mode:VISUAL_ADAPTER_MODE,state:'queued',digest:h.digest,jobId:id,waId:i.waId,messageId:i.messageId,eventAtMs:at,entry,ordinal,baseHops:hops,startedAtMs,expiresAtMs,controlRevision:control.revision,step,payload:built.payload,choices:built.choices,payloadDigest,createdAt:stamp()});
  add(sessionPath(cid),{...cursor,state:'awaiting_send',pendingJobId:id},false);
- add(claimPath(i.messageId),{...baseEvidence,state:'queued',jobId:id,runId,entry,payloadDigest});
+ const sourceEvidence=entry.mode==='initial'?{kind:'text',textDigest:hash(String((i.message as Row).text?.body))}:{kind:'button',contextWamid:i.message.context?.id,nonceHash:hash(String(i.message.interactive?.button_reply?.id))};
+ add(claimPath(i.messageId),{...baseEvidence,state:'queued',jobId:id,runId,entry,payloadDigest,sourceEvidence});
  return {claimId:i.messageId,writes};
 }
 export async function inspectSignedVisualInbound(db:Firestore,tx:Transaction,i:Input){
@@ -108,10 +109,16 @@ async function reserveCore(db:Firestore,id:string,scope:Scope,now:number){
   let good=!!current&&current.head.workflowId===j.workflowId&&current.head.version===j.version&&current.head.epoch===j.epoch&&current.head.digest===j.digest&&
     now>=j.eventAtMs&&now-j.eventAtMs<DAY&&automationRevisionAllowed(control,j.controlRevision,j.eventAtMs)&&!stopRows.some(x=>x.exists)&&
     !!c&&c.state==='awaiting_send'&&c.pendingJobId===id&&c.runId===j.runId&&c.lastInboundId===j.messageId&&c.hops===j.ordinal&&c.controlRevision===j.controlRevision&&
-    q?.source==='signed_whatsapp_webhook'&&q.mode===VISUAL_ADAPTER_MODE&&q.state==='queued'&&q.jobId===id&&q.payloadDigest===j.payloadDigest&&q.eventAtMs===j.eventAtMs&&q.waIdHash===hash(j.waId)&&same(q.scope,scope)&&
+    q?.source==='signed_whatsapp_webhook'&&q.mode===VISUAL_ADAPTER_MODE&&q.state==='queued'&&q.jobId===id&&q.runId===j.runId&&q.messageId===j.messageId&&q.conversationId===j.conversationId&&digest(q.entry)===digest(j.entry)&&q.payloadDigest===j.payloadDigest&&q.eventAtMs===j.eventAtMs&&q.waIdHash===hash(j.waId)&&same(q.scope,scope)&&
     m?.visualWorkflowClaimId===j.messageId&&m.direction==='inbound'&&m.waId===j.waId&&m.phoneNumberId===scope.phoneNumberId&&wamid(m.wamid)&&hash(scope.phoneNumberId+':'+m.wamid)===j.messageId&&m.messageAt instanceof Timestamp&&m.messageAt.toMillis()===j.eventAtMs&&!m.adInquiryEvidenceId&&!m.ownerPaymentPilotEvidenceId&&!m.privateGraphPilotEvidenceId&&
     cd?.waId===j.waId&&cd.phoneNumberId===scope.phoneNumberId&&!cd.ctwaTracked&&cd.lastInboundAt instanceof Timestamp&&cd.lastInboundAt.toMillis()===j.eventAtMs&&
     !!step?.outbound&&digest(step)===digest(j.step)&&step.hops+j.baseHops===j.ordinal&&digest([j.payload,j.choices,j.step])===j.payloadDigest;
+  if(good&&j.entry.mode==='initial')good=q?.sourceEvidence?.kind==='text'&&m?.type==='text'&&typeof m.content?.text==='string'&&hash(m.content.text)===q.sourceEvidence.textDigest&&matchVisualText(current!.graph,m.content.text);
+  if(good&&j.entry.mode==='reply'){
+   const proof=q?.sourceEvidence;
+   if(proof?.kind!=='button'||!wamid(proof.contextWamid)||!hex(proof.nonceHash)||m?.type!=='interactive'||typeof m.content?.replyId!=='string'||hash(m.content.replyId)!==proof.nonceHash)good=false;
+   else{const prior=(await tx.get(db.doc(bindingPath(scope.phoneNumberId,proof.contextWamid)))).data();good=!!prior&&prior.schema===2&&prior.mode===VISUAL_ADAPTER_MODE&&same(prior.scope,scope)&&prior.runId===j.runId&&prior.workflowId===j.workflowId&&prior.version===j.version&&prior.epoch===j.epoch&&prior.nodeId===j.entry.nodeId&&prior.conversationId===j.conversationId&&prior.waIdHash===hash(j.waId)&&Array.isArray(prior.choices)&&prior.choices.some((x:Row)=>x.nonceHash===proof.nonceHash&&'button:'+x.choiceId===j.entry.sourceHandle);}
+  }
   if(good)try{good=visualJobId(j as Identity,j.messageId,j.ordinal)===id;const p=j.payload;if(step!.outbound!.action==='text'){good=good&&digest(buildVisualServicePayload(j.waId,step!.outbound!.body).payload)===digest(p)&&Array.isArray(j.choices)&&j.choices.length===0;}else{const nonce=Array.isArray(p?.interactive?.action?.buttons)?p.interactive.action.buttons.map((b:Row)=>typeof b.reply?.id==='string'?b.reply.id.slice(4):''):[];let index=0;const built=buildVisualServicePayload(j.waId,step!.outbound!.body,step!.outbound!.buttons,()=>nonce[index++]);good=good&&digest(built.payload)===digest(p)&&digest(built.choices)===digest(j.choices);}}catch{good=false;}
   if(!good){tx.update(ref,{state:'held',holdReason:'signed_context_changed',updatedAt:stamp()});if(c?.pendingJobId===id)tx.update(db.doc(sessionPath(j.conversationId)),{state:'held',holdReason:'signed_context_changed',updatedAt:stamp()});return null;}
   tx.update(ref,{state:'send_reserved',reservedAtMs:now,updatedAt:stamp()});return {jobId:id,payload:j.payload,conversationId:j.conversationId,controlRevision:j.controlRevision,eventAtMs:j.eventAtMs};
@@ -159,7 +166,7 @@ export function visualRuntimeEmulatorHarness(db:Firestore){
  return {inspectSigned:async(tx:Transaction,raw:Buffer,signature:string,secret:string,scope:Scope,claimedByOther:boolean,now:number)=>{
   if(!validSignature(raw,signature,secret))return null;
   let p:Row;try{p=JSON.parse(raw.toString('utf8'));}catch{return null;}
-  const entry=p?.entry?.[0],change=entry?.changes?.[0],v=change?.value,m=v?.messages?.[0];if(p?.object!=='whatsapp_business_account'||p.entry.length!==1||entry.changes.length!==1||change.field!=='messages'||v.messaging_product!=='whatsapp'||v.messages.length!==1||!m)return null;
+  const entry=p?.entry?.[0],change=entry?.changes?.[0],v=change?.value,m=v?.messages?.[0];if(p?.object!=='whatsapp_business_account'||!Array.isArray(p.entry)||p.entry.length!==1||!Array.isArray(entry?.changes)||entry.changes.length!==1||change?.field!=='messages'||v?.messaging_product!=='whatsapp'||!Array.isArray(v.messages)||v.messages.length!==1||!m)return null;
   const cid=hash(scope.phoneNumberId+':'+m.from),messageId=hash(scope.phoneNumberId+':'+m.id),conversation=(await tx.get(db.doc(conversationPath(cid)))).data(),existing=await tx.get(db.doc(conversationPath(cid)+'/messages/'+messageId));if(existing.exists)return null;
   return inspectCore(db,tx,{scope,accountId:entry.id,phoneNumberId:v.metadata?.phone_number_id,waId:m.from,wamid:m.id,messageId,conversationId:cid,message:m,conversation,claimedByOther,now});
  },reserve:(id:string,s:Scope,now:number)=>reserveCore(db,id,s,now),preflight:(id:string,s:Scope,now:number)=>preflightCore(db,id,s,now),finish:(id:string,s:Scope,w:unknown,now:number)=>finishCore(db,id,s,w,now)};
