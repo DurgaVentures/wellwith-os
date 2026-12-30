@@ -1,0 +1,20 @@
+name: Dormant deletion proof validation
+on:
+  push:
+    branches: [dot/workflow-deletion-proof-design]
+permissions:
+  contents: read
+jobs:
+  pure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm --prefix functions install --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: node --test functions/test/automationWorkflowDeletionPlan.test.mjs
