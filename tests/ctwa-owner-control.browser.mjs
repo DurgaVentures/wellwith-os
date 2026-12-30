@@ -69,7 +69,7 @@ try{
   await p.addInitScript(({copy,prefill,owner})=>{window.__calls=[];window.__productReads=[];window.__owner=owner;window.__ready=false;window.__receipts={};window.__offerVersion=0;window.__offerReviewed=false;window.__offerReceipt=null;window.__status={paymentMode:'razorpay_link',enabled:false,version:0,adId:'',productId:'',sku:'',copy,prefill,buttons:['Order Now','Product Info','Talk to Us'],prepaidOnly:true,recent:[],recentRuns:[]};const saved=sessionStorage.getItem('fixture-reload-config');if(saved){Object.assign(window,JSON.parse(saved));}},{copy,prefill,owner});
   await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
   await p.goto('http://127.0.0.1:'+port+'/',{waitUntil:'domcontentloaded'});
-  await p.getByRole('heading',{name:'Saved workflows'}).waitFor();return p;
+  await p.getByRole('heading',{name:'Workflows',exact:true}).waitFor();if(owner)await p.getByText('Advanced settings and drafts',{exact:true}).click();return p;
  }
  const writes=p=>p.evaluate(()=>window.__calls.filter(x=>x.name==='manageWhatsAppCtwaOrdering'&&['enable','disable'].includes(x.payload.action)).map(x=>x.payload));
  for(const width of [320,390,768,1280]){
@@ -124,7 +124,7 @@ try{
   assert.equal(await p.getByText(/Customer ordering remains off/).count(),0);
   await p.getByRole('button',{name:'Refresh prepaid ordering'}).click();await enrolled.waitFor();
   await p.evaluate(()=>sessionStorage.setItem('fixture-reload-config',JSON.stringify({__status:window.__status,__adActivated:true,__activatedAd:'12345',__adRelease:true,__connectionSaved:true,__offerReviewed:true,__offerVersion:1,__ready:true})));
-  await p.reload({waitUntil:'domcontentloaded'});await head.click();await enrolled.waitFor();await configured.waitFor();assert.equal(await p.getByLabel('Specific Meta ad ID').inputValue(),'12345');assert.equal((await writes(p)).length,0);
+  await p.reload({waitUntil:'domcontentloaded'});await p.getByText('Advanced settings and drafts',{exact:true}).click();await head.click();await enrolled.waitFor();await configured.waitFor();assert.equal(await p.getByLabel('Specific Meta ad ID').inputValue(),'12345');assert.equal((await writes(p)).length,0);
   // A genuine failed status must not be disguised as an active provider connection.
   await p.evaluate(()=>window.__activationStatusError=true);await p.getByRole('button',{name:'Check activation status',exact:true}).click();await p.getByText(/Unable to verify activation/).waitFor();await p.getByText('Exact payment connection status not verified. Check activation status.',{exact:true}).waitFor();assert.equal(await configured.count(),0);assert.equal(await enrolled.count(),0);
   await p.evaluate(()=>{window.__activationStatusError=false;window.__activatedAd='99999';});await p.getByRole('button',{name:'Check activation status',exact:true}).click();await p.getByText('Configured ad differs from ordering configuration. Review before relying on automation.',{exact:true}).waitFor();assert.equal(await enrolled.count(),0);
@@ -145,7 +145,7 @@ try{
  await a.evaluate(()=>{window.__switch(false);window.__releaseMutation();});await a.getByRole('button',{name:/Prepaid ad orders/}).waitFor({state:'detached'});
  await a.waitForFunction(()=>window.__status.enabled===true);assert.equal((await writes(a)).length,1);
  assert(await a.evaluate(()=>sessionStorage.getItem('ww-ctwa-ordering-pending-v1:fixture-owner')));
- await a.evaluate(()=>window.__switch(true,'fixture-owner'));await a.getByText('Previous request needs confirmation',{exact:true}).waitFor();assert.equal((await writes(a)).length,1);
+ await a.evaluate(()=>window.__switch(true,'fixture-owner'));await a.getByText('Advanced settings and drafts',{exact:true}).click();await a.getByText('Previous request needs confirmation',{exact:true}).waitFor();assert.equal((await writes(a)).length,1);
  await a.getByRole('button',{name:'Retry exact request',exact:true}).click();await a.getByText('Original request confirmed. Refreshing current status.',{exact:true}).waitFor();
  const aa=await writes(a);assert.equal(aa.length,2);assert.deepEqual(aa[0],aa[1]);assert.equal(await a.evaluate(()=>sessionStorage.getItem('ww-ctwa-ordering-pending-v1:fixture-owner')),null);await a.close();console.log('CTWA pending activation survives account switch; explicit exact recovery only PASS');
 }finally{await browser?.close();await vite.close();}
