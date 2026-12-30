@@ -15,6 +15,18 @@ export const getDocsFromServer=async(q)=>{window.__productReads.push(q);return {
 const denied=()=>Object.assign(Error('Not authorized'),{code:'functions/permission-denied'});
 export const httpsCallable=(_f,name)=>async payload=>{
  const w=window;w.__calls.push({name,payload:JSON.parse(JSON.stringify(payload))});
+ if(name==='manageWhatsAppGreeting'){
+  if(!w.__owner)throw denied();
+  const original={body:'Synthetic welcome default',buttons:[{id:'ww_order_now',title:'Order Now'},{id:'ww_product_info',title:'Product Info'},{id:'ww_talk_team',title:'Talk to Us'}]};
+  w.__greeting??={revision:0,publishedVersion:0,draft:original,active:original};
+  const h=w.__greeting;
+  if(payload.action==='status')return {data:h};
+  if(payload.expectedRevision!==h.revision)throw Object.assign(Error('Draft changed.'),{code:'functions/failed-precondition'});
+  if(payload.action==='save')w.__greeting={...h,revision:h.revision+1,draft:payload.draft};
+  else if(payload.action==='publish'&&payload.confirmed===true)w.__greeting={...h,revision:h.revision+1,publishedVersion:h.publishedVersion+1,active:h.draft};
+  else throw Error('Unexpected greeting action');
+  return {data:w.__greeting};
+ }
  if(name==='manageWhatsAppLinearOwnerPilot'){
   if(!w.__owner||!w.__superAdmin)throw denied();
   w.__ownerKeyword??={state:'not_armed',version:w.__linear?.version??1,executionScope:'one_verified_owner',expiresAtMs:null,ownerPhoneLast4:null};w.__ownerKeywordReceipts??={};
@@ -106,6 +118,27 @@ try{
  }
  const calls=p=>p.evaluate(()=>window.__calls.filter(x=>x.name==='manageWhatsAppWorkflowDrafts').map(x=>x.payload));
  const graph=p=>p.getByRole('region',{name:'Visual workflow canvas'});
+ for(const width of [320,390,768,1280]){
+  const p=await open(width),g=p.getByRole('region',{name:'Welcome message setup'});
+  await g.getByRole('button',{name:'Edit greeting'}).waitFor();
+  assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.name==='manageWhatsAppGreeting').length),0);
+  await g.getByRole('button',{name:'Edit greeting'}).click();await g.getByLabel(/Greeting/).fill('Synthetic customer welcome');
+  await g.getByLabel(/Button text/).first().fill('Buy here');
+  await g.getByRole('button',{name:'Remove',exact:true}).nth(1).click();assert.equal(await g.getByLabel(/Button text/).count(),2);
+  await g.locator('.preview').getByText('Buy here',{exact:true}).waitFor();
+  assert.ok(await g.getByRole('button',{name:'Publish greeting',exact:true}).isDisabled());
+  await g.getByRole('button',{name:'Save draft',exact:true}).click();await g.getByText('Draft saved. Live greeting unchanged.').waitFor();
+  assert.equal(await p.evaluate(()=>window.__greeting.publishedVersion),0);
+  assert.equal(await p.evaluate(()=>window.__greeting.active.body),'Synthetic welcome default');
+  await g.getByRole('button',{name:'Publish greeting',exact:true}).click();await g.getByText('Published for future eligible incoming messages.').waitFor();
+  assert.deepEqual(await p.evaluate(()=>window.__greeting.active),{body:'Synthetic customer welcome',buttons:[{id:'ww_order_now',title:'Buy here'},{id:'ww_talk_team',title:'Talk to Us'}]});
+  assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.name==='manageWhatsAppGreeting'&&c.payload.action==='publish').length),1);
+  assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.name==='sendWhatsAppMessage'||c.name==='sendApprovedWhatsAppTemplate').length),0);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'Welcome editor overflow');
+  await g.getByRole('button',{name:'Close editor'}).click();await p.evaluate(()=>window.__switch(false,'staff-only'));await p.getByText('Only owners and super administrators can manage workflows.',{exact:true}).waitFor();assert.equal(await g.count(),0);
+  await p.close();console.log('Actual owner welcome draft/edit/publish and staff denial PASS '+width);
+ }
+
  for(const width of [320,390,768,1280]){
   const p=await open(width);await p.getByRole('button',{name:'＋ New workflow',exact:true}).click();
   const canvas=graph(p);await canvas.waitFor();await p.getByLabel('Workflow name').fill('Synthetic visual workflow');

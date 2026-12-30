@@ -20,3 +20,13 @@ test('CTA URL, foreign payload type, wrong button or invalid recipient rejected 
  for(const p of [{...payload,to:'invalid'},{...payload,type:'template'},{...payload,interactive:{type:'cta_url'}},{...payload,interactive:{...payload.interactive,action:{buttons:[{type:'reply',reply:{id:'ww_test_order',title:'Order Now'}}]}}}])await assert.rejects(sendCtwaServiceReply(line,p,token,f),/Provider acceptance unverified/);
  assert.equal(calls,0);
 });
+test('generic-only custom labels remain bounded and exact; protected CTWA transport still rejects them',async()=>{
+ const {sendGenericWelcomeReply}=await import('../lib/whatsapp/ctwaReplyWorker.js');
+ const {greetingPayload}=await import('../lib/whatsapp/greetingModel.js');
+ const custom=greetingPayload(to,{body:'Synthetic custom welcome',buttons:[{id:'ww_order_now',title:'Buy here'},{id:'ww_talk_team',title:'Call me'}]});
+ let calls=0;const f=async(url,opts)=>{calls++;assert.equal(url,'https://graph.facebook.com/v27.0/1234/messages');assert.deepEqual(JSON.parse(opts.body),custom);return response();};
+ assert.equal(await sendGenericWelcomeReply(line,custom,token,f),'wamid.synthetic_abc');
+ await assert.rejects(sendCtwaServiceReply(line,custom,token,f),/Provider acceptance unverified/);
+ for(const broken of [{...custom,type:'template'},{...custom,to:'invalid'},{...custom,interactive:{...custom.interactive,action:{buttons:[{type:'reply',reply:{id:'ww_confirm_order',title:'Pay'}}]}}},{...custom,interactive:{...custom.interactive,action:{buttons:[{type:'reply',reply:{id:'ww_order_now',title:'X'.repeat(21)}}]}}}])await assert.rejects(sendGenericWelcomeReply(line,broken,token,f),/Provider acceptance unverified/);
+ assert.equal(calls,1);
+});

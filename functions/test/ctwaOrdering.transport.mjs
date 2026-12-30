@@ -81,6 +81,23 @@ try{
  assert.equal((await inbound(late)).status,200);
  assert.equal((await db.collection('whatsappAdOrderOutbox').where('messageId','==',hash(phone+':'+late.id)).get()).size,0);
  assert.equal((await db.doc('whatsappAdOrderStates/'+hash(phone+':'+n.from)).get()).exists,false);
+ // Actual registered owner-only greeting editor publishes only a versioned
+ // configuration, then a genuine new signed inbound receives the exact mock custom menu.
+ const greet=(data,token)=>call(data,token,'manageWhatsAppGreeting');
+ deny(await greet({action:'status'}),'UNAUTHENTICATED');for(const u of [cashier,stale,inactive])deny(await greet({action:'status'},u.idToken),'PERMISSION_DENIED');
+ const beforeGreeting=(await greet({action:'status'},root.idToken)).body.result;assert.equal(beforeGreeting.publishedVersion,0);
+ const draft={body:'Synthetic published greeting',buttons:[{id:'ww_talk_team',title:'Talk here'}]};
+ const saveGreeting=await greet({action:'save',requestId:randomUUID(),expectedRevision:0,draft},owner.idToken);assert.equal(saveGreeting.status,200,JSON.stringify(saveGreeting.body));assert.equal(saveGreeting.body.result.publishedVersion,0);
+ const countBefore=(await db.collection('whatsappAdOrderOutbox').get()).size;
+ const publishGreeting=await greet({action:'publish',requestId:randomUUID(),expectedRevision:1,confirmed:true},owner.idToken);assert.equal(publishGreeting.status,200,JSON.stringify(publishGreeting.body));assert.equal(publishGreeting.body.result.publishedVersion,1);assert.equal((await db.collection('whatsappAdOrderOutbox').get()).size,countBefore);
+ await new Promise(r=>setTimeout(r,1200));
+ const v={from:'919000000010',id:'wamid.synthetic.custom.greeting',type:'text',text:{body:'New synthetic inbound'}},vId=hash(phone+':'+v.id),vState=db.doc('whatsappGenericWelcomeStates/'+hash(phone+':'+v.from));
+ assert.equal((await inbound(v)).status,200);
+ for(let retry=0;retry<60;retry++){if((await vState.get()).get('lastOutboundWamid'))break;await new Promise(r=>setTimeout(r,500));}
+ assert.equal((await vState.get()).get('genericGreetingPin').version,1);
+ const exactWelcome=(await db.collection('whatsappAdOrderOutbox').where('messageId','==',vId).get()).docs;
+ assert.equal(exactWelcome.length,1);assert.equal(exactWelcome[0].get('state'),'accepted');assert.equal(exactWelcome[0].get('payload').interactive.body.text,draft.body);assert.deepEqual(exactWelcome[0].get('payload').interactive.action.buttons.map(b=>b.reply),draft.buttons);
+ assert.equal((await inbound(v)).status,200);assert.equal((await db.collection('whatsappAdOrderOutbox').where('messageId','==',vId).get()).size,1);
  // Capture-only release: unmatched signed wwl_ event has no enrolled intent,
  // must never invoke provider or generic payment path; invalid signature denied.
  const raw=JSON.stringify({entity:'event',event:'payment_link.paid',account_id:'acc_fixture',created_at:Math.floor(Date.now()/1000),payload:{payment_link:{entity:{reference_id:'wwl_'+'a'.repeat(30)}},payment:{entity:{id:'pay_fixture',order_id:'order_fixture'}}}});

@@ -1,5 +1,6 @@
 <script lang="ts">
   import CtwaOrderingControl from './CtwaOrderingControl.svelte';
+  import WelcomeGreetingEditor from './WelcomeGreetingEditor.svelte';
   import OwnerPaymentVerification from './OwnerPaymentVerification.svelte';
   import OrderLifecycleReview from './OrderLifecycleReview.svelte';
   import { onMount, tick } from 'svelte';
@@ -280,7 +281,7 @@
 </script>
 
 <section class="wa-wf-workflows" aria-label="WhatsApp workflows">
-  <div class="wa-wf-intro"><div class="wa-wf-title"><span aria-hidden="true" class="wa-wf-studio-mark">⌘</span><div><strong>Automation Studio</strong><small>Design, configure &amp; preview</small></div></div><div class="wa-wf-statuses"><span class="wa-wf-draft-chip" class:wa-wf-status-live={runtime?.enabled===true&&!runtimeLoading&&!runtimeError}>{runtimeLoading?'Checking CRM status':runtimeError?'CRM status unverified':runtime ? (runtime.enabled?'CRM capture active':'CRM capture disabled') : 'CRM status unverified'}</span><span class="wa-wf-draft-chip">Customer-wide replies off</span></div></div>
+  <div class="wa-wf-intro"><div class="wa-wf-title"><span aria-hidden="true" class="wa-wf-studio-mark">⌘</span><div><strong>Automation Studio</strong><small>Design, configure &amp; preview</small></div></div><div class="wa-wf-statuses"><span class="wa-wf-draft-chip" class:wa-wf-status-live={runtime?.enabled===true&&!runtimeLoading&&!runtimeError}>{runtimeLoading?'Checking CRM status':runtimeError?'CRM status unverified':runtime ? (runtime.enabled?'CRM capture active':'CRM capture disabled') : 'CRM status unverified'}</span><span class="wa-wf-draft-chip">General workflow replies off</span></div></div>
   <p class="wa-wf-safe-note">Text and template actions stay in test mode. Only an explicitly enabled CRM lead workflow can create internal leads.</p>
   {#if error}<p class="wa-wf-message wa-wf-error" role="alert">{error}</p>{/if}
   {#if notice}<p class="wa-wf-message wa-wf-success" role="status">{notice}</p>{/if}
@@ -348,6 +349,7 @@
     <div class="wa-wf-list-panel"><div class="wa-wf-list-heading"><div><h3>Saved workflows</h3><small>{drafts.length}{hasMore?'+':''} draft{drafts.length===1?'':'s'} · {runtime ? (runtime.enabled?'1 active':'0 active') : 'Live status unknown'}</small></div><button class="wa-wf-primary" onclick={()=>newDraft()}>＋ New workflow</button></div>
     {#if drafts.length}<div class="wa-wf-draft-list">{#each drafts as draft (draft.id)}<button class="wa-wf-draft-row" onclick={()=>edit(draft)}><span><strong>{draft.definition.name}</strong><small>{label(triggers,draft.definition.trigger.kind)} · {draft.definition.steps.length} action(s)</small></span><span class="wa-wf-draft-chip">{runtime?.enabled&&runtime.draftId===draft.id?'Active ›':'Draft ›'}</span></button>{/each}</div>{:else}<p class="wa-wf-empty">No saved workflows yet. Choose a starting point below.</p>{/if}
     {#if hasMore}<p class="wa-wf-hint">Showing 100 most recently updated drafts.</p>{/if}</div>
+    {#if verifiedOwner}{#key runtimeActorUid}<WelcomeGreetingEditor actorUid={runtimeActorUid}/>{/key}{/if}
     {#if verifiedOwner}{#key runtimeActorUid}<TemplateJourneyBuilder actorUid={runtimeActorUid} {templates} {templatesLoaded} {templateLoading} {templateError} {catalogueHasMore} onLoadTemplates={loadTemplates}/>{/key}{/if}
     <div class="wa-wf-home-grid">
     <div class="wa-wf-flow-card wa-wf-runtime">

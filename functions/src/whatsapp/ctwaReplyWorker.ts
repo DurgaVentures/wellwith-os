@@ -7,6 +7,7 @@ import {dispatchGenericWelcome} from './ctwaWelcomeRuntime.js';
 import {dispatchCtwaReply} from './ctwaPrepaidRuntime.js';
 import {paymentLinkCtwaReadiness} from './ctwaPaymentLinkBridge.js';
 import {BUTTONS,servicePayload} from './ctwaPrepaidConversationPlan.js';
+import {normalizeGenericReply} from './greetingModel.js';
 const token=defineSecret('WHATSAPP_ACCESS_TOKEN'),phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
 const runtime='wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
 const unknown=()=>Error('Provider acceptance unverified.');
@@ -31,9 +32,18 @@ export async function sendCtwaServiceReply(line:string,payload:unknown,access:st
   for(const button of p.interactive.action.buttons){const id=button?.reply?.id;if(button?.type!=='reply'||typeof id!=='string'||!Object.hasOwn(BUTTONS,id)||button.reply?.title!==BUTTONS[id as keyof typeof BUTTONS])throw unknown();ids.push(id as keyof typeof BUTTONS);}
  }else throw unknown();
  const exact=servicePayload(p.to,body,ids);
+ return sendExactServicePayload(line,exact,access,fetcher);
+}
+/** Only the independently claimed generic greeting path may submit custom titles. */
+export async function sendGenericWelcomeReply(line:string,payload:unknown,access:string,fetcher:typeof fetch=fetch){
+ if(!/^[1-9]\d{0,31}$/.test(line)||typeof access!=='string'||!access)throw unknown();
+ const exact=normalizeGenericReply(payload);if(!exact||JSON.stringify(exact)!==JSON.stringify(payload))throw unknown();
+ return sendExactServicePayload(line,exact,access,fetcher);
+}
+async function sendExactServicePayload(line:string,exact:{to:string},access:string,fetcher:typeof fetch){
  const response=await fetcher('https://graph.facebook.com/v27.0/'+encodeURIComponent(line)+'/messages',{method:'POST',headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},body:JSON.stringify(exact),redirect:'error',signal:AbortSignal.timeout(7000)});
  const result=await boundedJson(response);
- if(!Array.isArray(result?.contacts)||result.contacts.length!==1||result.contacts[0]?.wa_id!==p.to||!Array.isArray(result?.messages)||result.messages.length!==1||typeof result.messages[0]?.id!=='string'||!/^wamid\.[A-Za-z0-9._=+-]{1,500}$/.test(result.messages[0].id))throw unknown();
+ if(!Array.isArray(result?.contacts)||result.contacts.length!==1||result.contacts[0]?.wa_id!==exact.to||!Array.isArray(result?.messages)||result.messages.length!==1||typeof result.messages[0]?.id!=='string'||!/^wamid\.[A-Za-z0-9._=+-]{1,500}$/.test(result.messages[0].id))throw unknown();
  return result.messages[0].id as string;
 }
 /** Registered provider worker, unreachable unless the independently reviewed
@@ -43,7 +53,7 @@ export const dispatchQueuedCtwaReply=onDocumentCreated({document:'whatsappAdOrde
  const db=getFirestore(),line=phone.value().trim();
  if(!/^[1-9]\d{0,31}$/.test(line))return;
  const q=event.data?.data();if(!q||!await db.runTransaction(async tx=>automationEventAllowed(await readAutomationControl(db,tx,q.conversationId),automationTimestampMs(q.createdAt))))return;
- if(event.data?.data()?.mode==='business_welcome_v1'){await dispatchGenericWelcome(db,event.params.replyHash,payload=>sendCtwaServiceReply(line,payload,token.value()),line);return;}
+ if(event.data?.data()?.mode==='business_welcome_v1'){await dispatchGenericWelcome(db,event.params.replyHash,payload=>sendGenericWelcomeReply(line,payload,token.value()),line);return;}
  if(await refreshReleasedPaymentLink(db,{kind:'reply',replyHash:event.params.replyHash},line.trim())==='retry')throw Error('Scoped payment connection refresh pending');
  await dispatchCtwaReply(db,event.params.replyHash,payload=>sendCtwaServiceReply(line,payload,token.value()),Date.now,(tx,input)=>paymentLinkCtwaReadiness(db,tx,input),line);
 });
