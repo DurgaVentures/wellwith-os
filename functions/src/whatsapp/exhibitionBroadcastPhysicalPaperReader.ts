@@ -1,6 +1,6 @@
 /** Owner-only explicit detailed physical roster review: counts default;
  * only a deliberate paged request after exact review digest exposes current
- * name/mobile to an authorized owner. No export, no provider, writes OFF. */
+ * name/mobile to an authorized owner. No export or provider; attested evidence only. */
 import {createHash} from 'node:crypto';
 import {type Firestore,type Transaction,type DocumentSnapshot,FieldValue} from 'firebase-admin/firestore';
 import {HttpsError} from 'firebase-functions/v2/https';
@@ -49,16 +49,16 @@ export async function readPhysicalPaperRosterPage(db:Firestore,uid:string,input:
   return {digest,page,pageSize:25,total:rows.length,rows:rows.slice((page-1)*25,page*25)};
  },{readOnly:true});await requireOwner(db,uid);return result;
 }
-export async function commitPhysicalPaper(db:Firestore,uid:string,input:Input,line:string,review:{digest:string;count:number;requestId:string;scopeConfirmed:boolean;everyListedRowMatched:boolean;allKnownOfflineWithdrawalsReviewed:boolean}){
+export async function commitPhysicalPaper(db:Firestore,uid:string,claim:string,input:Input,line:string,review:{digest:string;count:number;requestId:string;scopeConfirmed:boolean;everyListedRowMatched:boolean;allKnownOfflineWithdrawalsReviewed:boolean}){
  await requireOwner(db,uid);if(!PHYSICAL_PAPER_WRITES_ENABLED)return {state:'release_disabled',imported:0};
- if(!review||!id(review.requestId)||!hex(review.digest))throw new HttpsError('invalid-argument','Exact review required.');
+ if(!review||!id(review.requestId)||!hex(review.digest)||!Number.isSafeInteger(review.count)||review.count<1||review.count>400||review.scopeConfirmed!==true||review.everyListedRowMatched!==true||review.allKnownOfflineWithdrawalsReviewed!==true)throw new HttpsError('invalid-argument','Exact review required.');
  return db.runTransaction(async tx=>{
   const receipt=db.doc('whatsappBroadcastPhysicalPaperReceipts/'+hash(uid+':'+review.requestId)),[actor,prior]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(receipt)]);
-  if(!owner(actor.data()))throw new HttpsError('permission-denied','Owner authorization changed.');
-  if(prior.exists){if(prior.get('digest')!==review.digest||prior.get('count')!==review.count||prior.get('uid')!==uid)throw new HttpsError('failed-precondition','Review request already used.');return {state:'recorded',imported:prior.get('recorded'),duplicate:true};}
+  if(!owner(actor.data())||actor.get('role')!==claim)throw new HttpsError('permission-denied','Owner authorization changed.');
+  if(prior.exists){if(prior.get('digest')!==review.digest||prior.get('count')!==review.count||prior.get('uid')!==uid)throw new HttpsError('failed-precondition','Review request already used.');return {state:'recorded',imported:prior.get('recorded'),duplicate:true,sendEnabled:false};}
   const fresh=await readPhysical(db,tx,uid,input,line);if(!confirmPhysicalPaperReview(review,fresh))throw new HttpsError('failed-precondition','Exact review changed or confirmation incomplete.');
   const refs=fresh.proofs.map(p=>db.doc('whatsappBroadcastPhysicalPaperEvidence/'+p.digest)),old=await tx.getAll(...refs);let imported=0;
   for(let i=0;i<refs.length;i++){const p=fresh.proofs[i];if(old[i].exists){if(old[i].get('digest')!==p.digest)throw new HttpsError('failed-precondition','Existing evidence mismatch.');continue;}tx.create(refs[i],{...p,reviewedAt:FieldValue.serverTimestamp(),receiptId:receipt.id,ownerAttestedEveryListedRowMatched:true,ownerAttestedExplicitMarketingScope:true,ownerAttestedKnownOfflineWithdrawalsReviewed:true});imported++;}
-  tx.create(receipt,{uid,digest:review.digest,count:review.count,recorded:imported,source:'owner-attested-physical-paper',reviewedAt:FieldValue.serverTimestamp()});return {state:'recorded',imported,duplicate:false};
+  tx.create(receipt,{uid,digest:review.digest,count:review.count,recorded:imported,source:'owner-attested-physical-paper',reviewedAt:FieldValue.serverTimestamp()});return {state:'recorded',imported,duplicate:false,sendEnabled:false};
  });
 }

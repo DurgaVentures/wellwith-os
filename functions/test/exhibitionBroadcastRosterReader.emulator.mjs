@@ -68,6 +68,31 @@ test('registered owner callable and actual Firestore counts, exact identity and 
  const physical=await invokeClaim('fixture-owner','owner',{action:'previewPhysicalPaper',...physicalArgs});assert.equal(physical.state,'review_only');assert.equal(physical.importEligible,1);assert.equal(physical.suppressed,1);assert.ok(!JSON.stringify(physical).includes('9000000001'));
  const detail=await invokeClaim('fixture-owner','owner',{action:'physicalRosterPage',...physicalArgs,digest:physical.digest,page:1});assert.equal(detail.total,1);assert.equal(detail.rows[0].mobile,'9000000001');assert.equal(detail.rows[0].name,'Fixture One');assert.equal(detail.rows[0].eventId,event.id);
  await assert.rejects(()=>invokeClaim('fixture-owner','owner',{action:'physicalRosterPage',...physicalArgs,digest:'a'.repeat(64),page:1}),/changed/);
- const disabled=await invokeClaim('fixture-owner','owner',{action:'commitPhysicalPaper',...physicalArgs,digest:physical.digest,count:1,requestId:'p1',scopeConfirmed:true,everyListedRowMatched:true,allKnownOfflineWithdrawalsReviewed:true});assert.equal(disabled.state,'release_disabled');
- assert.equal((await db.collection('whatsappBroadcastPhysicalPaperEvidence').get()).size,0);assert.equal((await db.collection('whatsappBroadcastPhysicalPaperReceipts').get()).size,0);
+ const request={action:'commitPhysicalPaper',...physicalArgs,digest:physical.digest,count:1,requestId:'p1',scopeConfirmed:true,everyListedRowMatched:true,allKnownOfflineWithdrawalsReviewed:true};
+ await assert.rejects(()=>invokeClaim('fixture-owner','owner',{...request,everyListedRowMatched:false}),/Exact review/);
+ await assert.rejects(()=>invokeClaim('fixture-cashier','owner',request),/Owner/);
+ await assert.rejects(()=>invokeClaim('fixture-owner','super_admin',request),/Owner/);
+ await assert.rejects(()=>invokeClaim('fixture-owner','owner',{...request,digest:'c'.repeat(64)}),/changed/);
+ const [first,second]=await Promise.all([invokeClaim('fixture-owner','owner',request),invokeClaim('fixture-owner','owner',request)]);
+ assert.equal(first.state,'recorded');assert.equal(second.state,'recorded');assert.equal(first.imported,1);assert.equal(second.imported,1);assert.equal(Number(first.duplicate)+Number(second.duplicate),1);assert.equal(first.sendEnabled,false);
+ const evidence=await db.collection('whatsappBroadcastPhysicalPaperEvidence').get();assert.equal(evidence.size,1);assert.equal(evidence.docs[0].get('customerId'),'c1');assert.equal(evidence.docs[0].get('ownerAttestedEveryListedRowMatched'),true);assert.equal(evidence.docs[0].get('source'),'owner-attested-physical-paper');
+ assert.equal((await db.collection('whatsappBroadcastPhysicalPaperReceipts').get()).size,1);
+ await db.doc('whatsappInvoiceStops/'+hash(line+':919000000001')).set({fixture:true});
+ await assert.rejects(()=>invokeClaim('fixture-owner','owner',{...request,requestId:'p2'}),/changed/);
+ await assert.rejects(()=>invokeClaim('fixture-owner','owner',{...request,digest:'c'.repeat(64)}),/already used/);
+ const held=await invokeClaim('fixture-owner','owner',{action:'send',campaignId:'f'.repeat(64)});assert.equal(held.sendEnabled,false);
+ assert.equal((await db.collection('whatsappBroadcastCampaigns').get()).size,0);
+ assert.equal((await db.collection('whatsappBroadcastAttempts').get()).size,0);
+ // Legacy alias: exact source metadata + actual IST capture date. A legacy
+ // customer with a capture on the corrected end day is new; Dec14 stays held.
+ await db.doc('customers/c8').set({mobile:'9000000008',mobileNormalized:'9000000008',crmSegmentChannel:'exhibition',status:'active'});
+ await db.doc('customers/c9').set({mobile:'9000000009',mobileNormalized:'9000000009',crmSegmentChannel:'exhibition',status:'active'});
+ await db.doc('exhibitionCaptures/legacy-dated').set({exhibitionId:'__legacy_pos_exhibition__',customerId:'c8',mobile:'9000000008',exhibitionName:'Bangalore Jathre',exhibitionLocation:'Fixture Ground, Bangalore',exhibitionStartDate:'2026-12-05',exhibitionEndDate:'2026-12-14',createdAt:new Date('2026-12-13T18:29:59Z')});
+ await db.doc('exhibitionCaptures/legacy-outside').set({exhibitionId:'__legacy_pos_exhibition__',customerId:'c9',mobile:'9000000009',exhibitionName:'Bangalore Jathre',exhibitionLocation:'Fixture Ground, Bangalore',exhibitionStartDate:'2026-12-05',exhibitionEndDate:'2026-12-14',createdAt:new Date('2026-12-13T18:30:00Z')});
+ const aliasReview={legacyRevision:manifest.find(e=>e.id==='__legacy_pos_exhibition__').revision,targetId:event.id,targetRevision:event.revision,confirmed:true};
+ const aliasRequest={action:'previewLegacyAlias',...args,review:aliasReview};
+ const alias=await invoke('fixture-owner',aliasRequest);assert.equal(alias.state,'alias_counts_only');assert.equal(alias.legacyRows,3);assert.equal(alias.datedMatchingRows,1);assert.equal(alias.noActualDate,1);assert.equal(alias.outsideCorrectedDates,1);assert.equal(alias.newActiveCustomers,1);assert.equal(alias.combinedActiveCustomers,3);assert.equal(alias.marketingEligible,0);assert.ok(!JSON.stringify(alias).includes('9000000008'));
+ assert.equal((await invoke('fixture-owner',{...aliasRequest,review:{...aliasReview,confirmed:false}})).state,'review_required');
+ await assert.rejects(()=>invoke('fixture-cashier',aliasRequest),/Owner/);
+ assert.equal((await db.collection('whatsappBroadcastPhysicalPaperEvidence').get()).size,1);assert.equal((await db.collection('whatsappBroadcastCampaigns').get()).size,0);
 });

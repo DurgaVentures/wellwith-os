@@ -130,6 +130,11 @@ try{
   await p.evaluate(()=>{window.__activationStatusError=false;window.__activatedAd='99999';});await p.getByRole('button',{name:'Check activation status',exact:true}).click();await p.getByText('Configured ad differs from ordering configuration. Review before relying on automation.',{exact:true}).waitFor();assert.equal(await enrolled.count(),0);
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);assert.equal((await writes(p)).length,0);await p.close();console.log('CTWA activated exact ad, stale staging status, enrollment refresh/reload, genuine failure/mismatch PASS '+width);
  }
+ const diagnostic=await open(390);
+ await diagnostic.evaluate(()=>{window.__status.recentRuns=['exact_ad_click_held','exact_ad_click_missing_held','exact_ad_click_length_held','exact_ad_click_format_held'].map(result=>({result,createdAt:'2026-12-30T06:14:37.000Z'}));});
+ await diagnostic.getByRole('button',{name:/Prepaid ad orders/}).click();await diagnostic.getByText('Recent workflow results (last 20)',{exact:true}).click();
+ for(const label of ['Exact ad received; click token missing or invalid (older diagnostic).','Exact ad received; Meta click token missing.','Exact ad received; Meta click token exceeds the safe size limit.','Exact ad received; Meta click token format invalid.'])await diagnostic.getByText(label,{exact:true}).waitFor();
+ assert.equal((await writes(diagnostic)).length,0);await diagnostic.close();
  const denied=await open(390,false);assert.equal(await denied.getByRole('button',{name:/Prepaid ad orders/}).count(),0);assert.equal((await writes(denied)).length,0);await denied.close();
  const p=await open(390);await p.getByRole('button',{name:/Prepaid ad orders/}).click();await p.getByText('Ordering is off',{exact:true}).waitFor();await p.getByLabel('Specific Meta ad ID').fill('12345');await p.evaluate(()=>{window.__offerReviewed=true;window.__offerVersion=1;});await p.getByRole('button',{name:'Review offer',exact:true}).click();await p.getByText('Current campaign offer reviewed.',{exact:true}).waitFor();await p.evaluate(()=>{window.__hold=true;window.__ready=true;});
  await p.getByRole('button',{name:'Review readiness',exact:true}).click();await p.waitForFunction(()=>typeof window.__release==='function');

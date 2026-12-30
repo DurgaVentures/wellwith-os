@@ -7,7 +7,6 @@ export const WELCOME_BODY='ನಮಸ್ಕಾರ! 🌿 Welcome to WELLWITH Store
 export const BUTTONS={ww_order_now:'Order Now',ww_talk_team:'Talk to Us',ww_product_info:'Product Info',ww_confirm_identity:'Confirm Details',ww_use_saved:'Use Saved Address',ww_new_address:'New Address',ww_confirm_order:'Confirm Order',ww_change_address:'Change Address'} as const;
 type Button=keyof typeof BUTTONS;
 const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
-const opaque=(v:unknown,max=512):v is string=>typeof v==='string'&&v.length>0&&v.length<=max&&!/[\x00-\x20/]/.test(v);
 const docId=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v)&&!/^__.*__$/.test(v);
 const adId=(v:unknown):v is string=>typeof v==='string'&&/^[1-9]\d{0,31}$/.test(v);
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -26,13 +25,22 @@ const stop=(v:unknown)=>typeof v==='string'&&['stop','unsubscribe','stop message
 /** Signed exact-ad first message may contain customer-edited text. No arbitrary
  * referral, reply context, control characters, or opt-out command is eligible. */
 export const validFirstAdText=(v:unknown):v is string=>typeof v==='string'&&v.trim().length>0&&v.length<=1024&&!/[\x00-\x1f\x7f]/.test(v)&&!stop(v);
-export const validAdClick=(v:unknown):v is string=>opaque(v,1024);
+// Meta's signed opaque click token is hashed, never used as a path, URL,
+// document ID or provider request. Slash is harmless here (base64 tokens can
+// contain it); retain the nonempty bounded printable ASCII requirement.
+export function adClickHoldReason(v:unknown):'exact_ad_click_missing_held'|'exact_ad_click_length_held'|'exact_ad_click_format_held'|null{
+ if(v==null||v==='')return 'exact_ad_click_missing_held';
+ if(typeof v!=='string')return 'exact_ad_click_format_held';
+ if(v.length>1024)return 'exact_ad_click_length_held';
+ return /^[\x21-\x7e]+$/.test(v)?null:'exact_ad_click_format_held';
+}
+export const validAdClick=(v:unknown):v is string=>adClickHoldReason(v)===null;
 export type ReviewedOffer={mrpPaise:number;prepaidPaise:number;revision:number};
 export function validReviewedOffer(o:unknown):o is ReviewedOffer{const x=o as ReviewedOffer|undefined;return !!x&&positive(x.mrpPaise)&&positive(x.prepaidPaise)&&positive(x.revision)&&x.mrpPaise-x.prepaidPaise===10000;}
 export const sameOffer=(a:unknown,b:unknown)=>validReviewedOffer(a)&&validReviewedOffer(b)&&a.mrpPaise===b.mrpPaise&&a.prepaidPaise===b.prepaidPaise&&a.revision===b.revision;
 export type Product={productId:string;sku:string;label:string;quantity:1};
 export type Gate={paymentMode:'razorpay_link';providerBindingHash:string;offer:ReviewedOffer;enabled:boolean;version:number;accountId:string;phoneNumberId:string;enabledAtMs:number;adIds:readonly string[];exactPrefill:string;product:Product;copyReviewed:boolean;productVerified:boolean;prepaidProviderReady:boolean};
-export type SignedInbound={signed:boolean;accountId:string;phoneNumberId:string;waId:string;wamid:string;messageId:string;conversationId:string;atMs:number;type:'text'|'button';text?:string;buttonId?:string;contextWamid?:string;referral?:{source_type?:unknown;source_id?:unknown;ctwa_clid?:unknown}};
+export type SignedInbound={signed:boolean;accountId:string;phoneNumberId:string;waId:string;wamid:string;messageId:string;conversationId:string;atMs:number;type:'text'|'button'|'other';text?:string;buttonId?:string;contextWamid?:string;referral?:{source_type?:unknown;source_id?:unknown;ctwa_clid?:unknown}};
 export type Address={name:string;address:string;city:string;state:string;pincode:string};
 export type State={paymentMode:'razorpay_link';providerBindingHash:string;offer:ReviewedOffer;stage:'welcome'|'address_choice'|'name'|'address'|'city'|'state'|'pincode'|'identity_review'|'identity_confirmed'|'quote_pending'|'review'|'confirmed'|'team'|'stopped';revision:number;gateVersion:number;accountId:string;waId:string;phoneNumberId:string;conversationId:string;leadId:string;customerId:string|null;product:Product;lastInboundMs:number;lastInboundId:string;lastOutboundWamid:string;lastOutboundAtMs:number|null;lastOutboundReplyHash:string|null;pendingReplyHash:string|null;address?:Partial<Address>;reviewHash?:string;reviewedTotalPaise?:number;confirmedMessageId?:string;confirmedAtMs?:number;confirmedOutboundContextId?:string;identityConfirmedMessageId?:string;identityConfirmedAtMs?:number;identityConfirmationContextWamid?:string;identityConfirmationReplyHash?:string};
 type Binding={leadId:string;customerId:string|null;linkedExact:boolean;customerVerified:boolean};
@@ -69,9 +77,13 @@ export function acceptReply(state:State,receipt:{revision:number;replyHash:strin
  if(state.pendingReplyHash!==receipt.replyHash||!hex(receipt.replyHash)||state.revision!==receipt.revision||!wamid(receipt.wamid)||!positive(receipt.acceptedAtMs)||receipt.acceptedAtMs<state.lastInboundMs||receipt.acceptedAtMs>now||now-state.lastInboundMs>=windowMs)return null;
  return {...state,pendingReplyHash:null,lastOutboundWamid:receipt.wamid,lastOutboundAtMs:receipt.acceptedAtMs,lastOutboundReplyHash:receipt.replyHash};
 }
-export function firstWelcome(g:Gate,e:SignedInbound,proof:{firstEverInbound:boolean;alreadyClaimed:boolean;seenEvent:boolean;withdrawn:boolean;leadResult:string;binding:Binding},now:number){
- if(!fresh(g,e,now)||e.type!=='text'||!validFirstAdText(e.text)||e.contextWamid!==undefined&&e.contextWamid!==''||e.referral?.source_type!=='ad'||!approvedAd(e.referral.source_id)||!g.adIds.includes(e.referral.source_id)||!validAdClick(e.referral.ctwa_clid))return skip('unverified_ad_or_window');
- if(!proof.firstEverInbound||proof.alreadyClaimed||proof.seenEvent||proof.withdrawn)return skip('not_new_or_suppressed');
+export function firstWelcome(g:Gate,e:SignedInbound,proof:{firstEverInbound:boolean;genericWelcomeSession?:boolean;alreadyClaimed:boolean;seenEvent:boolean;withdrawn:boolean;leadResult:string;binding:Binding},now:number){
+ const exactAd=e.type==='text'&&validFirstAdText(e.text)&&e.referral?.source_type==='ad'&&approvedAd(e.referral.source_id)&&g.adIds.includes(e.referral.source_id)&&validAdClick(e.referral.ctwa_clid);
+ // Generic first inbound is asserted solely by the signed webhook transaction,
+ // never by message content or a client. Ad attribution is independent.
+ const generic=proof.genericWelcomeSession===true&&(e.type==='text'&&validFirstAdText(e.text)||e.type==='other');
+ if(!fresh(g,e,now)||e.contextWamid!==undefined&&e.contextWamid!==''||!exactAd&&!generic)return skip('unverified_inbound_or_window');
+ if(!proof.firstEverInbound&&!proof.genericWelcomeSession||proof.alreadyClaimed||proof.seenEvent||proof.withdrawn)return skip('not_new_or_suppressed');
  if(!['created_assigned','created_unassigned','existing_lead'].includes(proof.leadResult)||!bindingValid(proof.binding))return team('identity_or_crm_review');
  const state:State={paymentMode:g.paymentMode,providerBindingHash:g.providerBindingHash,offer:{...g.offer},stage:'welcome',revision:0,gateVersion:g.version,accountId:e.accountId,waId:e.waId,phoneNumberId:e.phoneNumberId,conversationId:e.conversationId,leadId:proof.binding.leadId,customerId:proof.binding.customerId,product:{...g.product},lastInboundMs:e.atMs,lastInboundId:e.messageId,lastOutboundWamid:'',lastOutboundAtMs:null,lastOutboundReplyHash:null,pendingReplyHash:null};
  return reply(state,'welcome',WELCOME_BODY,['ww_order_now','ww_product_info','ww_talk_team']);

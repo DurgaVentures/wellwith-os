@@ -20,7 +20,7 @@ async function fixture(enabled=true,adapter=async()=>null){
     const cOld=await tx.get(conv);
     const p=await inspectSignedCtwa(db,tx,{accountId:signed?account:'wrong',phoneNumberId:phone,waId,wamid,messageId:eventId,conversationId:c,message:payload,conversation:cOld.data(),now:ts+10});
     if(p)writeSignedCtwa(db,tx,p);const tracked=p?.evidence?p:null;
-    tx.create(conv.collection('messages').doc(eventId),{wamid,direction:'inbound',type:message.type,content:message.type==='text'?{text:message.text.body}:{replyId:message.interactive.button_reply.id},status:'received',phoneNumberId:phone,waId,messageAt:Timestamp.fromMillis(ts),...(tracked?{adInquiryEvidenceId:eventId}:{})});
+    tx.create(conv.collection('messages').doc(eventId),{wamid,direction:'inbound',type:message.type,content:message.type==='text'?{text:message.text.body}:message.type==='interactive'?{replyId:message.interactive.button_reply.id}:{type:message.type},status:'received',phoneNumberId:phone,waId,messageAt:Timestamp.fromMillis(ts),...(tracked?{adInquiryEvidenceId:eventId}:{})});
     tx.set(conv,{waId,phoneNumberId:phone,lastInboundAt:Timestamp.fromMillis(ts),lastMessageDirection:'inbound',...(tracked?{ctwaTracked:true,ctwaLatestInboundId:eventId}:{})},{merge:true});
     return p;
    });
@@ -29,7 +29,7 @@ async function fixture(enabled=true,adapter=async()=>null){
  }
  const first=()=>inbound({type:'text',text:{body:PROPOSED_PREFILL},referral:{source_type:'ad',source_id:'12345',ctwa_clid:'synthetic-click'}});
  const button=(id,context)=>inbound({type:'interactive',interactive:{type:'button_reply',button_reply:{id}},context:{id:context}});
- return {c,conv,state,first,button,inbound,now:()=>ts+20};
+ return {c,conv,state,first,button,inbound,mobile,now:()=>ts+20};
 }
 test('default off or unsigned first has no evidence/outbox',async()=>{
  const f=await fixture(false),e=await f.first();assert.equal(e.evidence,null);assert.equal(await e.process(),'ignored');assert.equal((await f.state.get()).exists,false);
@@ -86,19 +86,29 @@ test('provider binding drift before claim is held; native or other mode cannot d
 });
 test('legacy prior inbound with absent lastInboundAt is not a first-contact ad welcome',async()=>{
  const f=await fixture();await f.conv.collection('messages').doc('prior-synthetic').set({direction:'inbound',type:'text',content:{text:'Earlier enquiry'}});
- const e=await f.first();assert.equal(e.evidence.diagnostic.reason,'exact_ad_prior_inbound_held');assert.equal(await e.process(),'replayed');assert.equal((await f.state.get()).exists,false);
+ const e=await f.first();assert.equal(e.evidence.diagnostic.reason,'incoming_history_review');assert.equal(await e.process(),'replayed');assert.equal((await f.state.get()).exists,false);
 });
 test('edited exact-ad text proceeds once; absent/other referral, STOP and invalid context remain held without order',async()=>{
- const ref={source_type:'ad',source_id:'12345',ctwa_clid:'synthetic-click'};
+ const ref={source_type:'ad',source_id:'12345',ctwa_clid:'synthetic/opaque+click='};
  const f=await fixture(),ev=await f.inbound({type:'text',text:{body:'I want to know about Sea Buckthorn'},referral:ref});
  assert.equal(ev.evidence.evidence.adReferralMatched,true);assert.equal(ev.evidence.evidence.prefillMatched,false);assert.equal(await ev.process(),'reply_plan');assert.equal(await ev.process(),'replayed');assert.equal((await f.state.get()).get('stage'),'welcome');
+ // Fresh signed generic inquiries get one welcome, without inventing ad attribution.
+ for(const message of [
+ {type:'text',text:{body:'hello'}},
+ {type:'text',text:{body:'hello'},referral:{...ref,source_id:'999'}},
+ {type:'text',text:{body:'hello'},referral:{...ref,ctwa_clid:undefined}},
+ {type:'text',text:{body:'hello'},referral:{...ref,ctwa_clid:'bad click'}},
+ {type:'text',text:{body:'hello'},referral:{...ref,ctwa_clid:'x'.repeat(1025)}},
+ {type:'image',image:{id:'fixture-media'}}
+ ]){const g=await fixture(),x=await g.inbound(message);assert.equal(x.evidence.evidence.genericWelcomeSession,true);assert.equal(x.evidence.evidence.adReferralMatched,false);assert.equal(x.evidence.evidence.adId,'');assert.equal(x.evidence.evidence.clickHash,'');assert.equal(await x.process(),'reply_plan');assert.equal(await x.process(),'replayed');assert.equal((await g.state.get()).get('stage'),'welcome');}
  for(const [message,reason] of [
- [{type:'text',text:{body:'hello'}},null],
- [{type:'text',text:{body:'hello'},referral:{...ref,source_id:'999'}},null],
  [{type:'text',text:{body:'STOP'},referral:ref},'exact_ad_opt_out'],
+ [{type:'text',text:{body:'STOP'}},'incoming_opt_out'],
  [{type:'text',text:{body:'  '},referral:ref},'exact_ad_text_held'],
- [{type:'text',text:{body:'hello'},referral:{...ref,ctwa_clid:'bad click'}},'exact_ad_click_held'],
- [{type:'text',text:{body:'hello'},referral:ref,context:{id:'wamid.previous'}},'exact_ad_context_held']
- ]){const g=await fixture(),x=await g.inbound(message);assert.equal(x.evidence?.diagnostic?.reason??null,reason);assert.equal((await db.doc('whatsappAdInboundEvidence/'+x.eventId).get()).exists,false);assert.equal((await g.state.get()).exists,false);assert.equal((await g.conv.get()).get('ctwaTracked'),undefined);if(reason){const d=(await db.doc('whatsappAdOrderRuns/'+x.eventId).get()).data();assert.equal(d.result,reason);assert.deepEqual(Object.keys(d).sort(),['createdAt','result']);}if(reason==='exact_ad_opt_out')assert((await db.doc('whatsappAdStops/'+g.c).get()).exists);}
- const prior=await fixture();await prior.inbound({type:'text',text:{body:'hello'}});const x=await prior.inbound({type:'text',text:{body:'I want to know more'},referral:ref});assert.equal(x.evidence.diagnostic.reason,'exact_ad_prior_inbound_held');assert.equal((await prior.state.get()).exists,false);
+ [{type:'text',text:{body:'hello'},referral:ref,context:{id:'wamid.previous'}},'exact_ad_context_held'],
+ [{type:'reaction',reaction:{emoji:'👍'}},null]
+ ]){const g=await fixture(),x=await g.inbound(message);assert.equal(x.evidence?.diagnostic?.reason??null,reason);assert.equal((await db.doc('whatsappAdInboundEvidence/'+x.eventId).get()).exists,false);assert.equal((await g.state.get()).exists,false);assert.equal((await g.conv.get()).get('ctwaTracked'),undefined);if(reason){const d=(await db.doc('whatsappAdOrderRuns/'+x.eventId).get()).data();assert.equal(d.result,reason);assert.deepEqual(Object.keys(d).sort(),['createdAt','result']);}if(reason?.includes('opt_out'))assert((await db.doc('whatsappAdStops/'+g.c).get()).exists);}
+ const prior=await fixture();await prior.conv.set({lastInboundAt:Timestamp.fromMillis(base-20000)});const x=await prior.inbound({type:'text',text:{body:'I want to know more'},referral:ref});assert.equal(x.evidence.diagnostic.reason,'incoming_history_review');assert.equal((await prior.state.get()).exists,false);
 });
+
+test('generic first welcome excludes known staff, prior conversations, duplicate and active non-button messages',async()=>{const staff=await fixture();await db.doc('users/staff-fixture').set({status:'active',role:'cashier',phone:staff.mobile});const own=await staff.inbound({type:'text',text:{body:'hello'}});assert.equal(own.evidence.diagnostic.reason,'incoming_staff_held');assert.equal((await staff.state.get()).exists,false);const old=await fixture();await old.conv.set({lastInboundAt:Timestamp.fromMillis(base-20000)});const prior=await old.inbound({type:'text',text:{body:'hello'}});assert.equal(prior.evidence.diagnostic.reason,'incoming_history_review');const returning=await fixture();await returning.conv.set({lastInboundAt:Timestamp.fromMillis(base-86410000),lastMessageAt:Timestamp.fromMillis(base-86410000)});await returning.conv.collection('messages').doc('old-inbound').set({direction:'inbound',messageAt:Timestamp.fromMillis(base-86410000),content:{text:'older ordinary inquiry'}});const re=await returning.inbound({type:'text',text:{body:'returning hello'}});assert.equal(re.evidence.evidence.firstEverInbound,false);assert.equal(re.evidence.evidence.genericWelcomeSession,true);assert.equal(await re.process(),'reply_plan');const stoppedOld=await fixture();await stoppedOld.conv.set({lastInboundAt:Timestamp.fromMillis(base-86410000),lastMessageAt:Timestamp.fromMillis(base-86410000)});await stoppedOld.conv.collection('messages').doc('old-stop').set({direction:'inbound',messageAt:Timestamp.fromMillis(base-86410000),content:{text:'STOP'}});const held=await stoppedOld.inbound({type:'text',text:{body:'hello'}});assert.equal(held.evidence.diagnostic.reason,'incoming_history_review');const manual=await fixture();await manual.conv.set({lastInboundAt:Timestamp.fromMillis(base-86410000),lastMessageAt:Timestamp.fromMillis(base-10000)});await manual.conv.collection('messages').doc('old-inbound').set({direction:'inbound',messageAt:Timestamp.fromMillis(base-86410000),content:{text:'old'}});await manual.conv.collection('messages').doc('manual-outbound').set({direction:'outbound',messageAt:Timestamp.fromMillis(base-10000),content:{text:'manual support'}});assert.equal((await manual.inbound({type:'text',text:{body:'manual recent'}})).evidence.diagnostic.reason,'incoming_history_review');const heldEarlier=await fixture();await heldEarlier.conv.set({lastInboundAt:Timestamp.fromMillis(base-10000),lastMessageAt:Timestamp.fromMillis(base-10000)});await heldEarlier.conv.collection('messages').doc('held-inbound').set({direction:'inbound',messageAt:Timestamp.fromMillis(base-10000),content:{text:'older held inquiry'}});const newInbound=await heldEarlier.inbound({type:'text',text:{body:'new message'}});assert.equal(newInbound.evidence.evidence.firstEverInbound,false);assert.equal(newInbound.evidence.evidence.genericWelcomeSession,true);assert.equal(await newInbound.process(),'reply_plan');const fresh=await fixture();const first=await fresh.inbound({type:'text',text:{body:'hello'}});assert.equal(await first.process(),'reply_plan');const second=await fresh.inbound({type:'text',text:{body:'hello again'}});assert.equal(second.evidence.evidence.genericWelcomeSession,false);assert.notEqual(await second.process(),'reply_plan');});
