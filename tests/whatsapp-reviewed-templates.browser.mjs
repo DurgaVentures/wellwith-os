@@ -85,6 +85,7 @@ const broadcastFixture=`const httpsCallable=(_:unknown,name:string)=>async(data:
   if(data.action==='approveCampaign'){if(!w.__enabled||data.campaignId!=='e'.repeat(64)||!data.review.confirmed||data.review.count!==26||data.review.digest!=='d'.repeat(64))throw Error('Approve mismatch');w.__approved=true;return {data:{state:'approved',id:data.campaignId}};}
   if(data.action==='sendCampaignBatch'){if(!w.__approved||data.campaignId!=='e'.repeat(64))throw Error('Unapproved send');w.__batches=(w.__batches??0)+1;return {data:{state:'processed',attempted:1,remainingQueued:w.__batches<2}};}
   if(data.action==='results')return {data:{state:'approved',id:'e'.repeat(64),counts:{queued:0,accepted:2},failures:[],failureListTruncated:false,ownerCanResume:true}};
+  if(data.action==='commitPromisedLink'){if(data.promisedLink?.version!=='owner-promised-app-link-v1'||data.promisedLink.sourceReferences.length!==3||data.sources.length!==0||data.statementConfirmed!==true||data.everyListedRowMatched!==undefined||data.allKnownOfflineWithdrawalsReviewed!==undefined)throw Error('False inspection or wrong promised link');return {data:{state:'recorded',imported:26,duplicate:false,sendEnabled:false}};}
   throw Error('Unexpected Broadcast action');
  }
  if(name==='manageWhatsAppTemplates'&&data.action==='list')return {data:{templates:w.__templates}};
@@ -138,6 +139,12 @@ try{for(const width of [320,390,768,1280])for(const role of ['owner','cashier'])
   const send=centre.getByRole('button',{name:'Approve and send verified campaign'});await send.waitFor();assert.equal(await send.isDisabled(),true);
   await centre.getByLabel(/Send this exact approved install message once/).check();await send.click();await centre.getByText('Queue processed. Check delivery results; acceptance is not delivery.').waitFor();
   assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.data.action==='approveCampaign').length),1);assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.data.action==='sendCampaignBatch').length),2);
+  await centre.getByLabel(/Use the owner's existing promise/).check();
+  await centre.getByLabel('Private owner evidence references').fill('Fixture paper permission\nFixture promised app link\nFixture all exhibitions');
+  await centre.getByRole('button',{name:'Review exact promised-link roster'}).click();await centre.getByText('Exact matched evidence rows',{exact:true}).waitFor();
+  const promised=centre.getByRole('button',{name:'Record one-time owner statement'});assert.equal(await promised.isDisabled(),true);await centre.getByLabel(/I obtained paper permission from the customers/).check();await promised.click();await centre.getByText('Recorded 26 one-time promised-link evidence rows. No message sent.').waitFor();
+  assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.data.action==='commitPromisedLink').length),1);
+  assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.data.action==='approveCampaign').length),1);
   await p.evaluate(()=>window.__legacy=true);await centre.getByRole('button',{name:'Refresh',exact:true}).click();await centre.getByRole('heading',{name:'Legacy exhibition · dated membership review'}).waitFor();
   const alias=centre.getByRole('button',{name:'Review exact legacy dates and customers'});assert.equal(await alias.isDisabled(),true);
   await centre.getByLabel('Correct canonical exhibition').selectOption('fixture-event');assert.equal(await alias.isDisabled(),true);

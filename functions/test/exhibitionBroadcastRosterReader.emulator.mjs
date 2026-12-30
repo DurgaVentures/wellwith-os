@@ -140,4 +140,28 @@ test('registered owner callable and actual Firestore counts, exact identity and 
  assert.equal(closed.expired,true);assert.equal(closed.attempted,0);assert.equal(providerGets,getsBefore);assert.equal(posts,1);assert.equal((await expiredRef.get()).get('state'),'stopped');assert.equal((await readBroadcastResults(db,'fixture-owner',expired.id)).counts.held,1);
  await db.doc('whatsappAdStops/'+hash(line+':919000000008')).set({fixture:true});
  assert.equal((await reviewBroadcastQueue(db,'fixture-owner','owner',{...queueInput,requestId:'campaign-two'},line,provider)).state,'review_required');
+ // Separate one-time owner statement. No physical row inspection claim,
+ // no copied paper wording and no global communication preference write.
+ await db.doc('customers/c10').set({name:'Fixture Ten',mobile:'9000000010',mobileNormalized:'9000000010',crmSegmentChannel:'exhibition',acquisitionEventId:'ex-1',acquisitionEventName:'Bangalore Jathre',acquisitionEventCity:'Bangalore',status:'active'});
+ const promisedLink={version:'owner-promised-app-link-v1',sourceReferences:['Fixture owner paper permission statement','Fixture owner promised install link','Fixture owner all exhibitions statement']};
+ const promisedInput={audience:'exhibitions_selected',events:[event],sources:[],promisedLink};
+ const promisedPreview=await invoke('fixture-owner',{action:'previewPhysicalPaper',...promisedInput});assert.equal(promisedPreview.state,'review_only');assert.equal(promisedPreview.importEligible,1);assert.ok(!JSON.stringify(promisedPreview).includes('9000000010'));
+ const ownerReview={digest:promisedPreview.digest,count:1,requestId:'promised-owner',statementConfirmed:true};
+ await assert.rejects(()=>invoke('fixture-owner',{action:'commitPhysicalPaper',...promisedInput,...ownerReview,scopeConfirmed:true,everyListedRowMatched:true,allKnownOfflineWithdrawalsReviewed:true}),/one-time promised link/);
+ await assert.rejects(()=>invoke('fixture-owner',{action:'commitPromisedLink',...promisedInput,...ownerReview,statementConfirmed:false}),/Exact promised link/);
+ await assert.rejects(()=>invoke('fixture-cashier',{action:'commitPromisedLink',...promisedInput,...ownerReview}),/Owner/);
+ const promisedQueueInput={physical:{manifest:{audience:promisedInput.audience,events:promisedInput.events},sources:[],promisedLink},templateId:'1001',requestId:'promised-campaign',mapping:[{index:1,source:'exhibition_name'}]};
+ assert.equal((await reviewBroadcastQueue(db,'fixture-owner','owner',promisedQueueInput,line,provider)).state,'review_required');
+ const [promise1,promise2]=await Promise.all([invoke('fixture-owner',{action:'commitPromisedLink',...promisedInput,...ownerReview}),invoke('fixture-owner',{action:'commitPromisedLink',...promisedInput,...ownerReview})]);assert.equal(promise1.imported,1);assert.equal(Number(promise1.duplicate)+Number(promise2.duplicate),1);
+ const pe=(await db.collection('whatsappBroadcastPromisedLinkEvidence').get()).docs[0].data(),pr=(await db.collection('whatsappBroadcastPromisedLinkReceipts').get()).docs[0].data();
+ assert.equal(pe.source,'owner-attested-promised-app-link');assert.equal(pe.scope,'one-time-whatsapp-app-install-link');assert.equal(pe.ownerAttestedEveryListedRowMatched,undefined);assert.equal(pr.independentPaperInspection,false);assert.equal(pr.offlineWithdrawalsIndependentlyReviewed,false);assert.deepEqual(pr.sourceReferences,promisedLink.sourceReferences);
+ const pp=await reviewBroadcastQueue(db,'fixture-owner','owner',promisedQueueInput,line,provider);assert.equal(pp.state,'campaign_review');assert.equal(pp.count,1);
+ const pqReview={digest:pp.digest,count:1,confirmed:true},pq=await stageBroadcastQueue(db,'fixture-owner','owner',promisedQueueInput,line,provider,pqReview);
+ await approveBroadcastQueue(db,'fixture-owner','owner',pq.id,pqReview,line,provider);
+ let promisedPosts=0;const promisedProvider=async(url,opts)=>{if(opts.method==='POST'){promisedPosts++;assert.equal(JSON.parse(opts.body).to,'919000000010');return new Response(JSON.stringify({messages:[{id:'wamid.promised-fixture'}]}),{status:200});}return fakeFetch(url,opts);};
+ await sendBroadcastQueueBatch(db,'fixture-owner','owner',pq.id,line,'synthetic-only',promisedProvider);assert.equal(promisedPosts,1);
+ await sendBroadcastQueueBatch(db,'fixture-owner','owner',pq.id,line,'synthetic-only',promisedProvider);assert.equal(promisedPosts,1);
+ assert.equal((await db.doc('customerStoreCommunicationPreferences/c10').get()).exists,false);
+ await db.doc('whatsappInvoiceStops/'+hash(line+':919000000010')).set({fixture:true});
+ assert.equal((await reviewBroadcastQueue(db,'fixture-owner','owner',{...promisedQueueInput,requestId:'promised-after-stop'},line,provider)).state,'review_required');
 });

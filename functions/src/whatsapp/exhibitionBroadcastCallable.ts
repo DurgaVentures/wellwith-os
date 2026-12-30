@@ -6,7 +6,7 @@ import {reviewBroadcastQueue,stageBroadcastQueue,approveBroadcastQueue,sendBroad
 import {readExactBroadcastTemplate} from './exhibitionBroadcastProvider.js';
 import {getFirestore,type DocumentSnapshot} from 'firebase-admin/firestore';
 import {defineSecret} from 'firebase-functions/params';
-import {previewPhysicalPaper,readPhysicalPaperRosterPage,commitPhysicalPaper} from './exhibitionBroadcastPhysicalPaperReader.js';
+import {previewPhysicalPaper,readPhysicalPaperRosterPage,commitPhysicalPaper,commitPromisedLink} from './exhibitionBroadcastPhysicalPaperReader.js';
 import {previewPaperBatch,commitPaperBatch} from './exhibitionBroadcastPaperBatchReader.js';
 import {onCall,HttpsError} from 'firebase-functions/v2/https';
 import {createHash} from 'node:crypto';
@@ -38,17 +38,18 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
   if(i.action==='sendCampaignBatch')return sendBroadcastQueueBatch(db,uid,claim,i.campaignId,line,token);
   const provider=await readExactBroadcastTemplate(token);await requireOwner();
   if(i.action==='approveCampaign')return approveBroadcastQueue(db,uid,claim,i.campaignId,i.review,line,provider);
-  const input={physical:{manifest:{audience:i.audience,events:i.events},sources:i.sources,...(i.aliasReview?{aliasReview:i.aliasReview}:{})},requestId:i.requestId,templateId:i.templateId,mapping:i.mapping};
+  const input={physical:{manifest:{audience:i.audience,events:i.events},sources:i.sources,...(i.aliasReview?{aliasReview:i.aliasReview}:{}),...(i.promisedLink?{promisedLink:i.promisedLink}:{})},requestId:i.requestId,templateId:i.templateId,mapping:i.mapping};
   if(i.action==='reviewCampaign')return checked(reviewBroadcastQueue(db,uid,claim,input,line,provider));
   return stageBroadcastQueue(db,uid,claim,input,line,provider,i.review);
  }
  if(i.action==='previewLegacyAlias')return checked(readCrmLegacyAliasReview(db,uid,{audience:i.audience,events:i.events},i.review));
  if(i.action==='preview')return checked(readCrmExhibitionRosterCounts(db,uid,{audience:i.audience,events:i.events}));
- if(['previewPhysicalPaper','physicalRosterPage','commitPhysicalPaper'].includes(i.action)){
+ if(['previewPhysicalPaper','physicalRosterPage','commitPhysicalPaper','commitPromisedLink'].includes(i.action)){
   // All actions require matching current role claim and active server profile.
-  const input={manifest:{audience:i.audience,events:i.events},sources:i.sources,aliasReview:i.aliasReview},line=BROADCAST_LINE.value();
+  const input={manifest:{audience:i.audience,events:i.events},sources:i.sources,aliasReview:i.aliasReview,...(i.promisedLink?{promisedLink:i.promisedLink}:{})},line=BROADCAST_LINE.value();
   if(i.action==='previewPhysicalPaper')return checked(previewPhysicalPaper(db,uid,input,line));
   if(i.action==='physicalRosterPage')return checked(readPhysicalPaperRosterPage(db,uid,input,line,i.digest,i.page));
+  if(i.action==='commitPromisedLink')return commitPromisedLink(db,uid,claim,input,line,{digest:i.digest,count:i.count,requestId:i.requestId,statementConfirmed:i.statementConfirmed});
   return commitPhysicalPaper(db,uid,claim,input,line,{digest:i.digest,count:i.count,requestId:i.requestId,scopeConfirmed:i.scopeConfirmed,everyListedRowMatched:i.everyListedRowMatched,allKnownOfflineWithdrawalsReviewed:i.allKnownOfflineWithdrawalsReviewed});
  }
  if(i.action==='previewPaperBatch')return checked(previewPaperBatch(db,uid,{manifest:{audience:i.audience,events:i.events},documentRefs:i.documentRefs},BROADCAST_LINE.value()));
