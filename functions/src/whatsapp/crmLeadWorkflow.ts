@@ -9,6 +9,7 @@ import {defineSecret} from 'firebase-functions/params';
 import {onDocumentCreated} from 'firebase-functions/v2/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
+import {CRM_AUTOMATION_SETTINGS,crmAutomationConfig,newRoundRobinFields,dateOnlyFollowUpFields} from '../crm/crmAutomationConfig.js';
 import { PRESENT_ROUTING_MODE, selectPresentTelecaller, currentDayRouting, type PresentRoutingDecision } from './attendanceRouting.js';
 
 export const runtimePath='whatsappWorkflowRuntime/crmLead';
@@ -18,7 +19,7 @@ const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(v);
 const validId=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&v!=='.'&&v!=='..'&&!/^__.*__$/.test(v);
 const activeOwner=(p:FirebaseFirestore.DocumentData|undefined)=>p?.status==='active'&&typeof p.role==='string'&&roles.has(p.role);
-const validRecipe=(d:FirebaseFirestore.DocumentData|undefined)=>d?.status==='draft'&&d?.definition?.trigger?.kind==='message_received'&&d.definition.trigger.match===''&&d.definition.trigger.template===''&&d.definition.requireConsent===false&&Array.isArray(d.definition.steps)&&d.definition.steps.length===1&&d.definition.steps[0]?.kind==='create_crm_lead'&&d.definition.steps[0]?.value==='default'&&d.definition.steps[0]?.language==='';
+export const validRecipe=(d:FirebaseFirestore.DocumentData|undefined)=>d?.status==='draft'&&d?.definition?.trigger?.kind==='message_received'&&d.definition.trigger.match===''&&d.definition.trigger.template===''&&d.definition.requireConsent===false&&Array.isArray(d.definition.steps)&&d.definition.steps.length===1&&d.definition.steps[0]?.kind==='create_crm_lead'&&d.definition.steps[0]?.value==='default'&&d.definition.steps[0]?.language==='';
 function norm(value:unknown):string{
  if(typeof value!=='string')return '';
  let v=value.replace(/[^0-9]/g,'');
@@ -175,6 +176,7 @@ export async function createWhatsAppCrmLead(db:Firestore,tx:FirebaseFirestore.Tr
  assignedSelf?:string;
  attendanceRouting?:PresentRoutingDecision;
  attendanceRoutingRunId?:string;
+ automationSettings?:FirebaseFirestore.DocumentData;
 }){
  const sequence=db.doc('invoiceSequences/crm_leads_permanent'),routing=db.doc('businessSettings/crmAssignment');
  const [seq,route]=await Promise.all([tx.get(sequence),tx.get(routing)]),s=seq.data(),r=route.data();
@@ -197,7 +199,7 @@ export async function createWhatsAppCrmLead(db:Firestore,tx:FirebaseFirestore.Tr
  const leadRef=db.collection('leads').doc(),stamp=FieldValue.serverTimestamp();
  if(seq.exists)tx.update(sequence,{lastNumber:next,updatedAt:stamp,updatedBy:input.actorUid});
  else tx.create(sequence,{series:'crm_leads',financialYear:'PERMANENT',lastNumber:next,lastLeadId:'',createdAt:stamp,createdBy:input.actorUid,updatedAt:stamp,updatedBy:input.actorUid});
- tx.create(leadRef,{leadNo,name:input.name,mobile:input.mobile,alternateMobile:'',email:'',address:'',city:'',state:'',pincode:'',postOffice:'',customerType:'retail',interest:'',source:'WhatsApp',stage:'new',priority:'normal',assignedTo,assignedToUid,...(finalRouting?.uid&&input.attendanceRoutingRunId?{lastAssignmentHistoryId:input.attendanceRoutingRunId}:{}),followUpDate:finalRouting?.day??'',estimatedValue:0,notes:input.details?'Created from WhatsApp Sales Desk.':'Created from incoming WhatsApp enquiry.',customerId:input.customerId,lostReason:'',campaignId:'',campaignCode:'',campaignName:'',utmSource:'',utmMedium:'',utmCampaign:'',utmTerm:'',whatsappConversationId:input.conversationId,createdBy:input.actorUid,...(!input.details?{createdByAutomation:'whatsapp_crm_lead'}:{}),...input.details,createdAt:stamp,updatedAt:stamp,updatedBy:input.actorUid});
+ tx.create(leadRef,{leadNo,name:input.name,mobile:input.mobile,alternateMobile:'',email:'',address:'',city:'',state:'',pincode:'',postOffice:'',customerType:'retail',interest:'',source:'WhatsApp',stage:'new',priority:'normal',assignedTo,assignedToUid,...(finalRouting?.uid&&input.attendanceRoutingRunId?{lastAssignmentHistoryId:input.attendanceRoutingRunId,...newRoundRobinFields(Date.now(),input.automationSettings,true,finalRouting.uid,input.attendanceRoutingRunId)}:{}),followUpDate:finalRouting?.day??'',...(finalRouting?.day?dateOnlyFollowUpFields(finalRouting.day):{}),estimatedValue:0,notes:input.details?'Created from WhatsApp Sales Desk.':'Created from incoming WhatsApp enquiry.',customerId:input.customerId,lostReason:'',campaignId:'',campaignCode:'',campaignName:'',utmSource:'',utmMedium:'',utmCampaign:'',utmTerm:'',whatsappConversationId:input.conversationId,createdBy:input.actorUid,...(!input.details?{createdByAutomation:'whatsapp_crm_lead'}:{}),...input.details,createdAt:stamp,updatedAt:stamp,updatedBy:input.actorUid});
  tx.create(db.collection(links).doc(hash(input.mobile)),{leadId:leadRef.id,createdAt:stamp});
  return {leadId:leadRef.id,leadNo,assignedToUid,...(finalRouting?{attendanceRouting:finalRouting}:{})};
 }
@@ -230,6 +232,7 @@ export async function processIncomingCrmLead(db:Firestore,conversationId:string,
   const linkRef=db.collection(links).doc(hash(mobile));
   const routeMode=state.routingMode===PRESENT_ROUTING_MODE;
   if(state.routingMode!==undefined&&!routeMode)return writeRun('configuration_review_required');
+  const automationSettings=routeMode?(await tx.get(db.doc(CRM_AUTOMATION_SETTINGS))).data():undefined;
   const stamp=()=>FieldValue.serverTimestamp();
   const recordAssignment=(leadId:string, routing:PresentRoutingDecision)=>{
    if(!routing.uid)return;
@@ -242,9 +245,9 @@ export async function processIncomingCrmLead(db:Firestore,conversationId:string,
    if(routeMode){
     const leadRef=db.doc('leads/'+leadId),existing=(await tx.get(leadRef)).data();
     if(existing&&['new','contacted','follow_up'].includes(existing.stage)&&(existing.assignedToUid===undefined||existing.assignedToUid===null||existing.assignedToUid==='')&&(existing.assignedTo===undefined||existing.assignedTo===null||existing.assignedTo==='')){
-     routing=currentDayRouting(await selectPresentTelecaller(db,tx,state,new Date()));
+     routing=currentDayRouting(await selectPresentTelecaller(db,tx,state,new Date(),undefined,crmAutomationConfig(automationSettings).roundRobinWorkloadEnabled));
      const due=existing.followUpDate===undefined||existing.followUpDate===null||existing.followUpDate==='';
-     if(routing.uid||due)tx.update(leadRef,{...(routing.uid?{assignedToUid:routing.uid,assignedTo:routing.name,lastAssignmentHistoryId:runRef.id}:{}),...(due?{followUpDate:routing.day}:{}),updatedAt:stamp(),updatedBy:state.enabledBy});
+     if(routing.uid||due)tx.update(leadRef,{...(routing.uid?{assignedToUid:routing.uid,assignedTo:routing.name,lastAssignmentHistoryId:runRef.id,...newRoundRobinFields(Date.now(),automationSettings,existing.stage==='new'&&!existing.firstResponseAt&&!existing.lastCallAt&&!existing.lastContactAt&&!existing.callCount,routing.uid,runRef.id)}:{}),...(due?{followUpDate:routing.day,...dateOnlyFollowUpFields(routing.day)}:{}),updatedAt:stamp(),updatedBy:state.enabledBy});
      recordAssignment(leadId,routing);
     }
    }
@@ -254,8 +257,8 @@ export async function processIncomingCrmLead(db:Firestore,conversationId:string,
   const customer=identity.customer;
   const name=String(customer?.[1]?.name||c.customerName||'WhatsApp enquiry').trim().slice(0,200)||'WhatsApp enquiry';
   try{
-   const routing=routeMode?await selectPresentTelecaller(db,tx,state,new Date()):undefined;
-   const lead=await createWhatsAppCrmLead(db,tx,{actorUid:state.enabledBy,conversationId,mobile,name,customerId:customer?.[0]??'',...(routing?{attendanceRouting:routing,attendanceRoutingRunId:runRef.id}:{})});
+   const routing=routeMode?await selectPresentTelecaller(db,tx,state,new Date(),undefined,crmAutomationConfig(automationSettings).roundRobinWorkloadEnabled):undefined;
+   const lead=await createWhatsAppCrmLead(db,tx,{actorUid:state.enabledBy,conversationId,mobile,name,customerId:customer?.[0]??'',...(routing?{attendanceRouting:routing,attendanceRoutingRunId:runRef.id,automationSettings}:{})});
    if(lead.attendanceRouting)recordAssignment(lead.leadId,lead.attendanceRouting);
    return writeRun(lead.assignedToUid?'created_assigned':'created_unassigned',lead.leadNo,lead.leadId,'',lead.attendanceRouting);
   }catch(e){if(e instanceof Error&&e.message==='CRM lead numbering needs review.')return writeRun('sequence_review_required');throw e;}

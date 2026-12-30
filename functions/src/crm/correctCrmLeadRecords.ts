@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {FieldValue,getFirestore} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
+import {dateOnlyFollowUpFields} from './crmAutomationConfig.js';
 
 const managers=new Set(['super_admin','owner','manager']);
 const allowed=(u:any)=>u?.status==='active'&&managers.has(u.role);
@@ -62,11 +63,12 @@ export const correctCrmLeadRecords=onCall({cors:callableCors,region:'asia-south1
    if(l.stage==='converted'&&nextStage!=='converted')throw new HttpsError('failed-precondition','Converted leads cannot be reopened.');
    if(nextStage==='lost'&&(typeof l.lostReason!=='string'||!l.lostReason.trim()))throw new HttpsError('failed-precondition','Lost requires an existing lost reason.');
    const changedFields=keys.filter(f=>canonical(l,f)!==changes[f]);
-   return {ref:s.ref,t,changedFields,before:Object.fromEntries(changedFields.map(f=>[f,canonical(l,f)])),after:Object.fromEntries(changedFields.map(f=>[f,changes[f]]))};
+   const terminal=['converted','lost'].includes(nextStage),derived={...(changedFields.includes('followUpDate')?(terminal||!changes.followUpDate?{nextFollowUpAt:null,followUpPrecision:null,followUpAlertDueAt:null}:dateOnlyFollowUpFields(changes.followUpDate)):{}),...(changedFields.includes('stage')?(terminal?{followUpAlertDueAt:null,staleReviewAt:null}:nextStage!=='new'?{staleReviewAt:null}:{}):{})};
+   return {ref:s.ref,t,changedFields,derived,before:Object.fromEntries(changedFields.map(f=>[f,canonical(l,f)])),after:Object.fromEntries(changedFields.map(f=>[f,changes[f]]))};
   });
   const stamp=FieldValue.serverTimestamp(),changedByName=String(profile.data()?.displayName||profile.data()?.name||'Team member');
   for(const u of updates){if(!u.changedFields.length)continue;const history=u.ref.collection('dataCorrectionHistory').doc(receipt.id);
-    tx.update(u.ref,{...u.after,lastDataCorrectionHistoryId:history.id,updatedAt:stamp,updatedBy:uid});
+    tx.update(u.ref,{...u.after,...u.derived,lastDataCorrectionHistoryId:history.id,updatedAt:stamp,updatedBy:uid});
     tx.create(history,{leadId:u.t.id,leadNo:u.t.leadNo,reason,changedFields:u.changedFields,before:u.before,after:u.after,changedBy:uid,changedByName,changedAt:stamp});
   }
   const changed=updates.filter(u=>u.changedFields.length).length;

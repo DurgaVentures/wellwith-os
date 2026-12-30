@@ -23,11 +23,18 @@ const datasets={customers,products,sales,leads,marketingCampaigns,purchaseInvoic
 export const collection=(_db,...parts)=>parts.join('/');export const doc=(_db,...parts)=>parts.join('/');
 export const where=(field,op,value)=>({type:'where',field,op,value});export const limit=(n)=>({type:'limit',n});export const orderBy=(...v)=>({type:'sort',v});export const query=(ref,...filters)=>({ref,filters});export const startAfter=()=>({type:'cursor'});
 export const getDoc=async(ref)=>{if(ref==='users/fixture')return {exists:()=>true,data:()=>({role:new URLSearchParams(location.search).get('role')||'owner',status:'active',displayName:'Fixture'})};const [name,id]=ref.split('/');const v=(datasets[name]??[]).find(d=>d.id===id);return {id,exists:()=>!!v,data:()=>v??{}};};export const getDocFromServer=async(ref)=>{if(ref.startsWith('leads/')&&window.__reassignDuringRoute)throw Error('Denied reassigned lead');const result=await getDoc(ref);return {...result,metadata:{fromCache:false}};};
+export const getDocsFromServer=(...args)=>getDocs(...args);
 export const getDocs=async(ref)=>{const key=typeof ref==='string'?ref:ref.ref;let data=[...(datasets[key]??[])];for(const f of ref.filters??[]){if(f.type==='where'&&f.op==='==')data=data.filter(d=>d[f.field]===f.value);if(f.type==='limit')data=data.slice(0,f.n);}return{metadata:{fromCache:false},docs:data.map(x=>({id:x.id,data:()=>x}))};};
 export const getAuth=()=>({currentUser:{uid:'fixture'}});export const onAuthStateChanged=(auth,cb)=>{queueMicrotask(()=>cb(auth.currentUser));return ()=>{};};export const onIdTokenChanged=(auth,cb)=>{const event=()=>cb(auth.currentUser);window.addEventListener('fixture-auth',event);queueMicrotask(event);return ()=>window.removeEventListener('fixture-auth',event);};export const onSnapshot=()=>()=>{};
 export const serverTimestamp=()=>({seconds:1730000000});export const setDoc=async()=>{window.__directWrites=(window.__directWrites??0)+1;throw Error('Fixture rejects writes');};export const updateDoc=setDoc;export const runTransaction=setDoc;export const addDoc=setDoc;export const deleteDoc=setDoc;export const writeBatch=setDoc;export const increment=(n)=>n;
 export const httpsCallable=(_f,name)=>async(payload)=>{
  (window.__calls??=[]).push({name,payload});
+ if(name==='readCrmCallingQueuePage'&&['overdue','today','new'].includes(payload.tier)){
+   const role=new URLSearchParams(location.search).get('role'),date=new Date(Date.now()+19800000).toISOString().slice(0,10),visible=leads.filter(l=>role!=='telecaller'||l.assignedToUid==='fixture');
+   const rows=visible.filter(l=>['new','contacted','follow_up'].includes(l.stage)&&(payload.tier==='new'?l.stage==='new'&&!l.followUpDate:payload.tier==='overdue'?l.followUpDate&&l.followUpDate<date:l.followUpDate===date)).map(l=>({...l,createdAtMs:l.createdAt.seconds*1000}));
+   return {data:{rows,complete:true,nextCursor:null,totalLeadRecords:visible.length,convertedLeadStatusRecords:0}};
+ }
+ if(name==='manageMyCrmAlerts'&&payload.action==='list')return {data:{rows:[],more:false}};
  if(name==='getWhatsAppCrmLeadContext'){
    const mode=window.__crmMode;
    if(mode==='slow') await new Promise(r=>{window.__releaseSlow=r;});
@@ -65,7 +72,7 @@ async function page(width,role){
 async function choose(p,name,width){await p.locator('.conversation').filter({hasText:name}).click();if(width<=1050)await p.getByRole('button',{name:'Customer details',exact:true}).click();}
 async function back(p,width){if(width<=1050)await p.getByRole('button',{name:'Back to chat',exact:true}).click();if(width<=760)await p.getByRole('button',{name:'Back to conversations',exact:true}).click();}
 function card(p){return p.getByRole('region',{name:'CRM lead status'});}
-async function check(p){assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));assert.equal(await p.evaluate(()=>window.__directWrites||0),0);assert.ok(await p.evaluate(()=>window.__calls.every(c=>['getWhatsAppCrmLeadContext','manageWhatsAppInbox','manageWhatsAppTemplates'].includes(c.name)||c.name==='manageWhatsAppSalesDesk'&&c.payload.action==='profile')));}
+async function check(p){assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));assert.equal(await p.evaluate(()=>window.__directWrites||0),0);assert.ok(await p.evaluate(()=>window.__calls.every(c=>['getWhatsAppCrmLeadContext','manageWhatsAppInbox','manageWhatsAppTemplates'].includes(c.name)||c.name==='manageWhatsAppSalesDesk'&&c.payload.action==='profile'||c.name==='readCrmCallingQueuePage'&&['overdue','today','new'].includes(c.payload.tier)||c.name==='manageMyCrmAlerts'&&c.payload.action==='list')));}
 try{
  for(const width of (process.env.WA_CRM_CONTEXT_RACE_ONLY?[]:[320,390,768,1280])){
   const p=await page(width,'cashier');await choose(p,'First fixture',width);

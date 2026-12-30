@@ -60,7 +60,7 @@ export const syncCustomerOrderDispatchStatus = onDocumentWritten(
         dispatchUpdatedAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp()
       };
-      if (current.status !== mirroredStatus) patch.status = mirroredStatus;
+      if (current.status !== mirroredStatus) {patch.status = mirroredStatus;if(mirroredStatus==='delivered')patch.crmDeliveryRevisionAt=FieldValue.serverTimestamp();else if(['returned','cancelled','rejected','rto'].includes(mirroredStatus))patch.crmDeliveryRevisionAt=null;}
       const same = current.status === mirroredStatus &&
         current.dispatchStatus === patch.dispatchStatus &&
         current.courier === patch.courier &&

@@ -34,3 +34,12 @@ test('atomic single-lead correction, exact retry, canonical audit and no identit
  assert.equal((await db.doc('leads/one').collection('dataCorrectionHistory').get()).size,1);
  assert.equal((await db.doc('leads/two').get()).data().priority,'normal');
 });
+
+test('explicit corrected date becomes date-only due anchor; terminal correction clears worker anchors without altering canonical audit',async()=>{
+ const ref=db.doc('leads/derived');await ref.set({...lead,leadNo:'LD-000099',followUpDate:'2099-01-01',nextFollowUpAt:Timestamp.fromMillis(Date.parse('2099-01-01T05:00:00Z')),followUpPrecision:'minute',followUpAlertDueAt:Timestamp.fromMillis(1),staleReviewAt:Timestamp.fromMillis(1),lostReason:'Synthetic explicit reason'});
+ const d=input({changes:{followUpDate:'2099-01-02'},targets:[t('derived','LD-000099','new',{followUpDate:'2099-01-01'})]});assert.equal((await run(d)).changed,1);
+ let l=(await ref.get()).data();assert.equal(l.followUpPrecision,'date');assert.equal(l.nextFollowUpAt.toMillis(),Date.parse('2099-01-01T18:30:00Z'));assert.equal(l.followUpAlertDueAt.toMillis(),Date.parse('2099-01-02T18:30:00Z'));
+ const history=await ref.collection('dataCorrectionHistory').get();assert.deepEqual(history.docs[0].data().before,{followUpDate:'2099-01-01'});assert.deepEqual(history.docs[0].data().after,{followUpDate:'2099-01-02'});
+ assert.equal((await run(input({changes:{stage:'lost'},targets:[t('derived','LD-000099','new',{stage:'new'})]}))).changed,1);
+ l=(await ref.get()).data();assert.equal(l.stage,'lost');assert.equal(l.followUpAlertDueAt,null);assert.equal(l.staleReviewAt,null);assert.equal(l.followUpDate,'2099-01-02');
+});

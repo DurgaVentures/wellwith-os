@@ -22,7 +22,7 @@ test('registered correction endpoints have one explicit production deploy target
   const targets = [direct[0][1], ...deploymentBatches(production[0][1], 'full').flat()];
   assert.equal(new Set(targets).size, targets.length, 'full deploy targets are unique');
   const scoped = deploymentBatches(production[0][1], 'scoped').flat();
-  assert.deepEqual(scoped, ["functions:dispatchQueuedCtwaReply","functions:dispatchWhatsAppPaymentLink","functions:dispatchQueuedLinearKeywordReply","functions:dispatchQueuedPrivateGraphReply","functions:dispatchOwnerPaymentPilotReply","functions:notifyWhatsAppOrderService","functions:dispatchQueuedWhatsAppInvoice","functions:captureEligibleInvoice","functions:captureInvoiceAfterPermission","functions:manageWhatsAppInvoiceDelivery","functions:manageWhatsAppInbox","functions:captureWhatsAppCrmLead","functions:whatsappWebhook","functions:manageWhatsAppConversationAutomation"]);
+  assert.deepEqual(scoped, ["functions:readCrmCallingQueuePage","functions:manageMyCrmAlerts","functions:manageCrmReorderFollowUps","functions:manageOnlineOrders","functions:syncCustomerOrderDispatchStatus","functions:correctCrmLeadRecords","functions:manageWhatsAppCrmLeadWorkflow","functions:captureWhatsAppCrmLead","functions:manageWhatsAppSalesDesk","functions:getWhatsAppCrmLeadContext","functions:scheduleCrmReorderFromDelivery","functions:syncCrmReorderLeadAssignment","functions:flagCrmOverdueFollowUps","functions:reassignStaleCrmLeads","functions:manageCrmAutomation"]);
   const entry = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
   for (const name of ['correctInvoice', 'manageInvoicePeriod', 'returnCorrectedInvoice']) {
     assert.match(entry, new RegExp('export \\{[^}]*\\b' + name + '\\b[^}]*\\} from'));

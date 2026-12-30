@@ -7,7 +7,7 @@
   type Quote={quoteHash:string;items:Array<{productId:string;name:string;quantity:number;unitPrice:number;lineTotal:number}>;subtotal:number;total:number;deliveryCharge:number;codFee:number};
   type Confirm=Intent&{quoteHash:string};
   type Result={orderId:string;status:string;total:number};
-  let {conversationId,actorUid,call,back,mode='order',suggestedName='',online=true,onDirtyChange=()=>{},onSaved=()=>{}}:{conversationId:string;actorUid:string;call:(action:string,input:Record<string,unknown>)=>Promise<unknown>;back:()=>void;mode?:'order'|'profile';suggestedName?:string;online?:boolean;onDirtyChange?:(dirty:boolean)=>void;onSaved?:()=>void}=$props();
+  let {conversationId,actorUid,call,back,mode='order',suggestedName='',online=true,initialItems=[],onDirtyChange=()=>{},onSaved=()=>{}}:{conversationId:string;actorUid:string;call:(action:string,input:Record<string,unknown>)=>Promise<unknown>;back:()=>void;mode?:'order'|'profile';suggestedName?:string;online?:boolean;initialItems?:Array<{productId:string;quantity:number}>;onDirtyChange?:(dirty:boolean)=>void;onSaved?:()=>void}=$props();
   let profile=$state<Profile|null>(null),details=$state<Details>({name:'',alternateMobile:'',address:'',pincode:'',city:'',state:''}),saved=$state('');
   let products=$state<Product[]>([]),selected=$state<Array<{productId:string;quantity:number}>>([]),search=$state(''),cursor=$state<string|null>(null);
   let openOrder=$state(false),detailsExpanded=$state(false),loading=$state(false),saving=$state(false),quoting=$state(false),creating=$state(false),catalogueLoading=$state(false);
@@ -34,6 +34,14 @@
     if(catalogueLoading||!profile?.orderReady)return;catalogueLoading=true;error='';
     try{const r=await call('catalogue',{conversationId,...(more&&cursor?{cursor}:{})}) as {products:Product[];nextCursor:string|null};products=more?[...products,...r.products.filter(p=>!products.some(x=>x.id===p.id))]:r.products;cursor=r.nextCursor;}
     catch(e){error=message(e,'Could not load products.');}finally{catalogueLoading=false;}
+  }
+  async function prefillReviewedReorder(){
+    if(!alive||mode!=='order'||!initialItems.length||recoveryId||!profile?.orderReady||!validOrder||dirty)return;
+    const wanted=initialItems.map(i=>({productId:i.productId,quantity:i.quantity}));if(wanted.length>30||new Set(wanted.map(x=>x.productId)).size!==wanted.length||wanted.some(x=>!x.productId||!Number.isInteger(x.quantity)||x.quantity<1||x.quantity>50)){error='The previous order contains quantities that need manual review. No products were selected.';return;}
+    openOrder=true;detailsExpanded=false;await catalogue();
+    for(let n=0;alive&&!error&&cursor&&wanted.some(x=>!products.some(p=>p.id===x.productId))&&n<3;n++)await catalogue(true);
+    if(!alive)return;if(error||wanted.some(x=>!products.some(p=>p.id===x.productId))){error='One or more previous products are no longer available in the active catalogue. Select current products manually.';return;}
+    selected=wanted;notice='Reviewed reorder items selected. Preview uses today’s verified price; no order has been created.';
   }
   async function save(){
     if(!online||!profile||saving||locked||(!pendingSave&&(!validProfile||!dirty)))return;saving=true;error='';notice='';
@@ -75,7 +83,7 @@
     finally{creating=false;}
   }
   function another(){if(locked)return;result=null;preview=null;selected=[];search='';notice='';error='';openOrder=true;}
-  onMount(()=>{alive=true;try{recoveryId=localStorage.getItem(storageKey)??'';}catch{}void loadProfile();if(recoveryId&&mode==='order')void recover();return()=>{alive=false;};});
+  onMount(()=>{alive=true;try{recoveryId=localStorage.getItem(storageKey)??'';}catch{}void loadProfile().then(()=>prefillReviewedReorder());if(recoveryId&&mode==='order')void recover();return()=>{alive=false;};});
   $effect(()=>{if(mode==='profile')onDirtyChange(!!profile&&(dirty||!!pendingSave||saving));});
 </script>
 <section class="sales-desk" class:profile-only={mode==='profile'} aria-label={mode==='profile'?'WhatsApp lead fields':'WhatsApp sales desk'}>

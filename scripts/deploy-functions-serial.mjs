@@ -3,11 +3,11 @@ import {readFileSync,appendFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 
 const PROJECT='wellwithosnew',REGION='asia-south1',MAX_BATCH=5;
-const REVIEWED_BEFORE='b20f9c4ebb99199092d645d7481485c7dbbcdb81';
+const REVIEWED_BEFORE='0f1c515862b48258d3690b578d34b7224d250eb2';
 const MANIFEST_PATH='scripts/functions-deploy-reviewed-scope.json';
 const TRIGGER='functions:materializeTelecallerPosFollowUp';
-const SCOPED_TARGETS=["functions:dispatchQueuedCtwaReply","functions:dispatchWhatsAppPaymentLink","functions:dispatchQueuedLinearKeywordReply","functions:dispatchQueuedPrivateGraphReply","functions:dispatchOwnerPaymentPilotReply","functions:notifyWhatsAppOrderService","functions:dispatchQueuedWhatsAppInvoice","functions:captureEligibleInvoice","functions:captureInvoiceAfterPermission","functions:manageWhatsAppInvoiceDelivery","functions:manageWhatsAppInbox","functions:captureWhatsAppCrmLead","functions:whatsappWebhook","functions:manageWhatsAppConversationAutomation"];
-const REVIEWED_SCOPE_KIND='reviewed_conversation_automation_control';
+const SCOPED_TARGETS=["functions:readCrmCallingQueuePage","functions:manageMyCrmAlerts","functions:manageCrmReorderFollowUps","functions:manageOnlineOrders","functions:syncCustomerOrderDispatchStatus","functions:correctCrmLeadRecords","functions:manageWhatsAppCrmLeadWorkflow","functions:captureWhatsAppCrmLead","functions:manageWhatsAppSalesDesk","functions:getWhatsAppCrmLeadContext","functions:scheduleCrmReorderFromDelivery","functions:syncCrmReorderLeadAssignment","functions:flagCrmOverdueFollowUps","functions:reassignStaleCrmLeads","functions:manageCrmAutomation"];
+const REVIEWED_SCOPE_KIND='reviewed_crm_telecalling_stage3';
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const exact=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&new Set(a).size===a.length&&a.slice().sort().every((v,i)=>v===b.slice().sort()[i]);
 const reviewed=()=>JSON.parse(readFileSync(new URL('./functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
