@@ -1,10 +1,12 @@
 /** Owner-approved exhibition broadcast state machine. No provider access here. */
 import {createHash} from 'node:crypto';
 import type {PrivateRecipient} from './exhibitionInstallCrossEventReview.js';
-export const BROADCAST_RUNTIME_ENABLED=false;
+// Available only through exact owner campaign approval; every new queue starts in review (OFF).
+export const BROADCAST_RUNTIME_ENABLED=true;
 export const BROADCAST_CAMPAIGN_WRITES_ENABLED=false;
 export const BROADCAST_MAX_RECIPIENTS=5000;
 export const BROADCAST_PREVIEW_TTL_MS=15*60*1000;
+export const BROADCAST_SEND_TTL_MS=60*60*1000;
 export const BROADCAST_SEND_BATCH=10;
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const hex=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
@@ -12,7 +14,7 @@ const id=(s:unknown):s is string=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,150}$/.
 const wamid=(s:unknown):s is string=>typeof s==='string'&&/^wamid\.[^\s/]{1,506}$/.test(s);
 export type DeliveryState='queued'|'held'|'sending'|'accepted'|'sent'|'delivered'|'read'|'failed'|'undeliverable'|'invalid_number'|'confirmed_no_account'|'uncertain';
 export type RecipientRecord=PrivateRecipient&{recipientId:string;recipientHash:string;state:DeliveryState;attemptId?:string;providerMessageId?:string;providerStatusAt?:number;errorCode?:number};
-export type Campaign={id:string;createdBy:string;templateId:string;templateName:string;language:string;templateDigest:string;manifestDigest:string;rosterDigest:string;accountId:string;phoneNumberId:string;createdAt:number;expiresAt:number;count:number;state:'staging'|'review'|'approved'|'stopped'};
+export type Campaign={id:string;createdBy:string;templateId:string;templateName:string;language:string;templateDigest:string;manifestDigest:string;rosterDigest:string;accountId:string;phoneNumberId:string;createdAt:number;expiresAt:number;count:number;approvedAtMs?:number;sendUntil?:number;state:'staging'|'review'|'approved'|'stopped'};
 export function sealBroadcastSnapshot(input:{uid:string;requestId:string;templateId:string;templateName:string;language:string;templateDigest:string;manifestDigest:string;accountId:string;phoneNumberId:string;now:number;recipients:PrivateRecipient[]}){
  const {uid,requestId,templateId,templateName,language,templateDigest,manifestDigest,accountId,phoneNumberId,now,recipients}=input;
  if(!id(uid)||!id(requestId)||!/^\d{1,64}$/.test(templateId)||!id(templateName)||!id(language)||!hex(templateDigest)||!hex(manifestDigest)||!/^\d{1,64}$/.test(accountId)||!/^\d{1,64}$/.test(phoneNumberId)||!Number.isSafeInteger(now)||now<=0||!Array.isArray(recipients)||recipients.length<1||recipients.length>BROADCAST_MAX_RECIPIENTS)throw Error('Invalid verified broadcast snapshot');
@@ -32,13 +34,17 @@ export function digestBroadcastRecipients(rows:RecipientRecord[]){
 export function canApproveCampaign(c:Campaign,rows:RecipientRecord[],fresh:{rosterDigest:string;manifestDigest:string;templateDigest:string},uid:string,now:number,confirmed:boolean){
  return confirmed===true&&id(uid)&&c.createdBy===uid&&c.state==='review'&&now>=c.createdAt&&now<c.expiresAt&&rows.length===c.count&&rows.every(r=>r.state==='queued'&&!r.attemptId)&&digestBroadcastRecipients(rows)===c.rosterDigest&&fresh.rosterDigest===c.rosterDigest&&fresh.manifestDigest===c.manifestDigest&&fresh.templateDigest===c.templateDigest;
 }
+export function validBroadcastSendWindow(c:Campaign,now:number){
+ return c.state==='approved'&&Number.isSafeInteger(c.approvedAtMs)&&Number.isSafeInteger(c.sendUntil)&&c.approvedAtMs!>=c.createdAt&&c.approvedAtMs!<c.expiresAt&&c.sendUntil===c.approvedAtMs!+BROADCAST_SEND_TTL_MS&&now>=c.approvedAtMs!&&now<c.sendUntil!;
+}
 export function beginBroadcastAttempt(c:Campaign,r:RecipientRecord,permissionStillValid:boolean,now:number){
  if(c.state!=='approved'||r.state!=='queued'||r.attemptId||now<c.createdAt||!hex(c.id)||!hex(r.recipientId)||r.recipientId!==hash(c.id+':'+r.recipientHash))return null;
- if(permissionStillValid!==true||now>=c.expiresAt)return {...r,state:'held' as const};
+ if(permissionStillValid!==true||!validBroadcastSendWindow(c,now))return {...r,state:'held' as const};
  return {...r,state:'sending' as const,attemptId:hash(c.id+':'+r.recipientId+':one')};
 }
-export function applyBroadcastHttpOutcome(r:RecipientRecord,outcome:{kind:'accepted';wamid:string}|{kind:'rejected';code?:number}|{kind:'uncertain'}):RecipientRecord{
+export function applyBroadcastHttpOutcome(r:RecipientRecord,outcome:{kind:'accepted';wamid:string}|{kind:'rejected';code?:number}|{kind:'uncertain'}|{kind:'suppressed'}):RecipientRecord{
  if(r.state!=='sending'||!r.attemptId)return r;
+ if(outcome.kind==='suppressed')return {...r,state:'held'};
  if(outcome.kind==='accepted'&&wamid(outcome.wamid))return {...r,state:'accepted',providerMessageId:outcome.wamid};
  if(outcome.kind==='rejected')return {...r,state:outcome.code===131026?'undeliverable':'failed',...(Number.isSafeInteger(outcome.code)?{errorCode:outcome.code}:{})};
  return {...r,state:'uncertain'};

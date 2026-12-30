@@ -1,10 +1,10 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
-import {sealBroadcastSnapshot,canApproveCampaign,beginBroadcastAttempt,applyBroadcastHttpOutcome,applySignedBroadcastStatus,broadcastResultCounts,BROADCAST_RUNTIME_ENABLED,BROADCAST_CAMPAIGN_WRITES_ENABLED} from '../lib/whatsapp/exhibitionBroadcastModel.js';
+import {sealBroadcastSnapshot,canApproveCampaign,beginBroadcastAttempt,applyBroadcastHttpOutcome,applySignedBroadcastStatus,broadcastResultCounts,BROADCAST_RUNTIME_ENABLED,BROADCAST_CAMPAIGN_WRITES_ENABLED,BROADCAST_SEND_TTL_MS,validBroadcastSendWindow} from '../lib/whatsapp/exhibitionBroadcastModel.js';
 import {inspectBroadcastTemplateVariables,mapVerifiedBroadcastVariables} from '../lib/whatsapp/exhibitionBroadcastVariables.js';
 import {EXHIBITION_INSTALL_TEMPLATE} from '../lib/whatsapp/exhibitionInstallTemplateDraft.js';
 const now=Date.parse('2026-12-29T06:00:00Z'),r={mobile:'9000000001',customerId:'fixture',eventId:'event',eventRevision:'a'.repeat(64),eventLabel:'Bangalore Jathre',evidenceDigest:['b'.repeat(64)]};
 const input={uid:'owner',requestId:'request1',templateId:'99',templateName:'wellwith_exhibition_app_install_v1',language:'en',templateDigest:'c'.repeat(64),manifestDigest:'d'.repeat(64),accountId:'123',phoneNumberId:'456',now,recipients:[r]};
-const {campaign,rows}=sealBroadcastSnapshot(input);const review={...campaign,state:'review'},approved={...campaign,state:'approved'},fresh={rosterDigest:campaign.rosterDigest,manifestDigest:campaign.manifestDigest,templateDigest:campaign.templateDigest};
+const {campaign,rows}=sealBroadcastSnapshot(input);const review={...campaign,state:'review'},approved={...campaign,state:'approved',approvedAtMs:now,sendUntil:now+BROADCAST_SEND_TTL_MS},fresh={rosterDigest:campaign.rosterDigest,manifestDigest:campaign.manifestDigest,templateDigest:campaign.templateDigest};
 test('snapshot exact digest bound, duplicate identity and stale review fail closed',()=>{
  assert.throws(()=>sealBroadcastSnapshot({...input,recipients:[r,r]}));assert.throws(()=>sealBroadcastSnapshot({...input,recipients:[r,{...r,mobile:'9000000002'}]}));
  assert.equal(canApproveCampaign(review,rows,fresh,'owner',now+1000,true),true);
@@ -26,5 +26,21 @@ test('exact approved dynamic variable choice; unverified arbitrary body/source o
  const template={...EXHIBITION_INSTALL_TEMPLATE,status:'APPROVED'};assert.deepEqual(inspectBroadcastTemplateVariables(template,'exhibitions_all').variables,[{index:1,sources:['exhibition_name']}]);
  assert.equal(mapVerifiedBroadcastVariables(template,'exhibitions_all',[{index:1,source:'exhibition_name'}],'Bangalore Jathre').ready,true);
  assert.equal(mapVerifiedBroadcastVariables(template,'exhibitions_all',[{index:1,source:'owner_custom_text'}],'Bangalore Jathre').ready,false);assert.equal(inspectBroadcastTemplateVariables(template,'customers_all').supported,false);
- assert.equal(inspectBroadcastTemplateVariables({...template,body:'other {{1}} {{2}}'},'exhibitions_all').supported,false);assert.equal(BROADCAST_RUNTIME_ENABLED,false);assert.equal(BROADCAST_CAMPAIGN_WRITES_ENABLED,false);
+ assert.equal(inspectBroadcastTemplateVariables({...template,body:'other {{1}} {{2}}'},'exhibitions_all').supported,false);assert.equal(BROADCAST_RUNTIME_ENABLED,true);assert.equal(BROADCAST_CAMPAIGN_WRITES_ENABLED,false);
+});
+import {readExactBroadcastTemplate,sendExactBroadcastMessage} from '../lib/whatsapp/exhibitionBroadcastProvider.js';
+import {rehearseExhibitionInstallTemplate} from '../lib/whatsapp/exhibitionInstallTemplateDraft.js';
+test('last-second STOP after provider catalogue GET suppresses the claimed attempt without POST or retry',async()=>{
+ let gets=0,posts=0;const fetcher=async(_url,opts)=>{if(opts.method==='POST'){posts++;throw Error('Unexpected POST');}gets++;return new Response(JSON.stringify({data:[{...rehearseExhibitionInstallTemplate(),id:'99',status:'APPROVED'}]}),{status:200});};
+ const provider=await readExactBroadcastTemplate('synthetic',fetcher);
+ const snap=sealBroadcastSnapshot({...input,accountId:'1024692244044681',templateDigest:provider.templateDigest}),c={...snap.campaign,state:'approved',approvedAtMs:now,sendUntil:now+BROADCAST_SEND_TTL_MS},claimed=beginBroadcastAttempt(c,snap.rows[0],true,now);
+ const result=await sendExactBroadcastMessage('synthetic',c,claimed,fetcher,async()=>false);assert.equal(result.kind,'suppressed');assert.equal(gets,2);assert.equal(posts,0);
+ const held=applyBroadcastHttpOutcome(claimed,result);assert.equal(held.state,'held');assert.equal(beginBroadcastAttempt(c,held,true,now),null);
+});
+
+test('immutable approved send window differs from review expiry, no missing, extended or stale window',()=>{
+ assert.equal(validBroadcastSendWindow(approved,campaign.expiresAt+1),true);
+ assert.equal(beginBroadcastAttempt(approved,rows[0],true,campaign.expiresAt+1).state,'sending');
+ assert.equal(beginBroadcastAttempt(approved,rows[0],true,approved.sendUntil).state,'held');
+ for(const c of [{...approved,approvedAtMs:undefined},{...approved,sendUntil:approved.sendUntil+1},{...approved,approvedAtMs:campaign.expiresAt,sendUntil:campaign.expiresAt+BROADCAST_SEND_TTL_MS}])assert.equal(validBroadcastSendWindow(c,now),false);
 });

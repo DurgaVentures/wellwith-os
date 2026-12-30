@@ -71,7 +71,7 @@ const broadcastFixture=`const httpsCallable=(_:unknown,name:string)=>async(data:
  const w=window as any;w.__calls.push({name,data});
  if(name==='manageWhatsAppBroadcastCentre'){
   if(!['owner','super_admin'].includes(w.__role))throw Error('Permission denied');
-  if(data.action==='list')return {data:{events:[{id:'fixture-event',eventName:'Fixture Jatre',startDate:'2026-12-05',endDate:'2026-12-13',revision:'a'.repeat(64),legacy:false},...(w.__legacy?[{id:'__legacy_pos_exhibition__',eventName:'Fixture Jatre',startDate:'2026-12-05',endDate:'2026-12-14',revision:'c'.repeat(64),legacy:true}]:[])],campaigns:[],runtimeEnabled:false,previewEnabled:true}};
+  if(data.action==='list')return {data:{events:[{id:'fixture-event',eventName:'Fixture Jatre',startDate:'2026-12-05',endDate:'2026-12-13',revision:'a'.repeat(64),legacy:false},...(w.__legacy?[{id:'__legacy_pos_exhibition__',eventName:'Fixture Jatre',startDate:'2026-12-05',endDate:'2026-12-14',revision:'c'.repeat(64),legacy:true}]:[])],campaigns:[],runtimeEnabled:w.__enabled===true,previewEnabled:true}};
   if(data.action==='preview'){
    if(JSON.stringify(data.events)!==JSON.stringify([{id:'fixture-event',revision:'a'.repeat(64)}]))throw Error('Unexpected manifest');
    return {data:{state:'counts_only',crmExhibitionRows:2,uniqueCandidateNumbers:2,duplicateMobileRows:0,missingMobile:0,invalidMobile:0,exactAssignedCustomers:2,eventAssignmentPending:0,perEvent:[{eventId:'fixture-event',eventLabel:'Fixture Jatre',exactAssignedCustomers:2,legacy:false}],marketingEligible:0,sendEnabled:false,phonesExposed:false}};
@@ -80,6 +80,11 @@ const broadcastFixture=`const httpsCallable=(_:unknown,name:string)=>async(data:
   if(data.action==='physicalRosterPage')return {data:{digest:'b'.repeat(64),page:data.page,pageSize:25,total:26,rows:Array.from({length:data.page===1?25:1},(_,i)=>({eventId:'fixture-event',eventRevision:'a'.repeat(64),customerId:'fixture-'+data.page+'-'+i,name:'Synthetic '+i,mobile:'9000000001'}))}};
   if(data.action==='commitPhysicalPaper'){if(data.digest!=='b'.repeat(64)||data.count!==26||!data.scopeConfirmed||!data.everyListedRowMatched||!data.allKnownOfflineWithdrawalsReviewed||!data.requestId)throw Error('Invalid attestation');if(!w.__firstRequest){w.__firstRequest=data.requestId;throw Error('Synthetic lost response');}if(w.__firstRequest!==data.requestId)throw Error('Retry changed');return {data:{state:'recorded',imported:26,duplicate:true,sendEnabled:false}};}
   if(data.action==='previewLegacyAlias'){if(!data.review.confirmed||data.review.targetId!=='fixture-event'||data.review.legacyRevision!=='c'.repeat(64)||data.review.targetRevision!=='a'.repeat(64))throw Error('Alias request mismatch');return {data:{state:'alias_counts_only',legacyRows:3,datedMatchingRows:2,activeUniqueLegacyCustomers:1,newActiveCustomers:1,combinedActiveCustomers:3,remainingUnmatched:1,unverifiedMetadata:0,noActualDate:0,outsideCorrectedDates:1,acquisitionOnly:0,nonCompletedSale:0,identityOrSegmentHeldRows:0,inactiveAliasCustomers:0,marketingEligible:0,sendEnabled:false}};}
+  if(data.action==='reviewCampaign'){if(!data.requestId||data.templateId!=='fixture-template'||data.mapping[0].source!=='exhibition_name')throw Error('Campaign request mismatch');w.__queueId=data.requestId;return {data:{state:'campaign_review',digest:'d'.repeat(64),id:'e'.repeat(64),count:26,missingEvidenceRows:0,ambiguousRecentCustomers:0,templateName:'wellwith_exhibition_app_install_v1',installationUrl:'https://store.wellwithkarnataka.in/?install=1',sendEnabled:false}};}
+  if(data.action==='stageCampaign'){if(data.requestId!==w.__queueId||data.review.digest!=='d'.repeat(64)||data.review.count!==26||!data.review.confirmed)throw Error('Queue review mismatch');return {data:{state:'review',id:'e'.repeat(64),count:26,sendEnabled:false}};}
+  if(data.action==='approveCampaign'){if(!w.__enabled||data.campaignId!=='e'.repeat(64)||!data.review.confirmed||data.review.count!==26||data.review.digest!=='d'.repeat(64))throw Error('Approve mismatch');w.__approved=true;return {data:{state:'approved',id:data.campaignId}};}
+  if(data.action==='sendCampaignBatch'){if(!w.__approved||data.campaignId!=='e'.repeat(64))throw Error('Unapproved send');w.__batches=(w.__batches??0)+1;return {data:{state:'processed',attempted:1,remainingQueued:w.__batches<2}};}
+  if(data.action==='results')return {data:{state:'approved',id:'e'.repeat(64),counts:{queued:0,accepted:2},failures:[],failureListTruncated:false,ownerCanResume:true}};
   throw Error('Unexpected Broadcast action');
  }
  if(name==='manageWhatsAppTemplates'&&data.action==='list')return {data:{templates:w.__templates}};
@@ -125,10 +130,18 @@ try{for(const width of [320,390,768,1280])for(const role of ['owner','cashier'])
   await centre.getByRole('alert').filter({hasText:'Evidence recording was not confirmed'}).waitFor();await centre.getByRole('button',{name:'Retry exact evidence recording'}).click();await centre.getByText('Recorded 26 new owner-attested evidence rows. Sending remains off.').waitFor();
   assert.equal(await centre.getByRole('button',{name:/Approve and queue/}).isDisabled(),true);
   assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.data.action==='send'||c.data.action==='approve').length),0);
+  await centre.getByRole('button',{name:'Prepare verified campaign'}).click();await centre.getByText('Verified unique recipients',{exact:true}).waitFor();
+  const queue=centre.getByRole('button',{name:'Save reviewed campaign queue'});assert.equal(await queue.isDisabled(),true);await centre.getByLabel(/I confirm this exact approved template/).check();await queue.click();await centre.getByText('Saved reviewed queue for 26 verified recipients. Sending remains off.').waitFor();
+  assert.equal(await centre.getByRole('button',{name:/Approve and queue/}).isDisabled(),true);
+  assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.data.action==='approveCampaign'||c.data.action==='sendCampaignBatch').length),0);
+  await p.evaluate(()=>window.__enabled=true);await centre.getByRole('button',{name:'Refresh',exact:true}).click();
+  const send=centre.getByRole('button',{name:'Approve and send verified campaign'});await send.waitFor();assert.equal(await send.isDisabled(),true);
+  await centre.getByLabel(/Send this exact approved install message once/).check();await send.click();await centre.getByText('Queue processed. Check delivery results; acceptance is not delivery.').waitFor();
+  assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.data.action==='approveCampaign').length),1);assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.data.action==='sendCampaignBatch').length),2);
   await p.evaluate(()=>window.__legacy=true);await centre.getByRole('button',{name:'Refresh',exact:true}).click();await centre.getByRole('heading',{name:'Legacy exhibition · dated membership review'}).waitFor();
   const alias=centre.getByRole('button',{name:'Review exact legacy dates and customers'});assert.equal(await alias.isDisabled(),true);
   await centre.getByLabel('Correct canonical exhibition').selectOption('fixture-event');assert.equal(await alias.isDisabled(),true);
-  await centre.getByLabel(/I confirm these are the same physical exhibition/).check();await alias.click();await centre.getByText('Additional active customers',{exact:true}).waitFor();assert.equal(await centre.getByRole('button',{name:/Approve and queue/}).isDisabled(),true);
+  await centre.getByLabel(/I confirm these are the same physical exhibition/).check();await alias.click();await centre.getByText('Additional active customers',{exact:true}).waitFor();assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.data.action==='approveCampaign').length),1);
   assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.data.action==='previewLegacyAlias').length),1);
   assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.data.action==='commitPhysicalPaper').length),2);
 
