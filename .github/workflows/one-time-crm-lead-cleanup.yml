@@ -29,7 +29,8 @@ jobs:
       - name: Prove direct invocation is blocked
         run: '! node scripts/one-time-crm-lead-cleanup.mjs'
   apply:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'DurgaVentures/wellwith-os'
+    # The deployment identity cannot write Firestore records. The reviewed Super Admin callable replaces this path.
+    if: ${{ false }}
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 20

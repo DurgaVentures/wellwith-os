@@ -17,6 +17,7 @@
   import CrmWorkspaceNav from './components/CrmWorkspaceNav.svelte';
   import PostSaleTasks from './components/PostSaleTasks.svelte';
   import CrmAutomationPanel from './components/CrmAutomationPanel.svelte';
+  import CrmLeadCleanupPanel from './components/CrmLeadCleanupPanel.svelte';
   import CrmReorderFollowUps from './components/CrmReorderFollowUps.svelte';
   import CrmStaffAlerts from './components/CrmStaffAlerts.svelte';
 
@@ -2416,6 +2417,7 @@
   {/if}
 
   {#if crmWorkspaceTab==='manager' && isManagerView}
+    {#if userRole==='super_admin'}<CrmLeadCleanupPanel {uid} role={userRole} onComplete={load}/>{/if}
     {#if ['owner','super_admin'].includes(userRole)}<CrmAutomationPanel {uid} role={userRole}/>{/if}
     <section class="crm-section-workspace">
       <div class="crm-section-heading"><div><p class="eyebrow">MANAGEMENT OVERVIEW</p><h2>Manager Control Centre</h2><p class="muted">A focused operational view of pipeline health, follow-up risk and team execution.</p></div><span class="workbench-date">{new Date().toLocaleDateString('en-IN',{weekday:'long',day:'2-digit',month:'long'})}</span></div>

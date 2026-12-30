@@ -8,6 +8,8 @@ const MANIFEST_PATH='scripts/functions-deploy-reviewed-scope.json';
 const TRIGGER='functions:materializeTelecallerPosFollowUp';
 const SCOPED_TARGETS=["functions:readCrmCallingQueuePage","functions:manageMyCrmAlerts","functions:manageCrmReorderFollowUps","functions:manageOnlineOrders","functions:syncCustomerOrderDispatchStatus","functions:correctCrmLeadRecords","functions:manageWhatsAppCrmLeadWorkflow","functions:captureWhatsAppCrmLead","functions:manageWhatsAppSalesDesk","functions:getWhatsAppCrmLeadContext","functions:scheduleCrmReorderFromDelivery","functions:syncCrmReorderLeadAssignment","functions:flagCrmOverdueFollowUps","functions:reassignStaleCrmLeads","functions:manageCrmAutomation"];
 const REVIEWED_SCOPE_KIND='reviewed_crm_telecalling_stage3';
+const CLEANUP_KIND='reviewed_crm_legacy_cleanup',CLEANUP_BEFORE='9c1ed8acfdf26efc8b5a6b99bcd695e0a5436630',CLEANUP_TARGETS=['functions:correctCrmLeadRecords'];
+function scopeDefinition(kind){return kind===REVIEWED_SCOPE_KIND?{before:REVIEWED_BEFORE,targets:SCOPED_TARGETS}:kind===CLEANUP_KIND?{before:CLEANUP_BEFORE,targets:CLEANUP_TARGETS}:null;}
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const exact=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&new Set(a).size===a.length&&a.slice().sort().every((v,i)=>v===b.slice().sort()[i]);
 const reviewed=()=>JSON.parse(readFileSync(new URL('./functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
@@ -16,7 +18,8 @@ const reviewed=()=>JSON.parse(readFileSync(new URL('./functions-deploy-reviewed-
  * The full allowlist is mandatory for all other changes, incomplete proof,
  * non-push events or uncertain history. No caller-provided target list. */
 export function classifyReviewedScope({event,head,files,blobs,manifest}){
- if(!manifest||manifest.before!==REVIEWED_BEFORE||manifest.reviewKind!==REVIEWED_SCOPE_KIND||!exact(manifest.reviewedExports,SCOPED_TARGETS.map(t=>t.slice('functions:'.length)))||event?.ref!=='refs/heads/main'||event.forced!==false||event.deleted!==false||event.before!==manifest.before||event.after!==head||!sha(head)||!exact(files,manifest.paths))return 'full';
+ const definition=scopeDefinition(manifest?.reviewKind);
+ if(!manifest||!definition||manifest.before!==definition.before||!exact(manifest.reviewedExports,definition.targets.map(t=>t.slice('functions:'.length)))||event?.ref!=='refs/heads/main'||event.forced!==false||event.deleted!==false||event.before!==manifest.before||event.after!==head||!sha(head)||!exact(files,manifest.paths))return 'full';
  if(!manifest.blobs||typeof manifest.blobs!=='object'||!exact(Object.keys(manifest.blobs),manifest.paths.filter(p=>p!==MANIFEST_PATH))||!Object.entries(manifest.blobs).every(([p,v])=>manifest.paths.includes(p)&&sha(v)&&blobs[p]===v))return 'full';
  return 'scoped';
 }
@@ -29,11 +32,11 @@ export function classifyGit(event,head,manifest,cwd=process.cwd()){
   return classifyReviewedScope({event,head,files,blobs,manifest});
  }catch{return 'full';}
 }
-export function deploymentBatches(raw,mode){
+export function deploymentBatches(raw,mode,reviewKind=REVIEWED_SCOPE_KIND){
  if(!['full','scoped'].includes(mode)||typeof raw!=='string')throw Error('Invalid reviewed deployment plan');
  const all=raw.split(',');
  if(all.length<2||all.at(-1)!=='storage'||new Set(all).size!==all.length||all.slice(0,-1).some(v=>!/^functions:[A-Za-z][A-Za-z0-9_]*$/.test(v)||v===TRIGGER)||!SCOPED_TARGETS.every(v=>all.includes(v)))throw Error('Invalid complete deployment allowlist');
- if(mode==='scoped')return SCOPED_TARGETS.map(v=>[v]);
+ if(mode==='scoped'){const definition=scopeDefinition(reviewKind);if(!definition||!definition.targets.every(t=>all.includes(t)))throw Error('Unknown reviewed scope');return definition.targets.map(v=>[v]);}
  const batches=[];for(let i=0;i<all.length-1;i+=MAX_BATCH)batches.push(all.slice(i,Math.min(i+MAX_BATCH,all.length-1)));
  batches.push(['storage']);return batches;
 }
@@ -46,8 +49,8 @@ export function verifyFunctionOutput(targets,output,mode){
   if(!lines.some(line=>line.includes(marker+' Successful update operation.')||line.includes(marker+' Successful create operation.')||mode==='full'&&line.includes(marker+' Skipped (No changes detected)')))throw Error('No exact successful deployment evidence for '+name);
  }
 }
-export function deploySerial(raw,mode,run,log=console.log){
- const batches=deploymentBatches(raw,mode);
+export function deploySerial(raw,mode,run,log=console.log,reviewKind=REVIEWED_SCOPE_KIND){
+ const batches=deploymentBatches(raw,mode,reviewKind);
  if(mode==='scoped'&&batches.length===0){log('Exact reviewed registered runtime unchanged. No Firebase Functions or Storage deployment performed.');return batches;}
  for(let i=0;i<batches.length;i++){
   const targets=batches[i];log('Deployment '+(i+1)+'/'+batches.length+': '+targets.join(', '));
@@ -70,8 +73,8 @@ function determine(){
 function main(){
  const action=process.argv[2];
  if(action==='plan'){
-  const mode=determine();appendFileSync(process.env.GITHUB_OUTPUT,'mode='+mode+'\nreview_kind='+(mode==='scoped'?REVIEWED_SCOPE_KIND:'')+'\n');
-  console.log(mode==='scoped'?'Exact reviewed source closure: '+SCOPED_TARGETS.join(', ')+'.':'Complete existing allowlist: bounded serial batches.');
+  const mode=determine(),kind=mode==='scoped'?reviewed().reviewKind:'';appendFileSync(process.env.GITHUB_OUTPUT,'mode='+mode+'\nreview_kind='+kind+'\n');
+  console.log(mode==='scoped'?'Exact reviewed source closure: '+scopeDefinition(kind).targets.join(', ')+'.':'Complete existing allowlist: bounded serial batches.');
  }else if(action==='deploy'){
   if(process.env.GITHUB_EVENT_NAME!=='push'||process.env.GITHUB_REF!=='refs/heads/main')throw Error('Production deployment requires main push');
   const mode=determine();if(mode!==process.env.DEPLOY_MODE)throw Error('Deployment plan changed after review');
@@ -79,7 +82,7 @@ function main(){
    const r=spawnSync('firebase',args,{encoding:'utf8',maxBuffer:32*1024*1024});
    process.stdout.write(r.stdout??'');process.stderr.write(r.stderr??'');
    return {status:r.status,output:(r.stdout??'')+'\n'+(r.stderr??'')};
-  });
+  },console.log,mode==='scoped'?reviewed().reviewKind:REVIEWED_SCOPE_KIND);
  }else throw Error('Unknown deployment action');
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main();
