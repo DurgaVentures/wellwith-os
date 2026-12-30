@@ -7,6 +7,7 @@ import {callableCors} from '../config/cors.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 import {parseGraph,validateGraph,simulateGraph} from './automationWorkflowModel.js';
 import {reviewVisualWorkflowPublication,publishVisualWorkflowReview} from './automationWorkflowPublication.js';
+import {readVisualRuntimeStatus,readVisualRunLogs} from './visualRuntimeControl.js';
 const phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
 type Scope={accountId:string;phoneNumberId:string};
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -33,9 +34,12 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   if(!exact(i,['action','graph']))throw invalid();const graph=parseGraph(i.graph);if(!graph)throw invalid();
   return i.action==='validate'?{issues:validateGraph(graph),executionEnabled:false}:simulateGraph(graph);
  }
- if(!['get','save','history','restore','setArchived','reviewPublication','publish'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
+ if(!['get','save','history','restore','setArchived','reviewPublication','publish','runtimeStatus','reviewActivation','runLogs'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
  const ref=root.doc(i.workflowId);
- const off=(r:any)=>r.exists&&r.get('scopeKey')===scopeKey&&r.get('activationState')==='off'&&r.get('activeVersion')===null&&r.get('activationEpoch')===0&&r.get('deletionLocked')!==true&&Number.isSafeInteger(r.get('publicationVersion'))&&r.get('publicationVersion')>=0&&r.get('publicationVersion')<1000000;
+ const off=(r:any)=>r.exists&&r.get('scopeKey')===scopeKey&&r.get('activationState')==='off'&&r.get('activeVersion')===null&&Number.isSafeInteger(r.get('activationEpoch'))&&r.get('activationEpoch')>=0&&r.get('activationEpoch')<1000000&&r.get('deletionLocked')!==true&&Number.isSafeInteger(r.get('publicationVersion'))&&r.get('publicationVersion')>=0&&r.get('publicationVersion')<1000000;
+ if(i.action==='runtimeStatus'){if(!exact(i,['action','workflowId']))throw invalid();return readVisualRuntimeStatus(db,uid,role,scope,i.workflowId);}
+ if(i.action==='reviewActivation'){if(!exact(i,['action','workflowId','expectedVersion','expectedDigest']))throw invalid();return readVisualRuntimeStatus(db,uid,role,scope,i.workflowId,i.expectedVersion,i.expectedDigest);}
+ if(i.action==='runLogs'){if(!exact(i,['action','workflowId','beforeId']))throw invalid();return readVisualRunLogs(db,uid,role,scope,i.workflowId,i.beforeId);}
  if(i.action==='reviewPublication'){
   if(!exact(i,['action','workflowId','expectedRevision']))throw invalid();
   return reviewVisualWorkflowPublication(db,uid,role,scope,i.workflowId,i.expectedRevision);
@@ -87,7 +91,7 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   if((r.exists?r.get('draftRevision'):0)!==i.expectedRevision)throw held('Draft changed. Reopen it before saving.');
   const revision=i.expectedRevision+1,version=ref.collection('versions').doc('draft-'+revision),stamp=FieldValue.serverTimestamp();
   tx.create(version,{schemaVersion:1,kind:'draft_snapshot',revision,scopeKey,graph,digest,createdAt:stamp,createdBy:uid,publicationEnabled:false,executionEnabled:false,...(restoring?{restoredFromRevision:i.sourceRevision}:{})});
-  const data={schemaVersion:1,scopeKey,scope,name:graph.name,draftRevision:revision,draftDigest:digest,draftGraph:graph,publicationVersion:r.exists?r.get('publicationVersion'):0,activeVersion:null,activationState:'off',activationEpoch:0,updatedAt:stamp,updatedBy:uid};
+  const data={schemaVersion:1,scopeKey,scope,name:graph.name,draftRevision:revision,draftDigest:digest,draftGraph:graph,publicationVersion:r.exists?r.get('publicationVersion'):0,activeVersion:null,activationState:'off',activationEpoch:r.exists?r.get('activationEpoch'):0,updatedAt:stamp,updatedBy:uid};
   if(r.exists)tx.update(ref,data);else tx.create(ref,{...data,createdAt:stamp,createdBy:uid});
   tx.create(receipt,{fingerprint,revision,createdAt:stamp,actorUid:uid});
   return {id:ref.id,draftRevision:revision,executionEnabled:false,replayed:false};
