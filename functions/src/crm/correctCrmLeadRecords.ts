@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {FieldValue,getFirestore} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
+import {cleanupActions,handleCrmLegacyCleanup} from './cleanupCrmLegacyLeads.js';
 import {dateOnlyFollowUpFields} from './crmAutomationConfig.js';
 
 const managers=new Set(['super_admin','owner','manager']);
@@ -33,6 +34,7 @@ function canonical(l:any,f:Field){
 export const correctCrmLeadRecords=onCall({cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'},async request=>{
  const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');
  const db=getFirestore(),actor=db.collection('users').doc(uid);
+ if(typeof request.data?.action==='string'&&cleanupActions.has(request.data.action))return handleCrmLegacyCleanup(db,uid,request.data);
  if(!allowed((await actor.get()).data()))throw new HttpsError('permission-denied','CRM manager access required.');
  const d=request.data;
  if(!mapOk(d)||Object.keys(d).sort().join(',')!=='changes,reason,requestId,targets'||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||typeof d.reason!=='string'||d.reason.trim().length<3||d.reason.trim().length>500||!mapOk(d.changes)||!Array.isArray(d.targets)||d.targets.length!==1)throw new HttpsError('invalid-argument','Review one lead and provide a correction reason.');

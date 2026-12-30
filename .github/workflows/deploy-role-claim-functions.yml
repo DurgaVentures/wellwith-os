@@ -79,6 +79,9 @@ jobs:
       - name: Test CRM duplicate review in isolated Firestore emulator
         run: firebase emulators:exec --config firebase.json --project demo-crm-duplicate --only firestore "npm --prefix functions run test:crm-duplicate:emulator"
 
+      - name: Test Super Admin CRM archive cleanup in isolated Firestore emulator
+        run: firebase emulators:exec --config firebase.json --project demo-crm-cleanup --only firestore "node --test functions/test/cleanupCrmLegacyLeads.emulator.mjs"
+
       - name: Verify exact bounded deployment plan and fail-closed runner
         run: node --test tests/functions-deploy-serial.test.mjs tests/telecaller-activation-order.test.mjs tests/crm-telecalling-index-readiness.test.mjs
 

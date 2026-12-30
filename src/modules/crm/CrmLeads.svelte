@@ -17,6 +17,7 @@
   import CrmWorkspaceNav from './components/CrmWorkspaceNav.svelte';
   import PostSaleTasks from './components/PostSaleTasks.svelte';
   import CrmAutomationPanel from './components/CrmAutomationPanel.svelte';
+  import CrmLeadCleanupPanel from './components/CrmLeadCleanupPanel.svelte';
   import CrmReorderFollowUps from './components/CrmReorderFollowUps.svelte';
   import CrmStaffAlerts from './components/CrmStaffAlerts.svelte';
 
@@ -2191,6 +2192,7 @@
   {/if}
   <div class:crm-view-hidden={crmWorkspaceTab!=='leads'}>
   {#if isManagerView}
+  {#if crmWorkspaceTab==='leads' && userRole==='super_admin'}<CrmLeadCleanupPanel {uid} role={userRole} onComplete={load}/>{/if}
   <section class="crm-leads-overview" aria-label="Lead pipeline overview">
     <article class="crm-lead-metric"><span>Total leads</span><strong>{leads.length}</strong><small>All recorded enquiries</small></article>
     <article class="crm-lead-metric"><span>Open pipeline</span><strong>{leads.filter(l=>!['converted','lost'].includes(l.stage)).length}</strong><small>Still being worked</small></article>
