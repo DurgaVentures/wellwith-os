@@ -1,0 +1,27 @@
+name: Visual workflow publication foundation (OFF)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'functions/src/whatsapp/automationWorkflowPublication.ts'
+      - 'functions/test/automationWorkflowPublication*'
+      - '.github/workflows/visual-workflow-publication-validation.yml'
+permissions:
+  contents: read
+jobs:
+  publication-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm --prefix functions install --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: node --test functions/test/automationWorkflowPublication.test.mjs
+      - run: npx firebase emulators:exec --project demo-visual-publication-review --only firestore "node --test functions/test/automationWorkflowPublication.emulator.mjs"
