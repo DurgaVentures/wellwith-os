@@ -30,24 +30,39 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   if(!exact(i,['action','graph']))throw invalid();const graph=parseGraph(i.graph);if(!graph)throw invalid();
   return i.action==='validate'?{issues:validateGraph(graph),executionEnabled:false}:simulateGraph(graph);
  }
- if(!['get','save'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
+ if(!['get','save','history','restore'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
  const ref=root.doc(i.workflowId);
+ const off=(r:any)=>r.exists&&r.get('scopeKey')===scopeKey&&r.get('activationState')==='off'&&r.get('activeVersion')===null&&r.get('publicationVersion')===0;
+ if(i.action==='history'){
+  if(!exact(i,['action','workflowId','beforeRevision'])||!(i.beforeRevision===null||Number.isSafeInteger(i.beforeRevision)&&i.beforeRevision>0&&i.beforeRevision<=999999))throw invalid();
+  return db.runTransaction(async tx=>{const [a,r]=await Promise.all([tx.get(actor),tx.get(ref)]);if(!active(a.data(),role))throw denied();if(!off(r))throw held('Draft unavailable.');
+   const q=ref.collection('versions').orderBy('revision','desc');const page=await tx.get((i.beforeRevision===null?q:q.where('revision','<',i.beforeRevision)).limit(51));
+   const rows=page.docs.slice(0,50);for(const v of rows)if(v.get('scopeKey')!==scopeKey||v.get('kind')!=='draft_snapshot'||v.get('executionEnabled')!==false||v.get('publicationEnabled')!==false||!Number.isSafeInteger(v.get('revision')))throw held('Draft history integrity needs review.');
+   return {id:ref.id,draftRevision:r.get('draftRevision'),versions:rows.map(v=>({revision:v.get('revision'),createdAtMs:v.get('createdAt')?.toMillis?.()??null,restoredFromRevision:v.get('restoredFromRevision')??null})),nextBeforeRevision:page.size>50?rows.at(-1)!.get('revision'):null,executionEnabled:false};
+  });
+ }
  if(i.action==='get'){
   if(!exact(i,['action','workflowId']))throw invalid();
   return db.runTransaction(async tx=>{const [a,r]=await Promise.all([tx.get(actor),tx.get(ref)]);if(!active(a.data(),role))throw denied();if(!r.exists||r.get('scopeKey')!==scopeKey||r.get('activationState')!=='off'||r.get('activeVersion')!==null)throw held('Draft unavailable.');const g=parseGraph(r.get('draftGraph'));if(!g||hash(g)!==r.get('draftDigest'))throw held('Draft integrity needs review.');return {id:ref.id,draftRevision:r.get('draftRevision'),graph:g,executionEnabled:false};});
  }
- if(!exact(i,['action','workflowId','requestId','expectedRevision','graph'])||!uuid(i.requestId)||!Number.isSafeInteger(i.expectedRevision)||i.expectedRevision<0||i.expectedRevision>=999999)throw invalid();
- const graph=parseGraph(i.graph);if(!graph)throw invalid();
+ const restoring=i.action==='restore';
+ if(!(restoring?exact(i,['action','workflowId','requestId','expectedRevision','sourceRevision'])&&Number.isSafeInteger(i.sourceRevision)&&i.sourceRevision>0&&i.sourceRevision<i.expectedRevision:exact(i,['action','workflowId','requestId','expectedRevision','graph']))||!uuid(i.requestId)||!Number.isSafeInteger(i.expectedRevision)||i.expectedRevision<0||i.expectedRevision>=999999)throw invalid();
+ const supplied=restoring?null:parseGraph(i.graph);if(!restoring&&!supplied)throw invalid();
  // Scoped indexed query must succeed before accepting any draft creation.
  try{await root.where('scopeKey','==',scopeKey).orderBy('updatedAt','desc').limit(1).get();}catch{throw held('Workflow draft storage or index is not ready.');}
- const digest=hash(graph),receipt=ref.collection('receipts').doc(hash([uid,i.requestId])),fingerprint=hash([scopeKey,i.expectedRevision,digest]);
+ const receipt=ref.collection('receipts').doc(hash([uid,i.requestId]));
  return db.runTransaction(async tx=>{
   const [a,r,prior]=await Promise.all([tx.get(actor),tx.get(ref),tx.get(receipt)]);if(!active(a.data(),role))throw denied();
-  if(r.exists&&(r.get('scopeKey')!==scopeKey||r.get('activationState')!=='off'||r.get('activeVersion')!==null||r.get('publicationVersion')!==0))throw held('Draft scope or runtime state changed.');
+  if(r.exists&&!off(r)||restoring&&!r.exists)throw held('Draft scope or runtime state changed.');
+  let graph=supplied;
+  if(restoring){const source=await tx.get(ref.collection('versions').doc('draft-'+i.sourceRevision));if(!source.exists||source.get('scopeKey')!==scopeKey||source.get('kind')!=='draft_snapshot'||source.get('revision')!==i.sourceRevision||source.get('publicationEnabled')!==false||source.get('executionEnabled')!==false)throw held('Source revision unavailable.');
+   graph=parseGraph(source.get('graph'));if(!graph||hash(graph)!==source.get('digest'))throw held('Source revision integrity needs review.');
+  }
+  if(!graph)throw invalid();const digest=hash(graph),fingerprint=hash(restoring?[scopeKey,i.expectedRevision,digest,'restore',i.sourceRevision]:[scopeKey,i.expectedRevision,digest]);
   if(prior.exists){if(prior.get('fingerprint')!==fingerprint)throw held('Request ID already used.');return {id:ref.id,draftRevision:prior.get('revision'),executionEnabled:false,replayed:true};}
   if((r.exists?r.get('draftRevision'):0)!==i.expectedRevision)throw held('Draft changed. Reopen it before saving.');
   const revision=i.expectedRevision+1,version=ref.collection('versions').doc('draft-'+revision),stamp=FieldValue.serverTimestamp();
-  tx.create(version,{schemaVersion:1,kind:'draft_snapshot',revision,scopeKey,graph,digest,createdAt:stamp,createdBy:uid,publicationEnabled:false,executionEnabled:false});
+  tx.create(version,{schemaVersion:1,kind:'draft_snapshot',revision,scopeKey,graph,digest,createdAt:stamp,createdBy:uid,publicationEnabled:false,executionEnabled:false,...(restoring?{restoredFromRevision:i.sourceRevision}:{})});
   const data={schemaVersion:1,scopeKey,scope,name:graph.name,draftRevision:revision,draftDigest:digest,draftGraph:graph,publicationVersion:0,activeVersion:null,activationState:'off',activationEpoch:0,updatedAt:stamp,updatedBy:uid};
   if(r.exists)tx.update(ref,data);else tx.create(ref,{...data,createdAt:stamp,createdBy:uid});
   tx.create(receipt,{fingerprint,revision,createdAt:stamp,actorUid:uid});

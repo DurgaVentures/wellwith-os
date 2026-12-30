@@ -1,0 +1,5 @@
+# Private workflow draft management
+- The same existing owner-only scoped callable now supports paginated immutable draft history (revision-descending single-field subcollection query), plus restoring a previous snapshot as a new CAS revision with an exact request receipt. Source revision, scope, draft kind, digest and inactive state are verified server-side.
+- Rename and duplicate use the existing get/save contract. Duplicate creates a fresh workflow UUID and revision 1 without changing the original. Concurrent changes fail closed. Lost responses retain an exact request retry; no second identity is generated.
+- Existing draft snapshots are preserved. No publishing, activation, archive, permanent deletion, customer sends, provider changes or financial operations. No new dependency, Firestore rule or index.
+- Exact reviewed release target: manageAutomationWorkflowDrafts only. Existing authoring index readiness verified read-only; full fallback unchanged.
