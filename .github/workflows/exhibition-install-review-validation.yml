@@ -4,6 +4,12 @@ on:
     branches: [main]
     paths:
       - 'functions/src/whatsapp/exhibitionInstall*.ts'
+      - 'functions/src/whatsapp/media.ts'
+      - 'functions/src/whatsapp/whatsappImageUpload.ts'
+      - 'functions/test/whatsappImageUpload.emulator.mjs'
+      - 'src/modules/whatsapp/WhatsAppMediaLibrary.svelte'
+      - 'src/modules/whatsapp/whatsappImageFile.ts'
+      - 'tests/whatsapp-reviewed-templates.browser.mjs'
       - 'functions/src/whatsapp/exhibitionBroadcast*.ts'
       - 'functions/src/whatsapp/exhibitionDatedRosterAudit.ts'
       - 'functions/test/exhibitionDatedRosterAudit.emulator.mjs'
@@ -54,3 +60,12 @@ jobs:
         run: |
           printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18697},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/dated-promised.json
           ./node_modules/.bin/firebase emulators:exec --config /tmp/dated-promised.json --project demo-dated-promised --only firestore "GCLOUD_PROJECT=demo-dated-promised node --test functions/test/exhibitionBroadcastDatedMembers.emulator.mjs"
+      - name: Actual private WhatsApp image storage and registered callable
+        run: |
+          printf '%s\n' '{"storage":{"rules":"storage.rules"},"emulators":{"firestore":{"host":"127.0.0.1","port":18711},"storage":{"host":"127.0.0.1","port":18710},"ui":{"enabled":false},"singleProjectMode":false}}' > .media-upload-emulator.json
+          ./node_modules/.bin/firebase emulators:exec --config .media-upload-emulator.json --project demo-whatsapp-image-upload --only firestore,storage "GCLOUD_PROJECT=demo-whatsapp-image-upload node --test functions/test/whatsappImageUpload.emulator.mjs"
+      - name: Actual responsive reusable media upload controls
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node tests/whatsapp-reviewed-templates.browser.mjs

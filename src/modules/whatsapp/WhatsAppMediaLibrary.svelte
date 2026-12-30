@@ -3,6 +3,7 @@
   import { getAuth } from 'firebase/auth';
   import { getStorage, ref, uploadBytesResumable } from 'firebase/storage';
   import { httpsCallable } from 'firebase/functions';
+  import { inspectWhatsAppImage } from './whatsappImageFile';
 
   type MediaItem = { id: string; name: string; mimeType: string; size: number; category: string; createdAt: string; uploadedByName: string };
   let { recipient, onSent, disabled = false }: { recipient: string; onSent?: () => void; disabled?: boolean } = $props();
@@ -18,6 +19,8 @@
   let category = $state('Product Demo');
   let caption = $state('');
   let selectedId = $state('');
+  let imageUploadStatus=$state('');
+  let pendingImage:{uid:string;name:string;mimeType:string;base64:string;category:string;requestId:string}|null=null;
   const categories = ['Product Demo', 'Product Benefits', 'Usage Instructions', 'Catalogue', 'Offers', 'General'];
   const visibleItems = $derived(items.filter(item => {
     const term = search.trim().toLowerCase();
@@ -36,36 +39,34 @@
   }
 
   async function uploadFile(event: Event) {
-    const input = event.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file || !app || !functions) return;
-    const allowed: Record<string, number> = {
-      'image/jpeg': 5 * 1024 * 1024, 'image/png': 5 * 1024 * 1024, 
-      'video/mp4': 16 * 1024 * 1024, 'video/3gpp': 16 * 1024 * 1024,
-      'application/pdf': 100 * 1024 * 1024, 'application/msword': 100 * 1024 * 1024,
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 100 * 1024 * 1024,
-      'application/vnd.ms-excel': 100 * 1024 * 1024,
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 100 * 1024 * 1024,
-      'text/plain': 100 * 1024 * 1024
-    };
-    const max = allowed[file.type];
-    if (!max) { error = 'Supported files: JPG, PNG, WebP, MP4, 3GPP, PDF, Word, Excel and TXT.'; input.value = ''; return; }
-    if (file.size <= 0 || file.size > max) { error = `File is too large. Maximum for this type is ${formatSize(max)}.`; input.value = ''; return; }
-    uploading = true; progress = 0; error = ''; notice = '';
-    const safeName = file.name.replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 180);
-    const uid = auth?.currentUser?.uid ?? getAuth(app).currentUser?.uid;
-    if (!uid) { error = 'Sign in again before uploading media.'; uploading = false; input.value = ''; return; }
-    const path = `whatsappMedia/${uid}/${crypto.randomUUID()}-${safeName}`;
-    try {
-      const task = uploadBytesResumable(ref(getStorage(app), path), file, { contentType: file.type, customMetadata: { originalName: safeName } });
-      await new Promise<void>((resolve, reject) => {
-        task.on('state_changed', snapshot => { progress = Math.round(snapshot.bytesTransferred / snapshot.totalBytes * 100); }, reject, () => resolve());
-      });
-      await httpsCallable(functions, 'manageWhatsAppMedia')({ action: 'register', storagePath: path, name: safeName, category });
-      notice = 'Saved to the shared WhatsApp media library.';
-      await load();
-    } catch (e) { error = e instanceof Error ? e.message : 'Upload failed.'; }
-    finally { uploading = false; input.value = ''; }
+    const input=event.currentTarget as HTMLInputElement,file=input.files?.[0];
+    if(!file||!app||!functions||uploading)return;
+    const uid=auth?.currentUser?.uid??getAuth(app).currentUser?.uid;
+    if(!uid){error='Sign in again before uploading media.';input.value='';return;}
+    uploading=true;progress=0;error='';notice='';imageUploadStatus='Checking selected file…';const chosenCategory=category;
+    try{
+      const image=await inspectWhatsAppImage(file);
+      if((auth?.currentUser?.uid??getAuth(app).currentUser?.uid)!==uid)return;
+      if(image){
+        if(!pendingImage||pendingImage.uid!==uid||pendingImage.name!==image.name||pendingImage.mimeType!==image.mimeType||pendingImage.base64!==image.base64||pendingImage.category!==chosenCategory)pendingImage={uid,name:image.name,mimeType:image.mimeType,base64:image.base64,category:chosenCategory,requestId:crypto.randomUUID()};
+        imageUploadStatus='Saving image securely to the media library…';
+        const result=(await httpsCallable(functions,'manageWhatsAppMedia',{timeout:120000})({action:'uploadImage',requestId:pendingImage.requestId,name:image.name,mimeType:image.mimeType,base64:image.base64,category:chosenCategory})).data as {id?:string;saved?:boolean};
+        if((auth?.currentUser?.uid??getAuth(app).currentUser?.uid)!==uid)return;
+        if(result.saved!==true||!result.id)throw Error('Image saving was not confirmed. Select the same file to retry.');
+        pendingImage=null;progress=100;notice='Saved to the shared WhatsApp media library.';await load();return;
+      }
+      if(!file.type||file.type.startsWith('image/')||/\.(jpe?g|png|heic|heif)$/i.test(file.name)){error=file.size>5*1024*1024?'Image exceeds 5 MB. Choose a smaller JPG or PNG.':'Choose an actual JPG or PNG. Export iPhone HEIC as JPEG first.';return;}
+      const allowed:Record<string,number>={'video/mp4':16*1024*1024,'video/3gpp':16*1024*1024,'application/pdf':100*1024*1024,'application/msword':100*1024*1024,'application/vnd.openxmlformats-officedocument.wordprocessingml.document':100*1024*1024,'application/vnd.ms-excel':100*1024*1024,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':100*1024*1024,'text/plain':100*1024*1024};
+      const max=allowed[file.type];if(!max){error='Supported files: JPG, PNG, MP4, 3GPP, PDF, Word, Excel and TXT.';return;}
+      if(file.size<=0||file.size>max){error='File is too large. Maximum for this type is '+formatSize(max)+'.';return;}
+      const safeName=file.name.replace(/[^a-zA-Z0-9._ -]/g,'_').slice(0,180),path='whatsappMedia/'+uid+'/'+crypto.randomUUID()+'-'+safeName;
+      imageUploadStatus='';const task=uploadBytesResumable(ref(getStorage(app),path),file,{contentType:file.type,customMetadata:{originalName:safeName}});
+      await new Promise<void>((resolve,reject)=>task.on('state_changed',snapshot=>{progress=Math.round(snapshot.bytesTransferred/snapshot.totalBytes*100);},reject,resolve));
+      if((auth?.currentUser?.uid??getAuth(app).currentUser?.uid)!==uid)return;
+      await httpsCallable(functions,'manageWhatsAppMedia')({action:'register',storagePath:path,name:safeName,category:chosenCategory});
+      notice='Saved to the shared WhatsApp media library.';await load();
+    }catch(e){if((auth?.currentUser?.uid??getAuth(app).currentUser?.uid)===uid){const code=(e as {code?:unknown})?.code,message=e instanceof Error?e.message:'';error=code==='functions/permission-denied'?'Your current role is not authorized to upload WhatsApp media.':message.includes('Private image storage access denied.')?'Secure media server lacks private storage access.':message.includes('Private image storage could not be verified.')?'Secure image storage could not be verified. Select the same file to retry.':e instanceof Error?e.message:'Upload not confirmed; no message was sent.';}}
+    finally{uploading=false;imageUploadStatus='';input.value='';}
   }
 
   async function send(item: MediaItem) {
@@ -97,7 +98,7 @@
         <select bind:value={category} aria-label="Media category">{#each categories as value}<option value={value}>{value}</option>{/each}</select>
         <label class="upload-button">＋ Upload & save<input type="file" accept="image/jpeg,image/png,video/mp4,video/3gpp,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/plain" onchange={uploadFile} disabled={uploading}/></label>
       </div>
-      {#if uploading}<div class="progress"><span style="width:{progress}%"></span></div><small>Uploading… {progress}%</small>{/if}
+      {#if uploading}<div class="progress"><span style="width:{progress}%"></span></div><small role="status">{imageUploadStatus||'Uploading… '+progress+'%'}</small>{/if}
       <input class="search" bind:value={search} placeholder="Search saved videos, photos and documents…" />
       <input class="caption" bind:value={caption} maxlength="1024" placeholder="Optional caption for the selected media…" />
       {#if error}<p class="error">{error}</p>{/if}

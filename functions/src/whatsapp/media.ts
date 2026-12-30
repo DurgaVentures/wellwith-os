@@ -3,6 +3,7 @@ import { getStorage } from 'firebase-admin/storage';
 import { defineSecret } from 'firebase-functions/params';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
+import { uploadWhatsAppLibraryImage } from './whatsappImageUpload.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -53,6 +54,8 @@ export const manageWhatsAppMedia = onCall(
     const db = getFirestore();
     const collection = db.collection('whatsappMedia');
     const action = request.data?.action;
+
+    if(action==='uploadImage')return uploadWhatsAppLibraryImage(db,staff.uid,String(request.auth?.token?.role??''),request.data);
 
     if (action === 'list') {
       const snapshot = await collection.orderBy('createdAt', 'desc').limit(200).get();
