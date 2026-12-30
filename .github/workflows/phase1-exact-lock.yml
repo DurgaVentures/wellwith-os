@@ -1,0 +1,24 @@
+name: Phase 1 exact lock generation
+on:
+  push:
+    branches: [dot/automation-studio-phase1-draft]
+    paths: [.github/workflows/phase1-exact-lock.yml, package.json]
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --package-lock-only --ignore-scripts --registry=https://registry.npmjs.org
+      - run: |
+          node -e 'const p=require("./package-lock.json").packages["node_modules/@xyflow/svelte"];if(p.version!=="2.1.0"||!p.integrity||!p.resolved.startsWith("https://registry.npmjs.org/"))process.exit(1);console.log(JSON.stringify({version:p.version,resolved:p.resolved,integrity:p.integrity,peerDependencies:p.peerDependencies}))'
+          npm view @xyflow/svelte@2.1.0 dist.integrity dist.tarball peerDependencies --json --registry=https://registry.npmjs.org
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phase1-exact-package-lock
+          path: package-lock.json
+          retention-days: 1
