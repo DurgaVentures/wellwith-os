@@ -14,7 +14,7 @@
 
   type Role = 'owner' | 'manager' | 'cashier' | 'inventory_manager' | 'accounts' | 'dispatch' | 'hr' | 'marketing' | 'telecaller';
   type UserStatus = 'active' | 'inactive';
-  type Tab = 'users' | 'add' | 'audit' | 'roles' | 'qr' | 'business' | 'automation' | 'integrations';
+  type Tab = 'users' | 'add' | 'audit' | 'roles' | 'qr' | 'business' | 'automation' | 'integrations' | 'development';
   type ViewState = 'checking_profile' | 'loading_users' | 'ready' | 'error';
 
   type UserProfile = {
@@ -60,13 +60,14 @@
   const accessModuleLabels: Record<ModuleKey, string> = {
     dashboard:'Dashboard',whatsapp:'WhatsApp',whatsappInbox:'WhatsApp Inbox',salesRecommendations:'Offers & Promotions',customerStoreMembers:'Online Store Members',customerSupport:'Customer Support Tickets',customerReorders:'Customer Reorder Queue',appOrders:'App Orders',pos:'Point of Sale',sales:'Sales Register',exhibitionPriceGuide:'Exhibition Price Guide',exhibitionAnalytics:'Exhibition Performance',gstInvoice:'GST Invoice & Printer',customers:'Customer CRM',posAnalytics:'Sales Analytics',gstReports:'GST Reports',productCategories:'Product Category Master',customerLedger:'Customer Ledger',supplierMaster:'Supplier Master',supplierLedger:'Supplier Ledger',returns:'Purchase Returns',products:'Product Master',crm:'CRM & Leads',books:'Books & Accounts',inventory:'Inventory',fulfilment:'Fulfilment & Dispatch',purchases:'Purchases & Goods Receipt',purchaseOrders:'Purchase Orders',salesReturns:'Sales Returns & Credit Notes',expenses:'Expenses',expensesMaster:'Expense Master',hr:'HR & Payroll',marketing:'Marketing',reports:'Reports & Analytics',settings:'Settings',admin:'Super Admin',exhibition:'Exhibition Management',wallet:'Staff Wallet',staffAttendance:'Staff Portal',leaveRequests:'Leave Management',lunchAdmin:'Staff attendance & lunch',attendanceCorrections:'Attendance Corrections',attendancePeriodReview:'Attendance Period Review',shiftSchedules:'Shift & Weekly-off Calendar',shiftAttendanceReview:'Shift-aware Attendance Review',payslips:'Payslips',holidayCalendar:'Holiday Calendar',announcements:'Announcements'
   };
-  type Section = 'staff'|'modules'|'business'|'automation'|'integrations'|'security';
+  type Section = 'staff'|'modules'|'business'|'automation'|'integrations'|'security'|'development';
   const sections:{id:Section;title:string;summary:string;tab:Tab;icon:string}[]=[
     {id:'staff',title:'Staff & Access',summary:'Profiles and roles',tab:'users',icon:'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M22 21v-2a4 4 0 0 0-3-3.9M16 3a4 4 0 0 1 0 8'},
     {id:'modules',title:'Module Manager',summary:'Effective module access',tab:'roles',icon:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'},
     {id:'business',title:'Business Settings',summary:'GST, invoices, operations',tab:'business',icon:'M3 21h18M5 21V5h14v16M9 9h2m2 0h2M9 13h2m2 0h2M10 21v-4h4v4'},
     {id:'automation',title:'Automation Centre',summary:'Routing and workflows',tab:'automation',icon:'M13 2 3 14h9l-1 8 10-12h-9z'},
     {id:'integrations',title:'Integrations',summary:'WhatsApp, push and QR',tab:'integrations',icon:'M10 13a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 11a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1'},
+    {id:'development',title:'Development',summary:'Release and check status',tab:'development',icon:'M8 6 2 12l6 6M16 6l6 6-6 6M14 4l-4 16'},
     {id:'security',title:'Security & Audit',summary:'Profile audit and safeguards',tab:'audit',icon:'M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11zM9 12l2 2 4-4'},
   ];
   type CentreAction = {section:Section;title:string;description:string;keywords:string;tab?:Tab;module?:ModuleKey};
@@ -85,6 +86,7 @@
     {section:'integrations',title:'WhatsApp configuration',description:'Existing approved templates, invoice delivery and payment connection checks.',keywords:'meta cloud api razorpay whatsapp template invoice configuration',module:'whatsapp'},
     {section:'integrations',title:'Staff order alerts',description:'Open App Orders to manage alerts for this device.',keywords:'push staff paid order notification app orders',module:'appOrders'},
     {section:'integrations',title:'Customer push notifications',description:'Open Offers & Promotions → Push notifications. Existing permissions still apply.',keywords:'push customer store app marketing notification',module:'salesRecommendations'},
+    {section:'development',title:'Development Control Centre',description:'Read-only public WELLWITH OS GitHub release, check and deployment metadata.',keywords:'development github release PR checks deployment build code',tab:'development'},
     {section:'security',title:'Administrative audit log',description:'Review existing append-only user profile audit entries.',keywords:'audit security change logs history',tab:'audit'},
   ];
   let centreSearch=$state('');
@@ -109,7 +111,7 @@
 
   const emptyNew = () => ({ uid: '', displayName: '', email: '', phone: '', department: '', role: 'cashier' as Role });
   let activeTab = $state<Tab>('users');
-  const currentSection=$derived<Section>(activeTab==='users'||activeTab==='add'?'staff':activeTab==='roles'?'modules':activeTab==='qr'||activeTab==='integrations'?'integrations':activeTab==='business'?'business':activeTab==='automation'?'automation':'security');
+  const currentSection=$derived<Section>(activeTab==='users'||activeTab==='add'?'staff':activeTab==='roles'?'modules':activeTab==='qr'||activeTab==='integrations'?'integrations':activeTab==='business'?'business':activeTab==='automation'?'automation':activeTab==='development'?'development':'security');
   let users = $state<UserProfile[]>([]);
   let audit = $state<AuditRecord[]>([]);
   let loading = $state(true);
@@ -604,6 +606,10 @@
       </tbody></table></div><RecordPager page={currentAuditPage} {pageSize} total={filteredAudit.length} onPage={(next)=>auditPage=next} label="audit records"/>{/if}
       <p class="sa-footnote">Audit records are append-only in the application. This V1 log covers user administration only; it is not yet a full audit trail of every transaction in the business.</p><div class="sa-protection"><div><b>Root Super Admin protection</b><p>The active Super Admin profile cannot be edited or deactivated here. Profiles are deactivated rather than deleted. Authentication accounts remain managed separately in Firebase Console; this screen never handles passwords.</p></div><span class="status-pill">Protected</span></div>
     </section>
+  {:else if activeTab==='development'}
+    {#key actorUid}
+      {#await import('./DevelopmentControlCentre.svelte')}<p role="status">Opening Development Control Centre…</p>{:then loaded}<loaded.default/>{:catch}<p role="alert">Development Control Centre could not load. Reopen the section to retry.</p>{/await}
+    {/key}
   {:else if activeTab==='roles'}
     <section class="panel sa-panel centre-module-panel">
       <div class="sa-panel-head"><div><h2>Module Manager</h2><p>Read-only application navigation access for each standard role.</p></div><span class="role-pill">Read-only</span></div>
