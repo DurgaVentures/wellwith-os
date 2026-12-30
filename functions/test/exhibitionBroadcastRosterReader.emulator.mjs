@@ -297,3 +297,26 @@ test('saved customer Lists: owner authorization, persistent filters, exact dynam
  assert.deepEqual((await db.doc('customers/list-exact-customer').get()).data(),before);
  const doc=(await db.doc('customerListDefinitions/'+saved.id).get()).data();assert.ok(!JSON.stringify(doc).includes('9000500000'));assert.equal(doc.createdBy,uid);
 });
+
+test('Create Broadcast from a live List resolves exact current unique customer identities without consent or writes',async()=>{
+ const {manageCustomerLists}=await import('../lib/customerLists/manageCustomerLists.js'),uid='results-owner',role='owner',campaignId=createHash('sha256').update('synthetic-result-campaign').digest('hex');
+ const invoke=(data,actor=uid,claim=role)=>manageCustomerLists.run({auth:{uid:actor,token:{role:claim}},data});
+ await db.doc('customers/result-27').update({status:'active'});
+ const filter={kind:'broadcast',campaignId,group:'failed',reason:'marketing_limit'},rows=await invoke({action:'rows',filter,page:1});
+ const input={action:'reviewBroadcastAudience',filter,revision:rows.revision,campaignId},before=await db.doc('customers/result-27').get(),attempts=(await db.collection('whatsappBroadcastAttempts').get()).size;
+ const review=await invoke(input);assert.equal(review.state,'review_only');assert.equal(review.selectedCount,1);assert.equal(review.matchedCustomers,1);assert.equal(review.deliveryPolicyHeld,1);assert.equal(review.permissionVerified,false);assert.equal(review.sendEnabled,false);assert.equal(review.campaignId,campaignId);assert.match(review.digest,/^[a-f0-9]{64}$/);assert.ok(!JSON.stringify(review).includes('9000200027'));assert.equal(review.identities,undefined);
+ await assert.rejects(()=>invoke(input,'fixture-cashier','cashier'),/Owner/);await assert.rejects(()=>invoke({...input,revision:'f'.repeat(64)}),/changed/);
+ await assert.rejects(()=>invoke({...input,campaignId:'e'.repeat(64)}),/changed/);await assert.rejects(()=>invoke({...input,filter:{...filter,allowSending:true}}),/Refresh the list/);
+ assert.deepEqual((await db.doc('customers/result-27').get()).data(),before.data());
+ await db.doc('customers/list-collision').set({status:'active',mobile:'9000999998',alternateMobile:'+919000200027'});
+ const ambiguous=await invoke(input);assert.equal(ambiguous.matchedCustomers,0);assert.equal(ambiguous.identityHeld,1);assert.notEqual(ambiguous.digest,review.digest);
+ await db.doc('customers/list-collision').delete();
+ await db.doc('customers/result-27').update({status:'inactive'});const inactive=await invoke(input);assert.equal(inactive.matchedCustomers,0);assert.equal(inactive.inactiveHeld,1);await db.doc('customers/result-27').update({status:'active'});
+ await db.doc('leads/list-linked-1').set({name:'Synthetic verified lead',mobile:'9000500000',customerId:'list-exact-customer',stage:'follow_up',source:'Exhibition'});
+ await db.doc('leads/list-linked-2').set({name:'Duplicate synthetic lead',mobile:'9000500000',customerId:'list-exact-customer',stage:'follow_up',source:'Exhibition'});
+ const lf={kind:'leads',stage:'follow_up'},lr=await invoke({action:'rows',filter:lf,page:1}),ld=await invoke({action:'reviewBroadcastAudience',filter:lf,revision:lr.revision});
+ assert.ok(ld.selectedCount>=3);assert.ok(ld.matchedCustomers>=1);assert.ok(ld.duplicateRows>=1);assert.ok(ld.identityHeld>=1);assert.equal(ld.sendEnabled,false);assert.equal(ld.permissionVerified,false);
+ const cf={kind:'customers',status:'active',channel:'exhibition',exhibitionId:'ex-1'},cr=await invoke({action:'rows',filter:cf,page:1}),cd=await invoke({action:'reviewBroadcastAudience',filter:cf,revision:cr.revision});
+ assert.equal(cd.selectedCount,cr.total);assert.ok(cd.matchedCustomers>=1);assert.equal(cd.sendEnabled,false);
+ assert.equal((await db.collection('whatsappBroadcastAttempts').get()).size,attempts);
+});

@@ -31,6 +31,18 @@ export function broadcastFailureCategory(r:Pick<RecipientRecord,'state'|'errorCo
 }
 const phone=(v:unknown)=>typeof v==='string'&&/^[+0-9 ()-]+$/.test(v.trim())?v.replace(/\D/g,'').replace(/^91(?=\d{10}$)|^0(?=\d{10}$)/,''):'';
 const safeName=(v:unknown)=>typeof v==='string'?v.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,150):'';
+/** Server-only exact shared source selection; no browser recipient projection. */
+export function validateRecordedBroadcastRows(rows:RecipientRecord[]){
+ const seen=new Set<string>();
+ for(const r of rows){if(!(Object.keys(RESULT_GROUPS) as ResultGroup[]).some(k=>(RESULT_GROUPS[k] as readonly string[]).includes(r.state))||!hex(r.recipientId)||!id(r.customerId)||!/^[6-9]\d{9}$/.test(r.mobile)||seen.has(r.recipientId))throw new HttpsError('failed-precondition','Recorded result identity unavailable.');seen.add(r.recipientId);}
+}
+export function recordedBroadcastResultRevision(rows:RecipientRecord[]){
+ return createHash('sha256').update(JSON.stringify(rows.map(r=>[r.recipientId,r.state,r.errorCode??null,r.providerStatusAt??null]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))))).digest('hex');
+}
+export function selectBroadcastResultRecords(rows:RecipientRecord[],selectedGroup:ResultGroup,reason?:string,deliveryState?:string){
+ validateRecordedBroadcastRows(rows);
+ return rows.filter(r=>(RESULT_GROUPS[selectedGroup] as readonly string[]).includes(r.state)&&(!reason||broadcastFailureCategory(r)===reason)&&(!deliveryState||r.state===deliveryState)).sort((a,b)=>selectedGroup==='failed'?(broadcastFailureCategory(a).localeCompare(broadcastFailureCategory(b))||a.recipientId.localeCompare(b.recipientId)):a.recipientId.localeCompare(b.recipientId));
+}
 const PAGE_SIZE=25;
 export async function readBroadcastResultRows(db:Firestore,uid:string,claim:string,input:{campaignId:unknown;group:unknown;page:unknown;reason?:unknown;deliveryState?:unknown;revision?:unknown}){
  if(!hex(input?.campaignId)||!group(input.group)||!Number.isSafeInteger(input.page)||Number(input.page)<1||Number(input.page)>Math.ceil(BROADCAST_MAX_RECIPIENTS/PAGE_SIZE)||input.reason!==undefined&&(input.group!=='failed'||typeof input.reason!=='string'||!Object.hasOwn(failLabels,input.reason))||input.deliveryState!==undefined&&(typeof input.deliveryState!=='string'||!(RESULT_GROUPS[input.group] as readonly string[]).includes(input.deliveryState))||input.revision!==undefined&&!hex(input.revision))throw new HttpsError('invalid-argument','Select a result page.');
@@ -39,14 +51,14 @@ export async function readBroadcastResultRows(db:Firestore,uid:string,claim:stri
   const [actor,head,docs]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(ref),tx.get(ref.collection('recipients').limit(BROADCAST_MAX_RECIPIENTS+1))]);
   if(!owner(actor.data(),claim))throw new HttpsError('permission-denied','Refresh Owner or Super Admin sign-in.');
   if(!head.exists||docs.size>BROADCAST_MAX_RECIPIENTS||head.get('state')==='staging'||head.get('count')!==docs.size)throw new HttpsError('failed-precondition','Complete recorded campaign results unavailable.');
-  const rows=docs.docs.map(d=>d.data() as RecipientRecord);
+  const rows=docs.docs.map(d=>d.data() as RecipientRecord);validateRecordedBroadcastRows(rows);
   const counts={delivered:0,failed:0,pending:0,held:0},stateCounts:Record<string,number>={},reasons=new Map<FailureCategory,number>(),byGroup=new Map<ResultGroup,RecipientRecord[]>();
   for(const r of rows){const category=(Object.keys(RESULT_GROUPS) as ResultGroup[]).find(k=>(RESULT_GROUPS[k] as readonly string[]).includes(r.state));if(!category||!hex(r.recipientId)||!id(r.customerId)||!/^[6-9]\d{9}$/.test(r.mobile))throw new HttpsError('failed-precondition','Recorded result identity unavailable.');counts[category]++;stateCounts[r.state]=(stateCounts[r.state]??0)+1;const list=byGroup.get(category)??[];list.push(r);byGroup.set(category,list);if(category==='failed'){const k=broadcastFailureCategory(r);reasons.set(k,(reasons.get(k)??0)+1);}}
   const failureReasons=[...reasons.entries()].map(([key,count])=>({key,label:failLabels[key],count})).sort((a,b)=>b.count-a.count||a.label.localeCompare(b.label));
-  const revision=createHash('sha256').update(JSON.stringify(rows.map(r=>[r.recipientId,r.state,r.errorCode??null,r.providerStatusAt??null]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))))).digest('hex');
+  const revision=recordedBroadcastResultRevision(rows);
   const base={campaignId:input.campaignId,group:selectedGroup,page,pageSize:PAGE_SIZE,counts,stateCounts,failureReasons,revision};
   if(input.revision&&input.revision!==revision)return {...base,state:'changed' as const,total:0,rows:[]};
-  const filtered=(byGroup.get(selectedGroup)??[]).filter(r=>(!reason||broadcastFailureCategory(r)===reason)&&(!input.deliveryState||r.state===input.deliveryState)).sort((a,b)=>selectedGroup==='failed'?(broadcastFailureCategory(a).localeCompare(broadcastFailureCategory(b))||a.recipientId.localeCompare(b.recipientId)):a.recipientId.localeCompare(b.recipientId));
+  const filtered=selectBroadcastResultRecords(rows,selectedGroup,reason,input.deliveryState as string|undefined);
   if(page>Math.max(1,Math.ceil(filtered.length/PAGE_SIZE)))return {...base,state:'changed' as const,total:filtered.length,rows:[]};
   const slice=filtered.slice((page-1)*PAGE_SIZE,page*PAGE_SIZE);
   const profiles=slice.length?await tx.getAll(...slice.map(r=>db.doc('customers/'+r.customerId))):[];
