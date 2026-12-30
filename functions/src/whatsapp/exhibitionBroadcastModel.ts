@@ -1,5 +1,6 @@
 /** Owner-approved exhibition broadcast state machine. No provider access here. */
 import {createHash} from 'node:crypto';
+import type {ExhibitionBinding} from './reusableBroadcastModel.js';
 import type {PrivateRecipient} from './exhibitionInstallCrossEventReview.js';
 // Available only through exact owner campaign approval; every new queue starts in review (OFF).
 export const BROADCAST_RUNTIME_ENABLED=true;
@@ -13,8 +14,9 @@ const hex=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s)
 const id=(s:unknown):s is string=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(s)&&!/^__.*__$/.test(s);
 const wamid=(s:unknown):s is string=>typeof s==='string'&&/^wamid\.[^\s/]{1,506}$/.test(s);
 export type DeliveryState='queued'|'held'|'sending'|'accepted'|'sent'|'delivered'|'read'|'failed'|'undeliverable'|'invalid_number'|'confirmed_no_account'|'uncertain';
-export type RecipientRecord=PrivateRecipient&{recipientId:string;recipientHash:string;state:DeliveryState;attemptId?:string;providerMessageId?:string;providerStatusAt?:number;errorCode?:number};
-export type Campaign={id:string;createdBy:string;templateId:string;templateName:string;language:string;templateDigest:string;manifestDigest:string;rosterDigest:string;accountId:string;phoneNumberId:string;createdAt:number;expiresAt:number;count:number;approvedAtMs?:number;sendUntil?:number;state:'staging'|'review'|'approved'|'stopped'};
+export type ReusableListBinding={kind:'list_marketing_v1';customerRevision:string;grantDigest:string;receiptId:string;scopeDigest:string;suppressionDigest:string;event?:ExhibitionBinding;parameters:string[]};
+export type RecipientRecord=PrivateRecipient&{listBinding?:ReusableListBinding;recipientId:string;recipientHash:string;state:DeliveryState;attemptId?:string;providerMessageId?:string;providerStatusAt?:number;errorCode?:number};
+export type Campaign={audienceKind?:'list_marketing_v1';id:string;createdBy:string;templateId:string;templateName:string;language:string;templateDigest:string;manifestDigest:string;rosterDigest:string;accountId:string;phoneNumberId:string;createdAt:number;expiresAt:number;count:number;approvedAtMs?:number;sendUntil?:number;state:'staging'|'review'|'approved'|'stopped'};
 export function sealBroadcastSnapshot(input:{uid:string;requestId:string;templateId:string;templateName:string;language:string;templateDigest:string;manifestDigest:string;accountId:string;phoneNumberId:string;now:number;recipients:PrivateRecipient[]}){
  const {uid,requestId,templateId,templateName,language,templateDigest,manifestDigest,accountId,phoneNumberId,now,recipients}=input;
  if(!id(uid)||!id(requestId)||!/^\d{1,64}$/.test(templateId)||!id(templateName)||!id(language)||!hex(templateDigest)||!hex(manifestDigest)||!/^\d{1,64}$/.test(accountId)||!/^\d{1,64}$/.test(phoneNumberId)||!Number.isSafeInteger(now)||now<=0||!Array.isArray(recipients)||recipients.length<1||recipients.length>BROADCAST_MAX_RECIPIENTS)throw Error('Invalid verified broadcast snapshot');
@@ -29,7 +31,7 @@ export function sealBroadcastSnapshot(input:{uid:string;requestId:string;templat
  return {campaign,rows};
 }
 export function digestBroadcastRecipients(rows:RecipientRecord[]){
- return hash(JSON.stringify(rows.map(r=>[r.recipientId,r.recipientHash,r.customerId,r.mobile,r.eventId,r.eventRevision,r.eventLabel,[...r.evidenceDigest].sort()]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])))));
+ return hash(JSON.stringify(rows.map(r=>[r.recipientId,r.recipientHash,r.customerId,r.mobile,r.eventId,r.eventRevision,r.eventLabel,[...r.evidenceDigest].sort(),...(r.listBinding?[[r.listBinding.kind,r.listBinding.customerRevision,r.listBinding.grantDigest,r.listBinding.receiptId,r.listBinding.scopeDigest,r.listBinding.suppressionDigest,r.listBinding.event?[r.listBinding.event.id,r.listBinding.event.revision,r.listBinding.event.label,r.listBinding.event.sourceDigest,r.listBinding.event.sourcePath,r.listBinding.event.sourceRevision]:null,r.listBinding.parameters]]:[])]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])))));
 }
 export function canApproveCampaign(c:Campaign,rows:RecipientRecord[],fresh:{rosterDigest:string;manifestDigest:string;templateDigest:string},uid:string,now:number,confirmed:boolean){
  return confirmed===true&&id(uid)&&c.createdBy===uid&&c.state==='review'&&now>=c.createdAt&&now<c.expiresAt&&rows.length===c.count&&rows.every(r=>r.state==='queued'&&!r.attemptId)&&digestBroadcastRecipients(rows)===c.rosterDigest&&fresh.rosterDigest===c.rosterDigest&&fresh.manifestDigest===c.manifestDigest&&fresh.templateDigest===c.templateDigest;

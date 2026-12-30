@@ -5,9 +5,9 @@ import {createHash} from 'node:crypto';
 import {classifyReviewedScope,deploymentBatches,deploySerial,verifyFunctionOutput} from '../scripts/deploy-functions-serial.mjs';
 const workflow=readFileSync(new URL('../.github/workflows/deploy-role-claim-functions.yml',import.meta.url),'utf8');
 const raw=workflow.match(/node scripts\/deploy-functions-serial[.]mjs deploy (functions:[^\n]+)/)?.[1].trim();
-const manifest={reviewKind:'reviewed_crm_telecalling_stage2',reviewedExports:['recordCrmLeadCall'],before:'de140da17be743e10d9ae85233db4329674c3c8f',paths:['functions/src/whatsapp/one.ts','scripts/ci.mjs','scripts/functions-deploy-reviewed-scope.json'],blobs:{'functions/src/whatsapp/one.ts':'c'.repeat(40),'scripts/ci.mjs':'d'.repeat(40)}};
+const manifest={reviewKind:'reviewed_reusable_list_broadcast',reviewedExports:["whatsappWebhook","manageCustomerLists","manageWhatsAppBroadcastCentre"],before:'6a8f24eed1a3e377b0391e61594a68d8d4f5f13b',paths:['functions/src/whatsapp/one.ts','scripts/ci.mjs','scripts/functions-deploy-reviewed-scope.json'],blobs:{'functions/src/whatsapp/one.ts':'c'.repeat(40),'scripts/ci.mjs':'d'.repeat(40)}};
 const evidence={event:{ref:'refs/heads/main',forced:false,deleted:false,before:manifest.before,after:'b'.repeat(40)},head:'b'.repeat(40),files:manifest.paths,blobs:manifest.blobs,manifest};
-const scoped=['functions:recordCrmLeadCall'];
+const scoped=["functions:whatsappWebhook","functions:manageCustomerLists","functions:manageWhatsAppBroadcastCentre"];
 const output=(targets)=>targets.filter(t=>t!=='storage').map(t=>'functions['+t.slice(10)+'(asia-south1)] Successful update operation.').join('\n');
 const mock=args=>({status:0,output:output(args[2].split(','))});
 test('full fallback retains complete allowlist once each, bounded batches, storage last and trigger first separately',()=>{
@@ -26,7 +26,7 @@ test('only exact reviewed push/source blobs qualify, all unknown/force/mixed pat
  assert.equal(classifyReviewedScope(evidence),'scoped');
  for(const e of [{...evidence,event:{...evidence.event,forced:true}},{...evidence,event:{...evidence.event,before:'d'.repeat(40)}},{...evidence,event:{...evidence.event,ref:'refs/heads/other'}},{...evidence,files:[...evidence.files,'functions/src/index.ts']},{...evidence,files:evidence.files.slice(0,1)},{...evidence,blobs:{'functions/src/whatsapp/one.ts':'d'.repeat(40)}},{...evidence,manifest:{...manifest,reviewedExports:['reviewExhibitionDatedRoster']}},{...evidence,manifest:{...manifest,before:'8ddad93f9373c1bc56968f42d943ba8e06c3dfcf'}},{...evidence,manifest:{...manifest,reviewKind:'unknown'}},{...evidence,manifest:null}])assert.equal(classifyReviewedScope(e),'full');
 });
-test('exact CRM telecalling Stage 2 scope runs serially, all full-mode and failure invariants preserved',()=>{
+test('exact reusable list broadcast scope runs serially, all full-mode and failure invariants preserved',()=>{
  const calls=[],logs=[];const run=args=>{calls.push(args);return mock(args);};
  assert.deepEqual(deploySerial(raw,'scoped',run,line=>logs.push(line)),scoped.map(x=>[x]));assert.deepEqual(calls.map(c=>c[2]),scoped);assert.ok(calls.every(c=>c[4]==='wellwithosnew'&&c.includes('--non-interactive')&&c.includes('--force')));
  const fullCalls=[];deploySerial(raw,'full',args=>{fullCalls.push(args);return mock(args);},()=>{});assert.deepEqual(fullCalls.map(c=>c[2]).flatMap(x=>x.split(',')),raw.split(','));assert.ok(fullCalls.every(c=>c[4]==='wellwithosnew'&&c.includes('--non-interactive')&&c.includes('--force')));
@@ -35,4 +35,14 @@ test('exact CRM telecalling Stage 2 scope runs serially, all full-mode and failu
  assert.throws(()=>verifyFunctionOutput(['functions:manageWhatsAppMedia'],'functions[manageWhatsAppMedia(asia-south1)] Skipped (No changes detected)','scoped'));
  assert.doesNotThrow(()=>verifyFunctionOutput(['functions:manageWhatsAppMedia'],'functions[manageWhatsAppMedia(asia-south1)] Skipped (No changes detected)','full'));
  assert.throws(()=>verifyFunctionOutput(['functions:manageWhatsAppMedia'],'functions[manageWhatsAppMedia(us-central1)] Successful update operation.','full'));
+});
+
+test('actual exact reviewed manifest witnesses every path and forces full fallback for each drift',()=>{
+ const actual=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
+ assert.equal(actual.before,'6a8f24eed1a3e377b0391e61594a68d8d4f5f13b');assert.equal(actual.reviewedSourceHead,'a206c5aabe7ad289ae8befb4e54da6fff2ec8fd1');assert.deepEqual(actual.reviewedExports,["whatsappWebhook","manageCustomerLists","manageWhatsAppBroadcastCentre"]);
+ const blobs={};for(const p of Object.keys(actual.blobs)){const bytes=readFileSync(new URL('../'+p,import.meta.url));blobs[p]=createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');assert.equal(blobs[p],actual.blobs[p],p);}
+ const e={event:{ref:'refs/heads/main',forced:false,deleted:false,before:actual.before,after:'b'.repeat(40)},head:'b'.repeat(40),files:actual.paths,blobs,manifest:actual};assert.equal(classifyReviewedScope(e),'scoped');
+ for(const p of Object.keys(blobs))assert.equal(classifyReviewedScope({...e,blobs:{...blobs,[p]:'0'.repeat(40)}}),'full',p);
+ for(const p of ['firestore.rules','firestore.indexes.json','.github/workflows/deploy-role-claim-functions.yml','functions/src/index.ts'])assert.equal(classifyReviewedScope({...e,files:[...e.files,p]}),'full',p);
+ assert.deepEqual(deploymentBatches(raw,'scoped').flat(),["functions:whatsappWebhook","functions:manageCustomerLists","functions:manageWhatsAppBroadcastCentre"]);assert.ok(["functions:whatsappWebhook","functions:manageCustomerLists","functions:manageWhatsAppBroadcastCentre"].every(v=>raw.split(',').includes(v)));
 });

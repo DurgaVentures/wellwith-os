@@ -12,6 +12,9 @@ on:
       - 'src/modules/whatsapp/whatsappImageFile.ts'
       - 'tests/whatsapp-reviewed-templates.browser.mjs'
       - 'functions/src/whatsapp/exhibitionBroadcast*.ts'
+      - 'functions/src/whatsapp/reusableBroadcast*.ts'
+      - 'functions/test/reusableBroadcast.emulator.mjs'
+      - 'src/modules/whatsapp/ReusableListCampaign.svelte'
       - 'functions/src/whatsapp/exhibitionDatedRosterAudit.ts'
       - 'functions/test/exhibitionDatedRosterAudit.emulator.mjs'
       - 'src/modules/whatsapp/ExhibitionDatedRosterAudit.svelte'
@@ -47,6 +50,10 @@ jobs:
         run: |
           printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18496},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/broadcast-roster.json
           ./node_modules/.bin/firebase emulators:exec --config /tmp/broadcast-roster.json --project demo-broadcast-roster --only firestore "GCLOUD_PROJECT=demo-broadcast-roster node --test functions/test/exhibitionBroadcastRosterReader.emulator.mjs"
+      - name: Isolated reusable list campaign scope and one-attempt transport
+        run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18496},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/reusable-broadcast.json
+          ./node_modules/.bin/firebase emulators:exec --config /tmp/reusable-broadcast.json --project demo-reusable-broadcast --only firestore "GCLOUD_PROJECT=demo-reusable-broadcast node --test functions/test/reusableBroadcast.emulator.mjs"
       - name: Isolated unmatched exhibition dated source audit
         run: |
           printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18696},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/exhibition-dates.json
