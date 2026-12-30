@@ -1840,28 +1840,9 @@ service cloud.firestore {
 
       // Authorized by owner: cashier can read all CRM leads.
       allow read: if canReadLead() || isCashier();
-      allow create: if canCreateLead()
-        && request.resource.data.leadNo is string
-        && (!request.resource.data.leadNo.matches('^LD-[0-9]+$')
-          || leadNumberSequenceUnlocked())
-        && request.resource.data.name is string
-        && request.resource.data.name.size() > 0
-        && request.resource.data.mobile.matches('^[0-9]{10}$')
-        && validLeadStage(request.resource.data.stage)
-        && (request.resource.data.stage != 'converted' || validPosExhibitionLeadCreate())
-        && validLeadCampaign()
-        && (request.resource.data.stage != 'lost' || (request.resource.data.lostReason is string && request.resource.data.lostReason.size() > 0))
-        && request.resource.data.customerType in ['retail', 'b2b', 'online']
-        && request.resource.data.estimatedValue is number
-        && request.resource.data.estimatedValue >= 0
-        && isCreatedByCaller()
-        && isUpdatedByCaller()
-        && request.resource.data.keys().hasOnly([
-          'leadNo', 'name', 'mobile', 'alternateMobile', 'email', 'address', 'city', 'state', 'pincode', 'postOffice', 'customerType', 'interest',
-          'source', 'stage', 'priority', 'assignedTo', 'assignedToUid', 'followUpDate',
-          'estimatedValue', 'notes', 'customerId', 'lostReason', 'createdAt', 'createdBy',
-          'updatedAt', 'updatedBy', 'convertedAt', 'convertedBy', 'lostAt', 'lostBy', 'campaignId', 'campaignCode', 'campaignName', 'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'exhibitionId', 'exhibitionName', 'exhibitionVenue', 'exhibitionCity', 'latestInvoiceNo', 'convertedInvoiceNos', 'latestSaleId'
-        ]);
+      // Only trusted server-side WhatsApp intake creates new lead records.
+      // Client direct writes cannot establish verified inbound provenance.
+      allow create: if false;
 
       function validLeadRenumberingSequence(migrationId) {
         let sequence = get(/databases/$(database)/documents/invoiceSequences/crm_leads_permanent).data;
@@ -1942,7 +1923,7 @@ service cloud.firestore {
         ]));
       }
 
-      allow update: if validLeadUpdate();
+      allow update: if request.resource.data.get('source','') == resource.data.get('source','') && validLeadUpdate();
 
       // Only the root Super Admin may delete a lead document. Child history
       // subcollections remain immutable and are intentionally retained.

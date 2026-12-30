@@ -18,8 +18,8 @@ test('marked-sale trigger must deploy successfully before updated prepare action
  assert.doesNotMatch(prepareBlock,/functions:materializeTelecallerPosFollowUp|continue-on-error|always\(\)/);
  assert.match(prepareBlock,/functions:voidDuplicateCounterExpenses,/);
 });
-test('new POS requires confirmed prepare before invoice sequence or stock/invoice transaction',()=>{
- const prepare=pos.indexOf("action:'prepareTelecallerPosCrm'"),mustConfirm=pos.indexOf("if(result?.prepared!==true)throw",prepare),sequence=pos.indexOf("billingStep = 'initializing the invoice sequence'",prepare),checkout=pos.indexOf("billingStep = 'starting the stock and invoice transaction'",prepare);
- assert.ok(prepare>=0&&mustConfirm>prepare&&sequence>mustConfirm&&checkout>sequence);
- assert.match(pos.slice(prepare-100,prepare+70),/await httpsCallable/);
+test('new POS does not prepare or create a lead from billing; existing CRM sale conversion remains',()=>{
+ assert.doesNotMatch(pos,/action:'prepareTelecallerPosCrm'|crmFollowUpMaterialization:|pos_mobile_\$\{|tx\.set\(exhibitionLeadRef/);
+ assert.match(pos,/tx\.update\(appliedCrmLeadRef/);
+ assert.match(pos,/tx\.set\(saleRef/);
 });

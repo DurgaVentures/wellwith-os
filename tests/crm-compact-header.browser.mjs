@@ -68,24 +68,20 @@ try {
    assert.ok(geometry.queue.bottom<geometry.fold,'search and filters visible without scrolling');
    assert.ok(geometry.lead.top<geometry.fold,'first real lead starts above fold');
    assert.ok(geometry.metrics.height<=(width<=650?125:100),'compact daily metrics');
-   const add=header.getByRole('button',{name:/Add lead/});assert.ok(await add.isVisible());assert.ok(await add.isEnabled());
-   const tools=header.locator('details.crm-heading-tools'),expected=role==='super_admin'?3:['owner','manager'].includes(role)?2:role==='telecaller'?1:0;
+   const add=header.getByRole('button',{name:/Add lead/});assert.equal(await add.count(),0);
+   const tools=header.locator('details.crm-heading-tools'),expected=role==='cashier'?0:1;
    if(expected){
     assert.equal(await tools.count(),1);assert.equal(await tools.getAttribute('open'),null);assert.equal(await tools.locator('button:visible').count(),0);
     const summary=tools.locator('summary');await summary.focus();await summary.press('Enter');assert.ok(await tools.evaluate(el=>el.open));assert.equal(await tools.locator('button:visible').count(),expected);
-    assert.equal(await tools.getByRole('button',{name:'Sync past POS customers',exact:true}).count(),['super_admin','owner','manager'].includes(role)?1:0);
-    assert.equal(await tools.getByRole('button',{name:'Sync exhibition conversions',exact:true}).count(),role==='super_admin'?1:0);
+    assert.equal(await tools.getByRole('button',{name:'Sync past POS customers',exact:true}).count(),0);
+    assert.equal(await tools.getByRole('button',{name:'Sync exhibition conversions',exact:true}).count(),0);
     const menu=tools.locator('.crm-heading-tool-list');assert.ok(await menu.evaluate(el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1;}),'Tools must remain within viewport');
     const csv=tools.getByRole('button',{name:'Export CSV',exact:true});assert.ok(await csv.isEnabled());
-    for(const [name,pattern] of [['Sync past POS customers',/Create one CRM follow-up lead/],['Sync exhibition conversions',/Reconcile existing Exhibition CRM leads/]]){
-     const button=tools.getByRole('button',{name,exact:true});if(await button.count()){let seen='';p.once('dialog',async d=>{seen=d.message();await d.dismiss();});await button.click();assert.match(seen,pattern);}
-    }
     const download=p.waitForEvent('download');await csv.click();const file=await download;assert.match(file.suggestedFilename(),/^wellwith-crm-leads-/);
     assert.equal(await p.getByRole('button',{name:'Export CSV',exact:true}).filter({visible:true}).count(),1);
     const search=controls.getByRole('textbox').first();await search.fill('No such synthetic lead');assert.ok(await csv.isDisabled());await search.fill('');assert.ok(await csv.isEnabled());
     await summary.focus();await summary.press('Enter');assert.equal(await tools.getAttribute('open'),null);
    }else{assert.equal(await tools.count(),0);assert.equal(await p.getByRole('button',{name:'Export CSV',exact:true}).filter({visible:true}).count(),0);}
-   await add.click();const form=p.getByRole('dialog',{name:'Add new lead'});await form.waitFor();await form.getByRole('button',{name:'Cancel',exact:true}).click();
    assert.equal(await p.evaluate(()=>window.__directWrites??0),0);assert.equal(await p.evaluate(()=>window.__calls?.length??0),0);
    await overflow(p,role+' '+width);await photo(p,`crm-header-after-${width}-${role}`);console.log('PASS compact CRM header',width,role);
   }finally{await p.close();}

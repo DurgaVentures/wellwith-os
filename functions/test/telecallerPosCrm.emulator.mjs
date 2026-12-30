@@ -32,24 +32,26 @@ test('bound preparation rejects wrong roles, mismatched identity and replay payl
  await assert.rejects(prepareTelecallerPosCrm(db,uid,input('sale-1',{channel:'store'})),{code:'already-exists'});
  assert.equal((await db.collection('leads').get()).size,0);
 });
-test('exact committed sale has one protected POS follow-up and one event conversion; replay does not alter sales or stock',async()=>{
+test('exact committed sale is skipped; replay does not create leads or alter sales or stock',async()=>{
  const s=await commit(1,'sale-1');
  const attempts=await Promise.allSettled([materializeTelecallerPosCrm(db,'sale-1'),materializeTelecallerPosCrm(db,'sale-1')]);
  // Firestore emulator can close one contended transaction before its SDK retry;
  // the production create trigger retries, so exercise that exact redelivery.
  const results=[];for(const r of attempts){if(r.status==='fulfilled')results.push(r.value);else{assert.equal(r.reason.code,3);assert.match(String(r.reason.message),/Transaction is invalid or closed/);results.push(await materializeTelecallerPosCrm(db,'sale-1'));}}
- assert.equal(results.filter(x=>x==='completed').length,1);assert.equal(results.filter(x=>x==='replayed').length,1);
- const l=await get('leads/pos_mobile_'+mobile),e=await get('leads/exh_event_'+customerId);assert.equal(l.assignedToUid,'other');assert.equal(e.assignedToUid,uid);assert.equal(e.estimatedValue,750);assert.deepEqual(e.convertedInvoiceNos,[s.invoiceNo]);assert.deepEqual(await get('sales/sale-1'),s);
+ assert.equal(results.filter(x=>x==='skipped').length,1);assert.equal(results.filter(x=>x==='replayed').length,1);
+ assert.equal((await db.collection('leads').get()).size,0);
+ assert.equal((await get('telecallerPosCrmRequests/sale-1')).skipReason,'whatsapp_only_lead_intake');
+ assert.deepEqual(await get('sales/sale-1'),s);
  assert.equal((await db.collection('inventoryMovements').get()).size,0);assert.equal((await db.collection('whatsappInvoicePermissions').get()).size,0);
 });
-test('repeat sales processed out of order accumulate once without replacing original general lead or latest invoice',async()=>{
- const leadBefore=await get('leads/pos_mobile_'+mobile);
+test('repeat sales processed out of order do not recreate archived or modify WhatsApp leads',async()=>{
+ const wa={source:'WhatsApp',mobile,stage:'new',assignedToUid:uid};await db.doc('leads/whatsapp-existing').set(wa);
  await prepareTelecallerPosCrm(db,uid,input('sale-2'));const s2=await commit(2,'sale-2');
  await prepareTelecallerPosCrm(db,uid,input('sale-3'));const s3=await commit(3,'sale-3');
- assert.equal(await materializeTelecallerPosCrm(db,'sale-3'),'completed');assert.equal(await materializeTelecallerPosCrm(db,'sale-2'),'completed');
+ assert.equal(await materializeTelecallerPosCrm(db,'sale-3'),'skipped');assert.equal(await materializeTelecallerPosCrm(db,'sale-2'),'skipped');
  assert.equal(await materializeTelecallerPosCrm(db,'sale-2'),'replayed');
- const e=await get('leads/exh_event_'+customerId);assert.equal(e.estimatedValue,2250);assert.equal(e.latestInvoiceNo,s3.invoiceNo);assert.equal(e.latestSaleId,'sale-3');assert.ok(e.convertedInvoiceNos.includes(s2.invoiceNo));assert.deepEqual(await get('leads/pos_mobile_'+mobile),leadBefore);
- assert.equal((await db.collection('leads').get()).size,2);assert.equal((await db.collection('sales').get()).size,3);
+ assert.deepEqual(await get('leads/whatsapp-existing'),wa);
+ assert.equal((await db.collection('leads').get()).size,1);assert.equal((await db.collection('sales').get()).size,3);
 });
 test('no receipt, mismatched customer/actor, wrong channel or uncommitted sale cannot create a CRM record',async()=>{
  const prior=await get('leads/exh_event_'+customerId);

@@ -96,20 +96,19 @@ export async function replaceStoreInvoice(db:Firestore,uid:string,input:unknown,
   }
   const invoiceNo=review.numbering.nextCandidate;
   const result={saved:true,originalInvoiceNo:d.invoiceNo,replacementSaleId:replacementRef.id,replacementInvoiceNo:invoiceNo};
-  // Normal POS customer + exhibition lead identity, without new customer or order count.
+  // Preserve the customer and invoice-linked care; never create CRM leads during a transfer.
   let customerPlan:{ref:FirebaseFirestore.DocumentReference;patch:DocumentData}|null=null;
   let posLeadPlan:{ref:FirebaseFirestore.DocumentReference;patch:DocumentData}|null=null;
-  let eventLeadPlan:{ref:FirebaseFirestore.DocumentReference;patch:DocumentData;existing:boolean}|null=null;
   let followUp:DocumentData|null=null;
   if(s.customerId){
    requireState(key(s.customerId)&&mobile(s.customerMobile),'Customer identity needs review.');
    const phone=mobile(s.customerMobile),customerRef=db.doc('customers/'+s.customerId),posLeadRef=db.doc('leads/pos_mobile_'+phone);
-   const eventKey=d.eventId.toLowerCase().replace(/[^a-z0-9_-]+/g,'_').replace(/^_+|_+$/g,'').slice(0,48);
-   const eventLeadRef=db.doc('leads/exh_'+eventKey+'_'+s.customerId);
-   const [customer,posLead,eventLead,assignment,latestLinks,convertedLinks]=await Promise.all([tx.get(customerRef),tx.get(posLeadRef),tx.get(eventLeadRef),tx.get(db.doc('businessSettings/crmAssignment')),tx.get(db.collection('leads').where('latestInvoiceNo','==',d.invoiceNo).limit(21)),tx.get(db.collection('leads').where('convertedInvoiceNos','array-contains',d.invoiceNo).limit(21))]);
-   const c=customer.data(),p=posLead.data(),l=eventLead.data()??{};
+   const [customer,posLead,assignment,latestLinks,convertedLinks]=await Promise.all([tx.get(customerRef),tx.get(posLeadRef),tx.get(db.doc('businessSettings/crmAssignment')),tx.get(db.collection('leads').where('latestInvoiceNo','==',d.invoiceNo).limit(21)),tx.get(db.collection('leads').where('convertedInvoiceNos','array-contains',d.invoiceNo).limit(21))]);
+   const c=customer.data(),p=posLead.data();
    requireState(c?.status==='active'&&mobile(c.mobile)===phone&&(!c.mobileNormalized||c.mobileNormalized===phone)&&Number.isSafeInteger(c.totalOrders)&&c.totalOrders>0,'Customer record requires reconciliation.');
-   requireState(p&&p.customerId===s.customerId&&mobile(p.mobile)===phone,'Existing POS customer lead needs reconciliation.');
+   // Absence of a legacy POS lead after archival is valid. Existing invoice
+   // link checks stay intact; no new lead is required or manufactured.
+   requireState(!p||(p.customerId===s.customerId&&mobile(p.mobile)===phone),'Existing POS customer lead needs reconciliation.');
    requireState([...latestLinks.docs,...convertedLinks.docs].every(x=>x.id===posLeadRef.id),'Another CRM lead references the original invoice. Reconcile the CRM linkage first.');
    const firstPurchase=sameTime(c.createdAt,s.createdAt)&&c.acquisitionSource==='store'&&c.acquisitionChannel==='store';
    const cp:DocumentData={};
@@ -117,25 +116,13 @@ export async function replaceStoreInvoice(db:Firestore,uid:string,input:unknown,
    if(firstPurchase)Object.assign(cp,{acquisitionSource:'exhibition',acquisitionChannel:'exhibition',acquisitionEventId:d.eventId,acquisitionEventName:event.eventName,acquisitionEventCity:event.city??''});
    if(Object.keys(cp).length)customerPlan={ref:customerRef,patch:{...cp,updatedAt:stamp(),updatedBy:uid}};
    const pp:DocumentData={};
-   if(p.latestInvoiceNo===d.invoiceNo)Object.assign(pp,{latestInvoiceNo:invoiceNo,latestSaleId:replacementRef.id});
-   if(Array.isArray(p.convertedInvoiceNos)&&p.convertedInvoiceNos.includes(d.invoiceNo))pp.convertedInvoiceNos=[...new Set(p.convertedInvoiceNos.map((n:string)=>n===d.invoiceNo?invoiceNo:n))];
-   if(p.leadNo==='POS-'+d.invoiceNo&&p.source==='POS Store'&&sameTime(p.createdAt,s.createdAt)){
-    pp.source='POS Exhibition';
-    if(p.stage==='new')pp.stage='follow_up';
-    const originalNote='Customer purchased through POS. First invoice: '+d.invoiceNo+'. Assign to a telecaller for repeat-purchase follow-up.';
-    if(p.notes===originalNote)pp.notes='Exhibition purchase already completed. Replacement invoice: '+invoiceNo+'. Original cancelled: '+d.invoiceNo+'.';
-   }
+   if(p?.latestInvoiceNo===d.invoiceNo)Object.assign(pp,{latestInvoiceNo:invoiceNo,latestSaleId:replacementRef.id});
+   if(p&&Array.isArray(p.convertedInvoiceNos)&&p.convertedInvoiceNos.includes(d.invoiceNo))pp.convertedInvoiceNos=[...new Set(p.convertedInvoiceNos.map((n:string)=>n===d.invoiceNo?invoiceNo:n))];
    if(Object.keys(pp).length)posLeadPlan={ref:posLeadRef,patch:{...pp,updatedAt:stamp(),updatedBy:uid}};
-   const prior=l.convertedInvoiceNos??[];
-   requireState(!eventLead.exists||(l.source==='Exhibition'&&l.customerId===s.customerId&&mobile(l.mobile)===phone&&(!l.exhibitionId||l.exhibitionId===d.eventId)&&Array.isArray(prior)&&prior.every((n:unknown)=>typeof n==='string')&&!prior.includes(invoiceNo)&&Number.isFinite(l.estimatedValue)&&l.estimatedValue>=0),'Exhibition CRM lead needs reconciliation.');
    const a=assignment.data(),assigned=a?.enabled===true&&key(a.defaultAssigneeUid);
-   const assigneeUid=assigned?a!.defaultAssigneeUid:(p.assignedToUid||uid),assignee=assigned?(a!.defaultAssigneeName??''):(p.assignedTo||actor.get('displayName')||'Exhibition Team');
+   const assigneeUid=assigned?a!.defaultAssigneeUid:(p?.assignedToUid||uid),assignee=assigned?(a!.defaultAssigneeName??''):(p?.assignedTo||actor.get('displayName')||'Exhibition Team');
    const summary=s.items.map((i:DocumentData)=>String(i.productName??'')).join(', ').slice(0,500);
    followUp={sourceChannel:'exhibition',dueAt:Timestamp.fromMillis(Date.now()+86400000),status:'pending',assignedToUid:assigneeUid,assignedToName:assignee,productSummary:summary,saleTotal:s.total,createdAt:stamp(),createdBy:uid,callHistory:[]};
-   const converted={stage:'converted',estimatedValue:(eventLead.exists?l.estimatedValue:0)+s.total,latestInvoiceNo:invoiceNo,latestSaleId:replacementRef.id,convertedInvoiceNos:[...prior,invoiceNo],convertedAt:l.convertedAt??stamp(),convertedBy:l.convertedBy??uid,updatedAt:stamp(),updatedBy:uid};
-   eventLeadPlan={ref:eventLeadRef,existing:eventLead.exists,patch:eventLead.exists?converted:{
-    leadNo:'EXH-'+event.startDate.replace(/-/g,'')+'-'+s.customerId.slice(-6).toUpperCase(),name:s.customerName,mobile:phone,alternateMobile:s.customerAlternateMobile??'',email:'',address:'',city:'',state:'',pincode:'',postOffice:'',customerType:'retail',interest:summary,source:'Exhibition',priority:'normal',assignedTo:assignee,assignedToUid:assigneeUid,followUpDate:'',notes:'Exhibition purchase corrected from '+d.invoiceNo+'.',customerId:s.customerId,exhibitionId:d.eventId,exhibitionName:event.eventName,exhibitionVenue:event.venue??'',exhibitionCity:event.city??'',createdAt:stamp(),createdBy:uid,...converted,
-   }};
   }
   // ALL reads above, writes below. Source/target quantities never come from the client.
   for(const p of plans){
@@ -163,7 +150,6 @@ export async function replaceStoreInvoice(db:Firestore,uid:string,input:unknown,
   tx.create(auditRef,{correctionType:'store_to_exhibition',intent,saleId:d.saleId,invoiceNo:d.invoiceNo,replacementSaleId:replacementRef.id,replacementInvoiceNo:invoiceNo,actor:uid,reason:d.reason,...(d.transferConfirmed?{transferConfirmed:true,originalDeliveryState:deliveryReview.delivery.state,originalPdfMetadataProofDigest:deliveryReview.issuedPdfEvidence.metadataProofDigest??null,originalPdfArchived:!!delivered,...(delivered?{originalPdfArchiveId:d.saleId,originalPdfSha256:delivered.pdfSha256}: {})}:{neverIssued:true,physicalBatchConfirmed:true}),originalSaleVersion:orig.updateTime!,eventId:d.eventId,reviewDigest:d.reviewDigest,originalSaleDate:s.saleDate,originalIssueDate:s.invoiceIssueDate,originalTotal:s.total,originalPaidAmount:s.paidAmount,originalStatus:s.status,originalPaymentStatus:s.paymentStatus,paymentRetained:true,originalMovementIds:plans.map(p=>p.row.movementId),reversalMovementIds:plans.map(p=>p.rev.id),replacementMovementIds:plans.map(p=>p.out.id),createdAt:stamp()});
   if(customerPlan)tx.update(customerPlan.ref,customerPlan.patch);
   if(posLeadPlan)tx.update(posLeadPlan.ref,posLeadPlan.patch);
-  if(eventLeadPlan)eventLeadPlan.existing?tx.update(eventLeadPlan.ref,eventLeadPlan.patch):tx.create(eventLeadPlan.ref,eventLeadPlan.patch);
   return {...result,alreadySaved:false};
  });
 }

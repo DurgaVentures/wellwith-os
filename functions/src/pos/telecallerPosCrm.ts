@@ -34,9 +34,9 @@ export async function prepareTelecallerPosCrm(db:Firestore,uid:string,d:any){
  });
 }
 
-// Only the exact committed sale matching the prior authenticated receipt can
-// cause CRM materialization. The handler writes CRM records only, never a
-// customer profile, sale, sequence, stock, finance record, message or permission.
+// Legacy receipt compatibility only. A validated POS event is recorded as
+// skipped, never materialized into a CRM lead. Old retries cannot recreate
+// archived leads; customer and sale writes remain in the checkout transaction.
 export async function materializeTelecallerPosCrm(db:Firestore,saleId:string){
  if(!id(saleId))return 'invalid';
  const saleRef=db.doc('sales/'+saleId),requestRef=db.doc('telecallerPosCrmRequests/'+saleId);
@@ -44,48 +44,14 @@ export async function materializeTelecallerPosCrm(db:Firestore,saleId:string){
   const [saleSnap,requestSnap]=await Promise.all([tx.get(saleRef),tx.get(requestRef)]);
   const sale=saleSnap.data(),request=requestSnap.data();
   if(!sale||sale.crmFollowUpMaterialization!==TELECALLER_POS_CRM_VERSION||!request||request.version!==TELECALLER_POS_CRM_VERSION||request.saleId!==saleId)return 'ignored';
-  if(request.completedAt)return 'replayed';
+  if(request.completedAt||request.skippedAt)return 'replayed';
   const uid=request.actor,channel=request.channel,customerId=request.customerId,number=request.mobile,issued=when(sale.createdAt),prepared=when(request.createdAt);
   if(!id(uid)||!id(customerId)||typeof channel!=='string'||!CHANNELS.has(channel)||typeof number!=='string'||mobile(number)!==number||sale.createdBy!==uid||sale.channel!==channel||sale.transactionChannel!==channel||sale.status!=='completed'||sale.customerId!==customerId||mobile(sale.customerMobile)!==number||issued===null||prepared===null||issued<prepared||issued-prepared>30*60*1000||sale.lastEditHistoryId||sale.cancelledAt||sale.creditNoteAmount||typeof sale.invoiceNo!=='string'||!sale.invoiceNo||!id(sale.invoiceSequenceId)||!Number.isSafeInteger(sale.invoiceSequenceNumber)||sale.invoiceSequenceNumber<=0||typeof sale.total!=='number'||!Number.isFinite(sale.total)||sale.total<0||!Array.isArray(sale.items)||sale.items.length===0||sale.items.length>200||sale.items.some((x:any)=>typeof x.productName!=='string'||!x.productName||typeof x.quantity!=='number'||x.quantity<=0||typeof x.lineTotal!=='number'||!Number.isFinite(x.lineTotal)||x.lineTotal<0)||Math.abs(minus(sale.items.reduce((n:number,x:any)=>n+x.lineTotal,0))-sale.total)>.01)return 'invalid';
-  const [actor,customerSnap,seqSnap,assignmentSnap]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(db.doc('customers/'+customerId)),tx.get(db.doc('invoiceSequences/'+sale.invoiceSequenceId)),tx.get(db.doc('businessSettings/crmAssignment'))]);
+  const [actor,customerSnap,seqSnap]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(db.doc('customers/'+customerId)),tx.get(db.doc('invoiceSequences/'+sale.invoiceSequenceId))]);
   const customer=customerSnap.data(),seq=seqSnap.data(),purchaseAt=when(customer?.lastPurchaseAt);
   if(!active(actor.data())||!customer||String(customer.status??'active')!=='active'||mobile(customer.mobile)!==number||(customer.mobileNormalized&&mobile(customer.mobileNormalized)!==number)||!text(customer.name)||!Number.isSafeInteger(customer.totalOrders)||customer.totalOrders<1||purchaseAt===null||purchaseAt<issued||(purchaseAt===issued&&(customer.lastInvoiceNo!==sale.invoiceNo||customer.updatedBy!==uid))||!seq||seq.series!==channel||!Number.isSafeInteger(seq.lastNumber)||seq.lastNumber<sale.invoiceSequenceNumber||(seq.lastNumber===sale.invoiceSequenceNumber&&(seq.lastSaleId!==saleId||seq.lastInvoiceNo!==sale.invoiceNo)))return 'invalid';
-  // Existing assigned-only CRM remains unchanged. Reuse only the exact
-  // deterministic mobile identity, never read/return CRM details to POS.
-  const mobileLead=db.doc('leads/pos_mobile_'+number), mobileLeadSnap=await tx.get(mobileLead);
-  const role=actor.data()!,ownerName=text(role.name)||text(role.displayName)||'POS Team',assignment=assignmentSnap.data();
-  let assignedToUid=uid,assignedTo=ownerName;
-  if(assignment?.enabled===true&&id(assignment.defaultAssigneeUid)){
-   const assigned=(await tx.get(db.doc('users/'+assignment.defaultAssigneeUid))).data();
-   if(active(assigned)){assignedToUid=assignment.defaultAssigneeUid;assignedTo=text(assigned?.name)||text(assigned?.displayName)||text(assignment.defaultAssigneeName)||'POS Team';}
-  }
-  const interest=sale.items.map((x:any)=>x.productName).join(', ').slice(0,500),stamp=FieldValue.serverTimestamp();
-  let eventLead:ReturnType<Firestore['doc']>|null=null,eventSnap:DocumentData|undefined,latestEventSaleTime:number|null=null;
-  if(channel==='exhibition'){
-   const eventId=text(sale.exhibitionId,150),name=text(sale.exhibitionName),start=text(sale.exhibitionStartDate,10);
-   if(!name||!/^\d{4}-\d{2}-\d{2}$/.test(start))return 'invalid';
-   if(eventId){if(!id(eventId))return 'invalid';const event=(await tx.get(db.doc('exhibitionEvents/'+eventId))).data();if(!event||event.eventName!==sale.exhibitionName||event.startDate!==start||event.endDate!==sale.exhibitionEndDate||event.venue!==sale.exhibitionVenue||event.city!==sale.exhibitionCity)return 'invalid';}
-   else {const legacy=(await tx.get(db.doc('businessSettings/invoice'))).data()?.activeExhibition;if(!legacy||legacy.name!==sale.exhibitionName||legacy.startDate!==start||legacy.endDate!==sale.exhibitionEndDate||legacy.venue!==sale.exhibitionVenue||legacy.city!==sale.exhibitionCity)return 'invalid';}
-   const eventKey=(eventId||name+'_'+start).toLowerCase().replace(/[^a-z0-9_-]+/g,'_').replace(/^_+|_+$/g,'').slice(0,48);
-   eventLead=db.doc('leads/exh_'+eventKey+'_'+customerId);eventSnap=(await tx.get(eventLead)).data();
-   if(eventSnap&&id(eventSnap.latestSaleId))latestEventSaleTime=when((await tx.get(db.doc('sales/'+eventSnap.latestSaleId))).data()?.createdAt);
-   if(eventSnap&&(eventSnap.source!=='Exhibition'||eventSnap.customerId!==customerId||mobile(eventSnap.mobile)!==number||String(eventSnap.exhibitionId??'')!==eventId||eventSnap.stage!=='converted'||!Array.isArray(eventSnap.convertedInvoiceNos)||!Number.isFinite(eventSnap.estimatedValue)||eventSnap.estimatedValue<0))return 'invalid';
-  }
-  const base={name:text(customer.name),mobile:number,alternateMobile:text(customer.alternateMobile,30),email:'',address:text(customer.billingAddress,1000),city:text(customer.city,100),state:text(customer.state,100)||'Karnataka',pincode:text(customer.pincode,20),postOffice:text(customer.postOffice,100),customerType:channel==='online'?'online':'retail',interest,priority:'normal',followUpDate:'',customerId,lostReason:'',campaignId:'',campaignCode:'',campaignName:'',createdAt:stamp,createdBy:uid,updatedAt:stamp,updatedBy:uid};
-  // Never change existing general follow-up records, even if unassigned to this
-  // telecaller. Existing key conflicts are recorded for owner review only.
-  if(!mobileLeadSnap.exists)tx.create(mobileLead,{...base,leadNo:'POS-'+sale.invoiceNo,source:channel==='exhibition'?'POS Exhibition':channel==='online'?'POS Online':'POS Store',stage:channel==='exhibition'?'follow_up':'new',assignedTo,assignedToUid,estimatedValue:sale.total,notes:(channel==='exhibition'?'Exhibition customer follow-up. First invoice: ':'Customer purchased through POS. First invoice: ')+sale.invoiceNo});
-  if(eventLead){
-   const eventId=String(sale.exhibitionId??'');
-   if(eventSnap){
-    if(!eventSnap.convertedInvoiceNos.includes(sale.invoiceNo)){
-     const latest=latestEventSaleTime!==null&&latestEventSaleTime<=issued; // do not overwrite later evidence after out-of-order delivery
-     tx.update(eventLead,{estimatedValue:minus(eventSnap.estimatedValue+sale.total),convertedInvoiceNos:[...eventSnap.convertedInvoiceNos,sale.invoiceNo],...(latest?{latestInvoiceNo:sale.invoiceNo,latestSaleId:saleId}:{}),updatedAt:stamp,updatedBy:uid});
-    }
-   }else tx.create(eventLead,{...base,leadNo:'EXH-'+String(sale.exhibitionStartDate).replace(/-/g,'')+'-'+customerId.slice(-6).toUpperCase(),source:'Exhibition',stage:'converted',assignedTo:ownerName,assignedToUid:uid,estimatedValue:sale.total,notes:'Exhibition customer converted. Event: '+text(sale.exhibitionName)+'; Venue: '+text(sale.exhibitionVenue),exhibitionId:eventId,exhibitionName:text(sale.exhibitionName),exhibitionVenue:text(sale.exhibitionVenue),exhibitionCity:text(sale.exhibitionCity),latestInvoiceNo:sale.invoiceNo,latestSaleId:saleId,convertedInvoiceNos:[sale.invoiceNo],convertedAt:stamp,convertedBy:uid});
-  }
-  tx.update(requestRef,{completedAt:stamp,invoiceNo:sale.invoiceNo});
-  return 'completed';
+  tx.update(requestRef,{skippedAt:FieldValue.serverTimestamp(),skipReason:'whatsapp_only_lead_intake'});
+  return 'skipped';
  });
 }
 export const materializeTelecallerPosFollowUp=onDocumentCreated({document:'sales/{saleId}',region:'asia-south1',serviceAccount:RUNTIME,retry:true},async event=>{

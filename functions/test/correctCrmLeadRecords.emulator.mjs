@@ -22,6 +22,7 @@ test('unauthenticated, marketing and telecaller denied; stale snapshot and inval
  assert.deepEqual((await db.doc('leads/one').get()).data(),lead);
 });
 test('reject fabricated conversion, reopening conversion and Lost without reason',async()=>{
+ await assert.rejects(run(input({changes:{source:'POS Store'},targets:[t('one','LD-000001','new',{source:'WhatsApp'})]})),{code:'invalid-argument'});
  await assert.rejects(run(input({changes:{stage:'converted'}})),{code:'invalid-argument'});
  await assert.rejects(run(input({changes:{stage:'new'},targets:[t('converted','LD-000003','converted',{stage:'converted'})]})),{code:'failed-precondition'});
  await assert.rejects(run(input({changes:{stage:'lost'},targets:[t('one','LD-000001','new',{stage:'new'})]})),{code:'failed-precondition'});

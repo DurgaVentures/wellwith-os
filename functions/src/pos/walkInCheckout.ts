@@ -550,13 +550,6 @@ export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({re
     const place = shipping || exhibition ? code : c?.stateCode || code || '29';
     current(Object.values(INDIA_STATE_CODES).includes(place));
     const local = place === '29';
-    const posLead = customer ? db.doc('leads/pos_mobile_' + mobile) : null;
-    const existingPos = posLead ? (await tx.get(posLead)).data() : null;
-    if (existingPos)
-      current(
-        (!existingPos.customerId || existingPos.customerId === customer?.id) &&
-          normalizeIndianMobile(existingPos.mobile) === mobile,
-      );
     const assignment = customer ? (await tx.get(db.doc('businessSettings/crmAssignment'))).data() : null;
     const assigned = assignment?.enabled === true && filled(assignment.defaultAssigneeUid);
     const assignedToUid = assigned ? assignment.defaultAssigneeUid : uid;
@@ -736,7 +729,7 @@ export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({re
       .map((i) => i.productName)
       .join(', ')
       .slice(0, 500);
-    if (customerRef && c && posLead) {
+    if (customerRef && c) {
       const history = {
         lastPurchaseAt: stamp(),
         lastPurchaseChannel: channel,
@@ -747,44 +740,6 @@ export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({re
       };
       if (saved) tx.update(customerRef, history);
       else tx.create(customerRef, { ...c, ...history, createdBy: uid, createdAt: stamp() });
-      if (!existingPos)
-        tx.create(posLead, {
-          leadNo: 'POS-' + invoiceNo,
-          name: c.name,
-          mobile,
-          alternateMobile: c.alternateMobile ?? '',
-          email: '',
-          address: shipping?.address ?? c.billingAddress ?? '',
-          city: shipping?.city ?? c.city ?? '',
-          state: shipping?.state ?? c.state ?? 'Karnataka',
-          pincode: shipping?.pincode ?? c.pincode ?? '',
-          postOffice: shipping?.postOffice ?? c.postOffice ?? '',
-          customerType: channel === 'b2b' || channel === 'online' ? channel : 'retail',
-          interest,
-          source: { store: 'POS Store', online: 'POS Online', exhibition: 'POS Exhibition', b2b: 'POS B2B' }[
-            channel
-          ],
-          stage: exhibition ? 'follow_up' : 'new',
-          priority: 'normal',
-          assignedTo,
-          assignedToUid,
-          followUpDate: '',
-          estimatedValue: gross / 100,
-          notes:
-            channel === 'exhibition'
-              ? `Exhibition purchase already completed. First invoice: ${invoiceNo}. Telecaller task: thank the customer, check product experience and work toward a repeat order.`
-              : `Customer purchased through POS. First invoice: ${invoiceNo}. Assign to a telecaller for repeat-purchase follow-up.`,
-
-          customerId: customerRef.id,
-          lostReason: '',
-          campaignId: '',
-          campaignCode: '',
-          campaignName: '',
-          createdAt: stamp(),
-          createdBy: uid,
-          updatedAt: stamp(),
-          updatedBy: uid,
-        });
     }
     if (crmRef && crm) {
       const prior = crm.convertedInvoiceNos ?? [];
@@ -994,134 +949,6 @@ export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({re
     return { saleId: sale.id, invoiceNo };
   });
 
-  if (eventId !== null && customer) {
-    try {
-      await convertExhibition(sale.id, uid, customer.id, eventId, result.invoiceNo);
-    } catch {
-      return {
-        ...result,
-        warning: 'Sale succeeded, but CRM conversion update failed. Update the CRM lead manually.',
-      };
-    }
-  }
   return result;
 });
 
-// A conversion failure must never turn a committed bill into a checkout failure.
-async function convertExhibition(
-  saleId: string,
-  uid: string,
-  resolvedCustomerId: string,
-  eventId: string,
-  invoiceNo: string,
-) {
-  const db = getFirestore();
-  const saleRef = db.doc('sales/' + saleId);
-  await db.runTransaction(async (tx) => {
-    const profile = (await tx.get(db.doc('users/' + uid))).data();
-    const role = resolveActiveRole(profile);
-    current(role && ['cashier', 'manager', 'owner', 'super_admin', 'marketing'].includes(role));
-    const sale = (await tx.get(saleRef)).data();
-    current(
-      sale &&
-        sale.status === 'completed' &&
-        sale.createdBy === uid &&
-        sale.invoiceNo === invoiceNo &&
-        sale.customerId === resolvedCustomerId &&
-        sale.exhibitionId === eventId &&
-        sale.channel === 'exhibition',
-    );
-    const normalizedLeadMobile = normalizeIndianMobile(sale.customerMobile);
-    const master = (await tx.get(db.doc('customers/' + resolvedCustomerId))).data();
-    current(master && normalizeIndianMobile(master.mobile) === normalizedLeadMobile);
-    const exhibition = {
-      startDate: sale.exhibitionStartDate,
-      id: eventId,
-      name: sale.exhibitionName,
-      venue: sale.exhibitionVenue,
-      city: sale.exhibitionCity,
-    };
-    const customerName = sale.customerName,
-      customerAlternateMobile = sale.customerAlternateMobile,
-      subtotal = sale.total;
-    const eventKey = (eventId || exhibition.name + '_' + exhibition.startDate)
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, '_')
-      .replace(/^_+|_+$/g, '')
-      .slice(0, 48);
-    const exhibitionLeadRef = db.doc('leads/exh_' + eventKey + '_' + resolvedCustomerId);
-    const leadNo = `EXH-${exhibition.startDate.replace(/-/g, '')}-${resolvedCustomerId.slice(-6).toUpperCase()}`;
-    const existing = await tx.get(exhibitionLeadRef);
-    const previous = existing.data() ?? {};
-    const invoiceNos = Array.isArray(previous.convertedInvoiceNos)
-      ? previous.convertedInvoiceNos.map(String)
-      : [];
-    const alreadyCounted = invoiceNos.includes(invoiceNo);
-    const previousValue = Number(previous.estimatedValue ?? 0);
-
-    if (existing.exists) {
-      current(
-        previous.source === 'Exhibition' &&
-          previous.customerId === resolvedCustomerId &&
-          previous.mobile === normalizedLeadMobile &&
-          ['exhibitionId', 'exhibitionName', 'exhibitionCity', 'exhibitionVenue'].every(
-            (k) => !previous[k] || previous[k] === sale[k],
-          ) &&
-          previousValue >= 0 &&
-          Number.isFinite(previousValue),
-      );
-      if (alreadyCounted) return;
-      current(role !== 'cashier' || previous.createdBy === uid);
-      // Keep the original lead/customer identity intact. A repeat POS
-      // purchase only appends invoice evidence and reconciles value.
-      tx.update(exhibitionLeadRef, {
-        stage: 'converted',
-        estimatedValue: previousValue + subtotal,
-        latestInvoiceNo: invoiceNo,
-        latestSaleId: saleRef.id,
-        convertedInvoiceNos: [...invoiceNos, invoiceNo],
-        convertedAt: previous.convertedAt ?? stamp(),
-        convertedBy: previous.convertedBy ?? uid,
-        updatedAt: stamp(),
-        updatedBy: uid,
-      });
-    } else {
-      tx.create(exhibitionLeadRef, {
-        leadNo,
-        name: customerName.trim(),
-        mobile: normalizedLeadMobile,
-        alternateMobile: customerAlternateMobile.trim(),
-        email: previous.email ?? '',
-        address: previous.address ?? '',
-        city: previous.city ?? '',
-        state: previous.state ?? '',
-        pincode: previous.pincode ?? '',
-        postOffice: previous.postOffice ?? '',
-        customerType: 'retail',
-        interest: sale.crmFollowUp.productSummary,
-        source: 'Exhibition',
-        stage: 'converted',
-        priority: previous.priority ?? 'normal',
-        assignedTo: previous.assignedTo ?? (profile?.displayName || 'Exhibition Team'),
-        assignedToUid: previous.assignedToUid ?? uid,
-        followUpDate: '',
-        estimatedValue: previousValue + subtotal,
-        notes: `Exhibition customer converted. Event: ${exhibition.name}; Venue: ${exhibition.venue}.`,
-        customerId: resolvedCustomerId,
-        exhibitionId: exhibition.id ?? '',
-        exhibitionName: exhibition.name,
-        exhibitionVenue: exhibition.venue,
-        exhibitionCity: exhibition.city,
-        latestInvoiceNo: invoiceNo,
-        latestSaleId: saleRef.id,
-        convertedInvoiceNos: [...invoiceNos, invoiceNo],
-        convertedAt: previous.convertedAt ?? stamp(),
-        convertedBy: uid,
-        createdAt: stamp(),
-        createdBy: uid,
-        updatedAt: stamp(),
-        updatedBy: uid,
-      });
-    }
-  });
-}
