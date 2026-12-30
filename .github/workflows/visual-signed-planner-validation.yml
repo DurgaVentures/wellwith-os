@@ -1,0 +1,32 @@
+name: Signed visual workflow planner (OFF)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'functions/src/whatsapp/visualSigned*'
+      - 'functions/src/whatsapp/whatsappWebhookSignature.ts'
+      - 'functions/src/whatsapp/webhook.ts'
+      - 'functions/test/visualSigned*'
+      - '.github/workflows/visual-signed-planner-validation.yml'
+permissions:
+  contents: read
+jobs:
+  signed-planner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm --prefix functions install --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: node --test functions/test/visualSignedReplyAdapter.test.mjs
+      - run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18565},"ui":{"enabled":false},"singleProjectMode":true}}' > .visual-signed-ci.json
+          trap 'rm -f .visual-signed-ci.json' EXIT
+          npx firebase emulators:exec --config .visual-signed-ci.json --project demo-visual-signed-planner --only firestore "GCLOUD_PROJECT=demo-visual-signed-planner node --test functions/test/visualSignedWorkflowRuntime.emulator.mjs"

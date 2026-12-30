@@ -1,0 +1,19 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';import {createHash} from 'node:crypto';
+import {buildVisualServicePayload, resolveVisualReply, visualJobId, visualBudgetAllows} from '../lib/whatsapp/visualSignedReplyAdapter.js';
+const h=s=>createHash('sha256').update(s).digest('hex'),scope={accountId:'1024692244044681',phoneNumberId:'1234'},recipient='919000000000',base=1700000000000;
+const identity={scope,workflowId:'workflow-1',version:1,epoch:1,runId:'a'.repeat(64),nodeId:'reply',conversationId:h(scope.phoneNumberId+':'+recipient),waIdHash:h(recipient)};
+const create=()=>{
+ const nonce='a'.repeat(32),result=buildVisualServicePayload(recipient,'Reply', [{id:'again',title:'Again'}],()=>nonce);
+ const eventWamid='wamid.synthetic-reply',eventId=h(scope.phoneNumberId+':'+eventWamid),jobId=visualJobId(identity,h('synthetic'),1);
+ const binding={...identity,jobId,outboundWamid:'wamid.synthetic-sent',acceptedAtMs:base+1000,choices:result.choices};
+ const cursor={...identity,waiting:structuredClone(binding),lastInboundId:h('prior'),lastInboundAtMs:base,startedAtMs:base,expiresAtMs:base+86400000,hops:3};
+ const input={scope,accountId:scope.accountId,phoneNumberId:scope.phoneNumberId,waId:recipient,wamid:eventWamid,messageId:eventId,conversationId:identity.conversationId,now:base+3000,message:{id:eventWamid,from:recipient,timestamp:String((base+2000)/1000),type:'interactive',context:{id:binding.outboundWamid},interactive:{type:'button_reply',button_reply:{id:'vw1_'+nonce,title:'Untrusted title'}}}};
+ return {input,cursor,binding,result};
+};
+test('literal text and opaque button payloads contain no unsupported adapter data',()=>{const x=create();assert.equal(x.result.payload.interactive.action.buttons[0].reply.id,'vw1_'+'a'.repeat(32));assert.equal(x.result.choices[0].nonceHash,h('vw1_'+'a'.repeat(32)));assert.equal(buildVisualServicePayload(recipient,'Hello').payload.text.preview_url,false);assert.throws(()=>buildVisualServicePayload(recipient,'Hello {{customer.name}}'));assert.throws(()=>buildVisualServicePayload(recipient,'Hello',[{id:'a',title:'One'},{id:'b',title:'Two'}],()=> 'a'.repeat(32)));});
+test('exact accepted WAMID and opaque nonce bind to the waiting session, never display title',()=>{const {input,cursor,binding}=create();assert.equal(resolveVisualReply(input,cursor,binding,identity).sourceHandle,'button:again');assert.equal(resolveVisualReply(input,cursor,binding,identity).executionEnabled,false);});
+test('wrong or missing WAMID, plain text, wrong or guessed nonce, cross-recipient, scope/version/epoch and stale sessions held',()=>{
+ const variant=mutate=>{const c=create();mutate(c);assert.equal(resolveVisualReply(c.input,c.cursor,c.binding,identity),null);};
+ variant(c=>delete c.input.message.context);variant(c=>c.input.message.context.id='wamid.other');variant(c=>c.input.message.type='text');variant(c=>c.input.message.interactive.button_reply.id='again');variant(c=>c.input.message.interactive.button_reply.id='vw1_'+'b'.repeat(32));variant(c=>c.input.waId='919111111111');variant(c=>c.binding.epoch=2);variant(c=>c.binding.version=2);variant(c=>c.cursor.hops=32);variant(c=>c.cursor.expiresAtMs=c.input.now);variant(c=>c.cursor.lastInboundId=c.input.messageId);variant(c=>c.input.message.timestamp=String(base/1000));variant(c=>delete c.cursor.waiting);variant(c=>c.binding.choices=[]);
+});
+test('deterministic job identity and bounded segment/session checks',()=>{const e=h('inbound');assert.equal(visualJobId(identity,e,1),visualJobId(identity,e,1));assert.notEqual(visualJobId(identity,e,1),visualJobId(identity,e,2));const b={sessionHops:24,segmentHops:8,outboundCount:1,startedAtMs:base,expiresAtMs:base+86400000,now:base+1000};assert.equal(visualBudgetAllows(b),true);assert.equal(visualBudgetAllows({...b,segmentHops:9}),false);assert.equal(visualBudgetAllows({...b,outboundCount:2}),false);assert.equal(visualBudgetAllows({...b,sessionHops:25}),false);});
