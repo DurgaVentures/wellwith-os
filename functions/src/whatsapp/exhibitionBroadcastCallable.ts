@@ -14,6 +14,7 @@ import {previewPaperBatch,commitPaperBatch} from './exhibitionBroadcastPaperBatc
 import {onCall,HttpsError} from 'firebase-functions/v2/https';
 import {createHash} from 'node:crypto';
 import {readBroadcastResults} from './exhibitionBroadcastRepository.js';
+import {readBroadcastResultRows} from './exhibitionBroadcastResultRows.js';
 import {readCrmExhibitionRosterCounts,readCrmLegacyAliasReview} from './exhibitionBroadcastRosterReader.js';
 import {BROADCAST_RUNTIME_ENABLED} from './exhibitionBroadcastModel.js';
 const matchingOwner=(d:any,claim:string)=>d?.status==='active'&&['owner','super_admin'].includes(claim)&&d.role===claim;
@@ -28,6 +29,7 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
  const checked=async <T>(read:Promise<T>)=>{const response=await read;await requireOwner();return response;};
  const i=request.data??{};
  if(i.action==='previewCampaignImage')return checked(readBroadcastImagePreview(db,i.imageId));
+ if(i.action==='resultRows')return checked(readBroadcastResultRows(db,uid,claim,i));
  if(i.action==='results'){if(typeof i.campaignId!=='string'||!/^[a-f0-9]{64}$/.test(i.campaignId))throw new HttpsError('invalid-argument','Select a campaign.');return checked(readBroadcastResults(db,uid,i.campaignId));}
  if(i.action==='list'){
   const data=await db.runTransaction(async tx=>{const [actor,events,legacy,campaigns]=await Promise.all([tx.get(role),tx.get(db.collection('exhibitionEvents').limit(51)),tx.get(db.doc('businessSettings/invoice')),tx.get(db.collection('whatsappBroadcastCampaigns').orderBy('createdAt','desc').limit(25))]);if(!matchingOwner(actor.data(),claim))throw new HttpsError('permission-denied','Owner authorization changed.');
