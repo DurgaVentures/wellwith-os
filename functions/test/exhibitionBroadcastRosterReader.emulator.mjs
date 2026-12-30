@@ -7,7 +7,7 @@ import {previewPaperBatch,commitPaperBatch} from '../lib/whatsapp/exhibitionBroa
 import {MARKETING_SCOPE} from '../lib/whatsapp/exhibitionInstallReview.js';
 import {reviewBroadcastQueue,stageBroadcastQueue,approveBroadcastQueue,sendBroadcastQueueBatch} from '../lib/whatsapp/exhibitionBroadcastQueue.js';
 import {captureBroadcastProviderStatus,readBroadcastResults} from '../lib/whatsapp/exhibitionBroadcastRepository.js';
-import {readExactBroadcastTemplate} from '../lib/whatsapp/exhibitionBroadcastProvider.js';
+import {readExactBroadcastTemplate,diagnoseBroadcastTemplate} from '../lib/whatsapp/exhibitionBroadcastProvider.js';
 import {rehearseExhibitionInstallTemplate} from '../lib/whatsapp/exhibitionInstallTemplateDraft.js';
 import {readCrmExhibitionRosterCounts} from '../lib/whatsapp/exhibitionBroadcastRosterReader.js';
 const project='demo-broadcast-roster';
@@ -105,6 +105,22 @@ test('registered owner callable and actual Firestore counts, exact identity and 
  const queueInput={physical:{manifest:{audience:aliasPhysical.audience,events:aliasPhysical.events},sources:physicalSources,aliasReview},templateId:'1001',requestId:'campaign-one',mapping:[{index:1,source:'exhibition_name'}]};
  let providerGets=0;const fakeFetch=async(url,opts)=>{assert.equal(opts.method??'GET','GET');providerGets++;return new Response(JSON.stringify({data:[{...rehearseExhibitionInstallTemplate(),id:'1001',status:'APPROVED'}]}),{status:200});};
  const provider=await readExactBroadcastTemplate('synthetic-only',fakeFetch);assert.equal(providerGets,1);
+ // Sanitized fresh provider review failures never expose raw Meta errors or
+ // accept a template with different structure, body, or install CTA.
+ const exactTemplate={...rehearseExhibitionInstallTemplate(),id:'1001',status:'APPROVED'};
+ const providerCatalogMock=(data,status=200)=>async()=>new Response(JSON.stringify(data),{status});
+ const expectProviderHold=async(mock,reason)=>assert.rejects(()=>readExactBroadcastTemplate('synthetic-only',mock),err=>err.reason===reason&&err.message===reason);
+ await expectProviderHold(providerCatalogMock({error:{message:'fixture private provider error'}},400),'provider_catalog_request_rejected');
+ await expectProviderHold(providerCatalogMock({error:{message:'fixture private provider error'}},403),'provider_catalog_access_denied');
+ await expectProviderHold(providerCatalogMock({data:[exactTemplate],paging:{next:'fixture-private-page'}}),'provider_catalog_incomplete');
+ await expectProviderHold(providerCatalogMock({data:[]}),'provider_exact_template_not_unique');
+ await expectProviderHold(providerCatalogMock({data:[{...exactTemplate,parameter_format:'NAMED'}]}),'provider_template_structure_mismatch');
+ await expectProviderHold(providerCatalogMock({data:[{...exactTemplate,components:[{...exactTemplate.components[0],text:'Different body'},exactTemplate.components[1]]}]}),'provider_template_body_mismatch');
+ await expectProviderHold(providerCatalogMock({data:[{...exactTemplate,components:[exactTemplate.components[0],{type:'BUTTONS',buttons:[{type:'URL',text:'Install App',url:'https://example.invalid'}]}]}]}),'provider_template_install_button_mismatch');
+ await expectProviderHold(async()=>{throw Error('fixture private transport error');},'provider_catalog_connection_failed');
+ const diagnostic=await diagnoseBroadcastTemplate('synthetic-only',providerCatalogMock({data:[exactTemplate]}));assert.deepEqual(diagnostic.componentTypes,['BODY','BUTTONS']);assert.equal(diagnostic.buttonLabel,'Install App');assert.equal(diagnostic.installOriginMatches,true);assert.equal(diagnostic.installPathMatches,true);assert.equal(diagnostic.installQueryMatches,true);assert.equal(diagnostic.installFragmentEmpty,true);assert.ok(!JSON.stringify(diagnostic).includes('1001'));assert.ok(!JSON.stringify(diagnostic).includes('https://'));
+ assert.equal(await diagnoseBroadcastTemplate('synthetic-only',providerCatalogMock({error:{message:'private'}},403)),undefined);
+
  assert.equal((await reviewBroadcastQueue(db,'fixture-owner','owner',queueInput,line,provider)).state,'review_required');
  await invoke('fixture-owner',{action:'commitPhysicalPaper',...aliasPhysical,digest:aliasProof.digest,count:1,requestId:'alias-paper',scopeConfirmed:true,everyListedRowMatched:true,allKnownOfflineWithdrawalsReviewed:true});
  const previewQueue=await reviewBroadcastQueue(db,'fixture-owner','owner',queueInput,line,provider);assert.equal(previewQueue.state,'campaign_review');assert.equal(previewQueue.count,1);assert.equal(previewQueue.sendEnabled,false);assert.ok(!JSON.stringify(previewQueue).includes('9000000008'));
