@@ -1,7 +1,7 @@
 /** Visual signed planning / reservation foundation. Real provider routing is
  * not included. Production compile switch stays hard OFF. The only queue
  * and acceptance store reused are the existing linear runtime collections. */
-import {createHash} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
 import {getApps} from 'firebase-admin/app';
 import {FieldValue,Timestamp,getFirestore,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {readAutomationControl,automationEventAllowed,automationRevisionAllowed} from './conversationAutomationControl.js';
@@ -9,8 +9,11 @@ import {reviewVisualRuntime,VISUAL_RUNTIME_CAPABILITY} from './automationWorkflo
 import {VISUAL_ADAPTER_MODE,buildVisualServicePayload,resolveVisualReply,visualJobId,type Identity,type SignedIngress,type WaitIdentity} from './visualSignedReplyAdapter.js';
 import {matchVisualText,planVisualSegment} from './visualSignedSegmentPlan.js';
 import {validSignature} from './whatsappWebhookSignature.js';
+import {reviewedVisualAttempt,VISUAL_CALLBACK_PREFIX,type SealedVisualAttempt} from './visualServiceReplyProvider.js';
 
 export const VISUAL_SIGNED_PLANNING_ENABLED=false;
+export const VISUAL_SIGNED_DISPATCH_ENABLED=false;
+export const VISUAL_SIGNED_RECONCILIATION_ENABLED=false;
 type Row=Record<string,any>;
 type Scope={accountId:string;phoneNumberId:string};
 type Input=SignedIngress&{conversation:Row|undefined;claimedByOther:boolean};
@@ -26,6 +29,7 @@ const pos=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&
 const scopeOk=(v:Scope)=>v?.accountId==='1024692244044681'&&/^[1-9]\d{0,31}$/.test(v.phoneNumberId);
 const scopeKey=(s:Scope)=>digest(['automation-authoring-v1',s.accountId,s.phoneNumberId]);
 const sessionPath=(c:string)=>'automationVisualWorkflowSessions/'+c,claimPath=(e:string)=>'automationVisualWorkflowClaims/'+e;
+const attemptPath=(id:string)=>'automationVisualWorkflowAttempts/'+id;
 const jobPath=(j:string)=>'whatsappLinearWorkflowOutbox/'+j,bindingPath=(line:string,w:string)=>'whatsappLinearWorkflowAccepted/'+hash(line+':'+w);
 const conversationPath=(c:string)=>'whatsappConversations/'+c;
 const stops=(c:string)=>['automationVisualWorkflowStops/','whatsappLinearWorkflowStops/','whatsappAdStops/','whatsappInvoiceStops/'].map(p=>p+c);
@@ -98,6 +102,15 @@ export async function inspectSignedVisualInbound(db:Firestore,tx:Transaction,i:I
 export function writeSignedVisualInbound(db:Firestore,tx:Transaction,p:Plan){for(const w of p.writes){if(w.create)tx.create(db.doc(w.path),w.data);else tx.set(db.doc(w.path),w.data);}}
 /** Reservation/acceptance logic for synthetic emulator only. Future real
  * dispatcher must reuse this transaction and perform final send-time guard. */
+function makeSealed(j:Row,attemptId:string):SealedVisualAttempt|null{
+ try{
+  const wirePayload={...j.payload,biz_opaque_callback_data:VISUAL_CALLBACK_PREFIX+attemptId};
+  const a={jobId:j.jobId,attemptId,scope:j.scope,waId:j.waId,conversationId:j.conversationId,workflowId:j.workflowId,version:j.version,epoch:j.epoch,runId:j.runId,nodeId:j.nodeId,eventAtMs:j.eventAtMs,controlRevision:j.controlRevision,payload:j.payload,choices:j.choices,step:j.step,payloadDigest:j.payloadDigest,sendPayloadDigest:digest(wirePayload),wirePayload};
+  return reviewedVisualAttempt(a)?a:null;
+ }catch{return null;}
+}
+const seal=(a:SealedVisualAttempt)=>digest([VISUAL_ADAPTER_MODE,a.jobId,a.attemptId,a.scope.accountId,a.scope.phoneNumberId,a.waId,a.conversationId,a.workflowId,a.version,a.epoch,a.runId,a.nodeId,a.eventAtMs,a.controlRevision,a.payloadDigest,a.sendPayloadDigest]);
+const attemptMatches=(a:SealedVisualAttempt,j:Row,p:Row|undefined)=>!!p&&p.schema===2&&p.mode===VISUAL_ADAPTER_MODE&&p.jobId===a.jobId&&p.attemptId===a.attemptId&&same(p.scope,a.scope)&&p.waIdHash===hash(a.waId)&&p.conversationId===a.conversationId&&p.payloadDigest===a.payloadDigest&&p.sendPayloadDigest===a.sendPayloadDigest&&p.reservationSeal===seal(a)&&j.attemptId===a.attemptId&&j.sendPayloadDigest===a.sendPayloadDigest&&j.reservationSeal===seal(a)&&j.payloadDigest===a.payloadDigest&&j.reservedAtMs===p.reservedAtMs;
 async function reserveCore(db:Firestore,id:string,scope:Scope,now:number){
  if(!hex(id)||!scopeOk(scope)||!pos(now))return null;
  const ref=db.doc(jobPath(id));
@@ -121,41 +134,109 @@ async function reserveCore(db:Firestore,id:string,scope:Scope,now:number){
   }
   if(good)try{good=visualJobId(j as Identity,j.messageId,j.ordinal)===id;const p=j.payload;if(step!.outbound!.action==='text'){good=good&&digest(buildVisualServicePayload(j.waId,step!.outbound!.body).payload)===digest(p)&&Array.isArray(j.choices)&&j.choices.length===0;}else{const nonce=Array.isArray(p?.interactive?.action?.buttons)?p.interactive.action.buttons.map((b:Row)=>typeof b.reply?.id==='string'?b.reply.id.slice(4):''):[];let index=0;const built=buildVisualServicePayload(j.waId,step!.outbound!.body,step!.outbound!.buttons,()=>nonce[index++]);good=good&&digest(built.payload)===digest(p)&&digest(built.choices)===digest(j.choices);}}catch{good=false;}
   if(!good){tx.update(ref,{state:'held',holdReason:'signed_context_changed',updatedAt:stamp()});if(c?.pendingJobId===id)tx.update(db.doc(sessionPath(j.conversationId)),{state:'held',holdReason:'signed_context_changed',updatedAt:stamp()});return null;}
-  tx.update(ref,{state:'send_reserved',reservedAtMs:now,updatedAt:stamp()});return {jobId:id,payload:j.payload,conversationId:j.conversationId,controlRevision:j.controlRevision,eventAtMs:j.eventAtMs};
+  const attemptId=randomBytes(32).toString('hex'),a=makeSealed(j,attemptId),ar=db.doc(attemptPath(attemptId));if(!a||(await tx.get(ar)).exists)return null;
+  const reservationSeal=seal(a);
+  tx.create(ar,{schema:2,mode:VISUAL_ADAPTER_MODE,attemptId,jobId:id,scope,waIdHash:hash(j.waId),conversationId:j.conversationId,payloadDigest:a.payloadDigest,sendPayloadDigest:a.sendPayloadDigest,reservationSeal,reservedAtMs:now,state:'reserved',createdAt:stamp()});
+  tx.update(ref,{state:'send_reserved',attemptId,sendPayloadDigest:a.sendPayloadDigest,reservationSeal,reservedAtMs:now,updatedAt:stamp()});return a;
  });
 }
-async function finishCore(db:Firestore,id:string,scope:Scope,outbound:unknown,now:number){
- if(!hex(id)||!scopeOk(scope)||!pos(now))return false;
- const ref=db.doc(jobPath(id));return db.runTransaction(async tx=>{
-  const j=(await tx.get(ref)).data();if(!j||j.schema!==2||j.mode!==VISUAL_ADAPTER_MODE||j.state!=='send_reserved'||j.providerAttemptStarted!==true||!same(j.scope,scope)||!pos(j.reservedAtMs)||now<j.reservedAtMs)return false;
-  const sr=db.doc(sessionPath(j.conversationId)),c=(await tx.get(sr)).data();
-  if(!wamid(outbound)){tx.update(ref,{state:'send_unknown',updatedAt:stamp()});if(c?.pendingJobId===id)tx.update(sr,{state:'send_unknown',waiting:null,updatedAt:stamp()});return false;}
-  const path=conversationPath(j.conversationId),mr=db.doc(path+'/messages/'+hash(scope.phoneNumberId+':'+outbound)),br=db.doc(bindingPath(scope.phoneNumberId,outbound));
-  const [m,b,conv,...stopRows]=await Promise.all([tx.get(mr),tx.get(br),tx.get(db.doc(path)),...stops(j.conversationId).map(p=>tx.get(db.doc(p)))]),current=await activeGraph(db,tx,scope,now),control=await readAutomationControl(db,tx,j.conversationId);
-  if(m.exists||b.exists||!conv.exists){tx.update(ref,{state:'send_unknown',updatedAt:stamp()});if(c?.pendingJobId===id)tx.update(sr,{state:'send_unknown',waiting:null,updatedAt:stamp()});return false;}
-  const cd=conv.data(),canWait=!!current&&current.head.workflowId===j.workflowId&&current.head.version===j.version&&current.head.epoch===j.epoch&&current.head.digest===j.digest&&automationRevisionAllowed(control,j.controlRevision,j.eventAtMs)&&!stopRows.some(x=>x.exists)&&cd?.lastInboundAt instanceof Timestamp&&cd.lastInboundAt.toMillis()===j.eventAtMs&&now<j.expiresAtMs&&c?.pendingJobId===id&&c.state==='awaiting_send';
-  const binding:WaitIdentity={scope,workflowId:j.workflowId,version:j.version,epoch:j.epoch,runId:j.runId,nodeId:j.nodeId,conversationId:j.conversationId,waIdHash:j.waIdHash,jobId:id,outboundWamid:outbound,acceptedAtMs:now,choices:j.choices};
-  tx.create(br,{...binding,schema:2,mode:VISUAL_ADAPTER_MODE,createdAt:stamp()});
-  const isButtons=j.step.outbound.action==='buttons',content=isButtons?{type:'interactive',text:j.step.outbound.body,interactiveButtons:j.payload.interactive.action.buttons.map((b:Row)=>({id:b.reply.id,title:b.reply.title}))}:{type:'text',text:j.step.outbound.body};
-  tx.create(mr,{wamid:outbound,direction:'outbound',type:isButtons?'interactive':'text',content,status:'sent',phoneNumberId:scope.phoneNumberId,waId:j.waId,messageAt:Timestamp.fromMillis(now),visualWorkflowJobId:id,createdAt:stamp()});
-  if(!(cd?.lastMessageAt instanceof Timestamp)||cd.lastMessageAt.toMillis()<=now)tx.update(db.doc(path),{lastMessageAt:Timestamp.fromMillis(now),lastMessagePreview:j.step.outbound.body.slice(0,180),lastMessageDirection:'outbound',updatedAt:stamp()});
-  if(c?.pendingJobId===id)tx.update(sr,{state:canWait?(isButtons?'waiting_reply':'ended'):'held',waiting:canWait&&isButtons?binding:null,pendingJobId:null,updatedAt:stamp()});
-  tx.update(ref,{state:'accepted',outboundWamid:outbound,updatedAt:stamp()});return true;
+/** Settlement uses the same sealed attempt for provider response or an exact
+ * verified signed callback. A callback may settle an unknown but never retry it. */
+async function settleCore(db:Firestore,tx:Transaction,a:SealedVisualAttempt,j:Row,p:Row,outbound:unknown,now:number,source:'response'|'signed_callback',status:'sent'|'delivered'|'read'|'failed'='sent',providerAtMs=now){
+ const ref=db.doc(jobPath(a.jobId)),ar=db.doc(attemptPath(a.attemptId));
+ if(!attemptMatches(a,j,p)||!reviewedVisualAttempt(a)||j.providerAttemptStarted!==true||!pos(j.providerAttemptAtMs)||j.providerAttemptAtMs!==p.providerAttemptAtMs||now<j.providerAttemptAtMs)return false;
+ const currentSeal=makeSealed(j,a.attemptId);
+ if(!currentSeal||seal(currentSeal)!==seal(a)){
+  if(['send_reserved','send_unknown'].includes(j.state)&&['sending','unknown'].includes(p.state)){const sr=db.doc(sessionPath(j.conversationId)),c=(await tx.get(sr)).data();tx.update(ref,{state:'send_unknown',holdReason:'attempt_payload_integrity_changed',updatedAt:stamp()});tx.update(ar,{state:'unknown',holdReason:'attempt_payload_integrity_changed',updatedAt:stamp()});if(c?.pendingJobId===a.jobId)tx.update(sr,{state:'send_unknown',waiting:null,updatedAt:stamp()});}return false;
+ }
+ if(j.state==='accepted'){
+  if(!wamid(outbound)||j.outboundWamid!==outbound||p.outboundWamid!==outbound||p.state!=='accepted')return false;
+  if(source==='response')return true;
+  const mr=db.doc(conversationPath(j.conversationId)+'/messages/'+hash(a.scope.phoneNumberId+':'+outbound)),br=db.doc(bindingPath(a.scope.phoneNumberId,outbound)),[m,b]=await Promise.all([tx.get(mr),tx.get(br)]);
+  if(!m.exists||!b.exists||b.get('schema')!==2||b.get('mode')!==VISUAL_ADAPTER_MODE||!same(b.get('scope'),a.scope)||b.get('attemptId')!==a.attemptId||b.get('jobId')!==a.jobId||b.get('outboundWamid')!==outbound||b.get('payloadDigest')!==a.payloadDigest||b.get('sendPayloadDigest')!==a.sendPayloadDigest||m.get('visualWorkflowJobId')!==a.jobId||m.get('visualWorkflowAttemptId')!==a.attemptId||m.get('wamid')!==outbound||m.get('phoneNumberId')!==a.scope.phoneNumberId||m.get('waId')!==a.waId)return false;
+  const old=String(m.get('status')??'');if(old==='read'||old==='delivered'&&status!=='read'||old==='failed'&&!['delivered','read'].includes(status)||old===status)return true;
+  tx.update(mr,{status,statusAt:Timestamp.fromMillis(providerAtMs),updatedAt:stamp()});
+  tx.update(ar,{providerStatus:status,providerStatusAt:Timestamp.fromMillis(providerAtMs),updatedAt:stamp()});return true;
+ }
+ if(!['send_reserved','send_unknown'].includes(j.state)||!['sending','unknown'].includes(p.state)||source==='response'&&j.state!=='send_reserved')return false;
+ const sr=db.doc(sessionPath(j.conversationId)),c=(await tx.get(sr)).data();
+ const hold=(reason:string)=>{
+  const state=reason==='signed_provider_failed'?'held':'send_unknown';
+  tx.update(ref,{state,holdReason:reason,updatedAt:stamp()});tx.update(ar,{state:reason==='signed_provider_failed'?'failed':'unknown',updatedAt:stamp()});
+  if(c?.pendingJobId===a.jobId)tx.update(sr,{state,waiting:null,holdReason:reason,updatedAt:stamp()});return false;
+ };
+ if(status==='failed'){hold('signed_provider_failed');return source==='signed_callback';}
+ if(!wamid(outbound))return source==='response'?hold('provider_acceptance_unknown'):false;
+ const path=conversationPath(j.conversationId),mr=db.doc(path+'/messages/'+hash(a.scope.phoneNumberId+':'+outbound)),br=db.doc(bindingPath(a.scope.phoneNumberId,outbound));
+ const [m,b,conv,...stopRows]=await Promise.all([tx.get(mr),tx.get(br),tx.get(db.doc(path)),...stops(j.conversationId).map(z=>tx.get(db.doc(z)))]),current=await activeGraph(db,tx,a.scope,now),control=await readAutomationControl(db,tx,j.conversationId);
+ if(m.exists||b.exists||!conv.exists)return hold('provider_binding_conflict');
+ const cd=conv.data(),canWait=!!current&&current.head.workflowId===j.workflowId&&current.head.version===j.version&&current.head.epoch===j.epoch&&current.head.digest===j.digest&&automationRevisionAllowed(control,j.controlRevision,j.eventAtMs)&&!stopRows.some(x=>x.exists)&&cd?.lastInboundAt instanceof Timestamp&&cd.lastInboundAt.toMillis()===j.eventAtMs&&now<j.expiresAtMs&&c?.pendingJobId===a.jobId&&['awaiting_send','send_unknown'].includes(c.state);
+ const acceptedAtMs=Math.max(providerAtMs,j.providerAttemptAtMs),binding:WaitIdentity={scope:a.scope,workflowId:j.workflowId,version:j.version,epoch:j.epoch,runId:j.runId,nodeId:j.nodeId,conversationId:j.conversationId,waIdHash:j.waIdHash,jobId:a.jobId,outboundWamid:outbound,acceptedAtMs,choices:j.choices};
+ tx.create(br,{...binding,schema:2,mode:VISUAL_ADAPTER_MODE,attemptId:a.attemptId,payloadDigest:a.payloadDigest,sendPayloadDigest:a.sendPayloadDigest,createdAt:stamp()});
+ const isButtons=j.step.outbound.action==='buttons',content=isButtons?{type:'interactive',text:j.step.outbound.body,interactiveButtons:j.payload.interactive.action.buttons.map((z:Row)=>({id:z.reply.id,title:z.reply.title}))}:{type:'text',text:j.step.outbound.body};
+ tx.create(mr,{wamid:outbound,direction:'outbound',type:isButtons?'interactive':'text',content,status,phoneNumberId:a.scope.phoneNumberId,waId:j.waId,messageAt:Timestamp.fromMillis(acceptedAtMs),visualWorkflowJobId:a.jobId,visualWorkflowAttemptId:a.attemptId,createdAt:stamp()});
+ if(!(cd?.lastMessageAt instanceof Timestamp)||cd.lastMessageAt.toMillis()<=acceptedAtMs)tx.update(db.doc(path),{lastMessageAt:Timestamp.fromMillis(acceptedAtMs),lastMessagePreview:j.step.outbound.body.slice(0,180),lastMessageDirection:'outbound',updatedAt:stamp()});
+ if(c?.pendingJobId===a.jobId)tx.update(sr,{state:canWait?(isButtons?'waiting_reply':'ended'):'held',waiting:canWait&&isButtons?binding:null,pendingJobId:null,updatedAt:stamp()});
+ tx.update(ref,{state:'accepted',outboundWamid:outbound,acceptedVia:source,updatedAt:stamp()});
+ tx.update(ar,{state:'accepted',outboundWamid:outbound,acceptedVia:source,providerStatus:status,providerStatusAt:Timestamp.fromMillis(providerAtMs),updatedAt:stamp()});return true;
+}
+async function finishCore(db:Firestore,a:SealedVisualAttempt,outbound:unknown,now:number){
+ if(!a||!hex(a.jobId)||!hex(a.attemptId)||!scopeOk(a.scope)||!pos(now))return false;
+ return db.runTransaction(async tx=>{
+  const [job,attempt]=await Promise.all([tx.get(db.doc(jobPath(a.jobId))),tx.get(db.doc(attemptPath(a.attemptId)))]),j=job.data(),p=attempt.data();
+  if(!j||!p||j.schema!==2||j.mode!==VISUAL_ADAPTER_MODE||!same(j.scope,a.scope)||!pos(j.reservedAtMs)||now<j.reservedAtMs)return false;
+  return settleCore(db,tx,a,j,p,outbound,now,'response');
  });
 }
 /** Last transaction immediately before a future single provider attempt.
  * It is distinct from reservation because staff may pause/stop in between.
  * No send follows in this release. */
-async function preflightCore(db:Firestore,id:string,scope:Scope,now:number){
- if(!hex(id)||!scopeOk(scope)||!pos(now))return false;
- const ref=db.doc(jobPath(id));return db.runTransaction(async tx=>{
-  const j=(await tx.get(ref)).data();if(!j||j.schema!==2||j.mode!==VISUAL_ADAPTER_MODE||j.state!=='send_reserved'||!same(j.scope,scope)||!pos(j.reservedAtMs)||now<j.reservedAtMs||j.providerAttemptStarted===true)return false;
-  const sr=db.doc(sessionPath(j.conversationId)),[sess,conv,...stopRows]=await Promise.all([tx.get(sr),tx.get(db.doc(conversationPath(j.conversationId))),...stops(j.conversationId).map(p=>tx.get(db.doc(p)))]);
+async function preflightCore(db:Firestore,a:SealedVisualAttempt,now:number){
+ if(!a||!hex(a.jobId)||!hex(a.attemptId)||!scopeOk(a.scope)||!pos(now)||!reviewedVisualAttempt(a))return false;
+ const id=a.jobId,scope=a.scope,ref=db.doc(jobPath(id)),ar=db.doc(attemptPath(a.attemptId));return db.runTransaction(async tx=>{
+  const [job,attempt]=await Promise.all([tx.get(ref),tx.get(ar)]),j=job.data(),p=attempt.data();
+  if(!j||!p||j.schema!==2||j.mode!==VISUAL_ADAPTER_MODE||j.state!=='send_reserved'||p.state!=='reserved'||!same(j.scope,scope)||!pos(j.reservedAtMs)||now<j.reservedAtMs||j.providerAttemptStarted===true||!attemptMatches(a,j,p))return false;
+  const exact=makeSealed(j,a.attemptId);
+  if(!exact||seal(exact)!==seal(a)){const sr=db.doc(sessionPath(j.conversationId)),c=(await tx.get(sr)).data();tx.update(ref,{state:'held',holdReason:'attempt_payload_integrity_changed',updatedAt:stamp()});tx.update(ar,{state:'held',holdReason:'attempt_payload_integrity_changed',updatedAt:stamp()});if(c?.pendingJobId===id)tx.update(sr,{state:'held',waiting:null,updatedAt:stamp()});return false;}
+  const sr=db.doc(sessionPath(j.conversationId)),[sess,conv,...stopRows]=await Promise.all([tx.get(sr),tx.get(db.doc(conversationPath(j.conversationId))),...stops(j.conversationId).map(z=>tx.get(db.doc(z)))]);
   const c=sess.data(),cd=conv.data(),current=await activeGraph(db,tx,scope,now),control=await readAutomationControl(db,tx,j.conversationId);
   const allowed=!!current&&current.head.workflowId===j.workflowId&&current.head.version===j.version&&current.head.epoch===j.epoch&&current.head.digest===j.digest&&c?.pendingJobId===id&&c.state==='awaiting_send'&&c.lastInboundId===j.messageId&&cd?.lastInboundAt instanceof Timestamp&&cd.lastInboundAt.toMillis()===j.eventAtMs&&now-j.eventAtMs<DAY&&now<j.expiresAtMs&&automationRevisionAllowed(control,j.controlRevision,j.eventAtMs)&&!stopRows.some(x=>x.exists);
-  if(!allowed){tx.update(ref,{state:'held',holdReason:'send_time_control_changed',updatedAt:stamp()});if(c?.pendingJobId===id)tx.update(sr,{state:'held',holdReason:'send_time_control_changed',waiting:null,updatedAt:stamp()});return false;}
-  tx.update(ref,{providerAttemptStarted:true,providerAttemptAtMs:now,updatedAt:stamp()});return true;
+  if(!allowed){tx.update(ref,{state:'held',holdReason:'send_time_control_changed',updatedAt:stamp()});tx.update(ar,{state:'held',updatedAt:stamp()});if(c?.pendingJobId===id)tx.update(sr,{state:'held',holdReason:'send_time_control_changed',waiting:null,updatedAt:stamp()});return false;}
+  tx.update(ref,{providerAttemptStarted:true,providerAttemptAtMs:now,updatedAt:stamp()});tx.update(ar,{state:'sending',providerAttemptAtMs:now,updatedAt:stamp()});return true;
  });
+}
+/** Exact existing dispatcher calls this only after hard release gates pass. */
+export async function dispatchVisualSignedReply(db:Firestore,id:string,scope:Scope,sender:(a:SealedVisualAttempt)=>Promise<string>,clock:()=>number=Date.now){
+ if(!VISUAL_SIGNED_PLANNING_ENABLED||!VISUAL_SIGNED_DISPATCH_ENABLED)return false;
+ return dispatchCore(db,id,scope,sender,clock);
+}
+async function dispatchCore(db:Firestore,id:string,scope:Scope,sender:(a:SealedVisualAttempt)=>Promise<string>,clock:()=>number){
+ const a=await reserveCore(db,id,scope,clock());if(!a||!await preflightCore(db,a,clock()))return false;
+ let outbound:unknown=null;try{outbound=await sender(a);}catch{/* Uncertain provider attempt, never retry. */}
+ await finishCore(db,a,outbound,clock());return true;
+}
+/** Raw callback arrives only inside the existing authenticated webhook.
+ * Unknown attempts require exact opaque attempt token, recipient and line.
+ * No WAMID inference from recipient or timestamps alone. */
+async function reconcileCore(db:Firestore,tx:Transaction,accountId:unknown,line:string,status:Row,now:number){
+ if(typeof accountId!=='string')return false;
+ const scope={accountId,phoneNumberId:line},opaque=status?.biz_opaque_callback_data,w=status?.id,recipient=status?.recipient_id,state=status?.status,t=status?.timestamp;
+ if(!scopeOk(scope)||!wamid(w)||!wa(recipient)||!['sent','delivered','read','failed'].includes(state)||typeof t!=='string'||!/^\d{10}$/.test(t)||!pos(now))return false;
+ const at=Number(t)*1000;if(at>now)return false;
+ let attemptId:string,knownOnly=false;
+ if(opaque===undefined||opaque===null||opaque===''){
+  const binding=(await tx.get(db.doc(bindingPath(line,w)))).data();if(!binding||binding.schema!==2||binding.mode!==VISUAL_ADAPTER_MODE||!same(binding.scope,scope)||binding.outboundWamid!==w||binding.waIdHash!==hash(recipient)||!hex(binding.attemptId))return false;
+  attemptId=binding.attemptId;knownOnly=true;
+ }else{if(typeof opaque!=='string'||!opaque.startsWith(VISUAL_CALLBACK_PREFIX)||!hex(opaque.slice(VISUAL_CALLBACK_PREFIX.length)))return false;attemptId=opaque.slice(VISUAL_CALLBACK_PREFIX.length);}
+ const p=(await tx.get(db.doc(attemptPath(attemptId)))).data();
+ if(!p||!hex(p.jobId)||!same(p.scope,scope)||p.waIdHash!==hash(recipient)||knownOnly&&(p.state!=='accepted'||p.outboundWamid!==w)||!pos(p.providerAttemptAtMs)||at<Math.floor(p.providerAttemptAtMs/1000)*1000)return false;
+ const j=(await tx.get(db.doc(jobPath(p.jobId)))).data();if(!j||j.schema!==2||j.mode!==VISUAL_ADAPTER_MODE||!same(j.scope,scope)||j.waId!==recipient||j.attemptId!==attemptId||knownOnly&&(j.state!=='accepted'||j.outboundWamid!==w))return false;
+ const a=makeSealed(j,attemptId);if(!a||!attemptMatches(a,j,p))return false;
+ return settleCore(db,tx,a,j,p,w,now,'signed_callback',state,at);
+}
+export async function captureVisualSignedProviderStatus(db:Firestore,tx:Transaction,accountId:unknown,line:string,status:Row,now:number=Date.now()){
+ if(!VISUAL_SIGNED_RECONCILIATION_ENABLED)return false;
+ return reconcileCore(db,tx,accountId,line,status,now);
 }
 /** Exact isolated emulator entry; no dependency injection into production.
  * Signature verifier matches Meta HMAC and raw bytes. Real registered webhook
@@ -169,5 +250,9 @@ export function visualRuntimeEmulatorHarness(db:Firestore){
   const entry=p?.entry?.[0],change=entry?.changes?.[0],v=change?.value,m=v?.messages?.[0];if(p?.object!=='whatsapp_business_account'||!Array.isArray(p.entry)||p.entry.length!==1||!Array.isArray(entry?.changes)||entry.changes.length!==1||change?.field!=='messages'||v?.messaging_product!=='whatsapp'||!Array.isArray(v.messages)||v.messages.length!==1||!m)return null;
   const cid=hash(scope.phoneNumberId+':'+m.from),messageId=hash(scope.phoneNumberId+':'+m.id),conversation=(await tx.get(db.doc(conversationPath(cid)))).data(),existing=await tx.get(db.doc(conversationPath(cid)+'/messages/'+messageId));if(existing.exists)return null;
   return inspectCore(db,tx,{scope,accountId:entry.id,phoneNumberId:v.metadata?.phone_number_id,waId:m.from,wamid:m.id,messageId,conversationId:cid,message:m,conversation,claimedByOther,now});
- },reserve:(id:string,s:Scope,now:number)=>reserveCore(db,id,s,now),preflight:(id:string,s:Scope,now:number)=>preflightCore(db,id,s,now),finish:(id:string,s:Scope,w:unknown,now:number)=>finishCore(db,id,s,w,now)};
+ },reserve:(id:string,s:Scope,now:number)=>reserveCore(db,id,s,now),preflight:(a:SealedVisualAttempt,now:number)=>preflightCore(db,a,now),finish:(a:SealedVisualAttempt,w:unknown,now:number)=>finishCore(db,a,w,now),dispatch:(id:string,s:Scope,sender:(a:SealedVisualAttempt)=>Promise<string>,clock:()=>number)=>dispatchCore(db,id,s,sender,clock),reconcileSigned:async(tx:Transaction,raw:Buffer,signature:string,secret:string,now:number)=>{
+  if(!validSignature(raw,signature,secret))return false;let p:Row;try{p=JSON.parse(raw.toString('utf8'));}catch{return false;}
+  const e=p?.entry?.[0],c=e?.changes?.[0],v=c?.value,status=v?.statuses?.[0];if(p?.object!=='whatsapp_business_account'||!Array.isArray(p.entry)||p.entry.length!==1||!Array.isArray(e?.changes)||e.changes.length!==1||c?.field!=='messages'||v?.messaging_product!=='whatsapp'||!Array.isArray(v.statuses)||v.statuses.length!==1||!status)return false;
+  return reconcileCore(db,tx,e.id,v.metadata?.phone_number_id,status,now);
+ }};
 }

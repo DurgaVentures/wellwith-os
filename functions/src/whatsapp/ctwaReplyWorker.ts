@@ -9,15 +9,8 @@ import {paymentLinkCtwaReadiness} from './ctwaPaymentLinkBridge.js';
 import {BUTTONS,servicePayload} from './ctwaPrepaidConversationPlan.js';
 const token=defineSecret('WHATSAPP_ACCESS_TOKEN'),phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
 const runtime='wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
+import {sendBoundedWhatsAppServicePayload} from './whatsappServiceTransport.js';
 const unknown=()=>Error('Provider acceptance unverified.');
-async function boundedJson(response:Response){
- if(!response.ok||response.redirected){await response.body?.cancel().catch(()=>undefined);throw unknown();}
- const reader=response.body?.getReader();if(!reader)throw unknown();
- const chunks:Uint8Array[]=[];let bytes=0;
- try{while(true){const x=await reader.read();if(x.done)break;bytes+=x.value.byteLength;if(bytes>65536)throw unknown();chunks.push(x.value);}}
- finally{await reader.cancel().catch(()=>undefined);}
- try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw unknown();}
-}
 /** Only ordinary reviewed service text/reply buttons. The payment-link CTA
  * belongs to its own provider worker and cannot be sent using this helper. */
 export async function sendCtwaServiceReply(line:string,payload:unknown,access:string,fetcher:typeof fetch=fetch){
@@ -31,10 +24,7 @@ export async function sendCtwaServiceReply(line:string,payload:unknown,access:st
   for(const button of p.interactive.action.buttons){const id=button?.reply?.id;if(button?.type!=='reply'||typeof id!=='string'||!Object.hasOwn(BUTTONS,id)||button.reply?.title!==BUTTONS[id as keyof typeof BUTTONS])throw unknown();ids.push(id as keyof typeof BUTTONS);}
  }else throw unknown();
  const exact=servicePayload(p.to,body,ids);
- const response=await fetcher('https://graph.facebook.com/v27.0/'+encodeURIComponent(line)+'/messages',{method:'POST',headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},body:JSON.stringify(exact),redirect:'error',signal:AbortSignal.timeout(7000)});
- const result=await boundedJson(response);
- if(!Array.isArray(result?.contacts)||result.contacts.length!==1||result.contacts[0]?.wa_id!==p.to||!Array.isArray(result?.messages)||result.messages.length!==1||typeof result.messages[0]?.id!=='string'||!/^wamid\.[A-Za-z0-9._=+-]{1,500}$/.test(result.messages[0].id))throw unknown();
- return result.messages[0].id as string;
+ return sendBoundedWhatsAppServicePayload(line,p.to,exact,access,fetcher);
 }
 /** Registered provider worker, unreachable unless the independently reviewed
  * Razorpay payment-link readiness and exact CTWA owner gate both pass the atomic claim.
