@@ -40,18 +40,25 @@ try{
  const ownerStatus=await call(owner,{action:'status'},'manageWhatsAppLinearOwnerPilot');assert.equal(ownerStatus.body.result.state,'not_armed');assert.equal(ownerStatus.body.result.runtimeReleaseEnabled,true);
  assert.equal((await call(owner,{action:'review',requestId:randomUUID(),expectedVersion:1},'manageWhatsAppLinearOwnerPilot')).body.error.status,'FAILED_PRECONDITION');
  const privateDoc=(await db.collection('whatsappLinearWorkflowHeads').limit(1).get()).docs[0];
- for(const path of [privateDoc.ref.path,'whatsappLinearWorkflowActivations/probe','whatsappLinearWorkflowOutbox/probe','whatsappPrivateGraphPilots/probe','whatsappPrivateGraphPilotReviews/probe','whatsappPrivateGraphPilotReceipts/probe','whatsappPrivateGraphPilotBindings/probe','whatsappPrivateGraphPilotOutbox/probe','whatsappPrivateGraphPilotStops/probe','whatsappPrivateGraphPilotHeldEvidence/probe']){
+ for(const path of [privateDoc.ref.path,'whatsappLinearWorkflowActivations/probe','whatsappLinearWorkflowOutbox/probe','whatsappPrivateGraphPilots/probe','whatsappPrivateGraphPilotReviews/probe','whatsappPrivateGraphPilotReceipts/probe','whatsappPrivateGraphPilotBindings/probe','whatsappPrivateGraphPilotOutbox/probe','whatsappPrivateGraphPilotStops/probe','whatsappPrivateGraphPilotHeldEvidence/probe','automationWorkflowRuntime/probe','automationVisualWorkflowSessions/probe','automationVisualWorkflowClaims/probe','automationVisualWorkflowStops/probe']){
   const rest='http://127.0.0.1:8080/v1/projects/'+project+'/databases/(default)/documents/'+path,headers={Authorization:'Bearer '+owner,'Content-Type':'application/json'};
   assert.equal((await fetch(rest,{headers})).status,403);assert.equal((await fetch(rest,{method:'PATCH',headers,body:JSON.stringify({fields:{probe:{booleanValue:true}}})})).status,403);
  }
  // Actual HMAC registered webhook receives a mock inbound source while compiled release is available but private activation is absent/OFF. Only synthetic ordinary inbox message exists.
  const line='999',recipient='919876500001',wamid='wamid.synthetic_transport',raw=JSON.stringify({object:'whatsapp_business_account',entry:[{id:WHATSAPP_BUSINESS_ACCOUNT_ID,changes:[{field:'messages',value:{messaging_product:'whatsapp',metadata:{phone_number_id:line},messages:[{id:wamid,from:recipient,type:'text',timestamp:String(Math.floor(Date.now()/1000)),text:{body:'sea buckthorn'}}]}}]}]});
+ // Even a complete synthetically active visual configuration cannot bypass the hard-OFF code path.
+ const visualScope={accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:line},visualKey=hash(['automation-authoring-v1',visualScope.accountId,line]),visualId=randomUUID();
+ const visualGraph={schemaVersion:1,name:'Synthetic OFF visual configuration',nodes:[{id:'t',type:'trigger',position:{x:0,y:0},data:{kind:'whatsapp.inbound',config:{match:'any',value:''}}},{id:'r',type:'action',position:{x:240,y:0},data:{kind:'whatsapp.reply_text',config:{body:'Synthetic only'}}},{id:'end',type:'action',position:{x:480,y:0},data:{kind:'end',config:{}}}],edges:[{id:'e1',source:'t',sourceHandle:'next',target:'r',targetHandle:'in'},{id:'e2',source:'r',sourceHandle:'next',target:'end',targetHandle:'in'}]};
+ const visualDigest=hash(visualGraph),visualRef=db.doc('automationWorkflows/'+visualId);
+ await visualRef.set({scopeKey:visualKey,scope:visualScope,activationState:'active',activeVersion:1,activationEpoch:1,publicationVersion:1,publishedDigest:visualDigest,publishedDraftRevision:1});
+ await visualRef.collection('versions').doc('published-1').set({schemaVersion:1,kind:'published_review',scopeKey:visualKey,publicationVersion:1,sourceDraftRevision:1,digest:visualDigest,graph:visualGraph,createdBy:'owner-fixture',capability:'visual_text_buttons_v1',executionEnabled:false,publicationEnabled:false});
+ await db.doc('automationWorkflowRuntime/'+visualKey).set({schema:1,mode:'visual_graph_v1',enabled:true,scope:visualScope,workflowId:visualId,version:1,epoch:1,digest:visualDigest,enabledAtMs:Date.now()-60000});
  const signature='sha256='+createHmac('sha256','synthetic-webhook-secret').update(raw).digest('hex');
  const send=sig=>fetch(url+'whatsappWebhook',{method:'POST',headers:{'Content-Type':'application/json','x-hub-signature-256':sig},body:raw});
  assert.equal((await send('sha256='+'0'.repeat(64))).status,401);
  assert.equal((await send(signature)).status,200);
  const msg=db.doc('whatsappConversations/'+sha(line+':'+recipient)+'/messages/'+sha(line+':'+wamid));assert.equal((await msg.get()).data().content.text,'sea buckthorn');
- assert.equal((await msg.get()).data().linearWorkflowEvidenceId,undefined);assert.equal((await msg.get()).data().privateGraphPilotEvidenceId,undefined);assert.equal((await db.collection('whatsappPrivateGraphPilotOutbox').limit(1).get()).empty,true);
+ assert.equal((await msg.get()).data().linearWorkflowEvidenceId,undefined);assert.equal((await msg.get()).data().visualWorkflowClaimId,undefined);assert.equal((await db.collection('automationVisualWorkflowClaims').limit(1).get()).empty,true);assert.equal((await db.collection('automationVisualWorkflowSessions').limit(1).get()).empty,true);assert.equal((await msg.get()).data().privateGraphPilotEvidenceId,undefined);assert.equal((await db.collection('whatsappPrivateGraphPilotOutbox').limit(1).get()).empty,true);
  assert.equal((await send(signature)).status,200);
  assert.equal((await db.collection('whatsappLinearWorkflowOutbox').limit(1).get()).empty,true);
  // Even with compiled release ON, legacy activation or explicit private OFF
