@@ -9,7 +9,7 @@
   import { db, functions, auth } from '../../services/firebase/client';
 
   type Template = { id: string; name: string; status: string; category: string; language: string; body: string; rejectedReason: string };
-  let section = $state<'home' | 'config' | 'templates' | 'workflows' | 'broadcast'>('home');
+  let section = $state<'home' | 'config' | 'templates' | 'workflows' | 'broadcast' | 'automation-settings'>('home');
   let templates = $state<Template[]>([]);
   let loading = $state(false);
   let saving = $state(false);
@@ -166,6 +166,7 @@
     finally { saving = false; }
   }
   function back() {
+    if (section === 'automation-settings') { section = 'config'; error = ''; notice = ''; return; }
     if (section !== 'home') { closeTemplateSignal(); if(savedSample)clearSavedSample(); section = 'home'; error = ''; notice = ''; return; }
     window.dispatchEvent(new CustomEvent('wellwith:navigate-module', { detail: { key: 'dashboard', compact: true } }));
   }
@@ -180,10 +181,10 @@
 </script>
 
 <svelte:head><title>WELLWITH OS · WhatsApp</title></svelte:head>
-<section class="wa-hub" class:workflow-page={section==='workflows'}>
+<section class="wa-hub" class:workflow-page={section==='workflows'||section==='automation-settings'}>
   <header class="hub-header">
-    <button type="button" class="icon-button back" onclick={back} aria-label={section === 'home' ? 'Back to main dashboard' : 'Back to WhatsApp Hub'} title="Back">←</button>
-    <div class="title-block"><h1>{section === 'home' ? 'WhatsApp Hub' : section === 'workflows' ? 'WhatsApp Workflows' : section === 'broadcast' ? 'Broadcast Centre' : 'WhatsApp settings'}</h1><p>{section === 'home' ? 'Customer communication' : section === 'workflows' ? 'Design and test automations' : section === 'broadcast' ? 'Review audiences and campaigns' : 'Cloud API management'}</p></div>
+    <button type="button" class="icon-button back" onclick={back} aria-label={section === 'home' ? 'Back to main dashboard' : section === 'automation-settings' ? 'Back to WhatsApp configuration' : 'Back to WhatsApp Hub'} title="Back">←</button>
+    <div class="title-block"><h1>{section === 'home' ? 'WhatsApp Hub' : section === 'workflows' ? 'WhatsApp Workflows' : section === 'automation-settings' ? 'Automation settings' : section === 'broadcast' ? 'Broadcast Centre' : 'WhatsApp settings'}</h1><p>{section === 'home' ? 'Customer communication' : section === 'workflows' ? 'Design and test automations' : section === 'automation-settings' ? 'Existing automation management · owner access' : section === 'broadcast' ? 'Review audiences and campaigns' : 'Cloud API management'}</p></div>
     <span class="header-tag">WhatsApp</span>
   </header>
   {#if section === 'home'}
@@ -207,6 +208,8 @@
     {/await}
   {:else if section === 'workflows'}
     <WhatsAppWorkflows />
+  {:else if section === 'automation-settings'}
+    <WhatsAppWorkflows legacyMode={true}/>
   {:else}
     <div class="hub-toolbar">
       <div class="hub-tabs" aria-label="WhatsApp settings sections">
@@ -241,6 +244,7 @@
         <div class="security-note"><strong>Credentials stay on the server</strong><p>Checking the connection does not create a payment link, send a message or charge a customer. Collection will be enabled only when order matching and payment verification are ready.</p></div>
         <button type="button" class="primary-button full-width" disabled={checkingPayment} onclick={() => void checkPaymentConfiguration()}>{checkingPayment ? 'Checking…' : 'Check payment connection'}</button>
       </div>
+      <div class="panel config-card"><div class="card-heading"><div><h2>Automation settings</h2><p>Existing CRM, order, payment and template workflow controls. Owner access required.</p></div></div><button type="button" class="secondary-button full-width" onclick={() => { section = 'automation-settings'; error = ''; notice = ''; }}>Open existing automation settings <span aria-hidden="true">›</span></button></div>
       <WhatsAppInvoiceDeliveryConfig call={async (action,input)=>{if(!functions)throw Error('Invoice settings unavailable.');const result=await httpsCallable(functions,'manageWhatsAppInvoiceDelivery')({action,input});return result.data;}}/>
     {:else}
       <div class="template-layout">
