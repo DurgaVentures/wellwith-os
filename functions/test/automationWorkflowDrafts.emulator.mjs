@@ -22,5 +22,9 @@ test('owner draft snapshot, exact retry, stale denial, no activation or provider
  await assert.rejects(call({action:'publish',workflowId:wid}),/Invalid/);
  assert.deepEqual((await call({action:'get',workflowId:wid})).graph,graph);assert.equal((await call({action:'list'})).workflows.length,1);
  assert.equal((await call({action:'simulate',graph})).executed,false);
+ const richGraph={schemaVersion:1,name:'Synthetic rich list',nodes:[{id:'t',type:'trigger',position:{x:0,y:0},data:{kind:'whatsapp.inbound',config:{match:'any',value:''}}},{id:'n',type:'action',position:{x:280,y:0},data:{kind:'whatsapp.interactive',config:{format:'list',body:'Hello {{customer.name}}',footer:'Thank you',productId:'sample',header:{kind:'text',text:'Welcome',mediaId:''},buttons:[],listButton:'Choose',sections:[{id:'s1',title:'Products',rows:[{id:'r1',title:'Order',description:'Synthetic only'}]}]}}},{id:'end',type:'action',position:{x:520,y:0},data:{kind:'end',config:{}}}],edges:[{id:'e1',source:'t',sourceHandle:'next',target:'n',targetHandle:'in'},{id:'e2',source:'n',sourceHandle:'row:r1',target:'end',targetHandle:'in'}]};
+ const update={action:'save',workflowId:wid,requestId:'10000000-0000-4000-8000-000000000004',expectedRevision:1,graph:richGraph};assert.equal((await call(update)).draftRevision,2);
+ assert.deepEqual((await call({action:'get',workflowId:wid})).graph,richGraph);assert.equal((await call(update)).replayed,true);assert.equal((await db.collection('automationWorkflows/'+wid+'/versions').get()).size,2);assert.deepEqual((await db.doc('automationWorkflows/'+wid+'/versions/draft-1').get()).get('graph'),graph);
+ assert.equal((await db.doc('automationWorkflows/'+wid).get()).get('activeVersion'),null);
  assert.equal((await db.collection('whatsappLinearWorkflowOutbox').get()).size,0);assert.equal((await db.collection('whatsappAdOrderOutbox').get()).size,0);
 });

@@ -1,0 +1,29 @@
+import {validateGraph,type WorkflowGraph,type WorkflowNode} from './automationWorkflowModel.js';
+import {interactivePorts,toRichInteractive,previewDynamic} from './automationInteractiveModel.js';
+export type SyntheticSample={windowOpen:boolean;leadStage:'new'|'contacted'|'follow_up'|'converted'|'lost';leadTags:string[];orderTotalPaise:number;replies:Record<string,string>};
+export type SyntheticTrace={nodeId:string;kind:string;state:'simulated'|'held'|'skipped'|'invalid';input:string;output:string;reason:string};
+export function simulateAuthoringGraph(g:WorkflowGraph,s: SyntheticSample){
+ const issues=validateGraph(g);if(issues.length)return {simulation:true,executed:false,issues,trace:g.nodes.map(n=>({nodeId:n.id,kind:n.data.kind,state:'invalid' as const,input:'Synthetic event',output:'None',reason:'Resolve structural validation first.'}))};
+ const trace:SyntheticTrace[]=[],seen=new Set<string>();let n:WorkflowNode|undefined=g.nodes.find(n=>n.type==='trigger'),lastReply:string|null=null;
+ for(let i=0;n&&i<32;i++){const node:WorkflowNode=n,k=node.data.kind,c=node.data.config;seen.add(node.id);let next='next',state:SyntheticTrace['state']='simulated',input='Synthetic event',output='Continue',reason='Previewed only; no action executed.';
+  if(node.type==='trigger'){input='Synthetic '+k;output='Matched sample trigger';}
+  else if(node.type==='condition'){
+   const actual=c.field==='conversation.windowOpen'?s.windowOpen:c.field==='lead.stage'?s.leadStage:c.field==='order.totalPaise'?s.orderTotalPaise:c.field==='lead.tags'?s.leadTags:c.field==='reply.choice'?lastReply:null;
+   input=String(c.field)+' = '+JSON.stringify(actual);let result:boolean|null=null;if(actual!==null){if(c.field==='lead.tags'&&Array.isArray(actual))result=actual.includes(String(c.value));else if(c.op==='eq')result=actual===c.value;else if(typeof actual==='number'&&typeof c.value==='number')result=c.op==='gte'?actual>=c.value:c.op==='lte'?actual<=c.value:null;}
+   next=result===null?'unknown':String(result);output='Condition '+next;reason='Evaluated on synthetic values.';
+  }else if(k==='whatsapp.interactive'||k==='whatsapp.reply_text'){
+   input='Sample customer-service window: '+(s.windowOpen?'open':'closed');if(!s.windowOpen){state='held';output='No service message';reason='24-hour window closed. Approved template needed.';}
+   else if(k==='whatsapp.interactive'){const msg=toRichInteractive(c),choice=interactivePorts(c).find(p=>p.id===s.replies[node.id]);output=previewDynamic(msg.body);if(!choice){state='held';reason='Choose a sample option to preview the next branch.';}else{next=choice.id;lastReply=choice.id;output+=' → '+choice.label;reason='Synthetic button/list option selected.';}}
+   else output=previewDynamic(String(c.body));
+  }else if(node.type==='delay'){state='held';input='Sample delay '+c.minutes+' minutes';output='Waiting';reason='No timer scheduled. Durable wait runtime is not enabled.';}
+  else if(k==='handoff'){state='held';output='Hand off to '+c.team;reason='Preview ends at human handover; no staff or customer state modified.';}
+  else if(k==='end'){output='End of synthetic path';}
+  else if(['order.begin_verified_checkout','razorpay.send_existing_order_link','whatsapp.approved_template','crm.set_stage','crm.add_tag'].includes(k)){state='held';output='Review required';reason='This action needs a separately verified runtime/identity/provider adapter; no real operation performed.';}
+  else if(k==='crm.assign'){output='Would request '+String(c.policy)+' assignment';}
+  else if(k==='crm.create_follow_up'){output='Would request follow-up after '+String(c.minutes)+' minutes';}
+  else if(k==='staff.alert'){output='Would request staff alert';}
+  trace.push({nodeId:node.id,kind:k,state,input,output,reason});if(state==='held'||k==='end')break;const e=g.edges.find(e=>e.source===node.id&&e.sourceHandle===next);n=e?g.nodes.find(x=>x.id===e.target):undefined;
+ }
+ for(const node of g.nodes)if(!seen.has(node.id))trace.push({nodeId:node.id,kind:node.data.kind,state:'skipped',input:'Not reached',output:'None',reason:'Outside the selected synthetic path.'});
+ return {simulation:true,executed:false,issues:[],trace};
+}
