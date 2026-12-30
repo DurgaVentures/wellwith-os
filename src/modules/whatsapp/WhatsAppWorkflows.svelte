@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AutomationWorkflowStudio from './AutomationWorkflowStudio.svelte';
   import CtwaOrderingControl from './CtwaOrderingControl.svelte';
   import OwnerPaymentVerification from './OwnerPaymentVerification.svelte';
   import OrderLifecycleReview from './OrderLifecycleReview.svelte';
@@ -346,6 +347,7 @@
     </div>
     </aside></div>
   {:else}
+    {#if verifiedOwner}{#key runtimeActorUid}<AutomationWorkflowStudio actorUid={runtimeActorUid}/>{/key}{/if}
     <div class="wa-wf-list-panel"><div class="wa-wf-list-heading"><div><h3>Workflows</h3><small>Active workflows</small></div><button class="wa-wf-primary" onclick={()=>newDraft()}>＋ New workflow</button></div>
       {#if runtimeLoading}<p role="status" class="wa-wf-empty">Checking active workflows…</p>
       {:else if runtimeError||!runtime}<p class="wa-wf-empty">Active workflow status unavailable.</p>

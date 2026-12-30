@@ -1,0 +1,26 @@
+import {test,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {initializeApp,deleteApp} from 'firebase-admin/app';
+import {getFirestore} from 'firebase-admin/firestore';
+import {manageAutomationWorkflowDraft} from '../lib/whatsapp/automationWorkflowDrafts.js';
+import {WHATSAPP_BUSINESS_ACCOUNT_ID} from '../lib/whatsapp/templateSync.js';
+if(!process.env.FIRESTORE_EMULATOR_HOST)throw Error('Emulator required');
+const app=initializeApp({projectId:'demo-automation-workflow-phase1'}),db=getFirestore(app),scope={accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:'1234'};
+const graph={schemaVersion:1,name:'Synthetic private draft',nodes:[],edges:[]};
+const wid='10000000-0000-4000-8000-000000000001',req='10000000-0000-4000-8000-000000000002';
+after(async()=>{await db.terminate();await deleteApp(app)});
+test('owner draft snapshot, exact retry, stale denial, no activation or provider side effects',async()=>{
+ await db.doc('users/synthetic-owner').set({status:'active',role:'owner'});await db.doc('users/synthetic-cashier').set({status:'active',role:'cashier'});
+ const call=(input)=>manageAutomationWorkflowDraft(db,'synthetic-owner','owner',scope,input);
+ const input={action:'save',workflowId:wid,requestId:req,expectedRevision:0,graph};
+ const saved=await call(input);assert.equal(saved.draftRevision,1);assert.equal(saved.executionEnabled,false);
+ assert.equal((await call(input)).replayed,true);assert.equal((await db.collection('automationWorkflows/'+wid+'/versions').get()).size,1);
+ assert.equal((await db.doc('automationWorkflows/'+wid).get()).get('activeVersion'),null);
+ await assert.rejects(call({...input,requestId:'10000000-0000-4000-8000-000000000003'}),/Draft changed/);
+ await assert.rejects(manageAutomationWorkflowDraft(db,'synthetic-cashier','cashier',scope,input),/Owner/);
+ await assert.rejects(manageAutomationWorkflowDraft(db,'synthetic-cashier','owner',scope,input),/Owner/);
+ await assert.rejects(call({action:'publish',workflowId:wid}),/Invalid/);
+ assert.deepEqual((await call({action:'get',workflowId:wid})).graph,graph);assert.equal((await call({action:'list'})).workflows.length,1);
+ assert.equal((await call({action:'simulate',graph})).executed,false);
+ assert.equal((await db.collection('whatsappLinearWorkflowOutbox').get()).size,0);assert.equal((await db.collection('whatsappAdOrderOutbox').get()).size,0);
+});

@@ -1,0 +1,36 @@
+name: Automation workflow Phase 1 configuration
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'functions/src/whatsapp/automationWorkflow*'
+      - 'src/modules/whatsapp/Automation*'
+      - 'tests/automation-workflow-phase1.browser.mjs'
+      - 'functions/test/automationWorkflow*'
+      - 'firestore.indexes.json'
+      - 'package-lock.json'
+      - '.github/workflows/automation-workflow-phase1-validation.yml'
+permissions:
+  contents: read
+jobs:
+  authoring:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
+      - run: npm --prefix functions install --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: node --test functions/test/automationWorkflowModel.test.mjs tests/automation-workflow-index-readiness.test.mjs
+      - run: npx firebase emulators:exec --project demo-automation-workflow-phase1 --only firestore "node --test functions/test/automationWorkflowDrafts.emulator.mjs tests/firestore/automation-workflow-phase1.rules.test.js"
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          node tests/automation-workflow-phase1.browser.mjs

@@ -15,10 +15,10 @@ test('legacy date-only fallback and minute-precision anchors are explicitly diff
  const timed=followUpAnchor('2026-12-30','15:45');assert.equal(timed.precision,'minute');assert.equal(new Date(timed.queueAtMs).toISOString(),'2026-12-30T10:15:00.000Z');assert.equal(timed.alertDueAtMs,timed.queueAtMs);
  assert.throws(()=>followUpAnchor('2026-02-30'));assert.throws(()=>followUpAnchor('2026-12-30','25:00'));assert.throws(()=>followUpAnchor('30-12-2026'));
 });
-test('exact approved composite index plan appends 10 without changing existing 7',()=>{
+test('exact approved composite index plan preserves existing seven and CRM ten plus one workflow authoring index',()=>{
  const d=JSON.parse(readFileSync(new URL('../../firestore.indexes.json',import.meta.url),'utf8'));
  const names=d.indexes.map(x=>[x.collectionGroup,x.queryScope,...x.fields.map(f=>f.fieldPath+':'+f.order)].join('|'));
- assert.equal(names.length,17);assert.equal(new Set(names).size,17);assert.deepEqual(d.fieldOverrides,[]);
+ assert.equal(names.length,18);assert.equal(new Set(names).size,18);assert.deepEqual(d.fieldOverrides,[]);
  assert.deepEqual(names.slice(0,7),[
  'exhibitionCaptures|COLLECTION|createdBy:ASCENDING|createdAt:DESCENDING',
  'hrRecords|COLLECTION|recordType:ASCENDING|staffUid:ASCENDING',
@@ -28,7 +28,7 @@ test('exact approved composite index plan appends 10 without changing existing 7
  'sales|COLLECTION|invoiceSequenceId:ASCENDING|invoiceSequenceNumber:ASCENDING',
  'customerReorderOrders|COLLECTION|channel:ASCENDING|createdAt:DESCENDING'
  ]);
- assert.deepEqual(names.slice(7),[
+ assert.deepEqual(names.slice(7,17),[
  'leads|COLLECTION|assignedToUid:ASCENDING|stage:ASCENDING|nextFollowUpAt:ASCENDING',
  'leads|COLLECTION|stage:ASCENDING|nextFollowUpAt:ASCENDING',
  'leads|COLLECTION|assignedToUid:ASCENDING|stage:ASCENDING|createdAt:ASCENDING',
@@ -40,4 +40,5 @@ test('exact approved composite index plan appends 10 without changing existing 7
  'leads|COLLECTION|assignedToUid:ASCENDING|stage:ASCENDING|followUpDate:ASCENDING',
  'leads|COLLECTION|stage:ASCENDING|followUpDate:ASCENDING'
  ]);
+ assert.deepEqual(names.slice(17),['automationWorkflows|COLLECTION|scopeKey:ASCENDING|updatedAt:DESCENDING']);
 });
