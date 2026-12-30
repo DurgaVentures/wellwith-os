@@ -78,6 +78,10 @@
   let messageList: HTMLDivElement | undefined = $state();
   let contextNarrow = $state(true);
   let contextOpen = $state(false), contextLoading = $state(false), contextError = $state('');
+  type ContextTab='lead'|'orders'|'payments'|'automation';
+  let contextTab=$state<ContextTab>('lead'),profileOpen=$state(false),profileDirty=$state(false);
+  const contextTabs:Array<{id:ContextTab;label:string}>=[{id:'lead',label:'Lead fields'},{id:'orders',label:'Orders'},{id:'payments',label:'Payments'},{id:'automation',label:'Automations'}];
+  function resetContextWorkspace(){contextTab='lead';profileOpen=false;profileDirty=false;}
   let contextTrigger: HTMLButtonElement | undefined = $state(), contextBack: HTMLButtonElement | undefined = $state();
   let contextScrollTop = 0, contextRequest = 0;
   async function openContext(){
@@ -116,7 +120,7 @@
     templateManagerOpen=false;resetTemplateDraft();
     conversationGeneration++;
     unsubscribeThread?.(); unsubscribeThread = null;
-    closeSalesDesk(); contextOpen=false; contextRequest++; contextLoading=false; contextError=''; noteDraft='';
+    closeSalesDesk(); resetContextWorkspace(); contextOpen=false; contextRequest++; contextLoading=false; contextError=''; noteDraft='';
     selected = null; messages = []; notes = []; customerContext = null;
     threadLive = false; threadSynced = false; threadFailure = ''; threadRetryAt = 0;
     threadLoading = false; followingLatest = true;
@@ -149,12 +153,12 @@
   let salesDeskOpen=$state(false), salesDeskDialog:HTMLDialogElement|undefined=$state();
   const canOpenSalesDesk=$derived(!!currentUid && ['owner','super_admin','manager','telecaller'].includes(currentRole));
   async function openSalesDesk(){
-    if(!canOpenSalesDesk||!selected||!online)return;
+    if(!canOpenSalesDesk||!selected||!online||profileDirty)return;
     salesDeskOpen=true;await tick();salesDeskDialog?.showModal();
   }
   function closeSalesDesk(){salesDeskDialog?.close();salesDeskOpen=false;}
   async function salesDeskCall(action:string,input:Record<string,unknown>){
-    if(!functions||!selected||!canOpenSalesDesk||auth?.currentUser?.uid!==currentUid||input.conversationId!==selected.id)throw Error('Open the current conversation again.');
+    if(!functions||!selected||!canOpenSalesDesk||!online||auth?.currentUser?.uid!==currentUid||input.conversationId!==selected.id)throw Error('Open the current conversation again.');
     const response=await httpsCallable(functions,'manageWhatsAppSalesDesk')({action,input});return response.data;
   }
   let selectedTags = $state<string[]>([]);
@@ -713,7 +717,7 @@
     const generation = ++conversationGeneration;
     selected = item; clearNotice(); error = ''; notes = []; selectedTags = item.tags ?? [];
     threadSynced = false; threadFailure = ''; threadRetryAt = 0;
-    if (changed) { templateManagerOpen=false;resetTemplateDraft();closeSalesDesk(); contextOpen=false; contextRequest++; contextError=''; noteDraft=''; messages = []; customerContext = null; draft = ''; }
+    if (changed) { templateManagerOpen=false;resetTemplateDraft();closeSalesDesk(); resetContextWorkspace(); contextOpen=false; contextRequest++; contextError=''; noteDraft=''; messages = []; customerContext = null; draft = ''; }
     followingLatest = true; threadLoading = !messages.length;
     const requestedRevision = messageRevision;
     watchConversationMessages(item.id); void loadNotes(item.id); void loadCustomerContext(item.id,item.waId);
@@ -872,8 +876,8 @@
       {:else}
         {#if !filteredConversations.length}<p class="empty">{callbackNumber && searchTerm.trim() === callbackNumber ? 'No exact match in recent chats with these filters. Check Archived or clear search.' : 'No conversations match this search or filter.'}</p>{:else}
         {#each filteredConversations as item (item.id)}
-          <div class="conversation-row">
-            <button class:chosen={selected?.id === item.id} class="conversation" onclick={() => openConversation(item)}>
+          <div class="conversation-row" class:row-chosen={selected?.id===item.id}>
+            <button class:chosen={selected?.id === item.id} class="conversation" aria-current={selected?.id===item.id?'true':undefined} onclick={() => openConversation(item)}>
               <span class="avatar" aria-hidden="true">{(conversationName(item)||'?').slice(0,1).toUpperCase()}</span>
               <span class="conversation-copy">
                 <strong>{conversationName(item)}</strong>
@@ -898,7 +902,7 @@
       {#if !selected}
         <div class="empty-thread"><span>✉</span><strong>Select a conversation</strong><p>Choose a customer on the left to view the message history.</p></div>
       {:else}
-        <div class="thread-head" class:has-sales-desk={canOpenSalesDesk}><button class="mobile-back" type="button" onclick={closeConversation} aria-label="Back to conversations" title="Back to conversations">←</button><div class="thread-identity"><div class="thread-contact"><strong>{conversationName(selected)}</strong>{#if conversationName(selected)!==selected.waId}<small>+{selected.waId}</small>{/if}</div>{@render syncBadge()}</div>{#if canOpenSalesDesk}<button type="button" class="context-trigger sales-desk-trigger" disabled={!online} onclick={()=>void openSalesDesk()} aria-label="Open Sales Desk" title="Open Sales Desk">＋</button>{/if}<button type="button" class="context-trigger" bind:this={contextTrigger} onclick={()=>void openContext()} aria-label="Customer details" title="Customer details" aria-expanded={contextOpen} aria-controls="wa-customer-context"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 20v-2a7 7 0 0 1 14 0v2"/></svg></button><select class="assignment-select" disabled={currentRole==='cashier'} aria-label="Assign conversation" title={selected.assignedToName||'Unassigned'} value={selected.assignedToUid ?? ''} onchange={(event) => void assignConversation(event.currentTarget.value)}><option value="">Unassigned</option>{#each staffMembers as member}<option value={member.uid}>{member.name}</option>{/each}</select><span class="window-pill" class:window-expired={windowRemaining(selected) === 0} title="24-hour customer service window">{windowRemaining(selected) ? Math.floor(windowRemaining(selected)/3600000)+'h '+Math.floor(windowRemaining(selected)%3600000/60000)+'m left' : 'Window closed'}</span></div>
+        <div class="thread-head" class:has-sales-desk={canOpenSalesDesk}><button class="mobile-back" type="button" onclick={closeConversation} aria-label="Back to conversations" title="Back to conversations">←</button><div class="thread-identity"><div class="thread-contact"><strong>{conversationName(selected)}</strong>{#if conversationName(selected)!==selected.waId}<small>+{selected.waId}</small>{/if}</div>{@render syncBadge()}</div>{#if canOpenSalesDesk}<button type="button" class="context-trigger sales-desk-trigger" disabled={!online||profileDirty} onclick={()=>void openSalesDesk()} aria-label="Open Sales Desk" title="Open Sales Desk">＋</button>{/if}<button type="button" class="context-trigger" bind:this={contextTrigger} onclick={()=>void openContext()} aria-label="Customer details" title="Customer details" aria-expanded={contextOpen} aria-controls="wa-customer-context"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 20v-2a7 7 0 0 1 14 0v2"/></svg></button><div class="thread-controls"><select class="assignment-select" disabled={currentRole==='cashier'} aria-label="Assign conversation" title={selected.assignedToName||'Unassigned'} value={selected.assignedToUid ?? ''} onchange={(event) => void assignConversation(event.currentTarget.value)}><option value="">Unassigned</option>{#each staffMembers as member}<option value={member.uid}>{member.name}</option>{/each}</select><select class="conversation-status-select" aria-label="Conversation status" value={selected.status??'open'} onchange={(event)=>void setConversationStatus(event.currentTarget.value)}><option value="open">Open</option><option value="pending">Pending</option><option value="resolved">Closed</option></select><span class="window-pill" class:window-expired={windowRemaining(selected) === 0} title="24-hour customer service window">{windowRemaining(selected) ? Math.floor(windowRemaining(selected)/3600000)+'h '+Math.floor(windowRemaining(selected)%3600000/60000)+'m left' : 'Window closed'}</span></div></div>
         <div class="message-viewport">
         <div class="messages" bind:this={messageList} onscroll={trackMessageScroll}>
           {#each messages as message, index (message.id)}
@@ -990,7 +994,12 @@
         </section>
       </div>
     {/if}
-    {#if selected}<aside class="context-pane" id="wa-customer-context" aria-label="Customer details"><header class="context-header"><button type="button" class="context-back" bind:this={contextBack} onclick={()=>void closeContext()} aria-label="Back to chat">←</button><div><strong>Customer context</strong><small>WhatsApp: {selected.customerName || selected.waId}</small></div></header>{#key selected.id+':'+selected.waId+':'+(selected.assignedToUid??'')+':'+currentUid}<WhatsAppCrmContext conversationId={selected.id} actorUid={currentUid} visible={!contextNarrow||contextOpen} {online}/>{/key}{#if canOpenSalesDesk}<section><button type="button" class="sales-desk-context" disabled={!online} onclick={()=>void openSalesDesk()}>＋ Sales Desk · Create order</button></section>{/if}<section><strong>Conversation status</strong><select value={selected.status ?? 'open'} onchange={(event) => void setConversationStatus(event.currentTarget.value)}><option value="open">Open</option><option value="pending">Pending</option><option value="resolved">Resolved</option></select></section><section><strong>Tags</strong><div class="context-tags">{#each ['Reorder Due','VIP','Support'] as tag}<label class="tag-option"><input type="checkbox" checked={selectedTags.includes(tag)} onchange={(event) => { selectedTags = event.currentTarget.checked ? [...selectedTags, tag] : selectedTags.filter(value => value !== tag); void saveTags(); }}/><span>{tag}</span></label>{/each}</div></section><section><strong>Orders & ledger</strong>{#if contextLoading}<small role="status">Loading customer details…</small>{:else if contextError}<small role="alert">{contextError}</small><button type="button" onclick={()=>void loadCustomerContext(selected!.id,selected!.waId)}>Retry customer details</button>{:else if customerContext?.identityStatus==='review'}<small class="context-identity-hint" role="status">Customer identity needs review. Orders and ledger are hidden until the CRM match is verified.</small>{:else if customerContext?.identityStatus==='verified'&&customerContext.customer}<small>CRM customer · mobile verified</small><b>{customerContext.customer.name}</b><small>{historyRows.length} {customerContext.history?'orders & bills':'recent App Orders'} · newest first</small>{#if historyRows.length}<input aria-label="Search customer order history" placeholder="Search invoice, order or channel" bind:value={contextHistorySearch} oninput={()=>contextHistoryLimit=12}/>{#each matchingHistory.slice(0,contextHistoryLimit) as order (order.kind+':'+order.id)}<div class="context-order"><b>{order.invoiceNo || order.id.slice(0,8)}</b><small>{orderChannel(order.channel)} · {order.kind==='sale'?'Invoice':order.kind==='reorder'?'Request':'App order'} · {orderDate(order.createdAt)}</small><small>₹{order.total.toLocaleString('en-IN')} · {displayStatus(order.status)}{#if order.paymentStatus} · {displayStatus(order.paymentStatus)}{/if}</small></div>{/each}{#if !matchingHistory.length}<small>No orders match this search.</small>{/if}{#if matchingHistory.length>contextHistoryLimit}<button type="button" onclick={()=>contextHistoryLimit+=12}>Show more ({matchingHistory.length-contextHistoryLimit} remaining)</button>{/if}{:else}<small>No customer orders found.</small>{/if}<small>Outstanding: ₹{customerContext.ledger.outstanding.toLocaleString('en-IN')}<br/>Customer credit: ₹{customerContext.ledger.customerCredit.toLocaleString('en-IN')}</small>{:else}<small>No matching customer record found.</small>{/if}<button type="button" onclick={() => window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'appOrders'}}))}>Open App Orders ↗</button><button type="button" onclick={() => window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'customerLedger'}}))}>Customer Ledger ↗</button></section><section class="team-notes"><header><strong>Internal team notes</strong><small>Visible to authorized WhatsApp staff · private from customers</small></header><div class="note-list">{#each notes as note (note.id)}<article class="internal-note"><p>{note.text}</p><small>{note.authorName} · {relativeTime(note.createdAt)}{note.editedAt ? ' · edited' : ''}</small></article>{/each}</div><form class="note-composer" onsubmit={(event) => { event.preventDefault(); void saveNote(); }}><input bind:value={noteDraft} maxlength="4000" placeholder="Leave handoff context for the team…"/><button type="submit" class="icon-action" disabled={!noteDraft.trim()} title="Add note" aria-label="Add note">＋</button></form></section></aside>{/if}
+    {#if selected}<aside class="context-pane" id="wa-customer-context" aria-label="Customer details"><header class="context-header"><button type="button" class="context-back" bind:this={contextBack} onclick={()=>void closeContext()} aria-label="Back to chat">←</button><div><strong>Customer context</strong><small>WhatsApp: {selected.customerName || selected.waId}</small></div></header><nav class="context-subnav" aria-label="Customer context sections">{#each contextTabs as tab}<button type="button" aria-pressed={contextTab===tab.id} onclick={()=>contextTab=tab.id}>{tab.label}</button>{/each}</nav>
+<section class="context-card" hidden={contextTab!=='lead'}>{#key selected.id+':'+selected.waId+':'+(selected.assignedToUid??'')+':'+currentUid}<WhatsAppCrmContext conversationId={selected.id} actorUid={currentUid} visible={(!contextNarrow||contextOpen)&&contextTab==='lead'} {online}/>{/key}{#if canOpenSalesDesk}{#if profileOpen}{#key selected.id+':'+selected.waId+':'+currentUid+':'+currentRole+':'+(selected.assignedToUid??'')}<WhatsAppSalesDesk mode="profile" conversationId={selected.id} actorUid={currentUid} suggestedName={selected.customerName||''} {online} call={salesDeskCall} back={()=>{profileOpen=false;profileDirty=false;}} onDirtyChange={(value)=>profileDirty=value} onSaved={()=>{if(selected)void loadCustomerContext(selected.id,selected.waId)}}/>{/key}{:else}<button type="button" disabled={!online} onclick={()=>profileOpen=true}>Edit lead fields</button>{/if}{:else}<small>Lead editing is unavailable for this role.</small>{/if}</section>
+<section class="context-card" hidden={contextTab!=='orders'}><strong>Orders & ledger</strong>{#if canOpenSalesDesk}<button type="button" class="sales-desk-context" disabled={!online||profileDirty} onclick={()=>void openSalesDesk()}>＋ Create order</button>{#if profileDirty}<small>Save lead field changes first.</small>{/if}{/if}{#if contextLoading}<small role="status">Loading customer details…</small>{:else if contextError}<small role="alert">{contextError}</small><button type="button" onclick={()=>void loadCustomerContext(selected!.id,selected!.waId)}>Retry customer details</button>{:else if customerContext?.identityStatus==='review'}<small class="context-identity-hint" role="status">Customer identity needs review. Orders and ledger are hidden until the CRM match is verified.</small>{:else if customerContext?.identityStatus==='verified'&&customerContext.customer}<small>CRM customer · mobile verified</small><b>{customerContext.customer.name}</b><small>{historyRows.length} {customerContext.history?'orders & bills':'recent App Orders'} · newest first</small>{#if historyRows.length}<input aria-label="Search customer order history" placeholder="Search invoice, order or channel" bind:value={contextHistorySearch} oninput={()=>contextHistoryLimit=12}/>{#each matchingHistory.slice(0,contextHistoryLimit) as order (order.kind+':'+order.id)}<div class="context-order"><b>{order.invoiceNo || order.id.slice(0,8)}</b><small>{orderChannel(order.channel)} · {order.kind==='sale'?'Invoice':order.kind==='reorder'?'Request':'App order'} · {orderDate(order.createdAt)}</small><small>₹{order.total.toLocaleString('en-IN')} · {displayStatus(order.status)}{#if order.paymentStatus} · {displayStatus(order.paymentStatus)}{/if}</small></div>{/each}{#if !matchingHistory.length}<small>No orders match this search.</small>{/if}{#if matchingHistory.length>contextHistoryLimit}<button type="button" onclick={()=>contextHistoryLimit+=12}>Show more ({matchingHistory.length-contextHistoryLimit} remaining)</button>{/if}{:else}<small>No customer orders found.</small>{/if}<small>Outstanding: ₹{customerContext.ledger.outstanding.toLocaleString('en-IN')}<br/>Customer credit: ₹{customerContext.ledger.customerCredit.toLocaleString('en-IN')}</small>{:else}<small>No matching customer record found.</small>{/if}<button type="button" onclick={() => window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'appOrders'}}))}>Open App Orders ↗</button><button type="button" onclick={() => window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'customerLedger'}}))}>Customer Ledger ↗</button><small>Open App Orders for dispatch. Tracking messages and reorder from past items are not connected here.</small></section>
+<section class="context-card" hidden={contextTab!=='payments'}><strong>Payment records</strong>{#if contextLoading}<small>Loading customer details…</small>{:else if customerContext?.identityStatus==='verified'&&customerContext.customer}{#each historyRows.filter(o=>o.paymentStatus).slice(0,12) as order (order.kind+':'+order.id)}<div class="context-order"><b>{order.invoiceNo||order.id.slice(0,8)}</b><small>Order total ₹{order.total.toLocaleString('en-IN')} · {displayStatus(order.paymentStatus)}</small></div>{:else}<small>No payment status recorded in available orders.</small>{/each}{:else}<small>Verify customer identity to see payment records.</small>{/if}<small>Live Razorpay transactions, payment links, reminders and receipts are not connected to this conversation panel.</small><button type="button" onclick={()=>window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'appOrders'}}))}>Open App Orders ↗</button></section>
+<section class="context-card" hidden={contextTab!=='automation'}><strong>Conversation automations</strong><small>Per-conversation pause, active flows and follow-up scheduling are not connected here.</small><button type="button" disabled={!online||sending} onclick={sendTemplate}>Choose approved template</button><small>Review the template before sending. Add a private team note below for handoff.</small></section>
+<section><strong>Tags</strong><div class="context-tags">{#each ['Reorder Due','VIP','Support'] as tag}<label class="tag-option"><input type="checkbox" checked={selectedTags.includes(tag)} onchange={(event) => { selectedTags = event.currentTarget.checked ? [...selectedTags, tag] : selectedTags.filter(value => value !== tag); void saveTags(); }}/><span>{tag}</span></label>{/each}</div></section><section class="team-notes"><header><strong>Internal team notes</strong><small>Visible to authorized WhatsApp staff · private from customers</small></header><div class="note-list">{#each notes as note (note.id)}<article class="internal-note"><p>{note.text}</p><small>{note.authorName} · {relativeTime(note.createdAt)}{note.editedAt ? ' · edited' : ''}</small></article>{/each}</div><form class="note-composer" onsubmit={(event) => { event.preventDefault(); void saveNote(); }}><input bind:value={noteDraft} maxlength="4000" placeholder="Leave handoff context for the team…"/><button type="submit" class="icon-action" disabled={!noteDraft.trim()} title="Add note" aria-label="Add note">＋</button></form></section></aside>{/if}
   </div>
 
 </section>
@@ -1246,13 +1255,42 @@
     .thread-head>.window-pill{grid-column:2/4;grid-row:2;white-space:nowrap;min-width:max-content}
   }
   /* Keep the native assignment picker compact rather than spanning the second row. */
-  .thread-head>select.assignment-select{box-sizing:border-box;width:fit-content;max-width:156px;min-width:0;height:32px;min-height:32px;justify-self:start;border-radius:999px;border:1px solid #d9e5d8;background:#f5f8f3;color:#315238;font-size:12px;font-weight:650;padding:3px 8px;text-overflow:ellipsis;cursor:pointer}
-  .thread-head>select.assignment-select:disabled{cursor:default;color:#637465;opacity:1}
+  .thread-head .assignment-select{box-sizing:border-box;width:fit-content;max-width:156px;min-width:0;height:32px;min-height:32px;justify-self:start;border-radius:999px;border:1px solid #d9e5d8;background:#f5f8f3;color:#315238;font-size:12px;font-weight:650;padding:3px 8px;text-overflow:ellipsis;cursor:pointer}
+  .thread-head .assignment-select:disabled{cursor:default;color:#637465;opacity:1}
   @media(max-width:760px){
-    .thread-head>select.assignment-select{width:132px;max-width:100%;height:32px!important;min-height:32px!important;font-size:12px!important;padding:3px 8px}
+    .thread-head .assignment-select{width:132px;max-width:100%;height:32px!important;min-height:32px!important;font-size:12px!important;padding:3px 8px}
     .thread-head .window-pill{justify-self:end}
   }
   @media(min-width:761px) and (max-width:1400px){
-    .thread-head>select.assignment-select{width:156px;max-width:100%;height:32px;min-height:32px}
+    .thread-head .assignment-select{width:156px;max-width:100%;height:32px;min-height:32px}
   }
+
+  /* Compact customer communication workspace; existing narrow-pane transitions remain unchanged. */
+  @media(min-width:1051px){.workspace{grid-template-columns:repeat(3,minmax(0,1fr))!important}}
+  .filter-tabs{display:flex!important;flex-wrap:nowrap!important;min-width:0;max-width:100%;overflow-x:auto;scrollbar-width:thin;gap:5px}
+  .filter-tabs button{flex:none;white-space:nowrap}
+  .conversation-row.row-chosen{background:#e5f1e5;box-shadow:inset 3px 0 #527b4e}
+  .conversation-row.row-chosen .conversation{background:transparent!important;box-shadow:none!important}
+  .conversation-row.row-chosen .row-archive{background:transparent}
+  .conversation-copy strong,.conversation-copy .preview{min-width:0;white-space:normal!important;overflow-wrap:anywhere;overflow:visible;text-overflow:clip}
+  .conversation-copy .stamp{white-space:nowrap}
+  @media(hover:hover) and (pointer:fine){.row-archive{opacity:0}.conversation-row:hover .row-archive,.conversation-row:focus-within .row-archive,.row-archive:focus-visible{opacity:1}}
+  @media(hover:none),(pointer:coarse){.row-archive{min-width:44px;min-height:44px}}
+  .thread-head,.thread-head.has-sales-desk{display:grid!important;grid-template-columns:44px minmax(0,1fr) auto auto!important;grid-template-rows:auto auto!important;gap:5px!important;min-width:0}
+  .thread-head>.mobile-back{grid-column:1;grid-row:1}
+  .thread-head>.thread-identity{grid-column:2;grid-row:1;min-width:0}
+  .thread-head>.sales-desk-trigger{grid-column:3;grid-row:1}
+  .thread-head>.context-trigger:not(.sales-desk-trigger){grid-column:4;grid-row:1}
+  .thread-head>.thread-controls{display:flex!important;grid-column:1/-1!important;grid-row:2!important;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
+  .thread-controls .assignment-select{max-width:132px;width:132px;min-width:0;height:32px!important;min-height:32px!important}
+  .conversation-status-select{font:inherit;font-size:11px;min-height:31px;max-width:88px;border:1px solid #d4e1d5;border-radius:8px;background:#fff;color:#253c2b;padding:4px}
+  .outbound .bubble>small{padding-right:3px;padding-bottom:2px}
+  .context-pane{min-width:0;gap:9px!important;padding:10px!important}
+  .context-subnav{display:flex;flex:0 0 auto;flex-wrap:nowrap;align-items:center;min-height:42px;min-width:0;overflow-x:auto;gap:5px;scrollbar-width:thin;padding:0 0 4px}
+  .context-subnav button{flex:none;white-space:nowrap;border:1px solid #d5e2d6;border-radius:8px;background:white;padding:5px 9px;min-height:36px;font:inherit;font-size:12px;font-weight:650}
+  .context-subnav button[aria-pressed=true]{background:#27633e;color:white;border-color:#27633e}
+  .context-pane [hidden]{display:none!important}
+  .context-pane .context-card{min-width:0;gap:7px;overflow-wrap:anywhere}
+  .context-pane :global(.profile-only.sales-desk){padding:0!important;border:0!important;background:transparent!important;min-width:0}
+  @media(max-width:760px){.context-subnav{min-height:50px}.context-subnav button{min-height:44px}}
 </style>

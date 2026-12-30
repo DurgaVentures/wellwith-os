@@ -8,6 +8,7 @@ on:
       - 'tests/whatsapp-reviewed-templates.browser.mjs'
       - 'tests/whatsapp-template-media.browser.mjs'
       - 'src/modules/whatsapp/WhatsAppInbox.svelte'
+      - 'src/modules/whatsapp/WhatsAppSalesDesk.svelte'
       - 'src/modules/whatsapp/SavedTemplateImagePicker.svelte'
       - 'src/modules/whatsapp/WhatsAppCrmContext.svelte'
       - 'src/modules/whatsapp/crmLeadLink.ts'
