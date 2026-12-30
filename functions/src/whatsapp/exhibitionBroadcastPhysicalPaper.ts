@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import {MARKETING_SCOPE} from './exhibitionInstallReview.js';
 import type {EventSnapshot} from './exhibitionInstallAudiencePreviewPlan.js';
 import type {PaperMember} from './exhibitionBroadcastPaperBatch.js';
-export const PHYSICAL_PAPER_WRITES_ENABLED=false;
+export const PHYSICAL_PAPER_WRITES_ENABLED=true;
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const id=(s:unknown)=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(s)&&!/^__.*__$/.test(s);
 const text=(x:unknown,max:number)=>typeof x==='string'&&x.trim()===x&&x.length>0&&x.length<=max&&!/[\u0000-\u001f{}]/.test(x);

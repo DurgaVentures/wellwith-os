@@ -16,3 +16,15 @@ test('paper input is not proof: exact server-discovered signed row, identity, sc
  for(const patch of [{withdrawn:true},{withdrawalSourcesComplete:false},{signatureOrRecordedExplicitYesVerified:false},{exactRowReference:'different'},{explicitMarketingWordingVerified:false},{eventMembershipVerified:false}])assert.equal(preparePaperReviewEvidence(event,request,{...verified,...patch},'owner'),null);
  assert.equal(preparePaperReviewEvidence(event,{...request,scope:'invoice-only'},verified,'owner'),null);assert.equal(PAPER_EVIDENCE_WRITES_ENABLED,false);
 });
+
+import {previewLegacyAlias} from '../lib/whatsapp/exhibitionBroadcastLegacyAlias.js';
+test('legacy alias exact corrected date, completed sale, duplicate and metadata holds',()=>{
+ const legacy={...event,id:'__legacy_pos_exhibition__',revision:'b'.repeat(64),endDate:'2026-12-14'};
+ const review={legacyRevision:legacy.revision,targetId:event.id,targetRevision:event.revision,confirmed:true};
+ const member={id:'c1',mobile:'9000000001',status:'active',crmSegmentChannel:'exhibition'};
+ const base={source:'sale',eventId:legacy.id,customerId:'c1',mobile:member.mobile,eventName:legacy.eventName,venue:legacy.venue,city:legacy.city,startDate:legacy.startDate,endDate:legacy.endDate,actualDate:'2026-12-13',channel:'exhibition',status:'completed'};
+ const result=previewLegacyAlias([member],[event,legacy],[base,{...base,actualDate:'2026-12-14'},{...base,status:'cancelled'},{...base,eventName:'Other'},{...base,source:'acquisition'},{...base,actualDate:''}],review);
+ assert.equal(result.state,'alias_counts_only');assert.equal(result.newActiveCustomers,1);assert.equal(result.outsideCorrectedDates,1);assert.equal(result.nonCompletedSale,1);assert.equal(result.unverifiedMetadata,1);assert.equal(result.acquisitionOnly,1);assert.equal(result.noActualDate,1);assert.equal(result.sendEnabled,false);
+ assert.equal(previewLegacyAlias([member],[event,legacy],[base],{...review,targetRevision:'f'.repeat(64)}).state,'review_required');
+ assert.equal(previewLegacyAlias([member],[{...event,venue:'Other'},legacy],[base],review).state,'review_required');
+});

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createHash} from 'node:crypto';
-import {PROPOSED_PREFILL,WELCOME_BODY,firstWelcome,advancePrepaid,acceptReply,completeQuoteReview,continueAfterAdoption,servicePayload,validAddress} from '../lib/whatsapp/ctwaPrepaidConversationPlan.js';
+import {PROPOSED_PREFILL,WELCOME_BODY,firstWelcome,advancePrepaid,acceptReply,completeQuoteReview,continueAfterAdoption,servicePayload,validAddress,validAdClick,adClickHoldReason} from '../lib/whatsapp/ctwaPrepaidConversationPlan.js';
 const hash=x=>createHash('sha256').update(x).digest('hex'),base=Date.parse('2026-12-29T08:00:00Z'),phone='1234',account='5678',waId='919000000001',conversationId=hash(phone+':'+waId);
 const gate={paymentMode:'razorpay_link',providerBindingHash:'b'.repeat(64),offer:{mrpPaise:84900,prepaidPaise:74900,revision:1},enabled:true,version:1,accountId:account,phoneNumberId:phone,enabledAtMs:base-10000,adIds:['12345'],exactPrefill:PROPOSED_PREFILL,product:{productId:'synthetic-product',sku:'synthetic',label:'Synthetic product 300 ml',quantity:1},copyReviewed:true,productVerified:true,prepaidProviderReady:true};
 const existing={leadId:'lead-demo',customerId:'customer-demo',linkedExact:true,customerVerified:true},newBinding={leadId:'lead-demo',customerId:null,linkedExact:true,customerVerified:false};
@@ -64,8 +64,12 @@ test('payment-link address format is lossless and only exact contextual workflow
 });
 
 test('customer-edited welcome requires exact signed ad referral and bounded first plain text',()=>{
- const ref={source_type:'ad',source_id:'12345',ctwa_clid:'synthetic-click'};
+ const ref={source_type:'ad',source_id:'12345',ctwa_clid:'synthetic/opaque+click='};
  const message=(text,extra={})=>event('text',{text,referral:ref,...extra});
  assert.equal(start(existing,gate,message('I want to know about Sea Buckthorn')).kind,'reply_plan');
  for(const e of [message('STOP'),message('unsubscribe'),message('  '),message('x'.repeat(1025)),message('hello',{referral:undefined}),message('hello',{referral:{...ref,source_id:'999'}}),message('hello',{referral:{...ref,ctwa_clid:'bad click'}}),message('hello',{contextWamid:'wamid.previous'}),message('hello',{signed:false})])assert.equal(start(existing,gate,e).kind,'ignored');
 });
+
+test('opaque signed provider click token supports slash but missing, controls and overlength remain held',()=>{assert.equal(validAdClick('opaque/base64+token='),true);for(const x of [undefined,null,''])assert.equal(adClickHoldReason(x),'exact_ad_click_missing_held');for(const x of ['bad click','a\n','a\x7f',20])assert.equal(adClickHoldReason(x),'exact_ad_click_format_held');assert.equal(adClickHoldReason('x'.repeat(1025)),'exact_ad_click_length_held');});
+
+test('generic signed first welcome is independent of attribution; prior, unsigned, opt-out and callbacks remain held',()=>{const e=event('text',{text:'I want product details'}),proof={firstEverInbound:true,genericWelcomeSession:true,alreadyClaimed:false,seenEvent:false,withdrawn:false,leadResult:'existing_lead',binding:existing};assert.equal(firstWelcome(gate,e,proof,e.atMs+1).kind,'reply_plan');assert.equal(firstWelcome(gate,{...e,type:'other',text:undefined},proof,e.atMs+1).kind,'reply_plan');for(const changed of [{...e,signed:false},{...e,text:'STOP'},{...e,type:'button'},{...e,contextWamid:'wamid.previous'}])assert.notEqual(firstWelcome(gate,changed,proof,e.atMs+1).kind,'reply_plan');assert.equal(firstWelcome(gate,e,{...proof,firstEverInbound:false},e.atMs+1).kind,'reply_plan');for(const changed of [{...proof,firstEverInbound:false,genericWelcomeSession:false},{...proof,withdrawn:true},{...proof,genericWelcomeSession:false}])assert.notEqual(firstWelcome(gate,e,changed,e.atMs+1).kind,'reply_plan');});

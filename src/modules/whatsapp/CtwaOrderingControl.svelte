@@ -22,6 +22,15 @@
     ad_activation_review_required:'Review the exact approved Meta ad before enabling ordering.',
     other_payment_mode_active:'A different protected payment mode is active. It requires separate review.'
   };
+  const runLabels:Record<string,string>={
+    incoming_history_review:'Existing conversation or manual support needs review; no automatic welcome sent.',
+    incoming_staff_held:'Known staff or staff identity review; no automatic welcome sent.',
+    incoming_opt_out:'Customer requested no messages; welcome suppressed.',
+    exact_ad_click_held:'Exact ad received; click token missing or invalid (older diagnostic).',
+    exact_ad_click_missing_held:'Exact ad received; Meta click token missing.',
+    exact_ad_click_length_held:'Exact ad received; Meta click token exceeds the safe size limit.',
+    exact_ad_click_format_held:'Exact ad received; Meta click token format invalid.'
+  };
   type Choice={adId:string;productId:string;sku:string};
   type OfferSummary={mrpPaise:number;prepaidPaise:number;revision:number};
   type CampaignOffer={productId:string;productName:string;productRevision:string;offerVersion:number;reviewToken:string;mrpPaise:number;discountPaise:number;prepaidPaise:number;floorPaise:number;alreadyReviewed:boolean;collectionEnabled:boolean;codEnabled:boolean};
@@ -247,8 +256,8 @@
         {#if activationMessage}<p role="status">{activationMessage}</p>{/if}
       </div>
       <div class="ctwa-actions"><button type="button" class="ctwa-primary" disabled={!canReview} onclick={()=>void reviewChoice()}>{busy&&!pending?'Checking…':'Review readiness'}</button>{#if status?.enabled}<button type="button" disabled={locked||checking} onclick={()=>begin('disable')}>Disable ordering</button>{/if}</div>
-      {#if review}<div class="ctwa-review" class:ready={review.ready} role="status"><strong>{review.ready?'Exact configuration verified':'Not ready to activate'}</strong><p>{review.ready?'Enabling applies only to new signed enquiries for this ad and verified product. Each confirmed order receives its own Razorpay link.':' '+(labels[review.blocker]??'The protected readiness check did not pass.')}</p>{#if review.ready&&review.offer}<p>Verified offer: MRP {money(review.offer.mrpPaise)} · prepaid {money(review.offer.prepaidPaise)}</p>{/if}{#if review.ready&&!status?.enabled}<button type="button" class="ctwa-primary" disabled={!canEnable} onclick={()=>begin('enable')}>Enable prepaid orders</button>{/if}</div>{/if}
-      {#if (status?.recentRuns?.length??0)>0}<details class="ctwa-runs"><summary>Recent workflow results (last 20)</summary>{#if status?.recentRuns?.some(run=>run.result.startsWith('exact_ad_'))}<p class="ctwa-note">Signed ad enquiries held in this recent list: {status?.recentRuns?.filter(run=>run.result.startsWith('exact_ad_')).length??0}. No welcome sent for these held enquiries.</p>{/if}{#each status?.recentRuns??[] as run}<div><span>{run.result.replaceAll('_',' ')}</span><small>{run.createdAt?new Date(run.createdAt).toLocaleString():''}</small></div>{/each}</details>{/if}
+      {#if review}<div class="ctwa-review" class:ready={review.ready} role="status"><strong>{review.ready?'Exact configuration verified':'Not ready to activate'}</strong><p>{review.ready?'Enabling welcomes new or eligible returning signed incoming conversations for the verified product. Each explicitly confirmed order receives its own Razorpay link.':' '+(labels[review.blocker]??'The protected readiness check did not pass.')}</p>{#if review.ready&&review.offer}<p>Verified offer: MRP {money(review.offer.mrpPaise)} · prepaid {money(review.offer.prepaidPaise)}</p>{/if}{#if review.ready&&!status?.enabled}<button type="button" class="ctwa-primary" disabled={!canEnable} onclick={()=>begin('enable')}>Enable prepaid orders</button>{/if}</div>{/if}
+      {#if (status?.recentRuns?.length??0)>0}<details class="ctwa-runs"><summary>Recent workflow results (last 20)</summary>{#if status?.recentRuns?.some(run=>run.result.startsWith('exact_ad_'))}<p class="ctwa-note">Signed ad enquiries held in this recent list: {status?.recentRuns?.filter(run=>run.result.startsWith('exact_ad_')).length??0}. No welcome sent for these held enquiries.</p>{/if}{#each status?.recentRuns??[] as run}<div><span>{runLabels[run.result]??run.result.replaceAll('_',' ')}</span><small>{run.createdAt?new Date(run.createdAt).toLocaleString():''}</small></div>{/each}</details>{/if}
     </div>
   {/if}
 </section>

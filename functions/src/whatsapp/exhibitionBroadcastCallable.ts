@@ -9,7 +9,7 @@ import {previewPaperBatch,commitPaperBatch} from './exhibitionBroadcastPaperBatc
 import {onCall,HttpsError} from 'firebase-functions/v2/https';
 import {createHash} from 'node:crypto';
 import {readBroadcastResults} from './exhibitionBroadcastRepository.js';
-import {readCrmExhibitionRosterCounts} from './exhibitionBroadcastRosterReader.js';
+import {readCrmExhibitionRosterCounts,readCrmLegacyAliasReview} from './exhibitionBroadcastRosterReader.js';
 import {BROADCAST_RUNTIME_ENABLED} from './exhibitionBroadcastModel.js';
 const matchingOwner=(d:any,claim:string)=>d?.status==='active'&&['owner','super_admin'].includes(claim)&&d.role===claim;
 const safe=(v:any)=>typeof v==='string'?v:'';
@@ -30,13 +30,14 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',serviceA
    return {events:rows,campaigns:campaigns.docs.map(d=>({id:d.id,templateName:safe(d.get('templateName')),state:safe(d.get('state')),count:Number(d.get('count')??0),createdAt:Number(d.get('createdAt')??0)})),runtimeEnabled:BROADCAST_RUNTIME_ENABLED,previewEnabled:true};
   },{readOnly:true});await requireOwner();return data;
  }
+ if(i.action==='previewLegacyAlias')return checked(readCrmLegacyAliasReview(db,uid,{audience:i.audience,events:i.events},i.review));
  if(i.action==='preview')return checked(readCrmExhibitionRosterCounts(db,uid,{audience:i.audience,events:i.events}));
  if(['previewPhysicalPaper','physicalRosterPage','commitPhysicalPaper'].includes(i.action)){
   // All actions require matching current role claim and active server profile.
   const input={manifest:{audience:i.audience,events:i.events},sources:i.sources},line=BROADCAST_LINE.value();
   if(i.action==='previewPhysicalPaper')return checked(previewPhysicalPaper(db,uid,input,line));
   if(i.action==='physicalRosterPage')return checked(readPhysicalPaperRosterPage(db,uid,input,line,i.digest,i.page));
-  return commitPhysicalPaper(db,uid,input,line,{digest:i.digest,count:i.count,requestId:i.requestId,scopeConfirmed:i.scopeConfirmed,everyListedRowMatched:i.everyListedRowMatched,allKnownOfflineWithdrawalsReviewed:i.allKnownOfflineWithdrawalsReviewed});
+  return commitPhysicalPaper(db,uid,claim,input,line,{digest:i.digest,count:i.count,requestId:i.requestId,scopeConfirmed:i.scopeConfirmed,everyListedRowMatched:i.everyListedRowMatched,allKnownOfflineWithdrawalsReviewed:i.allKnownOfflineWithdrawalsReviewed});
  }
  if(i.action==='previewPaperBatch')return checked(previewPaperBatch(db,uid,{manifest:{audience:i.audience,events:i.events},documentRefs:i.documentRefs},BROADCAST_LINE.value()));
  if(i.action==='commitPaperBatch')return commitPaperBatch(db,uid,{manifest:{audience:i.audience,events:i.events},documentRefs:i.documentRefs},BROADCAST_LINE.value(),{digest:i.digest,count:i.count,requestId:i.requestId,confirmed:i.confirmed});

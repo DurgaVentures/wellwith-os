@@ -71,11 +71,15 @@ const broadcastFixture=`const httpsCallable=(_:unknown,name:string)=>async(data:
  const w=window as any;w.__calls.push({name,data});
  if(name==='manageWhatsAppBroadcastCentre'){
   if(!['owner','super_admin'].includes(w.__role))throw Error('Permission denied');
-  if(data.action==='list')return {data:{events:[{id:'fixture-event',eventName:'Fixture Jatre',startDate:'2026-12-05',endDate:'2026-12-13',revision:'a'.repeat(64),legacy:false}],campaigns:[],runtimeEnabled:false,previewEnabled:true}};
+  if(data.action==='list')return {data:{events:[{id:'fixture-event',eventName:'Fixture Jatre',startDate:'2026-12-05',endDate:'2026-12-13',revision:'a'.repeat(64),legacy:false},...(w.__legacy?[{id:'__legacy_pos_exhibition__',eventName:'Fixture Jatre',startDate:'2026-12-05',endDate:'2026-12-14',revision:'c'.repeat(64),legacy:true}]:[])],campaigns:[],runtimeEnabled:false,previewEnabled:true}};
   if(data.action==='preview'){
    if(JSON.stringify(data.events)!==JSON.stringify([{id:'fixture-event',revision:'a'.repeat(64)}]))throw Error('Unexpected manifest');
    return {data:{state:'counts_only',crmExhibitionRows:2,uniqueCandidateNumbers:2,duplicateMobileRows:0,missingMobile:0,invalidMobile:0,exactAssignedCustomers:2,eventAssignmentPending:0,perEvent:[{eventId:'fixture-event',eventLabel:'Fixture Jatre',exactAssignedCustomers:2,legacy:false}],marketingEligible:0,sendEnabled:false,phonesExposed:false}};
   }
+  if(data.action==='previewPhysicalPaper')return {data:{state:'review_only',digest:'b'.repeat(64),importEligible:26,uniqueReviewCustomers:26,writeEnabled:true,sendEnabled:false}};
+  if(data.action==='physicalRosterPage')return {data:{digest:'b'.repeat(64),page:data.page,pageSize:25,total:26,rows:Array.from({length:data.page===1?25:1},(_,i)=>({eventId:'fixture-event',eventRevision:'a'.repeat(64),customerId:'fixture-'+data.page+'-'+i,name:'Synthetic '+i,mobile:'9000000001'}))}};
+  if(data.action==='commitPhysicalPaper'){if(data.digest!=='b'.repeat(64)||data.count!==26||!data.scopeConfirmed||!data.everyListedRowMatched||!data.allKnownOfflineWithdrawalsReviewed||!data.requestId)throw Error('Invalid attestation');if(!w.__firstRequest){w.__firstRequest=data.requestId;throw Error('Synthetic lost response');}if(w.__firstRequest!==data.requestId)throw Error('Retry changed');return {data:{state:'recorded',imported:26,duplicate:true,sendEnabled:false}};}
+  if(data.action==='previewLegacyAlias'){if(!data.review.confirmed||data.review.targetId!=='fixture-event'||data.review.legacyRevision!=='c'.repeat(64)||data.review.targetRevision!=='a'.repeat(64))throw Error('Alias request mismatch');return {data:{state:'alias_counts_only',legacyRows:3,datedMatchingRows:2,activeUniqueLegacyCustomers:1,newActiveCustomers:1,combinedActiveCustomers:3,remainingUnmatched:1,unverifiedMetadata:0,noActualDate:0,outsideCorrectedDates:1,acquisitionOnly:0,nonCompletedSale:0,identityOrSegmentHeldRows:0,inactiveAliasCustomers:0,marketingEligible:0,sendEnabled:false}};}
   throw Error('Unexpected Broadcast action');
  }
  if(name==='manageWhatsAppTemplates'&&data.action==='list')return {data:{templates:w.__templates}};
@@ -110,6 +114,24 @@ try{for(const width of [320,390,768,1280])for(const role of ['owner','cashier'])
   await centre.getByText('Unique valid-format numbers',{exact:true}).waitFor();
   assert.equal(await centre.getByRole('button',{name:/Approve and queue/}).isDisabled(),true);
   assert.deepEqual(await p.evaluate(()=>window.__calls.map(c=>[c.name,c.data.action])),[['manageWhatsAppBroadcastCentre','list'],['manageWhatsAppTemplates','list'],['manageWhatsAppBroadcastCentre','preview']]);
+  await centre.getByText('Fixture Jatre · source details',{exact:true}).click();
+  await centre.getByLabel('Physical file / binder location').fill('Synthetic binder');await centre.getByLabel('Batch reference').fill('fixture batch');
+  await centre.getByLabel('Actual capture start date').fill('2026-12-05');await centre.getByLabel('Actual capture end date').fill('2026-12-13');await centre.getByLabel('Exact signed WhatsApp marketing permission wording').fill('I agree to receive WELLWITH reorder offers and app-install marketing on WhatsApp');
+  await centre.getByRole('button',{name:'Prepare exact physical roster'}).click();
+  const record=centre.getByRole('button',{name:'Record reviewed physical roster',exact:true}),confirm=centre.getByLabel(/I personally checked every exact listed/);
+  await record.waitFor();assert.equal(await record.isDisabled(),true);assert.equal(await confirm.isDisabled(),true);
+  await centre.getByRole('button',{name:'Open exact owner-only roster'}).click();await centre.getByText('Page 1 / 2',{exact:true}).waitFor();assert.equal(await confirm.isDisabled(),true);
+  await centre.getByRole('button',{name:'Next',exact:true}).click();await centre.getByText('Page 2 / 2',{exact:true}).waitFor();await confirm.check();assert.equal(await record.isEnabled(),true);await record.click();
+  await centre.getByRole('alert').filter({hasText:'Evidence recording was not confirmed'}).waitFor();await centre.getByRole('button',{name:'Retry exact evidence recording'}).click();await centre.getByText('Recorded 26 new owner-attested evidence rows. Sending remains off.').waitFor();
+  assert.equal(await centre.getByRole('button',{name:/Approve and queue/}).isDisabled(),true);
+  assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.data.action==='send'||c.data.action==='approve').length),0);
+  await p.evaluate(()=>window.__legacy=true);await centre.getByRole('button',{name:'Refresh',exact:true}).click();await centre.getByRole('heading',{name:'Legacy exhibition · dated membership review'}).waitFor();
+  const alias=centre.getByRole('button',{name:'Review exact legacy dates and customers'});assert.equal(await alias.isDisabled(),true);
+  await centre.getByLabel('Correct canonical exhibition').selectOption('fixture-event');assert.equal(await alias.isDisabled(),true);
+  await centre.getByLabel(/I confirm these are the same physical exhibition/).check();await alias.click();await centre.getByText('Additional active customers',{exact:true}).waitFor();assert.equal(await centre.getByRole('button',{name:/Approve and queue/}).isDisabled(),true);
+  assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.data.action==='previewLegacyAlias').length),1);
+  assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.data.action==='commitPhysicalPaper').length),2);
+
  }else{
   await centre.getByRole('alert').filter({hasText:'authorized Owner or Super Admin'}).waitFor();
   assert.equal(await template.locator('option[value="fixture-template"]').count(),0);

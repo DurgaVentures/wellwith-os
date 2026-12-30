@@ -21,36 +21,62 @@ function readGate(x:FirebaseFirestore.DocumentData|undefined):Gate|null{
 export async function inspectSignedCtwa(db:Firestore,tx:Transaction,input:{accountId:unknown;phoneNumberId:string;waId:string;wamid:string;messageId:string;conversationId:string;message:Record<string,any>;conversation:FirebaseFirestore.DocumentData|undefined;now:number}){
  const {accountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation,now}=input;
  const prefill=message.type==='text'&&message.text?.body===PROPOSED_PREFILL,ref=message.referral;
- const adReferral=ref?.source_type==='ad'&&typeof ref.source_id==='string'&&/^[1-9]\d{0,31}$/.test(ref.source_id);
- if(accountId!==WHATSAPP_BUSINESS_ACCOUNT_ID||!/^91[6-9]\d{9}$/.test(waId)||!/^wamid\.[^\s/]{1,506}$/.test(wamid)||hash(phoneNumberId+':'+waId)!==conversationId||hash(phoneNumberId+':'+wamid)!==messageId||!adReferral&&!conversation?.ctwaTracked)return null;
- const raw=(await tx.get(db.doc(gatePath))).data(),g=readGate(raw);
  const seconds=Number(message.timestamp),atMs=seconds*1000;
+ const newSessionCandidate=!conversation?.ctwaTracked;
+ // Only documented customer-originated content starts a fresh conversation.
+ // Reactions, system events, status/echo and interactive callback events cannot.
+ const plainText=message.type==='text'&&validFirstAdText(message.text?.body);
+ const media=['image','audio','video','document','sticker'].includes(message.type)&&typeof message[message.type]?.id==='string'&&!!message[message.type].id;
+ const shared=['location','contacts'].includes(message.type)&&!!message[message.type];
+ const genericCandidate=message.context==null&&(plainText||media||shared);
+ const stopText=message.type==='text'&&stop(message.text?.body);
+ const adReferral=ref?.source_type==='ad'&&typeof ref.source_id==='string'&&/^[1-9]\d{0,31}$/.test(ref.source_id);
+ if(accountId!==WHATSAPP_BUSINESS_ACCOUNT_ID||!/^91[6-9]\d{9}$/.test(waId)||!/^wamid\.[^\s/]{1,506}$/.test(wamid)||hash(phoneNumberId+':'+waId)!==conversationId||hash(phoneNumberId+':'+wamid)!==messageId||!adReferral&&!conversation?.ctwaTracked&&!(newSessionCandidate&&genericCandidate)&&!stopText)return null;
+ const raw=(await tx.get(db.doc(gatePath))).data(),g=readGate(raw);
  if(!g||g.phoneNumberId!==phoneNumberId||!Number.isSafeInteger(seconds)||!Number.isSafeInteger(atMs)||atMs<g.enabledAtMs||atMs>now||now-atMs>=86400000)return null;
- const firstCandidate=inboundFirst(conversation),exactAd=adReferral&&g.copyReviewed===true&&g.productVerified===true&&g.exactPrefill===PROPOSED_PREFILL&&g.adIds[0]===ref.source_id;
+ const exactAd=adReferral&&g.copyReviewed===true&&g.productVerified===true&&g.exactPrefill===PROPOSED_PREFILL&&g.adIds[0]===ref.source_id;
  const adMatched=exactAd&&validAdClick(ref.ctwa_clid)&&message.type==='text'&&validFirstAdText(message.text?.body)&&message.context==null;
- const rejected=(reason:'exact_ad_text_held'|'exact_ad_context_held'|'exact_ad_click_held'|'exact_ad_prior_inbound_held'|'exact_ad_opt_out')=>({kind:'diagnostic' as const,diagnostic:{messageId,conversationId,atMs,reason}});
- if(!conversation?.ctwaTracked&&exactAd){
-  if(message.type==='text'&&stop(message.text?.body))return rejected('exact_ad_opt_out');
-  if(!validAdClick(ref.ctwa_clid))return rejected('exact_ad_click_held');
-  if(message.type!=='text'||!validFirstAdText(message.text?.body))return rejected('exact_ad_text_held');
+ const rejected=(reason:'exact_ad_text_held'|'exact_ad_context_held'|'exact_ad_prior_inbound_held'|'exact_ad_opt_out'|'incoming_opt_out'|'incoming_staff_held'|'incoming_history_review')=>({kind:'diagnostic' as const,diagnostic:{messageId,conversationId,atMs,reason}});
+ if(!conversation?.ctwaTracked&&message.type==='text'&&stop(message.text?.body))return rejected(exactAd?'exact_ad_opt_out':'incoming_opt_out');
+ if(!conversation?.ctwaTracked&&exactAd&&!genericCandidate){
   if(message.context!=null)return rejected('exact_ad_context_held');
+  return rejected('exact_ad_text_held');
  }
- // A legacy conversation may lack lastInboundAt; prove first inbound by an
- // exact bounded query only for a possible first matching signed ad event.
- const first=firstCandidate&&adMatched?(await tx.get(db.collection('whatsappConversations/'+conversationId+'/messages').where('direction','==','inbound').limit(1))).empty:false;
- if(!conversation?.ctwaTracked&&(!first||!adMatched))return exactAd&&adMatched?rejected('exact_ad_prior_inbound_held'):null;
+ // Fresh signed inbound can start a generic welcome even if this is a
+ // returning ordinary contact or an earlier held inquiry. Never replay an
+ // existing stored message, begin over manual support, or overwrite an order.
+ const messages=db.collection('whatsappConversations/'+conversationId+'/messages');
+ let first=false,welcomeSession=false;
+ if(newSessionCandidate&&genericCandidate){
+  const [history,existing]=await Promise.all([tx.get(messages.limit(201)),tx.get(db.doc('whatsappAdOrderStates/'+conversationId))]);
+  if(existing.exists)return rejected('incoming_history_review');
+  if(history.size>200)return rejected('incoming_history_review');
+  let lastInbound:number|null=null,lastAny:number|null=null;
+  for(const d of history.docs){
+   const m=d.data(),t=m.messageAt instanceof Timestamp?m.messageAt.toMillis():null;
+   if(t===null||t>=atMs||!['inbound','outbound'].includes(m.direction)||m.direction==='inbound'&&stop(m.content?.text)||m.direction==='outbound'&&(t>atMs-86400000||typeof m.adOrderReplyHash==='string'))return rejected('incoming_history_review');
+   lastAny=lastAny===null?t:Math.max(lastAny,t);
+   if(m.direction==='inbound')lastInbound=lastInbound===null?t:Math.max(lastInbound,t);
+  }
+  // Missing/conflicting legacy metadata must not turn a conversation with
+  // unknown existing support or order history into a new automatic greeting.
+  if(conversation?.lastInboundAt!=null&&(!(conversation.lastInboundAt instanceof Timestamp)||lastInbound!==conversation.lastInboundAt.toMillis())||conversation?.lastMessageAt!=null&&(!(conversation.lastMessageAt instanceof Timestamp)||lastAny!==conversation.lastMessageAt.toMillis()))return rejected('incoming_history_review');
+  const staff=await tx.get(db.collection('users').select('phone','mobile').limit(1001));
+  if(staff.size>1000||staff.docs.some(d=>[num(d.get('phone')),num(d.get('mobile'))].includes(num(waId))))return rejected('incoming_staff_held');
+  first=lastInbound===null;welcomeSession=true;
+ }
+ if(!conversation?.ctwaTracked&&!welcomeSession)return exactAd&&genericCandidate?rejected('exact_ad_prior_inbound_held'):null;
  const b=message.type==='interactive'&&message.interactive?.type==='button_reply'?message.interactive.button_reply.id:null;
  const ctx=typeof message.context?.id==='string'&&/^wamid\.[^\s/]{1,506}$/.test(message.context.id)?message.context.id:'';
  const contextId=ctx?hash(phoneNumberId+':'+ctx):'';
  const outbound=contextId?(await tx.get(db.doc('whatsappConversations/'+conversationId+'/messages/'+contextId))).data():undefined;
  const contextProof=!!outbound&&outbound.direction==='outbound'&&outbound.waId===waId&&outbound.phoneNumberId===phoneNumberId&&outbound.wamid===ctx&&['sent','delivered','read'].includes(outbound.status)&&hex(outbound.adOrderReplyHash);
  const kind=stop(message.text?.body)&&message.type==='text'?'stop':b?'order_button':message.type==='text'?'order_text':'other';
- const evidence={schemaVersion:1,source:'signed_whatsapp_webhook',paymentMode:g.paymentMode,providerBindingHash:g.providerBindingHash,gateVersion:g.version,accountId,phoneNumberId,waIdHash:hash(waId),messageId,conversationId,kind,eventAtMs:atMs,firstEverInbound:first&&adMatched,adId:adMatched?ref.source_id:'',clickHash:adMatched?hash(ref.ctwa_clid):'',adReferralMatched:adMatched,prefillMatched:adMatched&&prefill,buttonId:typeof b==='string'&&b.length<=80?b:'',contextWamid:ctx,contextMessageId:contextId,storedOutboundContext:contextProof};
+ const evidence={schemaVersion:1,source:'signed_whatsapp_webhook',paymentMode:g.paymentMode,providerBindingHash:g.providerBindingHash,gateVersion:g.version,accountId,phoneNumberId,waIdHash:hash(waId),messageId,conversationId,kind,eventAtMs:atMs,firstEverInbound:first,genericWelcomeSession:welcomeSession,adId:adMatched?ref.source_id:'',clickHash:adMatched?hash(ref.ctwa_clid):'',adReferralMatched:adMatched,prefillMatched:adMatched&&prefill,buttonId:typeof b==='string'&&b.length<=80?b:'',contextWamid:ctx,contextMessageId:contextId,storedOutboundContext:contextProof};
  return {kind:'tracked' as const,evidence,latest:!conversation?.lastInboundAt||conversation.lastInboundAt instanceof Timestamp&&conversation.lastInboundAt.toMillis()<=atMs,stop:kind==='stop'};
 }
-const inboundFirst=(c:FirebaseFirestore.DocumentData|undefined)=>!c?.lastInboundAt&&!c?.ctwaTracked;
 export function writeSignedCtwa(db:Firestore,tx:Transaction,proof:NonNullable<Awaited<ReturnType<typeof inspectSignedCtwa>>>){
- if(proof.kind==='diagnostic'){const d=proof.diagnostic;tx.create(db.doc('whatsappAdOrderRuns/'+d.messageId),{result:d.reason,createdAt:FieldValue.serverTimestamp()});if(d.reason==='exact_ad_opt_out')tx.set(db.doc('whatsappAdStops/'+d.conversationId),{eventId:d.messageId,eventAtMs:d.atMs,createdAt:FieldValue.serverTimestamp()});return;}
+ if(proof.kind==='diagnostic'){const d=proof.diagnostic;tx.create(db.doc('whatsappAdOrderRuns/'+d.messageId),{result:d.reason,createdAt:FieldValue.serverTimestamp()});if(d.reason==='exact_ad_opt_out'||d.reason==='incoming_opt_out')tx.set(db.doc('whatsappAdStops/'+d.conversationId),{eventId:d.messageId,eventAtMs:d.atMs,createdAt:FieldValue.serverTimestamp()});return;}
  const e=proof.evidence;
  tx.create(db.doc('whatsappAdInboundEvidence/'+e.messageId),{...e,createdAt:FieldValue.serverTimestamp()});
  if(proof.stop)tx.set(db.doc('whatsappAdStops/'+e.conversationId),{eventId:e.messageId,eventAtMs:e.eventAtMs,createdAt:FieldValue.serverTimestamp()});
@@ -84,13 +110,13 @@ export async function processCtwaInbound(db:Firestore,conversationId:string,mess
  customerVerified=true;
  }
  const binding={leadId,customerId,linkedExact:true,customerVerified};
- if(e.kind==='other')return 'unsupported_event';
- const inbound:SignedInbound={signed:true,accountId:g.accountId,phoneNumberId:expectedPhone,waId:m.waId,wamid:m.wamid,messageId,conversationId,atMs:e.eventAtMs,type:e.kind==='order_button'?'button':'text',text:m.type==='text'?m.content?.text:undefined,buttonId:e.storedOutboundContext===true?e.buttonId:undefined,contextWamid:e.storedOutboundContext===true?e.contextWamid:undefined,...((e.adReferralMatched===true||e.prefillMatched===true&&m.content?.text===g.exactPrefill)?{referral:{source_type:'ad',source_id:e.adId,ctwa_clid:e.clickHash}}:{})};
+ if(e.kind==='other'&&!(e.genericWelcomeSession===true&&!saved))return 'unsupported_event';
+ const inbound:SignedInbound={signed:true,accountId:g.accountId,phoneNumberId:expectedPhone,waId:m.waId,wamid:m.wamid,messageId,conversationId,atMs:e.eventAtMs,type:e.kind==='order_button'?'button':e.kind==='other'?'other':'text',text:m.type==='text'?m.content?.text:undefined,buttonId:e.storedOutboundContext===true?e.buttonId:undefined,contextWamid:e.storedOutboundContext===true?e.contextWamid:undefined,...((e.adReferralMatched===true||e.prefillMatched===true&&m.content?.text===g.exactPrefill)?{referral:{source_type:'ad',source_id:e.adId,ctwa_clid:e.clickHash}}:{})};
  const withdrawn=stopped.exists||invoiceStopped.exists;
  const quote=!withdrawn&&saved?.stage==='review'&&inbound.buttonId==='ww_confirm_order'?await quoteAdapter(tx,saved,g):null;
  // Razorpay payment-link readiness and quote are reviewed in this exact transaction. The adapter
  // is server-only and cannot accept a customer-entered price.
- const plan=saved?advancePrepaid(g,saved,inbound,{seenEvent:false,expectedRevision:saved.revision,withdrawn,binding,verifiedAddressIdentity:false,paymentReady:true,...(quote?{quote}:{})},now):firstWelcome(g,inbound,{firstEverInbound:e.firstEverInbound===true,alreadyClaimed:false,seenEvent:false,withdrawn,leadResult:crmResult?.result??'',binding},now);
+ const plan=saved?advancePrepaid(g,saved,inbound,{seenEvent:false,expectedRevision:saved.revision,withdrawn,binding,verifiedAddressIdentity:false,paymentReady:true,...(quote?{quote}:{})},now):firstWelcome(g,inbound,{firstEverInbound:e.firstEverInbound===true,genericWelcomeSession:e.genericWelcomeSession===true,alreadyClaimed:false,seenEvent:false,withdrawn,leadResult:crmResult?.result??'',binding},now);
  if('state' in plan)tx.set(stateRef,clean(plan.state));
  if(plan.kind==='confirmed_prepaid_intent')tx.create(db.doc('whatsappPaymentLinkConfirmations/'+hash(JSON.stringify(['ww-native-confirmation-v1',g.accountId,expectedPhone,m.waId,messageId]))),{...plan.confirmation,createdAt:FieldValue.serverTimestamp()});
  if(plan.kind==='reply_plan')tx.create(db.doc('whatsappAdOrderOutbox/'+plan.replyHash),{conversationId,messageId,revision:plan.state.revision,replyHash:plan.replyHash,payload:plan.payload,stage:plan.state.stage,gateVersion:g.version,state:'queued',createdAt:FieldValue.serverTimestamp()});
