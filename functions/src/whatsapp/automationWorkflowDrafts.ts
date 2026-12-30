@@ -37,7 +37,10 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   return db.runTransaction(async tx=>{const [a,r]=await Promise.all([tx.get(actor),tx.get(ref)]);if(!active(a.data(),role))throw denied();if(!r.exists||r.get('scopeKey')!==scopeKey||r.get('activationState')!=='off'||r.get('activeVersion')!==null)throw held('Draft unavailable.');const g=parseGraph(r.get('draftGraph'));if(!g||hash(g)!==r.get('draftDigest'))throw held('Draft integrity needs review.');return {id:ref.id,draftRevision:r.get('draftRevision'),graph:g,executionEnabled:false};});
  }
  if(!exact(i,['action','workflowId','requestId','expectedRevision','graph'])||!uuid(i.requestId)||!Number.isSafeInteger(i.expectedRevision)||i.expectedRevision<0||i.expectedRevision>=999999)throw invalid();
- const graph=parseGraph(i.graph);if(!graph)throw invalid();const digest=hash(graph),receipt=ref.collection('receipts').doc(hash([uid,i.requestId])),fingerprint=hash([scopeKey,i.expectedRevision,digest]);
+ const graph=parseGraph(i.graph);if(!graph)throw invalid();
+ // Scoped indexed query must succeed before accepting any draft creation.
+ try{await root.where('scopeKey','==',scopeKey).orderBy('updatedAt','desc').limit(1).get();}catch{throw held('Workflow draft storage or index is not ready.');}
+ const digest=hash(graph),receipt=ref.collection('receipts').doc(hash([uid,i.requestId])),fingerprint=hash([scopeKey,i.expectedRevision,digest]);
  return db.runTransaction(async tx=>{
   const [a,r,prior]=await Promise.all([tx.get(actor),tx.get(ref),tx.get(receipt)]);if(!active(a.data(),role))throw denied();
   if(r.exists&&(r.get('scopeKey')!==scopeKey||r.get('activationState')!=='off'||r.get('activeVersion')!==null||r.get('publicationVersion')!==0))throw held('Draft scope or runtime state changed.');
