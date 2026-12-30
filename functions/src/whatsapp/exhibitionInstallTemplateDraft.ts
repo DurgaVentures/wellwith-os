@@ -31,7 +31,11 @@ export function exhibitionInstallTemplateCatalogReason(result:unknown){
  const order=x.components.map((p:any)=>p?.type).join(',');
  if(!['BODY,BUTTONS','HEADER,BODY,BUTTONS','BODY,FOOTER,BUTTONS','HEADER,BODY,FOOTER,BUTTONS'].includes(order))return 'provider_template_structure_mismatch';
  const header=x.components.find((p:any)=>p?.type==='HEADER'),footer=x.components.find((p:any)=>p?.type==='FOOTER');
- if(header&&(!onlyKeys(header,['type','format','text'])||header.format!=='TEXT'||!staticText(header.text)))return 'provider_static_text_header_required';
+ if(header){
+  if(header.format==='TEXT'){if(!onlyKeys(header,['type','format','text'])||!staticText(header.text))return 'provider_static_text_header_required';}
+  else if(header.format==='IMAGE'){if(!onlyKeys(header,['type','format','example'])||header.example!==undefined&&(!onlyKeys(header.example,['header_handle'])||!Array.isArray(header.example.header_handle)||header.example.header_handle.length!==1||typeof header.example.header_handle[0]!=='string'||!header.example.header_handle[0]||header.example.header_handle[0].length>8192))return 'provider_image_header_structure_mismatch';}
+  else return 'provider_supported_header_required';
+ }
  if(footer&&(!onlyKeys(footer,['type','text'])||!staticText(footer.text)))return 'provider_static_text_footer_required';
  const body=x.components.find((p:any)=>p?.type==='BODY'),buttonPart=x.components.find((p:any)=>p?.type==='BUTTONS'),buttons=buttonPart?.buttons;
  if(!onlyKeys(body,['type','text','example'])||body?.text!==t.body)return 'provider_template_body_mismatch';
@@ -55,8 +59,8 @@ export function verifiedExhibitionInstallTemplateCatalog(result:unknown){return 
 export function exhibitionInstallTemplatePresentation(result:unknown){
  if(exhibitionInstallTemplateCatalogReason(result)!==null)return null;
  const t=EXHIBITION_INSTALL_TEMPLATE,x=(result as {data:any[]}).data.find(p=>p?.name===t.name&&p.language===t.language),parts=x.components as any[];
- const header=parts.find(p=>p.type==='HEADER')?.text??'',footer=parts.find(p=>p.type==='FOOTER')?.text??'',buttonLabel=parts.find(p=>p.type==='BUTTONS').buttons[0].text as string;
- return {header:String(header),body:t.body,footer:String(footer),buttonLabel,installationUrl:t.url,expanded:!!header||!!footer||buttonLabel!==t.buttonText};
+ const headerPart=parts.find(p=>p.type==='HEADER'),header=headerPart?.text??'',footer=parts.find(p=>p.type==='FOOTER')?.text??'',buttonLabel=parts.find(p=>p.type==='BUTTONS').buttons[0].text as string;
+ return {header:String(header),headerType:(headerPart?.format==='IMAGE'?'image':header?'text':'none') as 'image'|'text'|'none',body:t.body,footer:String(footer),buttonLabel,installationUrl:t.url,expanded:!!headerPart||!!footer||buttonLabel!==t.buttonText};
 }
 /** Preview from the exact selected canonical event's label only, not typed
  * audience data. Never a provider request or marketing grant. */
