@@ -160,3 +160,5 @@ export {readCrmCallingQueuePage} from './crm/readCrmCallingQueue.js';
 export {manageCrmAutomation} from './crm/manageCrmAutomation.js';
 export {flagCrmOverdueFollowUps,reassignStaleCrmLeads,manageMyCrmAlerts} from './crm/crmTelecallingWorkers.js';
 export {scheduleCrmReorderFromDelivery,syncCrmReorderLeadAssignment,manageCrmReorderFollowUps} from './crm/crmReorderFollowUps.js';
+
+export {manageAutomationWorkflowDrafts} from './whatsapp/automationWorkflowDrafts.js';
