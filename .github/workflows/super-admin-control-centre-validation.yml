@@ -5,6 +5,9 @@ on:
     paths:
       - 'src/modules/administration/SuperAdmin.svelte'
       - 'src/modules/administration/SuperAdmin.css'
+      - 'src/modules/administration/DevelopmentControlCentre.svelte'
+      - 'src/modules/administration/developmentMetadata.ts'
+      - 'tests/development-metadata.test.mjs'
       - 'src/permissions/rbac.ts'
       - 'tests/super-admin-control-centre.browser.mjs'
       - '.github/workflows/super-admin-control-centre-validation.yml'
@@ -24,6 +27,8 @@ jobs:
           node-version: '22'
       - run: npm ci --no-audit --no-fund
       - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Public metadata exact revision and safety
+        run: node --experimental-strip-types --test tests/development-metadata.test.mjs
       - name: Super Admin responsive roles and navigation
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
