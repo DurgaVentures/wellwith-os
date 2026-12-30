@@ -13,6 +13,8 @@ import {captureBroadcastProviderStatus} from './exhibitionBroadcastRepository.js
 import {BROADCAST_RUNTIME_ENABLED} from './exhibitionBroadcastModel.js';
 import {LINEAR_KEYWORD_EXECUTION_ENABLED,inspectSignedLinearInbound,writeSignedLinearInbound,linearInboundClaimedByOther,type LinearScope} from './linearWorkflowRuntime.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
+import {inspectSignedPrivateGraphInbound,writeSignedPrivateGraphInbound} from './privateGraphPilot.js';
+import {GRAPH_PRIVATE_REPLY_PILOT_ENABLED} from './workflowGraphPrivatePilotRehearsal.js';
 import {inspectReleasedOrderServiceInbound,writeOrderServiceInbound,isOrderServicePermissionInbound,isOrderServiceSpecificWithdrawal} from './orderServiceEnrollment.js';
 
 const REGION = 'asia-south1';
@@ -31,7 +33,7 @@ function safeEqual(left: string, right: string): boolean {
   return a.length > 0 && a.length === b.length && timingSafeEqual(a, b);
 }
 
-function validSignature(rawBody: Buffer, supplied: string, secret: string): boolean {
+export function validSignature(rawBody: Buffer, supplied: string, secret: string): boolean {
   if (!/^sha256=[a-f0-9]{64}$/i.test(supplied)) return false;
   const expected = `sha256=${createHmac('sha256', secret).update(rawBody).digest('hex')}`;
   return safeEqual(supplied.toLowerCase(), expected);
@@ -60,9 +62,12 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
     const ownerPilot=await inspectOwnerPaymentPilotInbound(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,conversationId,messageId,wamid,message,atMs:messageAt.toMillis(),now:Date.now()});
     const orderConsent=ownerPilot?null:await inspectReleasedOrderServiceInbound(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,messageId,conversationId,message,now:Date.now()},{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId});
     const orderControl=isOrderServicePermissionInbound(message)||isOrderServiceSpecificWithdrawal(message);
+    // Existing order/CTWA evidence has priority over a private graph test.
     const ctwa=ownerPilot||orderConsent?.kind==='grant'||orderControl?null:await inspectSignedCtwa(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),now:Date.now()});
+    const graphPilot=linearSignedScope?await inspectSignedPrivateGraphInbound(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),now:Date.now(),claimedByOther:!!ownerPilot||!!orderConsent||orderControl||ctwa?.kind==='tracked'}):null;
+    const graphPrivate=graphPilot?.kind==='private'||graphPilot?.kind==='private_held';
 
-    const linear=linearSignedScope?await inspectSignedLinearInbound(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),claimedByOther:orderControl||!!orderConsent||linearInboundClaimedByOther(ownerPilot,ctwa),now:Date.now()}):null;
+    const linear=linearSignedScope?await inspectSignedLinearInbound(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),claimedByOther:graphPrivate||orderControl||!!orderConsent||linearInboundClaimedByOther(ownerPilot,ctwa),now:Date.now()}):null;
 
     // Only the explicit permission text or exact withdrawal command needs the
     // server-only config read. Missing config is disabled. This is evidence
@@ -83,6 +88,7 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
     if(ownerPilot)writeOwnerPaymentPilotInbound(db,transaction,ownerPilot);
     const orderConsentId=orderConsent?writeOrderServiceInbound(transaction,orderConsent):null;
     if(linear)writeSignedLinearInbound(db,transaction,linear);
+    if(graphPilot)writeSignedPrivateGraphInbound(db,transaction,graphPilot);
     transaction.create(messageRef, {
       wamid,
       direction: 'inbound',
@@ -92,6 +98,8 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
       ...(ownerPilot?{ownerPaymentPilotEvidenceId:messageId}:{}),
       ...(orderConsentId?{orderServiceConsentEvidenceId:orderConsentId}:{}),
       ...(linear?{linearWorkflowEvidenceId:linear.evidenceId}:{}),
+      ...(graphPilot?.kind==='private'?{privateGraphPilotEvidenceId:messageId}:{}),
+      ...(graphPilot?.kind==='private_held'?{privateGraphPilotHeldEvidenceId:messageId}:{}),
       status: 'received',
       phoneNumberId,
       waId,
@@ -270,7 +278,7 @@ export const whatsappWebhook = onRequest(
           if (Array.isArray(value.messages)) {
             for (const message of value.messages) {
               const waId = String(message.from ?? '');
-              const linearScope=LINEAR_KEYWORD_EXECUTION_ENABLED&&value.messaging_product==='whatsapp'&&entry.id===WHATSAPP_BUSINESS_ACCOUNT_ID&&/^\d{1,40}$/.test(linearPhone.value().trim())&&linearPhone.value().trim()===phoneNumberId?{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId}:null;
+              const linearScope=(LINEAR_KEYWORD_EXECUTION_ENABLED||GRAPH_PRIVATE_REPLY_PILOT_ENABLED)&&value.messaging_product==='whatsapp'&&entry.id===WHATSAPP_BUSINESS_ACCOUNT_ID&&/^\d{1,40}$/.test(linearPhone.value().trim())&&linearPhone.value().trim()===phoneNumberId?{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId}:null;
               const stored = await storeIncomingMessage(phoneNumberId, displayPhoneNumber, contacts.get(waId) ?? '', message, entry.id,linearScope);
               if (stored.inserted) {
                 try { await sendWhatsAppPushNotifications(stored.conversationId, stored.sender, stored.preview); }

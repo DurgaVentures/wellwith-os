@@ -33,10 +33,14 @@ try{
  assert.equal((await call(owner,{...publication,requestId:randomUUID()})).body.error.status,'FAILED_PRECONDITION');
  assert.equal((await call(null,{action:'status'},'manageWhatsAppLinearOwnerPilot')).body.error.status,'UNAUTHENTICATED');
  assert.equal((await call(cashier,{action:'status'},'manageWhatsAppLinearOwnerPilot')).body.error.status,'PERMISSION_DENIED');
+ assert.equal((await call(null,{action:'status'},'manageWhatsAppPrivateGraphPilot')).body.error.status,'UNAUTHENTICATED');
+ assert.equal((await call(cashier,{action:'status'},'manageWhatsAppPrivateGraphPilot')).body.error.status,'PERMISSION_DENIED');
+ const graphStatus=await call(owner,{action:'status'},'manageWhatsAppPrivateGraphPilot');assert.equal(graphStatus.body.result.runtimeReleaseEnabled,false);assert.equal(graphStatus.body.result.state,'not_armed');
+ assert.equal((await call(owner,{action:'review',graphId:'privateGraph',version:1,requestId:randomUUID()},'manageWhatsAppPrivateGraphPilot')).body.error.status,'FAILED_PRECONDITION');
  const ownerStatus=await call(owner,{action:'status'},'manageWhatsAppLinearOwnerPilot');assert.equal(ownerStatus.body.result.state,'not_armed');assert.equal(ownerStatus.body.result.runtimeReleaseEnabled,true);
  assert.equal((await call(owner,{action:'review',requestId:randomUUID(),expectedVersion:1},'manageWhatsAppLinearOwnerPilot')).body.error.status,'FAILED_PRECONDITION');
  const privateDoc=(await db.collection('whatsappLinearWorkflowHeads').limit(1).get()).docs[0];
- for(const path of [privateDoc.ref.path,'whatsappLinearWorkflowActivations/probe','whatsappLinearWorkflowOutbox/probe']){
+ for(const path of [privateDoc.ref.path,'whatsappLinearWorkflowActivations/probe','whatsappLinearWorkflowOutbox/probe','whatsappPrivateGraphPilots/probe','whatsappPrivateGraphPilotReviews/probe','whatsappPrivateGraphPilotReceipts/probe','whatsappPrivateGraphPilotBindings/probe','whatsappPrivateGraphPilotOutbox/probe','whatsappPrivateGraphPilotStops/probe','whatsappPrivateGraphPilotHeldEvidence/probe']){
   const rest='http://127.0.0.1:8080/v1/projects/'+project+'/databases/(default)/documents/'+path,headers={Authorization:'Bearer '+owner,'Content-Type':'application/json'};
   assert.equal((await fetch(rest,{headers})).status,403);assert.equal((await fetch(rest,{method:'PATCH',headers,body:JSON.stringify({fields:{probe:{booleanValue:true}}})})).status,403);
  }
@@ -47,7 +51,7 @@ try{
  assert.equal((await send('sha256='+'0'.repeat(64))).status,401);
  assert.equal((await send(signature)).status,200);
  const msg=db.doc('whatsappConversations/'+sha(line+':'+recipient)+'/messages/'+sha(line+':'+wamid));assert.equal((await msg.get()).data().content.text,'sea buckthorn');
- assert.equal((await msg.get()).data().linearWorkflowEvidenceId,undefined);
+ assert.equal((await msg.get()).data().linearWorkflowEvidenceId,undefined);assert.equal((await msg.get()).data().privateGraphPilotEvidenceId,undefined);assert.equal((await db.collection('whatsappPrivateGraphPilotOutbox').limit(1).get()).empty,true);
  assert.equal((await send(signature)).status,200);
  assert.equal((await db.collection('whatsappLinearWorkflowOutbox').limit(1).get()).empty,true);
  // Even with compiled release ON, legacy activation or explicit private OFF
