@@ -150,7 +150,7 @@ async function settleCore(db:Firestore,tx:Transaction,a:SealedVisualAttempt,j:Ro
   if(!wamid(outbound)||j.outboundWamid!==outbound||p.outboundWamid!==outbound||p.state!=='accepted')return false;
   if(source==='response')return true;
   const mr=db.doc(conversationPath(j.conversationId)+'/messages/'+hash(a.scope.phoneNumberId+':'+outbound)),br=db.doc(bindingPath(a.scope.phoneNumberId,outbound)),[m,b]=await Promise.all([tx.get(mr),tx.get(br)]);
-  if(!m.exists||!b.exists||b.get('attemptId')!==a.attemptId||b.get('jobId')!==a.jobId||m.get('visualWorkflowJobId')!==a.jobId||m.get('waId')!==a.waId)return false;
+  if(!m.exists||!b.exists||b.get('schema')!==2||b.get('mode')!==VISUAL_ADAPTER_MODE||!same(b.get('scope'),a.scope)||b.get('attemptId')!==a.attemptId||b.get('jobId')!==a.jobId||b.get('outboundWamid')!==outbound||b.get('payloadDigest')!==a.payloadDigest||b.get('sendPayloadDigest')!==a.sendPayloadDigest||m.get('visualWorkflowJobId')!==a.jobId||m.get('visualWorkflowAttemptId')!==a.attemptId||m.get('wamid')!==outbound||m.get('phoneNumberId')!==a.scope.phoneNumberId||m.get('waId')!==a.waId)return false;
   const old=String(m.get('status')??'');if(old==='read'||old==='delivered'&&status!=='read'||old==='failed'&&!['delivered','read'].includes(status)||old===status)return true;
   tx.update(mr,{status,statusAt:Timestamp.fromMillis(providerAtMs),updatedAt:stamp()});
   tx.update(ar,{providerStatus:status,providerStatusAt:Timestamp.fromMillis(providerAtMs),updatedAt:stamp()});return true;
@@ -216,11 +216,16 @@ async function dispatchCore(db:Firestore,id:string,scope:Scope,sender:(a:SealedV
 async function reconcileCore(db:Firestore,tx:Transaction,accountId:unknown,line:string,status:Row,now:number){
  if(typeof accountId!=='string')return false;
  const scope={accountId,phoneNumberId:line},opaque=status?.biz_opaque_callback_data,w=status?.id,recipient=status?.recipient_id,state=status?.status,t=status?.timestamp;
- if(!scopeOk(scope)||typeof opaque!=='string'||!opaque.startsWith(VISUAL_CALLBACK_PREFIX)||!hex(opaque.slice(VISUAL_CALLBACK_PREFIX.length))||!wamid(w)||!wa(recipient)||!['sent','delivered','read','failed'].includes(state)||typeof t!=='string'||!/^\d{10}$/.test(t)||!pos(now))return false;
+ if(!scopeOk(scope)||!wamid(w)||!wa(recipient)||!['sent','delivered','read','failed'].includes(state)||typeof t!=='string'||!/^\d{10}$/.test(t)||!pos(now))return false;
  const at=Number(t)*1000;if(at>now)return false;
- const attemptId=opaque.slice(VISUAL_CALLBACK_PREFIX.length),p=(await tx.get(db.doc(attemptPath(attemptId)))).data();
- if(!p||!hex(p.jobId)||!same(p.scope,scope)||p.waIdHash!==hash(recipient)||!pos(p.providerAttemptAtMs)||at<Math.floor(p.providerAttemptAtMs/1000)*1000)return false;
- const j=(await tx.get(db.doc(jobPath(p.jobId)))).data();if(!j||j.schema!==2||j.mode!==VISUAL_ADAPTER_MODE||!same(j.scope,scope)||j.waId!==recipient||j.attemptId!==attemptId)return false;
+ let attemptId:string,knownOnly=false;
+ if(opaque===undefined||opaque===null||opaque===''){
+  const binding=(await tx.get(db.doc(bindingPath(line,w)))).data();if(!binding||binding.schema!==2||binding.mode!==VISUAL_ADAPTER_MODE||!same(binding.scope,scope)||binding.outboundWamid!==w||binding.waIdHash!==hash(recipient)||!hex(binding.attemptId))return false;
+  attemptId=binding.attemptId;knownOnly=true;
+ }else{if(typeof opaque!=='string'||!opaque.startsWith(VISUAL_CALLBACK_PREFIX)||!hex(opaque.slice(VISUAL_CALLBACK_PREFIX.length)))return false;attemptId=opaque.slice(VISUAL_CALLBACK_PREFIX.length);}
+ const p=(await tx.get(db.doc(attemptPath(attemptId)))).data();
+ if(!p||!hex(p.jobId)||!same(p.scope,scope)||p.waIdHash!==hash(recipient)||knownOnly&&(p.state!=='accepted'||p.outboundWamid!==w)||!pos(p.providerAttemptAtMs)||at<Math.floor(p.providerAttemptAtMs/1000)*1000)return false;
+ const j=(await tx.get(db.doc(jobPath(p.jobId)))).data();if(!j||j.schema!==2||j.mode!==VISUAL_ADAPTER_MODE||!same(j.scope,scope)||j.waId!==recipient||j.attemptId!==attemptId||knownOnly&&(j.state!=='accepted'||j.outboundWamid!==w))return false;
  const a=makeSealed(j,attemptId);if(!a||!attemptMatches(a,j,p))return false;
  return settleCore(db,tx,a,j,p,w,now,'signed_callback',state,at);
 }
