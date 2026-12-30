@@ -13,7 +13,7 @@ const output=(targets)=>targets.filter(t=>t!=='storage').map(t=>'functions['+t.s
 const mock=args=>({status:0,output:output(args[2].split(','))});
 test('full fallback retains complete allowlist once each, bounded batches, storage last and trigger first separately',()=>{
  const b=deploymentBatches(raw,'full');assert.deepEqual(b.flat(),raw.split(','));assert.equal(new Set(b.flat()).size,b.flat().length);
- assert.equal(b.flat().length,162);const prior=b.flat().filter(x=>!stage3Added.includes(x));assert.equal(prior.length,154);assert.deepEqual(b.flat().slice(-9,-1),stage3Added);
+ assert.equal(b.flat().length,163);assert.equal(b.flat().at(-2),'functions:manageAutomationWorkflowDrafts');const previous=b.flat().filter(x=>x!=='functions:manageAutomationWorkflowDrafts');assert.equal(previous.length,162);const prior=previous.filter(x=>!stage3Added.includes(x));assert.equal(prior.length,154);assert.deepEqual(previous.slice(-9,-1),stage3Added);
  const added=['functions:readMetaAdsInsights','functions:manageWhatsAppOrderServiceMapping','functions:manageCustomerStoreOrderServiceEnrollment','functions:manageWhatsAppOrderServiceActivation','functions:notifyWhatsAppOrderService','functions:dispatchQueuedPrivateGraphReply','functions:manageWhatsAppPrivateGraphPilot'];
  assert.ok(added.every(target=>prior.filter(v=>v===target).length===1));
  assert.equal(createHash('sha256').update(prior.filter(v=>!['functions:readMetaAdsInsights','functions:dispatchQueuedPrivateGraphReply','functions:manageWhatsAppPrivateGraphPilot','functions:manageCustomerLists','functions:manageWhatsAppConversationAutomation'].includes(v)).join(',')).digest('hex'),'01e2418aaf613490217285c6a0ed889243a3eb1363a634b88073d0415b42d3a9','all existing 149 entries exactly preserved');
@@ -39,9 +39,9 @@ test('exact CRM Stage 3 scope runs serially, all full-mode and failure invariant
  assert.throws(()=>verifyFunctionOutput(['functions:manageWhatsAppMedia'],'functions[manageWhatsAppMedia(us-central1)] Successful update operation.','full'));
 });
 
-test('exact OFF Marketing Messages manifest validates every file and deploys only reviewed runtime closure',()=>{
+test('exact automation workflow Phase 1 manifest validates every file and deploys only reviewed runtime closure',()=>{
  const actual=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
- const exports=['whatsappWebhook','manageCustomerLists','manageWhatsAppBroadcastCentre'];assert.equal(actual.before,'33eadce766a6b6021bc406a49e342ff8b20cf8ed');assert.equal(actual.reviewKind,'reviewed_marketing_messages_off_capability');assert.deepEqual(actual.reviewedExports,exports);
+ const exports=['manageAutomationWorkflowDrafts'];assert.equal(actual.before,'8479ca8d3ede6502c096f68c9e82580880006500');assert.equal(actual.reviewKind,'reviewed_automation_workflow_phase1');assert.deepEqual(actual.reviewedExports,exports);
  const blobs={};for(const p of Object.keys(actual.blobs)){const bytes=readFileSync(new URL('../'+p,import.meta.url));blobs[p]=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');assert.equal(blobs[p],actual.blobs[p],p);}
  const e={event:{ref:'refs/heads/main',forced:false,deleted:false,before:actual.before,after:'b'.repeat(40)},head:'b'.repeat(40),files:actual.paths,blobs,manifest:actual};assert.equal(classifyReviewedScope(e),'scoped');
  for(const p of Object.keys(blobs))assert.equal(classifyReviewedScope({...e,blobs:{...blobs,[p]:'0'.repeat(40)}}),'full',p);
@@ -53,6 +53,6 @@ test('exact OFF Marketing Messages manifest validates every file and deploys onl
 
 
 test('historical reviewed cleanup and WhatsApp intake scopes remain exact and ordered',()=>{
- const kinds=[['reviewed_crm_legacy_cleanup','9c1ed8acfdf26efc8b5a6b99bcd695e0a5436630',['correctCrmLeadRecords']],['reviewed_whatsapp_only_intake','0ad8478bb5320970e74f1aa1e67c64c74c6fd9b7',['materializeTelecallerPosFollowUp','storeCashCheckout','replaceStoreInvoiceWithExhibition','correctCrmLeadRecords','manageWhatsAppSalesDesk']]];
+ const kinds=[['reviewed_crm_legacy_cleanup','9c1ed8acfdf26efc8b5a6b99bcd695e0a5436630',['correctCrmLeadRecords']],['reviewed_marketing_messages_off_capability','33eadce766a6b6021bc406a49e342ff8b20cf8ed',['whatsappWebhook','manageCustomerLists','manageWhatsAppBroadcastCentre']],['reviewed_whatsapp_only_intake','0ad8478bb5320970e74f1aa1e67c64c74c6fd9b7',['materializeTelecallerPosFollowUp','storeCashCheckout','replaceStoreInvoiceWithExhibition','correctCrmLeadRecords','manageWhatsAppSalesDesk']]];
  for(const [kind,before,exports] of kinds){const m={...manifest,reviewKind:kind,before,reviewedExports:exports};const e={...evidence,event:{...evidence.event,before},manifest:m};assert.equal(classifyReviewedScope(e),'scoped');assert.equal(classifyReviewedScope({...e,manifest:{...m,reviewedExports:[...exports,'manageWhatsAppBroadcastCentre']}}),'full');assert.deepEqual(deploymentBatches(raw,'scoped',kind).flat(),exports.map(v=>'functions:'+v));}
 });
