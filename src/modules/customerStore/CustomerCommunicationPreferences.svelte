@@ -1,4 +1,5 @@
 <script lang="ts">
+ import OrderServicePermission from './OrderServicePermission.svelte';
  import {onMount,type Snippet} from 'svelte';
  import {httpsCallable} from 'firebase/functions';
  import {auth,functions} from '../../services/firebase/client';
@@ -132,6 +133,7 @@
    {#if notice}<p class="communication-success" role="status">{notice}</p>{/if}
    {#if withdrew&&choicesSaved&&onFeedback}<p class="choice-note">Why did you turn off messages? <button type="button" class="preferences-link" onclick={onFeedback}>Tell us via support (optional)</button></p>{/if}
    {#if customize||someChecked&&!allChecked}<div class="communication-actions">{#if customize}<button class="primary" type="button" disabled={busy} onclick={saveCustomized}>{busy?'Saving…':'Save preferences'}</button>{/if}{#if someChecked&&!allChecked}<button class="secondary" type="button" disabled={busy} onclick={()=>void save(true)}>Turn off all</button>{/if}</div>{/if}
+   {#if saved?.recorded&&saved.choices.whatsappService}<OrderServicePermission {uid}/>{/if}
    {#if saved?.recorded&&saved.choices.appOrder}
     <div class="device-inline"><span>Device notifications: <strong>{deviceOn===true?'On':deviceOn===false?'Off':'Not confirmed'}</strong></span>{#if deviceOn!==true}<button type="button" class="preferences-link" disabled={deviceBusy||busy} onclick={()=>void enableDevice()}>Enable on this device</button>{:else}<button type="button" class="preferences-link" disabled={deviceBusy||busy} onclick={()=>void testDevice()}>Send test to this device</button>{#if customize}<button type="button" class="preferences-link" disabled={deviceBusy||busy} onclick={()=>void disableDevice()}>Turn off on this device</button>{/if}{/if}</div>
    {/if}

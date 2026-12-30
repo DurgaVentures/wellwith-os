@@ -1,0 +1,45 @@
+name: WhatsApp order status lifecycle review
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'functions/src/whatsapp/orderStatusOutbox*.ts'
+      - 'functions/src/whatsapp/orderStageCatalogue.ts'
+      - 'functions/src/whatsapp/inbox.ts'
+      - 'functions/src/whatsapp/orderService*.ts'
+      - 'functions/src/whatsapp/webhook.ts'
+      - 'functions/test/orderService*.mjs'
+      - 'functions/test/run-order-service-review-transport.sh'
+      - 'functions/test/orderStatusOutbox*.mjs'
+      - 'functions/test/orderStageCatalogue.test.mjs'
+      - '.github/workflows/order-status-lifecycle-review.yml'
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm --prefix functions install --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: node --test functions/test/orderStageCatalogue.test.mjs functions/test/orderStatusOutboxPlan.test.mjs functions/test/orderServiceDeliveryProvider.test.mjs functions/test/orderEnrollmentChallengePlan.test.mjs
+      - run: npm install --global firebase-tools@15.38.1
+      - name: Exact private lifecycle evidence, actual Firestore, no sender or enrollment
+        run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18517},"ui":{"enabled":false},"singleProjectMode":true}}' > .order-lifecycle-ci.json
+          trap 'rm -f .order-lifecycle-ci.json' EXIT
+          firebase emulators:exec --config .order-lifecycle-ci.json --project demo-wa-order-service --only firestore "GCLOUD_PROJECT=demo-wa-order-service node --test functions/test/orderStatusOutboxPrivate.emulator.mjs"
+      - name: Owner exact mapping and authenticated one-use consent rehearsal
+        run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18518},"ui":{"enabled":false},"singleProjectMode":true}}' > .order-service-ci.json
+          trap 'rm -f .order-service-ci.json' EXIT
+          firebase emulators:exec --config .order-service-ci.json --project demo-wa-order-mapping --only firestore "GCLOUD_PROJECT=demo-wa-order-mapping node --test functions/test/orderServiceMapping.emulator.mjs"
+          firebase emulators:exec --config .order-service-ci.json --project demo-wa-order-enroll --only firestore "GCLOUD_PROJECT=demo-wa-order-enroll node --test functions/test/orderServiceEnrollment.emulator.mjs"
+      - name: Actual registered Auth callable and signed webhook, mock-only provider, no sends
+        run: bash functions/test/run-order-service-review-transport.sh

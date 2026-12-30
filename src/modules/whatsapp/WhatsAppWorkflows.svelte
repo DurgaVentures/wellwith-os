@@ -1,6 +1,7 @@
 <script lang="ts">
   import CtwaOrderingControl from './CtwaOrderingControl.svelte';
   import OwnerPaymentVerification from './OwnerPaymentVerification.svelte';
+  import OrderLifecycleReview from './OrderLifecycleReview.svelte';
   import { onMount, tick } from 'svelte';
   import WorkflowCanvas from './WorkflowCanvas.svelte';
   import LinearWorkflowPublication from './LinearWorkflowPublication.svelte';
@@ -404,7 +405,7 @@
     <div class="wa-wf-presets">{#each [{kind:'keyword',title:'Keyword reply',description:'Respond to a specific phrase'},{kind:'button_reply',title:'Button journey',description:'Route a template quick reply'},{kind:'order_dispatched',title:'Dispatch notification',description:'Prepare an order status message'},{kind:'follow_up_due',title:'Follow-up',description:'Plan a reminder for consented customers'}] as p}
       <button class="wa-wf-preset" onclick={()=>newDraft(p.kind)}><strong>{p.title}</strong><small>{p.description}</small><span aria-hidden="true">›</span></button>
     {/each}</div></div></div>
-    {#if verifiedOwner}{#key runtimeActorUid}<section class="wa-wf-owner-tools" aria-label="Owner automation controls"><h3>Owner controls</h3><div class="wa-wf-owner-grid"><CtwaOrderingControl actorUid={runtimeActorUid}/><OwnerPaymentVerification actorUid={runtimeActorUid}/></div></section>{/key}{/if}
+    {#if verifiedOwner}{#key runtimeActorUid}<section class="wa-wf-owner-tools" aria-label="Owner automation controls"><h3>Owner controls</h3><div class="wa-wf-owner-grid"><CtwaOrderingControl actorUid={runtimeActorUid}/><OwnerPaymentVerification actorUid={runtimeActorUid}/><OrderLifecycleReview actorUid={runtimeActorUid}/></div></section>{/key}{/if}
   {/if}
 </section>
 
