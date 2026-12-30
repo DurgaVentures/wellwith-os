@@ -12,8 +12,9 @@ const hex=(s:unknown)=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 const id=(s:unknown)=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(s)&&!/^__.*__$/.test(s);
 const owner=(d:any)=>d?.status==='active'&&['owner','super_admin'].includes(d.role);
 function version(d:DocumentSnapshot){return d.updateTime?hash(d.id+':'+d.updateTime.seconds+':'+d.updateTime.nanoseconds):'';}
+import {planPromisedLink,validPromisedLink,PROMISED_LINK_STATEMENT,type PromisedLinkAttestation,type PromisedLinkProof} from './exhibitionBroadcastPromisedLink.js';
 import type {LegacyAliasReview} from './exhibitionBroadcastLegacyAlias.js';
-export type PhysicalInput={manifest:RosterManifest;sources:PhysicalEventSource[];aliasReview?:LegacyAliasReview};
+export type PhysicalInput={manifest:RosterManifest;sources:PhysicalEventSource[];aliasReview?:LegacyAliasReview;promisedLink?:PromisedLinkAttestation};
 type Input=PhysicalInput;
 const held=(reason:string)=>({preview:{state:'review_required' as const,reason,importEligible:0,marketingEligible:0,sendEnabled:false,phonesExposed:false},proofs:[],members:[] as {customerId:string;name:string;mobile:string;eventId:string;eventRevision:string;active:boolean}[]});
 async function requireOwner(db:Firestore,uid:string){if(!owner((await db.doc('users/'+uid).get()).data()))throw new HttpsError('permission-denied','Active Owner or Super Admin only.');}
@@ -31,7 +32,7 @@ export async function readPhysicalSuppression(db:Firestore,tx:Transaction,c:{cus
   return {customerId:c.customerId,mobile:c.mobile,knownStop,currentOfferDecline:validPref&&pref.exists&&parseStoreChoices(p?.choices)?.whatsappOffers===false,storedHistoryComplete:validPref&&validLedger&&!malformed&&messages.size<=100,knownWithdrawal,currentProfileEvidenceDigest};
 }
 export async function readPhysical(db:Firestore,tx:Transaction,uid:string,input:Input,line:string,details=false){
- if(!input||!Array.isArray(input.sources)||input.sources.length<1||input.sources.length>50||!/^\d{1,64}$/.test(line))return held('exact_physical_source_required');
+ if(!input||!Array.isArray(input.sources)||(!input.promisedLink&&input.sources.length<1)||input.sources.length>50||input.promisedLink&&(!validPromisedLink(input.promisedLink)||input.sources.length!==0)||!/^\d{1,64}$/.test(line))return held('exact_physical_source_required');
  const roster=await readCrmExhibitionRosterSnapshot(db,tx,uid,input.manifest,true,input.aliasReview,true);
  if(roster.counts.state!=='counts_only'||roster.counts.legacyMappingRequired)return held(roster.counts.state==='counts_only'?'legacy_mapping_review_required':'exact_roster_manifest_required');
  if(roster.members.length>400)return held('physical_review_cap');
@@ -40,7 +41,7 @@ export async function readPhysical(db:Firestore,tx:Transaction,uid:string,input:
  for(let i=0;i<candidates.length;i+=20){checks.push(...await Promise.all(candidates.slice(i,i+20).map(async c=>{
   return readPhysicalSuppression(db,tx,c,line);
  }))); }
- const result=planPhysicalPaperReview(uid,roster.events,input.sources,roster.members,checks,true);
+ const result=input.promisedLink?planPromisedLink(uid,roster.events,input.promisedLink,roster.members,checks,true):planPhysicalPaperReview(uid,roster.events,input.sources,roster.members,checks,true);
  return {...result,members:roster.members};
 }
 export async function previewPhysicalPaper(db:Firestore,uid:string,input:Input,line:string){
@@ -55,7 +56,7 @@ export async function readPhysicalPaperRosterPage(db:Firestore,uid:string,input:
  },{readOnly:true});await requireOwner(db,uid);return result;
 }
 export async function commitPhysicalPaper(db:Firestore,uid:string,claim:string,input:Input,line:string,review:{digest:string;count:number;requestId:string;scopeConfirmed:boolean;everyListedRowMatched:boolean;allKnownOfflineWithdrawalsReviewed:boolean}){
- await requireOwner(db,uid);if(!PHYSICAL_PAPER_WRITES_ENABLED)return {state:'release_disabled',imported:0};
+ await requireOwner(db,uid);if(input.promisedLink)throw new HttpsError('invalid-argument','Use the one-time promised link review.');if(!PHYSICAL_PAPER_WRITES_ENABLED)return {state:'release_disabled',imported:0};
  if(!review||!id(review.requestId)||!hex(review.digest)||!Number.isSafeInteger(review.count)||review.count<1||review.count>400||review.scopeConfirmed!==true||review.everyListedRowMatched!==true||review.allKnownOfflineWithdrawalsReviewed!==true)throw new HttpsError('invalid-argument','Exact review required.');
  return db.runTransaction(async tx=>{
   const receipt=db.doc('whatsappBroadcastPhysicalPaperReceipts/'+hash(uid+':'+review.requestId)),[actor,prior]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(receipt)]);
@@ -65,5 +66,22 @@ export async function commitPhysicalPaper(db:Firestore,uid:string,claim:string,i
   const refs=fresh.proofs.map(p=>db.doc('whatsappBroadcastPhysicalPaperEvidence/'+p.digest)),old=await tx.getAll(...refs);let imported=0;
   for(let i=0;i<refs.length;i++){const p=fresh.proofs[i];if(old[i].exists){if(old[i].get('digest')!==p.digest)throw new HttpsError('failed-precondition','Existing evidence mismatch.');continue;}tx.create(refs[i],{...p,reviewedAt:FieldValue.serverTimestamp(),receiptId:receipt.id,ownerAttestedEveryListedRowMatched:true,ownerAttestedExplicitMarketingScope:true,ownerAttestedKnownOfflineWithdrawalsReviewed:true});imported++;}
   tx.create(receipt,{uid,digest:review.digest,count:review.count,recorded:imported,source:'owner-attested-physical-paper',reviewedAt:FieldValue.serverTimestamp()});return {state:'recorded',imported,duplicate:false,sendEnabled:false};
+ });
+}
+
+/** Owner statement, not independently verified paper/infinite permission. Only
+ * exact current roster and known recorded suppression are checked. */
+export async function commitPromisedLink(db:Firestore,uid:string,claim:string,input:Input,line:string,review:{digest:string;count:number;requestId:string;statementConfirmed:boolean}){
+ await requireOwner(db,uid);
+ if(!validPromisedLink(input.promisedLink)||!review||!id(review.requestId)||!hex(review.digest)||!Number.isSafeInteger(review.count)||review.count<1||review.count>400||review.statementConfirmed!==true)throw new HttpsError('invalid-argument','Exact promised link review required.');
+ return db.runTransaction(async tx=>{
+  const receipt=db.doc('whatsappBroadcastPromisedLinkReceipts/'+hash(uid+':'+review.requestId)),[actor,prior]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(receipt)]);
+  if(!owner(actor.data())||actor.get('role')!==claim)throw new HttpsError('permission-denied','Owner authorization changed.');
+  if(prior.exists){if(prior.get('uid')!==uid||prior.get('digest')!==review.digest||prior.get('count')!==review.count)throw new HttpsError('failed-precondition','Review request already used.');return {state:'recorded',imported:prior.get('recorded'),duplicate:true,sendEnabled:false};}
+  const fresh=await readPhysical(db,tx,uid,input,line);if(fresh.preview.state!=='review_only'||fresh.preview.digest!==review.digest||fresh.preview.importEligible!==review.count||fresh.proofs.some(p=>p.source!=='owner-attested-promised-app-link'))throw new HttpsError('failed-precondition','Exact promised link review changed.');
+  const proofs=fresh.proofs as PromisedLinkProof[],refs=proofs.map(p=>db.doc('whatsappBroadcastPromisedLinkEvidence/'+p.digest)),old=await tx.getAll(...refs);let imported=0;
+  for(let i=0;i<refs.length;i++){const p=proofs[i];if(old[i].exists){if(old[i].get('digest')!==p.digest)throw new HttpsError('failed-precondition','Existing evidence mismatch.');continue;}tx.create(refs[i],{...p,reviewedAt:FieldValue.serverTimestamp(),receiptId:receipt.id,ownerAttestedPromisedLink:true});imported++;}
+  tx.create(receipt,{uid,source:'owner-attested-promised-app-link',digest:review.digest,count:review.count,recorded:imported,statement:PROMISED_LINK_STATEMENT,sourceReferences:input.promisedLink!.sourceReferences,independentPaperInspection:false,offlineWithdrawalsIndependentlyReviewed:false,reviewedAt:FieldValue.serverTimestamp()});
+  return {state:'recorded',imported,duplicate:false,sendEnabled:false};
  });
 }

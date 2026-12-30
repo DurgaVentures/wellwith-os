@@ -5,6 +5,10 @@ on:
     paths:
       - 'functions/src/whatsapp/exhibitionInstall*.ts'
       - 'functions/src/whatsapp/exhibitionBroadcast*.ts'
+      - 'functions/src/whatsapp/exhibitionDatedRosterAudit.ts'
+      - 'functions/test/exhibitionDatedRosterAudit.emulator.mjs'
+      - 'src/modules/whatsapp/ExhibitionDatedRosterAudit.svelte'
+      - 'tests/exhibition-dated-roster.browser.mjs'
       - 'functions/test/exhibitionBroadcast*.mjs'
       - 'src/modules/whatsapp/WhatsAppBroadcastCentre.svelte'
       - 'src/modules/whatsapp/WhatsAppHub.svelte'
@@ -36,3 +40,13 @@ jobs:
         run: |
           printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18496},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/broadcast-roster.json
           ./node_modules/.bin/firebase emulators:exec --config /tmp/broadcast-roster.json --project demo-broadcast-roster --only firestore "GCLOUD_PROJECT=demo-broadcast-roster node --test functions/test/exhibitionBroadcastRosterReader.emulator.mjs"
+      - name: Isolated unmatched exhibition dated source audit
+        run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18696},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/exhibition-dates.json
+          ./node_modules/.bin/firebase emulators:exec --config /tmp/exhibition-dates.json --project demo-exhibition-dates --only firestore "GCLOUD_PROJECT=demo-exhibition-dates node --test functions/test/exhibitionDatedRosterAudit.emulator.mjs"
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Actual responsive owner dated audit control
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node tests/exhibition-dated-roster.browser.mjs
