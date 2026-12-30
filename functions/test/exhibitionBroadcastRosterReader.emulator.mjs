@@ -117,6 +117,7 @@ test('registered owner callable and actual Firestore counts, exact identity and 
  await assert.rejects(()=>sendBroadcastQueueBatch(db,'fixture-owner','owner',q1.id,line,'synthetic-only',fakeFetch),/Approved campaign required/);assert.equal(providerGets,1);
  assert.equal((await db.collection('whatsappBroadcastAttempts').get()).size,0);
  const approved=await approveBroadcastQueue(db,'fixture-owner','owner',q1.id,qReview,line,provider);assert.equal(approved.state,'approved');
+ const approvedDoc=await stored.ref.get();const approvedAt=approvedDoc.get('approvedAtMs'),sendUntil=approvedDoc.get('sendUntil');assert.equal(sendUntil-approvedAt,60*60*1000);assert.ok(approvedAt<approvedDoc.get('expiresAt'));assert.equal((await approveBroadcastQueue(db,'fixture-owner','owner',q1.id,qReview,line,provider)).duplicate,true);assert.equal((await stored.ref.get()).get('sendUntil'),sendUntil);
  const anotherInput={...queueInput,requestId:'campaign-repeat'};
  const anotherPreview=await reviewBroadcastQueue(db,'fixture-owner','owner',anotherInput,line,provider);
  const anotherReview={digest:anotherPreview.digest,count:1,confirmed:true};
@@ -132,6 +133,11 @@ test('registered owner callable and actual Firestore counts, exact identity and 
  assert.equal(await db.runTransaction(tx=>captureBroadcastProviderStatus(db,tx,'1024692244044681',line,status)),true);
  assert.equal((await readBroadcastResults(db,'fixture-owner',a.campaignId)).counts.delivered,1);
  assert.equal(await db.runTransaction(tx=>captureBroadcastProviderStatus(db,tx,'wrong-account',line,status)),false);
+ const expiredInput={...queueInput,requestId:'expired-campaign'},expiredPreview=await reviewBroadcastQueue(db,'fixture-owner','owner',expiredInput,line,provider),expiredReview={digest:expiredPreview.digest,count:1,confirmed:true};
+ const expired=await stageBroadcastQueue(db,'fixture-owner','owner',expiredInput,line,provider,expiredReview);await approveBroadcastQueue(db,'fixture-owner','owner',expired.id,expiredReview,line,provider);
+ const past=Date.now()-61*60*1000,expiredRef=db.doc('whatsappBroadcastCampaigns/'+expired.id);await expiredRef.update({createdAt:past-1000,expiresAt:past+15*60*1000,approvedAtMs:past,sendUntil:past+60*60*1000});
+ const getsBefore=providerGets,closed=await sendBroadcastQueueBatch(db,'fixture-owner','owner',expired.id,line,'synthetic-only',mockProvider);
+ assert.equal(closed.expired,true);assert.equal(closed.attempted,0);assert.equal(providerGets,getsBefore);assert.equal(posts,1);assert.equal((await expiredRef.get()).get('state'),'stopped');assert.equal((await readBroadcastResults(db,'fixture-owner',expired.id)).counts.held,1);
  await db.doc('whatsappAdStops/'+hash(line+':919000000008')).set({fixture:true});
  assert.equal((await reviewBroadcastQueue(db,'fixture-owner','owner',{...queueInput,requestId:'campaign-two'},line,provider)).state,'review_required');
 });

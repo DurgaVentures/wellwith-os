@@ -7,7 +7,7 @@ import {readPhysical,readPhysicalSuppression,type PhysicalInput} from './exhibit
 import {EXHIBITION_INSTALL_TEMPLATE,verifiedExhibitionInstallTemplateCatalog} from './exhibitionInstallTemplateDraft.js';
 import {readExactBroadcastTemplate,sendExactBroadcastMessage} from './exhibitionBroadcastProvider.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
-import {sealBroadcastSnapshot,digestBroadcastRecipients,BROADCAST_RUNTIME_ENABLED,canApproveCampaign,type Campaign,type RecipientRecord} from './exhibitionBroadcastModel.js';
+import {sealBroadcastSnapshot,digestBroadcastRecipients,BROADCAST_RUNTIME_ENABLED,BROADCAST_SEND_TTL_MS,validBroadcastSendWindow,canApproveCampaign,type Campaign,type RecipientRecord} from './exhibitionBroadcastModel.js';
 import {runBroadcastBatch} from './exhibitionBroadcastRepository.js';
 import {crmExhibitionSegment} from './exhibitionBroadcastRosterCounts.js';
 import {readCrmExhibitionRosterSnapshot} from './exhibitionBroadcastRosterReader.js';
@@ -76,9 +76,9 @@ async function approveBroadcastQueueCore(db:Firestore,uid:string,claim:string,id
   const [actor,head,rows]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(ref),tx.get(ref.collection('recipients').limit(401))]);
   if(!active(actor.data(),claim)||head.get('createdBy')!==uid||head.get('reviewDigest')!==review.digest||head.get('count')!==review.count)throw new HttpsError('permission-denied','Campaign confirmation mismatch.');
   if(head.get('state')==='approved')return {state:'approved',id,duplicate:true};
-  const p=await prepare(db,tx,uid,claim,head.get('reviewInput'),line,provider,Date.now());
-  if(!p||p.digest!==review.digest||!canApproveCampaign(head.data() as Campaign,rows.docs.map(d=>d.data() as RecipientRecord),p.campaign,uid,Date.now(),true))throw new HttpsError('failed-precondition','Campaign expired or changed.');
-  tx.update(ref,{state:'approved',approvedBy:uid,approvedAt:FieldValue.serverTimestamp()});return {state:'approved',id,duplicate:false};
+  const p=await prepare(db,tx,uid,claim,head.get('reviewInput'),line,provider,Date.now());const approvedAtMs=Date.now();
+  if(!p||p.digest!==review.digest||!canApproveCampaign(head.data() as Campaign,rows.docs.map(d=>d.data() as RecipientRecord),p.campaign,uid,approvedAtMs,true))throw new HttpsError('failed-precondition','Campaign expired or changed.');
+  tx.update(ref,{state:'approved',approvedBy:uid,approvedAt:FieldValue.serverTimestamp(),approvedAtMs,sendUntil:approvedAtMs+BROADCAST_SEND_TTL_MS});return {state:'approved',id,duplicate:false};
  });
 }
 export async function sendBroadcastQueueBatch(db:Firestore,uid:string,claim:string,id:string,line:string,token:string,fetcher=fetch){
@@ -90,6 +90,11 @@ export async function sendBroadcastQueueBatch(db:Firestore,uid:string,claim:stri
 async function sendBroadcastQueueBatchCore(db:Firestore,uid:string,claim:string,id:string,line:string,token:string,fetcher=fetch){
  if(!hex(id)||!/^\d{1,64}$/.test(line)||!active((await db.doc('users/'+uid).get()).data(),claim))throw new HttpsError('permission-denied','Owner authorization required.');
  const head=await db.doc('whatsappBroadcastCampaigns/'+id).get();if(head.get('createdBy')!==uid||head.get('approvedBy')!==uid||head.get('state')!=='approved'||head.get('phoneNumberId')!==line)throw new HttpsError('failed-precondition','Approved campaign required.');
+ if(!validBroadcastSendWindow(head.data() as Campaign,Date.now())){
+  // Expired queue never contacts provider. Close only untouched queued rows.
+  await db.runTransaction(async tx=>{const [actor,current,pending]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(head.ref),tx.get(head.ref.collection('recipients').where('state','==','queued').limit(401))]);if(!active(actor.data(),claim)||current.get('createdBy')!==uid||current.get('approvedBy')!==uid||current.get('state')!=='approved'||validBroadcastSendWindow(current.data() as Campaign,Date.now())||pending.size>400)throw new HttpsError('failed-precondition','Expired campaign review changed.');for(const row of pending.docs)tx.update(row.ref,{state:'held'});tx.update(head.ref,{state:'stopped',stopReason:'approved_send_window_expired',stoppedAt:FieldValue.serverTimestamp()});});
+  return {state:'processed',attempted:0,remainingQueued:false,expired:true};
+ }
  const provider=await readExactBroadcastTemplate(token,fetcher),input=head.get('reviewInput') as ReviewInput;
  if(provider.templateDigest!==head.get('templateDigest')||provider.templateId!==head.get('templateId'))throw new HttpsError('failed-precondition','Approved template changed.');
  const lease=db.doc('whatsappBroadcastWorkerLeases/'+rawHash(line)),leaseToken=randomUUID(),leaseUntil=Date.now()+10*60*1000;
@@ -103,7 +108,7 @@ async function sendBroadcastQueueBatchCore(db:Firestore,uid:string,claim:string,
   if(roster.counts.state!=='counts_only'||roster.counts.legacyMappingRequired||roster.members.length>400)throw new HttpsError('failed-precondition','Current roster requires review.');
   const members=new Map(roster.members.map(m=>[m.eventId+':'+m.customerId+':'+m.mobile,m])),events=new Map(roster.events.map(e=>[e.id,e]));
   const reverify=async(tx:Transaction,c:Campaign,r:RecipientRecord)=>{
-   if(c.createdBy!==uid||c.phoneNumberId!==line||c.templateDigest!==provider.templateDigest||r.evidenceDigest.length!==1)return false;
+   if(!validBroadcastSendWindow(c,Date.now())||c.createdBy!==uid||c.phoneNumberId!==line||c.templateDigest!==provider.templateDigest||r.evidenceDigest.length!==1)return false;
    const m=members.get(r.eventId+':'+r.customerId+':'+r.mobile),event=events.get(r.eventId),source=input.physical.sources.find(s=>s.eventId===r.eventId);if(!m||!event||!source||!m.active||event.revision!==r.eventRevision)return false;
    const [work,actor,customer,eventDoc,evidence,settings,...duplicates]=await Promise.all([tx.get(lease),tx.get(db.doc('users/'+uid)),tx.get(db.doc('customers/'+r.customerId)),tx.get(db.doc('exhibitionEvents/'+r.eventId)),tx.get(db.doc('whatsappBroadcastPhysicalPaperEvidence/'+r.evidenceDigest[0])),tx.get(db.doc('businessSettings/invoice')),...['mobile','mobileNormalized','alternateMobile'].map(field=>tx.get(db.collection('customers').where(field,'in',[r.mobile,'91'+r.mobile,'+91'+r.mobile,'0'+r.mobile]).limit(3)))]);
    if(work.get('token')!==leaseToken||Number(work.get('until'))<Date.now()+60000||!active(actor.data(),claim)||!customer.exists||customer.get('status')!=='active'||!crmExhibitionSegment({id:customer.id,mobile:customer.get('mobile'),...customer.data()})||normalPhone(customer.get('mobile'))!==r.mobile||customer.get('mobileNormalized')!==undefined&&customer.get('mobileNormalized')!==''&&normalPhone(customer.get('mobileNormalized'))!==r.mobile||String(customer.get('name')??'').slice(0,150)!==m.name||version(eventDoc)!==r.eventRevision||duplicates.some(q=>q.size>=3||q.docs.some(d=>d.id!==r.customerId)))return false;

@@ -3,13 +3,13 @@
  * Both runtime and writes remain OFF until separately reviewed/activated. */
 import {FieldValue,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {createHash} from 'node:crypto';
-import {BROADCAST_CAMPAIGN_WRITES_ENABLED,BROADCAST_RUNTIME_ENABLED,BROADCAST_SEND_BATCH,BROADCAST_MAX_RECIPIENTS,canApproveCampaign,digestBroadcastRecipients,beginBroadcastAttempt,applyBroadcastHttpOutcome,applySignedBroadcastStatus,broadcastResultCounts,type Campaign,type RecipientRecord} from './exhibitionBroadcastModel.js';
+import {BROADCAST_CAMPAIGN_WRITES_ENABLED,BROADCAST_RUNTIME_ENABLED,BROADCAST_SEND_TTL_MS,BROADCAST_SEND_BATCH,BROADCAST_MAX_RECIPIENTS,canApproveCampaign,digestBroadcastRecipients,beginBroadcastAttempt,applyBroadcastHttpOutcome,applySignedBroadcastStatus,broadcastResultCounts,type Campaign,type RecipientRecord} from './exhibitionBroadcastModel.js';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const hex=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 const campaignPath=(id:string)=>'whatsappBroadcastCampaigns/'+id;
 const owner=(d:any)=>d?.status==='active'&&['owner','super_admin'].includes(d.role);
 async function assertOwner(db:Firestore,uid:string){if(!owner((await db.doc('users/'+uid).get()).data()))throw Error('Owner authorization required');}
-const safeCampaign=(c:Campaign)=>({id:c.id,state:c.state,templateName:c.templateName,count:c.count,createdAt:c.createdAt,expiresAt:c.expiresAt});
+const safeCampaign=(c:Campaign)=>({id:c.id,state:c.state,templateName:c.templateName,count:c.count,createdAt:c.createdAt,expiresAt:c.expiresAt,sendUntil:c.sendUntil??null});
 export async function stageVerifiedBroadcast(db:Firestore,uid:string,c:Campaign,rows:RecipientRecord[]){
  if(!BROADCAST_CAMPAIGN_WRITES_ENABLED)return {state:'release_disabled'};
  await assertOwner(db,uid);
@@ -31,7 +31,7 @@ export async function approveVerifiedBroadcast(db:Firestore,uid:string,id:string
  if(!BROADCAST_CAMPAIGN_WRITES_ENABLED)return {state:'release_disabled'};
  if(!hex(id))throw Error('Invalid campaign');
  const ref=db.doc(campaignPath(id));return db.runTransaction(async tx=>{const [actor,header,list,fresh]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(ref),tx.get(ref.collection('recipients').limit(BROADCAST_MAX_RECIPIENTS+1)),readFresh(tx)]);
-  if(!owner(actor.data())||!header.exists||!canApproveCampaign(header.data() as Campaign,list.docs.map(d=>d.data() as RecipientRecord),fresh,uid,now,confirmed))throw Error('Campaign review expired or changed');tx.update(ref,{state:'approved',approvedBy:uid,approvedAt:FieldValue.serverTimestamp()});return {state:'approved',id};});
+  if(!owner(actor.data())||!header.exists||!canApproveCampaign(header.data() as Campaign,list.docs.map(d=>d.data() as RecipientRecord),fresh,uid,now,confirmed))throw Error('Campaign review expired or changed');tx.update(ref,{state:'approved',approvedBy:uid,approvedAt:FieldValue.serverTimestamp(),approvedAtMs:now,sendUntil:now+BROADCAST_SEND_TTL_MS});return {state:'approved',id};});
 }
 export async function readBroadcastResults(db:Firestore,uid:string,id:string){
  if(!hex(id))throw Error('Invalid campaign');await assertOwner(db,uid);const ref=db.doc(campaignPath(id));
