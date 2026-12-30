@@ -3,10 +3,10 @@ import {readFileSync,appendFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 
 const PROJECT='wellwithosnew',REGION='asia-south1',MAX_BATCH=5;
-const REVIEWED_BEFORE='8ddad93f9373c1bc56968f42d943ba8e06c3dfcf';
+const REVIEWED_BEFORE='0a2e69beb31018a3b4b29a0f6e72bfe724fa2a19';
 const MANIFEST_PATH='scripts/functions-deploy-reviewed-scope.json';
 const TRIGGER='functions:materializeTelecallerPosFollowUp';
-const SCOPED_TARGETS=['functions:manageWhatsAppBroadcastCentre','functions:reviewExhibitionDatedRoster'];
+const SCOPED_TARGETS=['functions:manageWhatsAppBroadcastCentre'];
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const exact=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&new Set(a).size===a.length&&a.slice().sort().every((v,i)=>v===b.slice().sort()[i]);
 const reviewed=()=>JSON.parse(readFileSync(new URL('./functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
@@ -15,7 +15,7 @@ const reviewed=()=>JSON.parse(readFileSync(new URL('./functions-deploy-reviewed-
  * The full allowlist is mandatory for all other changes, incomplete proof,
  * non-push events or uncertain history. No caller-provided target list. */
 export function classifyReviewedScope({event,head,files,blobs,manifest}){
- if(!manifest||manifest.before!==REVIEWED_BEFORE||event?.ref!=='refs/heads/main'||event.forced!==false||event.deleted!==false||event.before!==manifest.before||event.after!==head||!sha(head)||!exact(files,manifest.paths))return 'full';
+ if(!manifest||manifest.before!==REVIEWED_BEFORE||!exact(manifest.reviewedExports,SCOPED_TARGETS.map(t=>t.slice('functions:'.length)))||event?.ref!=='refs/heads/main'||event.forced!==false||event.deleted!==false||event.before!==manifest.before||event.after!==head||!sha(head)||!exact(files,manifest.paths))return 'full';
  if(!manifest.blobs||typeof manifest.blobs!=='object'||!exact(Object.keys(manifest.blobs),manifest.paths.filter(p=>p!==MANIFEST_PATH))||!Object.entries(manifest.blobs).every(([p,v])=>manifest.paths.includes(p)&&sha(v)&&blobs[p]===v))return 'full';
  return 'scoped';
 }
@@ -69,7 +69,7 @@ function main(){
  const action=process.argv[2];
  if(action==='plan'){
   const mode=determine();appendFileSync(process.env.GITHUB_OUTPUT,'mode='+mode+'\n');
-  console.log(mode==='scoped'?'Exact reviewed source closure: two broadcast callables only.':'Complete existing allowlist: bounded serial batches.');
+  console.log(mode==='scoped'?'Exact reviewed source closure: '+SCOPED_TARGETS.join(', ')+'.':'Complete existing allowlist: bounded serial batches.');
  }else if(action==='deploy'){
   if(process.env.GITHUB_EVENT_NAME!=='push'||process.env.GITHUB_REF!=='refs/heads/main')throw Error('Production deployment requires main push');
   const mode=determine();if(mode!==process.env.DEPLOY_MODE)throw Error('Deployment plan changed after review');
