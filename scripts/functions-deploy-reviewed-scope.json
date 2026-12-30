@@ -17,9 +17,17 @@
     "functions/src/whatsapp/exhibitionBroadcastQueue.ts",
     "functions/src/whatsapp/exhibitionDatedRosterAudit.ts",
     "functions/src/whatsapp/exhibitionInstallTemplateDraft.ts",
+    "functions/test/approveInventoryCount.emulator.mjs",
     "functions/test/exhibitionBroadcastDatedMembers.emulator.mjs",
     "functions/test/exhibitionBroadcastRosterReader.emulator.mjs",
     "functions/test/exhibitionInstallTemplateDraft.test.mjs",
+    "functions/test/invoiceDeployment.test.mjs",
+    "functions/test/manageAnnouncements.emulator.mjs",
+    "functions/test/manageExpenseCategories.emulator.mjs",
+    "functions/test/manageMarketingCampaigns.emulator.mjs",
+    "functions/test/saveInventoryCount.emulator.mjs",
+    "functions/test/sendApprovedWhatsAppTemplate.emulator.mjs",
+    "functions/test/whatsappPaymentConfiguration.emulator.mjs",
     "scripts/deploy-functions-serial.mjs",
     "scripts/functions-deploy-reviewed-scope.json",
     "src/modules/whatsapp/WhatsAppBroadcastCentre.svelte",
@@ -44,6 +52,14 @@
     ".github/workflows/deploy-role-claim-functions.yml": "b5d30d70fcc035332b71e3e269f442a65bfd8f69",
     "scripts/deploy-functions-serial.mjs": "e4b661621f627d5f1551edbe8709e8ea43f0ba91",
     "tests/functions-deploy-serial.test.mjs": "968432c27cc0738ca843b8fd32c63fe950d45042",
-    "tests/telecaller-activation-order.test.mjs": "56f7b7565a9e524f56ab5e463a7531e297090be9"
+    "tests/telecaller-activation-order.test.mjs": "56f7b7565a9e524f56ab5e463a7531e297090be9",
+    "functions/test/manageAnnouncements.emulator.mjs": "568a5b3f46fbae09de563d1eb4dbf4d582338bdb",
+    "functions/test/sendApprovedWhatsAppTemplate.emulator.mjs": "ed466159d2a9bd9cf5c0306b1bc0617d7d479a25",
+    "functions/test/manageMarketingCampaigns.emulator.mjs": "5615b37db0d42289db9de91044ed6bd7711eb691",
+    "functions/test/manageExpenseCategories.emulator.mjs": "4af5427fe57874409e7b0d6c3b434398bedbc89a",
+    "functions/test/saveInventoryCount.emulator.mjs": "4ee1b4d51831be6c1de47ee040ed296f53317dd6",
+    "functions/test/approveInventoryCount.emulator.mjs": "e66a7b458891367788d3302f731aee045183380b",
+    "functions/test/whatsappPaymentConfiguration.emulator.mjs": "92dfd4fbde808b96f5317783166da24375b8e0fd",
+    "functions/test/invoiceDeployment.test.mjs": "8e765cba29377aedef5275976089e59e9042a20f"
   }
 }

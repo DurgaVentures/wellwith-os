@@ -1,25 +1,32 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { deploymentBatches } from '../../scripts/deploy-functions-serial.mjs';
 test('registered correction endpoints have one explicit production deploy target each', () => {
   const workflow = readFileSync(
     new URL('../../.github/workflows/deploy-role-claim-functions.yml', import.meta.url),
     'utf8',
   );
-  // Every targeted deployment is an ordered, push-main-only step. The new
-  // telecaller trigger is intentionally deployed before the other Functions.
-  const all = [...workflow.matchAll(/firebase deploy --only (\S+) --project wellwithosnew/g)];
-  const production = [...workflow.matchAll(/if: github.event_name == 'push' && github.ref == 'refs\/heads\/main'\s+run: firebase deploy --only (\S+) --project wellwithosnew/g)];
-  assert.ok(production.length > 0);
-  assert.equal(production.length, all.length, 'all targeted function deployments remain push-main-only');
-  const targets = production.flatMap((match) => match[1].split(','));
+  // The direct marked-sale trigger and the serial full allowlist are the only
+  // production deployment entry points. The one reviewed broadcast-only
+  // exception cannot deploy or replace any invoice correction endpoint.
+  const direct = [...workflow.matchAll(/firebase deploy --only (\S+) --project wellwithosnew/g)];
+  assert.equal(direct.length, 1);
+  assert.equal(direct[0][1], 'functions:materializeTelecallerPosFollowUp');
+  assert.match(workflow, /if: github.event_name == 'push' && github.ref == 'refs\/heads\/main' && steps.deploy-plan.outputs.mode != 'scoped'\s+run: firebase deploy --only functions:materializeTelecallerPosFollowUp --project wellwithosnew/);
+  const serial = [...workflow.matchAll(/node scripts\/deploy-functions-serial[.]mjs deploy (\S+)/g)];
+  assert.equal(serial.length, 1);
+  const production = [...workflow.matchAll(/if: github.event_name == 'push' && github.ref == 'refs\/heads\/main'\s+env:\s+DEPLOY_MODE: \$\{\{ steps.deploy-plan.outputs.mode \}\}\s+run: node scripts\/deploy-functions-serial[.]mjs deploy (\S+)/g)];
+  assert.equal(production.length, serial.length, 'every serial deployment remains push-main-only and uses the reviewed plan');
+  assert.equal(production[0][1], serial[0][1]);
+  const targets = [direct[0][1], ...deploymentBatches(production[0][1], 'full').flat()];
+  assert.equal(new Set(targets).size, targets.length, 'full deploy targets are unique');
+  const scoped = deploymentBatches(production[0][1], 'scoped').flat();
+  assert.deepEqual(scoped, ['functions:manageWhatsAppBroadcastCentre', 'functions:reviewExhibitionDatedRoster']);
   const entry = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
   for (const name of ['correctInvoice', 'manageInvoicePeriod', 'returnCorrectedInvoice']) {
     assert.match(entry, new RegExp('export \\{[^}]*\\b' + name + '\\b[^}]*\\} from'));
     assert.equal(targets.filter((t) => t === 'functions:' + name).length, 1);
+    assert.equal(scoped.includes('functions:' + name), false);
   }
-  assert.match(
-    workflow,
-    /if: github.event_name == 'push' && github.ref == 'refs\/heads\/main'\s+run: firebase deploy --only/,
-  );
 });
