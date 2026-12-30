@@ -10,6 +10,7 @@ import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 import {sealBroadcastSnapshot,digestBroadcastRecipients,BROADCAST_RUNTIME_ENABLED,BROADCAST_SEND_TTL_MS,validBroadcastSendWindow,canApproveCampaign,type Campaign,type RecipientRecord} from './exhibitionBroadcastModel.js';
 import {runBroadcastBatch} from './exhibitionBroadcastRepository.js';
 import {crmExhibitionSegment} from './exhibitionBroadcastRosterCounts.js';
+import type {RosterManifest} from './exhibitionBroadcastRosterReader.js';
 import {readPromisedDatedRoster,readDatedEventWindow} from './exhibitionBroadcastDatedMembers.js';
 import {planPromisedLink,PROMISED_LINK_VERSION,PROMISED_LINK_SCOPE} from './exhibitionBroadcastPromisedLink.js';
 import {planPhysicalPaperReview} from './exhibitionBroadcastPhysicalPaper.js';
@@ -23,7 +24,7 @@ const active=(d:any,claim:string)=>d?.status==='active'&&['owner','super_admin']
 const hex=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 const id=(s:unknown):s is string=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(s)&&!/^__.*__$/.test(s);
 type Provider=Awaited<ReturnType<typeof readExactBroadcastTemplate>>;
-type ReviewInput={physical:PhysicalInput;templateId:string;requestId:string;mapping:{index:number;source:string}[];imageId?:string;imageDigest?:string};
+type ReviewInput={physical:PhysicalInput;templateId:string;requestId:string;mapping:{index:number;source:string}[];imageId?:string;imageDigest?:string;selection?:RosterManifest};
 type TemplatePresentation=NonNullable<ReturnType<typeof exhibitionInstallTemplatePresentation>>;
 type ReviewConfirmation={digest:string;count:number;confirmed:boolean;presentationDigest?:string};
 type Prepared={imageBinding?:BroadcastImageBinding;presentation:TemplatePresentation;campaign:Campaign;rows:RecipientRecord[];digest:string;missing:number;ties:number;proofCount:number;reviewedInput:ReviewInput};
@@ -38,25 +39,30 @@ async function prepare(db:Firestore,tx:Transaction,uid:string,claim:string,input
  const presentation=exhibitionInstallTemplatePresentation(provider.catalog);if(!presentation)return null;
  let imageBinding:BroadcastImageBinding|undefined;if(presentation.headerType==='image'){if(!id(input.imageId)||!hex(input.imageDigest))return null;const source=await readBroadcastImage(db,input.imageId,imageReader);if(broadcastImageDigest(source.binding)!==input.imageDigest||!imageRecordStillMatches(await tx.get(db.doc('whatsappMedia/'+source.binding.id)),source.binding))return null;imageBinding=source.binding;}else if(input.imageId||input.imageDigest)return null;
  const fresh=await readPhysical(db,tx,uid,input.physical,line);if(fresh.preview.state!=='review_only'||!fresh.proofs.length)return null;
- const promised=!!input.physical.promisedLink;const docs=await tx.getAll(...fresh.proofs.map(p=>db.doc(proofCollection(promised)+'/'+p.digest)));
+ let selectedProofs:(typeof fresh.proofs)[number][]=fresh.proofs;
+ if(input.selection){const selected=input.selection;if(!input.physical.promisedLink||!['exhibitions_all','exhibitions_selected'].includes(selected.audience)||!Array.isArray(selected.events)||!selected.events.length||selected.events.length>input.physical.manifest.events.length||new Set(selected.events.map(e=>e.id)).size!==selected.events.length||selected.events.some(e=>!input.physical.manifest.events.some(x=>x.id===e.id&&x.revision===e.revision))||selected.audience==='exhibitions_all'&&selected.events.length!==input.physical.manifest.events.length)return null;
+  if(selected.audience==='exhibitions_selected'){const ids=new Set(selected.events.map(e=>e.id));selectedProofs=fresh.proofs.filter(p=>ids.has(p.eventId));}
+ }
+ if(!selectedProofs.length)return null;
+ const promised=!!input.physical.promisedLink;const docs=await tx.getAll(...selectedProofs.map(p=>db.doc(proofCollection(promised)+'/'+p.digest)));
  const uniqueReceipts=[...new Set(docs.filter(d=>d.exists&&id(d.get('receiptId'))).map(d=>d.get('receiptId') as string))];
  const receipts=uniqueReceipts.length?await tx.getAll(...uniqueReceipts.map(r=>db.doc(receiptCollection(promised)+'/'+r))):[];
  const receiptMap=new Map(receipts.map(r=>[r.id,r.data()]));
- const eventDocs=await tx.getAll(...[...new Set(fresh.proofs.map(p=>p.eventId))].map(eventId=>db.doc('exhibitionEvents/'+eventId))),eventMap=new Map(eventDocs.map(d=>[d.id,d.data()]));
+ const eventDocs=await tx.getAll(...[...new Set(selectedProofs.map(p=>p.eventId))].map(eventId=>db.doc('exhibitionEvents/'+eventId))),eventMap=new Map(eventDocs.map(d=>[d.id,d.data()]));
  const recipients=new Map<string,{p:PrivateRecipient;end:string;start:string}[]>();let missing=0;
- for(let j=0;j<fresh.proofs.length;j++){
-  const p=fresh.proofs[j],v=docs[j].data(),receipt=receiptMap.get(v?.receiptId),e=eventMap.get(p.eventId);
+ for(let j=0;j<selectedProofs.length;j++){
+  const p=selectedProofs[j],v=docs[j].data(),receipt=receiptMap.get(v?.receiptId),e=eventMap.get(p.eventId);
   if(!v||!validReceipt(receipt,uid,promised)||v.source!==p.source||v.digest!==p.digest||v.ownerUid!==uid||v.customerId!==p.customerId||v.mobile!==p.mobile||v.eventId!==p.eventId||v.eventRevision!==p.eventRevision||v.scope!==p.scope||v.scopeTextDigest!==p.scopeTextDigest||v.rosterBinding!==p.rosterBinding||!validProofFlags(v,promised)||!e||typeof e.eventName!=='string'||typeof e.endDate!=='string'||typeof e.startDate!=='string'){missing++;continue;}
   const group=recipients.get(p.mobile)??[];group.push({p:{mobile:p.mobile,customerId:p.customerId,eventId:p.eventId,eventRevision:p.eventRevision,eventLabel:e.eventName,evidenceDigest:[p.digest]},end:e.endDate,start:e.startDate});recipients.set(p.mobile,group);
  }
  let ties=0;const chosen:PrivateRecipient[]=[];
  for(const g of recipients.values()){g.sort((a,b)=>b.end.localeCompare(a.end)||b.start.localeCompare(a.start));if(new Set(g.map(x=>x.p.customerId)).size!==1||g.length>1&&g[0].end===g[1].end&&g[0].start===g[1].start){ties++;continue;}chosen.push(g[0].p);}
  if(!chosen.length)return null;
- const manifestDigest=hash([input.physical.manifest,input.physical.aliasReview??null,fresh.preview.digest,...(imageBinding?[broadcastImageDigest(imageBinding)]:[])]);
+ const manifestDigest=hash([input.physical.manifest,input.physical.aliasReview??null,fresh.preview.digest,...(input.selection?[input.selection]:[]),...(imageBinding?[broadcastImageDigest(imageBinding)]:[])]);
  const {campaign,rows}=sealBroadcastSnapshot({uid,requestId:input.requestId,templateId:provider.templateId,templateName:EXHIBITION_INSTALL_TEMPLATE.name,language:EXHIBITION_INSTALL_TEMPLATE.language,templateDigest:provider.templateDigest,manifestDigest,accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:line,now,recipients:chosen});
- return {presentation,...(imageBinding?{imageBinding}:{}),campaign,rows,digest:hash([uid,campaign.id,campaign.rosterDigest,campaign.manifestDigest,campaign.templateDigest,missing,ties]),missing,ties,proofCount:fresh.proofs.length,reviewedInput:input};
+ return {presentation,...(imageBinding?{imageBinding}:{}),campaign,rows,digest:hash([uid,campaign.id,campaign.rosterDigest,campaign.manifestDigest,campaign.templateDigest,missing,ties]),missing,ties,proofCount:selectedProofs.length,reviewedInput:input};
 }
-const cleanInput=(input:ReviewInput)=>({...(input.imageId&&input.imageDigest?{imageId:input.imageId,imageDigest:input.imageDigest}:{}),requestId:input.requestId,templateId:input.templateId,mapping:[{index:1,source:'exhibition_name'}],physical:{manifest:{audience:input.physical.manifest.audience,events:input.physical.manifest.events.map(e=>({id:e.id,revision:e.revision}))},sources:input.physical.sources.map(s=>({eventId:s.eventId,eventRevision:s.eventRevision,sourceLocation:s.sourceLocation,batchReference:s.batchReference,captureStartDate:s.captureStartDate,captureEndDate:s.captureEndDate,exactScopeText:s.exactScopeText})),...(input.physical.aliasReview?{aliasReview:{legacyRevision:input.physical.aliasReview.legacyRevision,targetId:input.physical.aliasReview.targetId,targetRevision:input.physical.aliasReview.targetRevision,confirmed:true}}:{}),...(input.physical.promisedLink?{promisedLink:{version:input.physical.promisedLink.version,sourceReferences:[...input.physical.promisedLink.sourceReferences]},...(input.physical.datedRoster===true?{datedRoster:true}:{})}:{})}});
+const cleanInput=(input:ReviewInput)=>({...(input.selection?{selection:{audience:input.selection.audience,events:input.selection.events.map(e=>({id:e.id,revision:e.revision}))}}:{}),...(input.imageId&&input.imageDigest?{imageId:input.imageId,imageDigest:input.imageDigest}:{}),requestId:input.requestId,templateId:input.templateId,mapping:[{index:1,source:'exhibition_name'}],physical:{manifest:{audience:input.physical.manifest.audience,events:input.physical.manifest.events.map(e=>({id:e.id,revision:e.revision}))},sources:input.physical.sources.map(s=>({eventId:s.eventId,eventRevision:s.eventRevision,sourceLocation:s.sourceLocation,batchReference:s.batchReference,captureStartDate:s.captureStartDate,captureEndDate:s.captureEndDate,exactScopeText:s.exactScopeText})),...(input.physical.aliasReview?{aliasReview:{legacyRevision:input.physical.aliasReview.legacyRevision,targetId:input.physical.aliasReview.targetId,targetRevision:input.physical.aliasReview.targetRevision,confirmed:true}}:{}),...(input.physical.promisedLink?{promisedLink:{version:input.physical.promisedLink.version,sourceReferences:[...input.physical.promisedLink.sourceReferences]},...(input.physical.datedRoster===true?{datedRoster:true}:{})}:{})}});
 const safe=(p:Prepared)=>({state:'campaign_review' as const,digest:p.digest,id:p.campaign.id,count:p.campaign.count,missingEvidenceRows:p.missing,ambiguousRecentCustomers:p.ties,proofRowsReviewed:p.proofCount,templateName:p.campaign.templateName,installationUrl:EXHIBITION_INSTALL_TEMPLATE.url,templatePresentation:p.presentation,presentationDigest:p.campaign.templateDigest,...(p.imageBinding?{imageReview:{id:p.imageBinding.id,name:p.imageBinding.name,digest:broadcastImageDigest(p.imageBinding)}}:{}),sendEnabled:false});
 export async function reviewBroadcastQueue(db:Firestore,uid:string,claim:string,input:ReviewInput,line:string,provider:Provider,imageReader:ImageObjectReader=readBroadcastImageObject){
  if(!bounded(input))return held('exact_template_mapping_and_manifest_required');

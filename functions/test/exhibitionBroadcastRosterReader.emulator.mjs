@@ -7,6 +7,7 @@ import {previewPaperBatch,commitPaperBatch} from '../lib/whatsapp/exhibitionBroa
 import {MARKETING_SCOPE} from '../lib/whatsapp/exhibitionInstallReview.js';
 import {reviewBroadcastQueue,stageBroadcastQueue,approveBroadcastQueue,sendBroadcastQueueBatch} from '../lib/whatsapp/exhibitionBroadcastQueue.js';
 import {captureBroadcastProviderStatus,readBroadcastResults} from '../lib/whatsapp/exhibitionBroadcastRepository.js';
+import {readRecordedBroadcastScope} from '../lib/whatsapp/exhibitionBroadcastRecordedScope.js';
 import {readBroadcastImagePreview} from '../lib/whatsapp/exhibitionBroadcastImage.js';
 import {readExactBroadcastTemplate,diagnoseBroadcastTemplate} from '../lib/whatsapp/exhibitionBroadcastProvider.js';
 import {rehearseExhibitionInstallTemplate} from '../lib/whatsapp/exhibitionInstallTemplateDraft.js';
@@ -204,4 +205,28 @@ test('registered owner callable and actual Firestore counts, exact identity and 
  assert.equal((await db.doc('customerStoreCommunicationPreferences/c10').get()).exists,false);
  await db.doc('whatsappInvoiceStops/'+hash(line+':919000000010')).set({fixture:true});
  assert.equal((await reviewBroadcastQueue(db,'fixture-owner','owner',{...promisedQueueInput,requestId:'promised-after-stop'},line,provider)).state,'review_required');
+});
+
+test('354-recipient approved image queue stages once and safely recovers same lost response',async()=>{
+ const now=Date.now(),uid='bulk-owner',role='owner',line='456',eventId='bulk-event',imageId='bulk-image',count=354;
+ const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XnYQAAAAASUVORK5CYII=','base64'),path='whatsappMedia/bulk-owner/fixture.png',reader=async actual=>{assert.equal(actual,path);return {bytes,generation:'1001',mimeType:'image/png',size:bytes.length};};
+ const batch=db.batch();batch.set(db.doc('users/'+uid),{role,status:'active'});batch.set(db.doc('exhibitionEvents/'+eventId),{eventName:'Fixture Bulk Exhibition',venue:'Fixture Hall',city:'Fixture City',startDate:'2026-12-01',endDate:'2026-12-02'});batch.set(db.doc('whatsappMedia/'+imageId),{name:'Bulk.png',mimeType:'image/png',size:bytes.length,type:'image',uploadedBy:uid,storagePath:path});
+ for(let i=0;i<count;i++){const mobile=String(9000100000+i);batch.set(db.doc('customers/bulk-'+i),{name:'Fixture '+i,mobile,mobileNormalized:mobile,crmSegmentChannel:'exhibition',acquisitionEventId:eventId,acquisitionEventName:'Fixture Bulk Exhibition',acquisitionEventCity:'Fixture City',status:'active'});}
+ await batch.commit();
+ const invoke=data=>manageWhatsAppBroadcastCentre.run({auth:{uid,token:{role}},data});
+ const {events}=await invoke({action:'list'}),event=events.find(e=>e.id===eventId),manifest=events.map(e=>({id:e.id,revision:e.revision})),legacy=events.find(e=>e.legacy),target=events.find(e=>e.id==='ex-1'),aliasReview={legacyRevision:legacy.revision,targetId:target.id,targetRevision:target.revision,confirmed:true},promisedLink={version:'owner-promised-app-link-v1',sourceReferences:['Synthetic exact bulk paper permission statement','Synthetic one-time promised app link statement']};
+ const reviewInput={audience:'exhibitions_all',events:manifest,sources:[],promisedLink,datedRoster:true,aliasReview},preview=await invoke({action:'previewPhysicalPaper',...reviewInput});assert.ok(preview.importEligible>=count);
+ const recorded=await invoke({action:'commitPromisedLink',...reviewInput,digest:preview.digest,count:preview.importEligible,requestId:'bulk-consent',statementConfirmed:true});assert.equal(recorded.imported,preview.importEligible);
+ // A newly appearing customer is not automatically attested by the resolver.
+ await db.doc('customers/bulk-new').set({name:'Fixture new',mobile:'9000100999',mobileNormalized:'9000100999',crmSegmentChannel:'exhibition',acquisitionEventId:eventId,acquisitionEventName:'Fixture Bulk Exhibition',acquisitionEventCity:'Fixture City',status:'active'});
+ const requested={audience:'exhibitions_selected',events:[{id:event.id,revision:event.revision}]},scope=await readRecordedBroadcastScope(db,uid,role,requested);assert.equal(scope.state,'recorded_scope');assert.deepEqual(scope.physical.promisedLink.sourceReferences,promisedLink.sourceReferences);assert.equal(scope.physical.aliasReview.targetId,target.id);
+ assert.equal((await readRecordedBroadcastScope(db,'fixture-owner','owner',requested,scope.receiptId)).state,'review_required');await assert.rejects(()=>readRecordedBroadcastScope(db,'fixture-cashier','cashier',requested),/Owner/);
+ const reused=await readRecordedBroadcastScope(db,uid,role,requested,scope.receiptId);assert.equal(reused.receiptId,scope.receiptId);
+ const spec=rehearseExhibitionInstallTemplate(),template={...spec,id:'2001',status:'APPROVED',components:[{type:'HEADER',format:'IMAGE',example:{header_handle:['synthetic sample never used']}},...spec.components]},provider=await readExactBroadcastTemplate('synthetic-only',async()=>new Response(JSON.stringify({data:[template]}),{status:200}));
+ const image=await readBroadcastImagePreview(db,imageId,reader),input={physical:scope.physical,selection:scope.requested,templateId:'2001',requestId:'bulk-campaign',mapping:[{index:1,source:'exhibition_name'}],imageId,imageDigest:image.digest};
+ const started=Date.now(),r=await reviewBroadcastQueue(db,uid,role,input,line,provider,reader);assert.equal(r.state,'campaign_review');assert.equal(r.count,count);assert.equal(r.missingEvidenceRows,1);
+ const confirmed={digest:r.digest,count,confirmed:true,presentationDigest:r.presentationDigest},savedStarted=Date.now(),saved=await stageBroadcastQueue(db,uid,role,input,line,provider,confirmed,reader);assert.equal(saved.state,'review');assert.equal(saved.count,count);
+ const recovered=await stageBroadcastQueue(db,uid,role,input,line,provider,confirmed,reader);assert.equal(recovered.id,saved.id);assert.equal(recovered.duplicate,true);const head=await db.doc('whatsappBroadcastCampaigns/'+saved.id).get();assert.equal(head.get('state'),'review');assert.equal((await head.ref.collection('recipients').get()).size,count);assert.equal((await head.ref.collection('recipients').where('state','==','queued').get()).size,count);assert.ok((await head.ref.collection('recipients').get()).docs.every(d=>d.get('eventId')===eventId&&d.get('customerId')!=='bulk-new'));
+ assert.equal((await db.collection('whatsappBroadcastAttempts').where('campaignId','==',saved.id).get()).size,0);
+ console.log('354 synthetic exact rows: review '+(savedStarted-started)+'ms; stage+idempotent recovery '+(Date.now()-savedStarted)+'ms; complete fixture '+(Date.now()-now)+'ms. No provider POST.');
 });
