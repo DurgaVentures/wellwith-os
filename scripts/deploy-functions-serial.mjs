@@ -3,11 +3,11 @@ import {readFileSync,appendFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 
 const PROJECT='wellwithosnew',REGION='asia-south1',MAX_BATCH=5;
-const REVIEWED_BEFORE='6a8f24eed1a3e377b0391e61594a68d8d4f5f13b';
+const REVIEWED_BEFORE='b20f9c4ebb99199092d645d7481485c7dbbcdb81';
 const MANIFEST_PATH='scripts/functions-deploy-reviewed-scope.json';
 const TRIGGER='functions:materializeTelecallerPosFollowUp';
-const SCOPED_TARGETS=["functions:whatsappWebhook","functions:manageCustomerLists","functions:manageWhatsAppBroadcastCentre"];
-const REVIEWED_SCOPE_KIND='reviewed_reusable_list_broadcast';
+const SCOPED_TARGETS=["functions:dispatchQueuedCtwaReply","functions:dispatchWhatsAppPaymentLink","functions:dispatchQueuedLinearKeywordReply","functions:dispatchQueuedPrivateGraphReply","functions:dispatchOwnerPaymentPilotReply","functions:notifyWhatsAppOrderService","functions:dispatchQueuedWhatsAppInvoice","functions:captureEligibleInvoice","functions:captureInvoiceAfterPermission","functions:manageWhatsAppInvoiceDelivery","functions:manageWhatsAppInbox","functions:captureWhatsAppCrmLead","functions:whatsappWebhook","functions:manageWhatsAppConversationAutomation"];
+const REVIEWED_SCOPE_KIND='reviewed_conversation_automation_control';
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const exact=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&new Set(a).size===a.length&&a.slice().sort().every((v,i)=>v===b.slice().sort()[i]);
 const reviewed=()=>JSON.parse(readFileSync(new URL('./functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));

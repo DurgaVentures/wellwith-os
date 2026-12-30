@@ -1,3 +1,4 @@
+import {recheckAutomationBeforeProvider} from './conversationAutomationControl.js';
 import {createHash} from 'node:crypto';
 import {type Firestore} from 'firebase-admin/firestore';
 import {claimInvoiceDispatch,markInvoiceSending,recordInvoicePreSendHold,recordInvoiceSendOutcome} from './invoiceDispatchGuard.js';
@@ -74,14 +75,15 @@ export function createGraphInvoiceProvider(accessToken:string,phoneNumberId:stri
  * until an enabled server gate and exact sale/consent claim exist. */
 export async function deliverQueuedInvoice(db:Firestore,saleId:string,provider:InvoiceProvider,render=renderInvoicePdf){
  const claim=await claimInvoiceDispatch(db,saleId);if(!claim.ok)return {outcome:'blocked',reason:claim.reason} as const;
- const hold=async(reason:'line'|'template'|'pdf'|'upload'|'permission')=>{await recordInvoicePreSendHold(db,saleId,claim.attemptId,reason);return {outcome:'held',reason} as const;};
+ const hold=async(reason:'line'|'template'|'pdf'|'upload'|'permission'|'automation')=>{await recordInvoicePreSendHold(db,saleId,claim.attemptId,reason);return {outcome:'held',reason} as const;};
  if(provider.phoneNumberId!==claim.phoneNumberId||provider.accountId!==claim.template.accountId)return hold('line');
  try{validateInvoiceTemplate(claim.template,await provider.catalogue(claim.template));}catch{return hold('template');}
  let pdf:Buffer;try{pdf=await render(claim.model);}catch{return hold('pdf');}
+ if(claim.automation&&!await recheckAutomationBeforeProvider(db,claim.automation.conversationId,claim.automation.revision,claim.automation.eventAtMs))return hold('automation');
  let mediaId:string;try{mediaId=await provider.upload(pdf);if(!/^\d{1,40}$/.test(mediaId))return hold('upload');}catch{return hold('upload');}
  try{validateInvoiceTemplate(claim.template,await provider.catalogue(claim.template));}catch{return hold('template');}
  const go=await markInvoiceSending(db,saleId,claim.attemptId,undefined,{mediaId,sha256:createHash('sha256').update(pdf).digest('hex')});
- if(!go.ok)return hold('permission');
+ if(!go.ok)return hold(go.reason==='conversation-automation-paused'?'automation':'permission');
  // No network access inside the transaction. If a crash occurs here, the
  // sending state is terminal for automatic retry; reconcile before resending.
  let result:Awaited<ReturnType<InvoiceProvider['send']>>;

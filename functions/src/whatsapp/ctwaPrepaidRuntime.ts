@@ -1,3 +1,4 @@
+import {readAutomationControl,automationEventAllowed,automationRevisionAllowed,recheckAutomationBeforeProvider} from './conversationAutomationControl.js';
 import {acceptedCtwaReplyButtons} from './ctwaReplyHistory.js';
 import {createHash} from 'node:crypto';
 import {FieldValue,Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
@@ -95,6 +96,8 @@ export async function processCtwaInbound(db:Firestore,conversationId:string,mess
  const [gate,ev,msg,c,s,prior,stopped,invoiceStopped,crm]=await Promise.all([tx.get(db.doc(gatePath)),tx.get(eventRef),tx.get(conv.collection('messages').doc(messageId)),tx.get(conv),tx.get(stateRef),tx.get(runRef),tx.get(db.doc('whatsappAdStops/'+conversationId)),tx.get(db.doc('whatsappInvoiceStops/'+conversationId)),tx.get(db.doc('whatsappWorkflowRuns/'+hash(conversationId+':'+messageId)))]);
  if(prior.exists)return 'replayed';
  const raw=gate.data(),g=readGate(raw),e=ev.data(),m=msg.data(),cd=c.data();let saved=s.data() as State|undefined;
+ const automation=await readAutomationControl(db,tx,conversationId);if(m?.automationSuppressed===true||!automationRevisionAllowed(automation,m?.automationControlRevision,e?.eventAtMs,saved?saved.lastOutboundAtMs??0:undefined))return 'ignored';
+ if(automation.stoppedAtMs!==null&&saved&&saved.lastOutboundWamid){const out=await tx.get(conv.collection('messages').doc(hash(expectedPhone+':'+saved.lastOutboundWamid)));if(!automationEventAllowed(automation,e?.eventAtMs,out.get('automationOriginAtMs')??0))return 'ignored';}
  if(!g||g.phoneNumberId!==expectedPhone||!e||!m||!cd||m.adInquiryEvidenceId!==messageId||e.accountId!==g.accountId||e.paymentMode!==g.paymentMode||e.providerBindingHash!==g.providerBindingHash||e.gateVersion!==g.version||e.source!=='signed_whatsapp_webhook'||e.phoneNumberId!==expectedPhone||typeof m.waId!=='string'||e.waIdHash!==hash(m.waId)||e.conversationId!==conversationId||e.messageId!==messageId||m.direction!=='inbound'||m.waId!==cd.waId||m.phoneNumberId!==expectedPhone||!(m.messageAt instanceof Timestamp)||m.messageAt.toMillis()!==e.eventAtMs||cd.ctwaLatestInboundId!==messageId)return 'ignored';
  const neutral=neutralTransfer&&!saved?await readGenericChoice(db,tx,conversationId,messageId,expectedPhone,now):null;
  if(neutralTransfer&&(!neutral||neutral.button!=='ww_order_now'))return 'ignored';
@@ -134,12 +137,14 @@ export async function processCtwaInbound(db:Firestore,conversationId:string,mess
  // Rescue exact prior identity adoption or quote-pending event after an interrupted run.
  if(['customer_adoption_plan','quote_plan','replayed'].includes(result)){
   const current=(await stateRef.get()).data() as State|undefined;
+  const rescueAllowed=await db.runTransaction(async tx=>{const source=await tx.get(conv.collection('messages').doc(messageId));return automationRevisionAllowed(await readAutomationControl(db,tx,conversationId),source.get('automationControlRevision'),current?.lastInboundMs)&&source.get('automationSuppressed')!==true;});if(!rescueAllowed)return 'ignored';
   if(current?.stage==='identity_confirmed'&&current.lastInboundId===messageId){
    const adopted=await adoptConfirmedCtwaCustomer(db,conversationId,current.revision,clock,readiness);
    if(adopted.state!=='verified')return 'identity_review_required';
    await db.runTransaction(async tx=>{
     const [s,c,gate,stop]=await Promise.all([tx.get(stateRef),tx.get(conv),tx.get(db.doc(gatePath)),tx.get(db.doc('whatsappAdStops/'+conversationId))]);
     const st=s.data() as State|undefined,g=readGate(gate.data());
+    const source=await tx.get(conv.collection('messages').doc(messageId));if(!automationRevisionAllowed(await readAutomationControl(db,tx,conversationId),source.get('automationControlRevision'),st?.lastInboundMs)||source.get('automationSuppressed')===true)return;
     if(!st||!g||st.revision!==current.revision||st.lastInboundId!==messageId||c.get('ctwaLatestInboundId')!==messageId||stop.exists||st.customerId!==adopted.customerId)return;
     const next=continueAfterAdoption(g,st,{leadId:adopted.leadId,customerId:adopted.customerId,linkedExact:true,customerVerified:true},clock());
     if(next.kind==='quote_plan')tx.set(stateRef,clean(next.state));
@@ -150,6 +155,7 @@ export async function processCtwaInbound(db:Firestore,conversationId:string,mess
    return db.runTransaction(async tx=>{
     const [s,c,gate,stop,invoiceStop]=await Promise.all([tx.get(stateRef),tx.get(conv),tx.get(db.doc(gatePath)),tx.get(db.doc('whatsappAdStops/'+conversationId)),tx.get(db.doc('whatsappInvoiceStops/'+conversationId))]);
     const current=s.data() as State|undefined,g=readGate(gate.data());
+    const source=await tx.get(conv.collection('messages').doc(messageId));if(!automationRevisionAllowed(await readAutomationControl(db,tx,conversationId),source.get('automationControlRevision'),current?.lastInboundMs)||source.get('automationSuppressed')===true)return 'quote_review_required';
     if(!current||!g||current.revision!==st.revision||current.lastInboundId!==messageId||c.get('ctwaLatestInboundId')!==messageId||stop.exists||invoiceStop.exists)return 'quote_review_required';
     const provider=await readiness(tx,{accountId:g.accountId,phoneNumberId:g.phoneNumberId,productId:g.product.productId,sku:g.product.sku,adId:g.adIds[0]});
     if(!provider.ready||provider.versionHash!==gate.get('providerBindingHash')||provider.product.productId!==g.product.productId||provider.product.sku!==g.product.sku||provider.product.label!==g.product.label||provider.product.quantity!==g.product.quantity||!sameOffer(provider.offer,g.offer))return 'provider_not_ready';
@@ -173,12 +179,14 @@ export async function dispatchCtwaReply(db:Firestore,replyHash:string,transport:
  if(!q||q.state!=='queued'||!g||raw?.dispatchReviewed!==true||g.phoneNumberId!==expectedPhone||g.version!==q.gateVersion)return null;
  const [s,c,stop,invoiceStop,actor]=await Promise.all([tx.get(db.doc('whatsappAdOrderStates/'+q.conversationId)),tx.get(db.doc('whatsappConversations/'+q.conversationId)),tx.get(db.doc('whatsappAdStops/'+q.conversationId)),tx.get(db.doc('whatsappInvoiceStops/'+q.conversationId)),tx.get(db.doc('users/'+raw.enabledBy))]);
  const state=s.data() as State|undefined,now=clock();
+ const automation=await readAutomationControl(db,tx,q.conversationId);if(!automationEventAllowed(automation,state?.lastInboundMs)){tx.update(ref,{state:'held',holdReason:'conversation_automation_paused',finishedAt:FieldValue.serverTimestamp()});return null;}
  if(!state||state.paymentMode!==g.paymentMode||state.providerBindingHash!==g.providerBindingHash||!sameOffer(state.offer,g.offer)||!owner(actor.data())||stop.exists||invoiceStop.exists||state.revision!==q.revision||state.pendingReplyHash!==replyHash||state.lastInboundId!==c.get('ctwaLatestInboundId')||state.lastInboundId!==q.messageId||now-state.lastInboundMs>=86400000||now<state.lastInboundMs||hash(JSON.stringify([q.conversationId,q.revision,q.payload]))!==replyHash)return null;
  const provider=await readiness(tx,{accountId:g.accountId,phoneNumberId:g.phoneNumberId,productId:g.product.productId,sku:g.product.sku,adId:g.adIds[0]});
  if(!provider.ready||provider.versionHash!==raw.providerBindingHash||provider.product.productId!==g.product.productId||provider.product.sku!==g.product.sku||provider.product.label!==g.product.label||provider.product.quantity!==g.product.quantity||!sameOffer(provider.offer,g.offer))return null;
- tx.update(ref,{state:'claimed',claimedAt:FieldValue.serverTimestamp()});return {q,state};
+ tx.update(ref,{state:'claimed',automationClaimRevision:automation.revision,claimedAt:FieldValue.serverTimestamp()});return {q,state,automationRevision:automation.revision};
  });
  if(!claimed)return 'ignored';
+ if(!await recheckAutomationBeforeProvider(db,claimed.q.conversationId,claimed.automationRevision,claimed.state.lastInboundMs)){await db.runTransaction(async tx=>{const r=await tx.get(ref);if(r.get('state')==='claimed')tx.update(ref,{state:'held',holdReason:'conversation_automation_paused',finishedAt:FieldValue.serverTimestamp()});});return 'ignored';}
  let wamid:string;
  try{wamid=await transport(claimed.q.payload);}catch{await ref.update({state:'uncertain',finishedAt:FieldValue.serverTimestamp()});return 'uncertain';}
  return db.runTransaction(async tx=>{
@@ -191,7 +199,7 @@ export async function dispatchCtwaReply(db:Firestore,replyHash:string,transport:
  if(existing.exists){tx.update(ref,{state:'uncertain',finishedAt:FieldValue.serverTimestamp()});return 'uncertain';}
  const body=claimed.q.payload?.interactive?.body?.text??claimed.q.payload?.text?.body??'';
  const interactiveButtons=acceptedCtwaReplyButtons(claimed.q.payload);
- tx.create(msg,{wamid,direction:'outbound',type:claimed.q.payload.type,content:{type:claimed.q.payload.type,text:body,...(interactiveButtons?{interactiveButtons}:{})},phoneNumberId:state.phoneNumberId,waId:state.waId,status:'sent',messageAt:Timestamp.fromMillis(now),createdAt:FieldValue.serverTimestamp(),adOrderReplyHash:replyHash,adOrderStage:claimed.q.stage});
+ tx.create(msg,{wamid,direction:'outbound',type:claimed.q.payload.type,content:{type:claimed.q.payload.type,text:body,...(interactiveButtons?{interactiveButtons}:{})},phoneNumberId:state.phoneNumberId,waId:state.waId,status:'sent',messageAt:Timestamp.fromMillis(now),createdAt:FieldValue.serverTimestamp(),automationOriginAtMs:state.lastInboundMs,adOrderReplyHash:replyHash,adOrderStage:claimed.q.stage});
  if(c.get('ctwaLatestInboundId')===state.lastInboundId&&(!(c.get('lastMessageAt') instanceof Timestamp)||c.get('lastMessageAt').toMillis()<=now))tx.set(c.ref,{lastMessageAt:Timestamp.fromMillis(now),lastMessagePreview:body.slice(0,180),lastMessageDirection:'outbound',updatedAt:FieldValue.serverTimestamp()},{merge:true});
  tx.set(s.ref,clean(next));tx.update(ref,{state:'accepted',wamid,finishedAt:FieldValue.serverTimestamp()});return 'accepted';
  });

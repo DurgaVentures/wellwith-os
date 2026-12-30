@@ -152,3 +152,5 @@ export {manageWhatsAppOrderServiceActivation} from './whatsapp/orderServiceActiv
 export {notifyWhatsAppOrderService} from './whatsapp/orderServiceDelivery.js';
 
 export {readMetaAdsInsights} from './marketing/readMetaAdsInsights.js';
+
+export {manageWhatsAppConversationAutomation} from './whatsapp/conversationAutomationControl.js';

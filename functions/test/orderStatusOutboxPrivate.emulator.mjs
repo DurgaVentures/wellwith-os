@@ -107,3 +107,17 @@ test('a withdrawal after reservation and unknown provider response never produce
  const unknownProvider={read:async()=>live,post:async(x,guard)=>postReviewedOrderServiceDelivery('fixture-token',x,guard,async()=>{postCount++;throw Error('timeout');})};
  const run=()=>dispatchFutureOrderService(db,later,scope,unknownProvider,()=>now);assert.equal((await run()).state,'unknown');assert.equal(postCount,1);assert.equal((await run()).reason,'duplicate');assert.equal(postCount,1);
 });
+
+test('per-conversation Pause after stage reservation blocks provider POST; resume does not replay',async()=>{
+ await seed();const actor='synthetic-order-owner',act=db.doc('whatsappOrderServiceRuntime/activation');
+ await db.doc('users/'+actor).set({role:'owner',status:'active'});await configRef.update({enabledBy:actor});await act.set({schema:1,enabled:true,generation:7,mappingVersion:1,enabledAtMs:cfg.enabledAtMs,accountId:account,phoneNumberId:phone,contactMobile:'919000001234',enabledBy:actor});
+ const event=eventFor('accepted','ready_to_pack'),saleId='online_'+orderId;event.after={...event.after,saleId};
+ await db.doc('sales/'+saleId).set({source:'customer_store_order',sourceOrderId:orderId,customerId});await db.doc('dispatchOrders/'+saleId).set({saleId,status:'ready_to_pack'});await orderRef.set(event.after);
+ const live={rows:templates.map(t=>({stage:t.stage,name:t.name,templateId:t.templateId,language:t.language,componentDigest:t.componentDigest,state:'matched'})),contactMobile:'919000001234'};
+ const control=db.doc('whatsappConversationAutomationControls/'+conversationId);let posts=0;
+ const provider={read:async()=>live,post:async(x,guard)=>{await control.set({schema:1,mode:'paused',revision:1,changedAt:Timestamp.now(),stoppedAt:null});return postReviewedOrderServiceDelivery('fixture-token',x,guard,async()=>{posts++;throw Error('unexpected POST');});}};
+ const dispatch=()=>dispatchFutureOrderService(db,event,scope,provider,()=>now);
+ assert.equal((await dispatch()).state,'held');assert.equal(posts,0);
+ await control.set({schema:1,mode:'running',revision:2,changedAt:Timestamp.now(),stoppedAt:null});
+ assert.notEqual((await dispatch()).state,'accepted');assert.equal(posts,0);
+});

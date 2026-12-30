@@ -98,6 +98,7 @@ test('original configuration owner review, exact first-insert plan, reserved sen
   await call('pause',req({expectedVersion:2}));const r3=await call('review',req({expectedVersion:2,draftId,draftRevision:1}));const p3=await call('publish',req({expectedVersion:2,reviewToken:r3.reviewToken,confirmedServiceReply:true}));
   await seedActivation(3,p3.epoch,at+4000);
   await insert('sea buckthorn',waId,false,at+5000);const third=(await db.collection('whatsappLinearWorkflowOutbox').where('version','==',3).get()).docs[0];assert(third);
+  await db.doc('whatsappConversationAutomationControls/'+cid).set({schema:1,mode:'paused',revision:1,changedAt:Timestamp.now(),stoppedAt:null});assert.equal(await harness.dispatch(third.id,scope,sender,()=>at+5500,fakeAuth),false);assert.equal(calls,1);
   await insert('STOP',waId,false,at+6000);assert.equal(await harness.dispatch(third.id,scope,sender,()=>at+6500,fakeAuth),false);assert.equal((await third.ref.get()).data().state,'held');assert.equal(calls,1);
   assert.equal((await db.collection('whatsappLinearWorkflowVersions').get()).size,3);
   for(const name of ['leads','customers','sales','whatsappPaymentLinkConfirmations','whatsappAdOrderOutbox'])assert.equal((await db.collection(name).limit(1).get()).empty,true);

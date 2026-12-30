@@ -1,3 +1,4 @@
+import {readAutomationControl,automationEventAllowed,recheckAutomationBeforeProvider} from './conversationAutomationControl.js';
 /** One private Super Admin graph pilot, not customer automation.
  * No client-selected recipient, arbitrary action, CRM, tag or payment effect.
  * Public registration remains hard OFF until explicit protected release. */
@@ -153,7 +154,7 @@ async function manageCore(db:Firestore,actorUid:string,scope:Scope,input:Row,pro
  });
  return stateView((await pilot.get()).data(),actorUid,enabled,clock());
 }
-export type GraphInbound={scope:Scope;accountId:unknown;phoneNumberId:string;waId:string;wamid:string;messageId:string;conversationId:string;message:Row;conversation:Row|undefined;now:number;claimedByOther:boolean};
+export type GraphInbound={scope:Scope;accountId:unknown;phoneNumberId:string;waId:string;wamid:string;messageId:string;conversationId:string;message:Row;conversation:Row|undefined;now:number;claimedByOther:boolean;automationAllowed?:boolean};
 type InboundPlan={kind:'private'|'private_held'|'stop';messageId:string;claim?:Row;pilotPath?:string;stopPath?:string;heldEvidence?:Row};
 async function inspectCore(db:Firestore,tx:Transaction,i:GraphInbound,auth:PrivateOwnerAuthReader):Promise<InboundPlan|null>{
  const {scope,accountId,phoneNumberId,waId,wamid:wid,messageId,conversationId,message:m,now}=i;
@@ -187,6 +188,7 @@ async function inspectCore(db:Firestore,tx:Transaction,i:GraphInbound,auth:Priva
  const held:InboundPlan={kind:'private',messageId};
  if(st.paused===true||st.state!=='accepted'||stops.some(x=>x.exists)||!(i.conversation?.lastInboundAt instanceof Timestamp)||i.conversation!.lastInboundAt.toMillis()>=at)return held;
  const graph=await publicationCurrent(db,tx,st!);if(!graph)return held;
+ const automation=await readAutomationControl(db,tx,conversationId);if(i.automationAllowed===false||!automationEventAllowed(automation,at,st.reservedAtMs))return held;
  const plan=reviewGraphStaticReplyBranch(graph,choice[0].index,'super_admin');if(plan.status!=='candidate'||plan.plan.tag!==null)return held;
  const claimId=hash(['graph-one-reply',binding.reservationId]),claim=await tx.get(db.doc(OUTBOX+'/'+claimId));if(claim.exists)return held;
  return {...held,pilotPath:pilot.path,claim:{schema:1,state:'queued',claimId,reservationId:binding.reservationId,bindingId:bId,messageId,eventAtMs:at,conversationId,replyIndex:choice[0].index,replyDigest:hash(plan.plan),scope,createdAt:stamp()}};
@@ -207,15 +209,17 @@ async function dispatchCore(db:Firestore,jobId:string,scope:Scope,provider:Provi
   const [p,j]=await Promise.all([tx.get(pilot),tx.get(job)]),st=p.data(),q=j.data(),now=clock();
   if(!active(st,scope,now)||st!.state!=='claimed'||st!.claimId!==jobId||!q||q.state!=='queued'||q.reservationId!==st!.reservationId||q.bindingId!==st!.bindingId||!same(q.scope,scope)||!hex(q.messageId)||!hex(q.bindingId)||!int(q.eventAtMs)||now<q.eventAtMs||now-q.eventAtMs>fresh)return null;
   const conv=convRef(db,scope,st!.recipient),[c,m,b,hist,...stops]=await Promise.all([tx.get(conv),tx.get(conv.collection('messages').doc(q.messageId)),tx.get(db.doc(BIND+'/'+q.bindingId)),tx.get(conv.collection('messages').limit(101)),...stopRefs(db,conv.id).map(x=>tx.get(x))]);
+  const automation=await readAutomationControl(db,tx,q.conversationId);
   const md=m.data(),bd=b.data(),cd=c.data(),matches=hist.docs.filter(x=>x.data().direction==='inbound'&&x.data().messageAt instanceof Timestamp&&x.data().messageAt.toMillis()===q.eventAtMs);
   let body:string|null=null;
-  if(stops.every(x=>!x.exists)&&hist.size<=100&&hist.docs.every(x=>{const d=x.data();return d.messageAt instanceof Timestamp&&['inbound','outbound'].includes(d.direction)&&(x.id===q.messageId||x.id===q.bindingId||d.messageAt.toMillis()<=st!.ownerProof.sourceAtMs);})&&matches.length===1&&matches[0].id===q.messageId&&cd?.ctwaTracked!==true&&cd?.lastInboundAt?.toMillis()===q.eventAtMs&&cd?.lastMessageDirection==='inbound'&&cd?.lastMessageAt?.toMillis()===q.eventAtMs&&md?.privateGraphPilotEvidenceId===q.messageId&&md.direction==='inbound'&&md.type==='button'&&md.waId===st!.recipient&&md.phoneNumberId===scope.phoneNumberId&&wamid(md.wamid)&&sha(scope.phoneNumberId+':'+md.wamid)===q.messageId&&bd?.reservationId===st!.reservationId&&Array.isArray(bd?.choices)&&bd!.choices.some((x:Row)=>x.index===q.replyIndex&&x.payloadHash===sha(String(md.content?.payload??'')))&&!await otherActive(db,tx,scope,st!.recipient,now)&&await ownerCurrent(db,tx,st!,auth)){
+  if(automationEventAllowed(automation,q.eventAtMs)&&stops.every(x=>!x.exists)&&hist.size<=100&&hist.docs.every(x=>{const d=x.data();return d.messageAt instanceof Timestamp&&['inbound','outbound'].includes(d.direction)&&(x.id===q.messageId||x.id===q.bindingId||d.messageAt.toMillis()<=st!.ownerProof.sourceAtMs);})&&matches.length===1&&matches[0].id===q.messageId&&cd?.ctwaTracked!==true&&cd?.lastInboundAt?.toMillis()===q.eventAtMs&&cd?.lastMessageDirection==='inbound'&&cd?.lastMessageAt?.toMillis()===q.eventAtMs&&md?.privateGraphPilotEvidenceId===q.messageId&&md.direction==='inbound'&&md.type==='button'&&md.waId===st!.recipient&&md.phoneNumberId===scope.phoneNumberId&&wamid(md.wamid)&&sha(scope.phoneNumberId+':'+md.wamid)===q.messageId&&bd?.reservationId===st!.reservationId&&Array.isArray(bd?.choices)&&bd!.choices.some((x:Row)=>x.index===q.replyIndex&&x.payloadHash===sha(String(md.content?.payload??'')))&&!await otherActive(db,tx,scope,st!.recipient,now)&&await ownerCurrent(db,tx,st!,auth)){
    try{const current=await loadPublication(db,tx,st!.graphId,st!.publicationVersion,row,scope,st!.ownerUid),plan=reviewGraphStaticReplyBranch(current.graph,q.replyIndex,'super_admin');if(publicationMatches(current,st!)&&plan.status==='candidate'&&plan.plan.tag===null&&hash(plan.plan)===q.replyDigest)body=plan.plan.text;}catch{ /* review-required */ }
   }
   if(!body){tx.update(job,{state:'held',finishedAt:stamp()});tx.update(pilot,{state:'held',finishedAt:stamp()});return null;}
-  tx.update(job,{state:'sending',leasedAt:stamp()});tx.update(pilot,{state:'reply_sending'});return {to:st!.recipient,body,reservationId:st!.reservationId};
+  tx.update(job,{state:'sending',automationClaimRevision:automation.revision,leasedAt:stamp()});tx.update(pilot,{state:'reply_sending'});return {to:st!.recipient,body,reservationId:st!.reservationId,conversationId:q.conversationId,eventAtMs:q.eventAtMs,automationRevision:automation.revision};
  });
  if(!lease)return false;
+ if(!await recheckAutomationBeforeProvider(db,lease.conversationId,lease.automationRevision,lease.eventAtMs)){await db.runTransaction(async tx=>{const [p,j]=await Promise.all([tx.get(pilot),tx.get(job)]);if(p.get('reservationId')===lease.reservationId&&p.get('state')==='reply_sending'&&j.get('state')==='sending'){tx.update(job,{state:'held',holdReason:'conversation_automation_paused',finishedAt:stamp()});tx.update(pilot,{state:'held',finishedAt:stamp()});}});return false;}
  let outbound:string|null=null;try{const x=await provider.sendReply({messaging_product:'whatsapp',recipient_type:'individual',to:lease.to,type:'text',text:{body:lease.body,preview_url:false}});if(wamid(x))outbound=x;}catch{ /* no repeat after uncertain provider response */ }
  await db.runTransaction(async tx=>{
   const [p,j]=await Promise.all([tx.get(pilot),tx.get(job)]),st=p.data(),q=j.data();if(st?.reservationId!==lease.reservationId||st?.state!=='reply_sending'||q?.state!=='sending')return;

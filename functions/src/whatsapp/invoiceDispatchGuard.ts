@@ -1,3 +1,4 @@
+import {readAutomationControl,automationEventAllowed,automationRevisionAllowed,automationTimestampMs} from './conversationAutomationControl.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {FieldValue,Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {permissionForInvoiceSale} from './invoicePermissionForSale.js';
@@ -32,10 +33,13 @@ async function guard(db:Firestore,tx:Transaction,jobId:string,now:Timestamp){
  if(!permission.eligible)return blocked(permission.reason);
  if(permission.customerId!==job.customerId||permission.revision!==job.permissionRevision||
    !(job.permissionVersion instanceof Timestamp)||!permission.permissionVersion.isEqual(job.permissionVersion))return blocked('permission-version');
+ const automatic=job.kind==='original'&&job.manualReviewed!==true&&typeof job.registerRequestedBy!=='string';
+ const automation=automatic?await readAutomationControl(db,tx,hash(gate.phoneNumberId+':'+permission.waId)):null;
+ const eventAt=automationTimestampMs(saleSnap.createTime);if(automation&&!automationEventAllowed(automation,eventAt))return blocked('conversation-automation-paused');
  let model:ReturnType<typeof invoicePrintModel>;
  try{model=invoicePrintModel(sale,job.sellerSnapshot);if(hash(JSON.stringify(model))!==job.modelDigest)return blocked('model-digest');}catch{return blocked('model');}
  const template={accountId:String(gate.accountId),templateId:String(gate.templateId),name:String(gate.templateName),language:String(gate.templateLanguage),body:String(gate.templateBody)};
- return {ok:true,ref,job,model,template,phoneNumberId:String(gate.phoneNumberId),waId:permission.waId} as const;
+ return {ok:true,ref,job,model,template,phoneNumberId:String(gate.phoneNumberId),waId:permission.waId,automation,eventAt} as const;
 }
 /** A lease covers PDF generation and media upload only, never the send POST.
  * Stale workers cannot transition an expired or superseded lease to sending.
@@ -46,8 +50,8 @@ export async function claimInvoiceDispatch(db:Firestore,saleId:string,now=Timest
  return db.runTransaction(async tx=>{
   const g=await guard(db,tx,saleId,now);if(!g.ok)return g;
   if(g.job.state!=='ready_for_delivery'&&!(g.job.state==='claimed'&&g.job.leaseExpiresAt instanceof Timestamp&&g.job.leaseExpiresAt.toMillis()<=now.toMillis()))return blocked('already-claimed-or-terminal');
-  tx.update(g.ref,{state:'claimed',attemptId,claimedAt:FieldValue.serverTimestamp(),leaseExpiresAt:Timestamp.fromMillis(now.toMillis()+120000)});
-  return {ok:true,attemptId,model:g.model,template:g.template,phoneNumberId:g.phoneNumberId} as const;
+  tx.update(g.ref,{state:'claimed',attemptId,...(g.automation?{automationClaimRevision:g.automation.revision}:{}),claimedAt:FieldValue.serverTimestamp(),leaseExpiresAt:Timestamp.fromMillis(now.toMillis()+120000)});
+  return {ok:true,attemptId,model:g.model,template:g.template,phoneNumberId:g.phoneNumberId,automation:g.automation?{conversationId:hash(g.phoneNumberId+':'+g.waId),revision:g.automation.revision,eventAtMs:g.eventAt}:null} as const;
  });
 }
 /** Call immediately before provider message POST; once 'sending', never reclaim
@@ -57,6 +61,7 @@ export async function markInvoiceSending(db:Firestore,saleId:string,attemptId:st
  return db.runTransaction(async tx=>{
   const g=await guard(db,tx,saleId,now);if(!g.ok)return g;
   if(g.job.state!=='claimed'||g.job.attemptId!==attemptId||!(g.job.leaseExpiresAt instanceof Timestamp)||g.job.leaseExpiresAt.toMillis()<=now.toMillis())return blocked('lease');
+  if(g.automation&&!automationRevisionAllowed(g.automation,g.job.automationClaimRevision,g.eventAt))return blocked('conversation-automation-paused');
   const attemptRef=db.doc('whatsappInvoiceSendAttempts/'+attemptId);
   const existing=await tx.get(attemptRef);if(existing.exists)return blocked('attempt-reserved');
   tx.create(attemptRef,{saleId:g.job.saleId,...(g.job.kind==='resend'?{jobId:saleId}:{}),attemptId,phoneNumberId:g.phoneNumberId,accountId:g.template.accountId,recipientHash:hash(g.waId),createdAt:FieldValue.serverTimestamp()});
@@ -64,8 +69,8 @@ export async function markInvoiceSending(db:Firestore,saleId:string,attemptId:st
   return {ok:true,waId:g.waId,template:g.template,phoneNumberId:g.phoneNumberId,invoiceNo:g.model.invoiceNo} as const;
  });
 }
-export async function recordInvoicePreSendHold(db:Firestore,saleId:string,attemptId:string,reason:'line'|'template'|'pdf'|'upload'|'permission'){
- if(!id(saleId)||!hex(attemptId)||!['line','template','pdf','upload','permission'].includes(reason))return false;
+export async function recordInvoicePreSendHold(db:Firestore,saleId:string,attemptId:string,reason:'line'|'template'|'pdf'|'upload'|'permission'|'automation'){
+ if(!id(saleId)||!hex(attemptId)||!['line','template','pdf','upload','permission','automation'].includes(reason))return false;
  const ref=db.doc('whatsappInvoiceOutbox/'+saleId);
  return db.runTransaction(async tx=>{
   const j=(await tx.get(ref)).data();if(!j||j.state!=='claimed'||j.attemptId!==attemptId)return false;

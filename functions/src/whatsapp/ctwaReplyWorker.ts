@@ -1,3 +1,4 @@
+import {readAutomationControl,automationEventAllowed,automationTimestampMs} from './conversationAutomationControl.js';
 import {refreshReleasedPaymentLink,linkRefreshSecrets} from './paymentLinkReachability.js';
 import {getFirestore} from 'firebase-admin/firestore';
 import {defineSecret} from 'firebase-functions/params';
@@ -41,6 +42,7 @@ export async function sendCtwaServiceReply(line:string,payload:unknown,access:st
 export const dispatchQueuedCtwaReply=onDocumentCreated({document:'whatsappAdOrderOutbox/{replyHash}',region:'asia-south1',serviceAccount:runtime,secrets:[token,phone,...linkRefreshSecrets],timeoutSeconds:60,retry:true,maxInstances:3},async event=>{
  const db=getFirestore(),line=phone.value().trim();
  if(!/^[1-9]\d{0,31}$/.test(line))return;
+ const q=event.data?.data();if(!q||!await db.runTransaction(async tx=>automationEventAllowed(await readAutomationControl(db,tx,q.conversationId),automationTimestampMs(q.createdAt))))return;
  if(event.data?.data()?.mode==='business_welcome_v1'){await dispatchGenericWelcome(db,event.params.replyHash,payload=>sendCtwaServiceReply(line,payload,token.value()),line);return;}
  if(await refreshReleasedPaymentLink(db,{kind:'reply',replyHash:event.params.replyHash},line.trim())==='retry')throw Error('Scoped payment connection refresh pending');
  await dispatchCtwaReply(db,event.params.replyHash,payload=>sendCtwaServiceReply(line,payload,token.value()),Date.now,(tx,input)=>paymentLinkCtwaReadiness(db,tx,input),line);
