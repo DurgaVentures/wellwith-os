@@ -1,15 +1,20 @@
 {
-  "before": "735aa04f5d97b6202991f1456f43b38657a22abe",
-  "previousVerifiedProduction": "735aa04f5d97b6202991f1456f43b38657a22abe",
-  "reviewKind": "reviewed_automation_workflow_archive",
+  "before": "db7f1379be9e98b25b7673d397efeeac0f9b6ea4",
+  "previousVerifiedProduction": "db7f1379be9e98b25b7673d397efeeac0f9b6ea4",
+  "reviewKind": "reviewed_automation_workflow_publication",
   "reviewedExports": [
     "manageAutomationWorkflowDrafts"
   ],
   "paths": [
     ".github/workflows/deploy-role-claim-functions.yml",
-    "functions/automation-workflow-archive.md",
+    ".github/workflows/visual-workflow-publication-validation.yml",
+    "functions/automation-workflow-publication.md",
+    "functions/src/whatsapp/automationAuthoringSimulation.ts",
     "functions/src/whatsapp/automationWorkflowDrafts.ts",
-    "functions/test/automationWorkflowDrafts.emulator.mjs",
+    "functions/src/whatsapp/automationWorkflowModel.ts",
+    "functions/src/whatsapp/automationWorkflowPublication.ts",
+    "functions/test/automationWorkflowPublication.emulator.mjs",
+    "functions/test/automationWorkflowPublication.test.mjs",
     "scripts/deploy-functions-serial.mjs",
     "scripts/functions-deploy-reviewed-scope.json",
     "src/modules/whatsapp/AutomationWorkflowDraftManager.svelte",
@@ -18,14 +23,19 @@
     "tests/functions-deploy-serial.test.mjs"
   ],
   "blobs": {
-    ".github/workflows/deploy-role-claim-functions.yml": "15b8590774489b93addbae7c409c61069f2b9ac2",
-    "functions/automation-workflow-archive.md": "66d55082395fd06c3f8ad41ae61544cf12ecf92e",
-    "functions/src/whatsapp/automationWorkflowDrafts.ts": "afe01b7f7470c86722d852a2dd9ac8094460faa8",
-    "functions/test/automationWorkflowDrafts.emulator.mjs": "2e5db3ce1eae6ce6317b2d36d154fede7e3be7b5",
-    "scripts/deploy-functions-serial.mjs": "33a907dd36b0c129aad6c2c6ca216f85bd081eca",
-    "src/modules/whatsapp/AutomationWorkflowDraftManager.svelte": "12799ccaf5f1e602c8b50189c59fc36d75289919",
-    "src/modules/whatsapp/AutomationWorkflowStudio.svelte": "f6332956a6e8d1dc93ceddc9b600a2927a650b4d",
-    "tests/automation-workflow-management.browser.mjs": "d2b75856d8380481468154eaace3ff2583494dd9",
-    "tests/functions-deploy-serial.test.mjs": "6e21463b27700e2b35d784626180c85f712d2d66"
+    "functions/src/whatsapp/automationWorkflowPublication.ts": "a57ad8ec9ae239a969bcbfbe052c7fcc410e30ee",
+    "functions/test/automationWorkflowPublication.test.mjs": "e226d51d9a74110b3e8cb73ef9282abd1f183443",
+    "functions/test/automationWorkflowPublication.emulator.mjs": "86e09dc5af1ea7b876ce253eeb35d66b8cdc29d0",
+    ".github/workflows/visual-workflow-publication-validation.yml": "1d488eebd1012927f3e8ca6a813e82c39f5b22f8",
+    "functions/src/whatsapp/automationWorkflowModel.ts": "3b76680bbe93d9dc41e61c4ca2928a180d739687",
+    "functions/src/whatsapp/automationAuthoringSimulation.ts": "87fe86ccecc4ea24879ad95574619977d6e11111",
+    "functions/src/whatsapp/automationWorkflowDrafts.ts": "0f1a450f232d5d08aaa973e819830923561a8aff",
+    "src/modules/whatsapp/AutomationWorkflowStudio.svelte": "a45c77d7c414a5ca7aa91f62a108552c47a86e3b",
+    "src/modules/whatsapp/AutomationWorkflowDraftManager.svelte": "8110d602cf7c208fe46dafc5f7bc25643368a6f5",
+    "tests/automation-workflow-management.browser.mjs": "abce2c8e63797172773617b9eedd909d04967336",
+    ".github/workflows/deploy-role-claim-functions.yml": "e8ee3f03d9a5e411c6ca3d3622221ab6a11b2fdd",
+    "scripts/deploy-functions-serial.mjs": "64fcd5e4f5a133d90e58fa702b06e2758d37f3a7",
+    "tests/functions-deploy-serial.test.mjs": "731a76ca948636de6a9a2b8529ba49e8858124a7",
+    "functions/automation-workflow-publication.md": "b53155dc0a484886b8f3df2652f605e5b27baa98"
   }
 }
