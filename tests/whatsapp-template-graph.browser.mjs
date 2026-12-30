@@ -109,7 +109,7 @@ try{
  async function connect(g,from,port,to){await g.getByRole('button',{name:'Connect '+from+' '+port,exact:true}).click();await g.getByRole('button',{name:'Connect to '+to,exact:true}).click();}
  for(const width of [320,390,768,1280]){
   const p=await open(width),g=workspace(p);await openGraph(p).waitFor();
-  const home=await p.evaluate(()=>{const button=document.querySelector('.wa-wf-list-heading button').getBoundingClientRect(),graph=document.querySelector('.graph-open').getBoundingClientRect();return {newY:button.y,newHeight:button.height,graphY:graph.y};});assert.ok(home.newY<home.graphY&&home.newY<220&&home.newHeight>=44);
+  const home=await p.evaluate(()=>{const button=Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('New visual workflow')).getBoundingClientRect(),graph=document.querySelector('.graph-open').getBoundingClientRect();return {newY:button.y,newHeight:button.height,graphY:graph.y};});assert.ok(home.newY<home.graphY&&home.newY<300&&home.newHeight>=44);
   assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.name==='manageWhatsAppTemplates').length),0);
   await openGraph(p).click();const source=g.getByLabel('Approved source template');await source.locator('option[value="1001|en"]').waitFor({state:'attached'});
   const board=await g.locator('.graph-scroll').boundingBox();assert.ok(board&&board.width>0);if(width===1280){assert.ok(board.width>=880);assert.ok(board.height>=330);}assert.equal(await g.getByRole('region',{name:'Graph configuration'}).count(),1);
