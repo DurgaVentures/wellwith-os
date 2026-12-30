@@ -40,15 +40,16 @@ try{
    const p=await pageFor(width,'crm','&role='+role);const nav=p.getByRole('navigation',{name:'CRM workspace'});
    await nav.waitFor();const find=(n)=>nav.getByRole('button',{name:n,exact:true});const group=(name)=>nav.getByRole('group',{name});
    const management=['owner','manager','marketing'].includes(role),personal=role==='telecaller';
-   assert.equal(await find('Team').count()+await nav.getByRole('button',{name:/^Team \d+ unassigned leads$/}).count(),management?1:0);assert.equal(await find('Reports & Quality').count(),management?1:0);
-   await nav.getByRole('button',{name:/^Work Queue/}).click();
-   const work=group('Work queue views');assert.equal(await work.getByRole('button',{name:'My Workbench'}).count(),personal?1:0);
-   for(const [name,heading] of [[/^Leads$/,'Leads'],[/^Follow-ups/,'Follow-ups'],[/^Post-Sale$/,'Post-Sale Follow-ups'],...(personal?[[/^My Workbench$/,'My Workbench']]:[])]){
-     await work.getByRole('button',{name}).click();await p.getByRole('heading',{name:heading,exact:true}).first().waitFor();assert.equal(await work.getByRole('button',{name}).getAttribute('aria-pressed'),'true');
+   const work=group('Workspace views'), tools=find('Tools');
+   await p.getByRole('heading',{name:'Call Now',exact:true}).first().waitFor();assert.equal(await work.getByRole('button',{name:/^Call Now/}).getAttribute('aria-pressed'),'true');
+   await tools.click();const menu=group('CRM tools');assert.equal(await menu.getByRole('button',{name:/^Team & Assignment/}).count(),management?1:0);assert.equal(await menu.getByRole('button',{name:'Reports & Quality',exact:true}).count(),management?1:0);assert.equal(await menu.getByRole('button',{name:'My Workbench',exact:true}).count(),personal?1:0);await tools.click();
+   for(const [name,heading,tool] of [[/^All Leads/,'All Leads',false],[/^Follow-ups/,'Follow-ups',true],[/^Converted \/ Post-sale/,'Post-Sale Follow-ups',false],...(personal?[[/^My Workbench$/,'My Workbench',true]]:[])]){
+     if(tool){await tools.click();await menu.getByRole('button',{name}).click();assert.equal(await tools.getAttribute('aria-expanded'),'false');}else{await work.getByRole('button',{name}).click();assert.equal(await work.getByRole('button',{name}).getAttribute('aria-pressed'),'true');}
+     await p.getByRole('heading',{name:heading,exact:true}).first().waitFor();
      assert.ok(await nav.evaluate(n=>n.scrollWidth<=n.clientWidth+1),role+' nav overflow '+width);await overflow(p,role+' '+heading+' '+width);
    }
-   if(management){await nav.getByRole('button',{name:/^Team/}).first().click();const team=group('Team views');await team.getByRole('button',{name:/^Team & Assignment/}).click();await p.getByRole('heading',{name:'Team & Assignment',exact:true}).waitFor();await team.getByRole('button',{name:'Manager Centre'}).click();await p.getByRole('heading',{name:'Manager Control Centre',exact:true,level:1}).waitFor();await find('Reports & Quality').click();await p.getByRole('heading',{name:'Reports & Data Quality',exact:true}).first().waitFor();assert.equal(await group('Team views').count(),0);await nav.getByRole('button',{name:/^Work Queue/}).click();await p.getByRole('heading',{name:'Leads',exact:true}).waitFor();}
-   else {assert.equal(await group('Team views').count(),0);}
+   if(management){await tools.click();await menu.getByRole('button',{name:/^Team & Assignment/}).click();await p.getByRole('heading',{name:'Team & Assignment',exact:true}).waitFor();await tools.click();await menu.getByRole('button',{name:'Manager Centre'}).click();await p.getByRole('heading',{name:'Manager Control Centre',exact:true,level:1}).waitFor();await tools.click();await menu.getByRole('button',{name:'Reports & Quality',exact:true}).click();await p.getByRole('heading',{name:'Reports & Data Quality',exact:true}).first().waitFor();assert.equal(await menu.count(),0);await work.getByRole('button',{name:/^All Leads/}).click();await p.getByRole('heading',{name:'All Leads',exact:true}).waitFor();}
+   else {assert.equal(await menu.count(),0);}
    assert.equal(await p.evaluate(()=>window.__directWrites??0),0);assert.equal(await p.evaluate(()=>window.__calls?.length??0),0);await overflow(p,role+' '+width);console.log('PASS',width,role,'original CRM views and role-aware navigation, no writes');await p.close();
   }
  }

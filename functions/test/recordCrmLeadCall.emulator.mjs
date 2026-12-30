@@ -57,3 +57,27 @@ test('converted lead follow-up cannot be changed by a call activity',async()=>{
 });
 
 test('active cashier may record a normal call on any lead; attribution stays unchanged',async()=>{const ref=db.doc('leads/cashier-call');await ref.set(initial);const result=await run(input({leadId:'cashier-call'}),'cashier');assert.equal(result.saved,true);const d=(await ref.get()).data();assert.equal(d.assignedToUid,'caller');assert.equal(d.estimatedValue,50);assert.equal(d.callCount,1);});
+
+test('versioned manual call timer uses recorded alternate, exact role and immutable replay; missed talk zero',async()=>{
+ const ref=db.doc('leads/manual-timer');await ref.set({...initial,alternateMobile:'9000000001'});
+ const now=Date.now(),timing={phoneDialed:'+919000000001',startedAtMs:now-60000,endedAtMs:now-1000,measuredDurationSeconds:50,durationSeconds:35,durationSource:'manual_override',connectedReported:true};
+ const v={...input({leadId:'manual-timer',outcome:'busy',notes:'',nextFollowUpDate:'2099-01-03'}),expectedAssignedToUid:'caller',expectedFollowUpAtMs:null,expectedFollowUpPrecision:null,nextFollowUpTime:'14:30',timing};
+ const timed=(data,uid='caller',role='telecaller')=>recordCrmLeadCall.run({data,auth:{uid,token:{role}}});
+ await assert.rejects(timed(v,'caller','manager'),{code:'permission-denied'});
+ await assert.rejects(timed(v,'other','telecaller'),{code:'permission-denied'});
+ await assert.rejects(timed({...v,expectedAssignedToUid:'other'}),{code:'failed-precondition'});
+ await assert.rejects(timed({...v,timing:{...timing,phoneDialed:'+919000000002'}}),{code:'failed-precondition'});
+ const both=await Promise.all([timed(v),timed(v)]);assert.equal(both[0].id,both[1].id);assert.equal(both.filter(r=>!r.replayed).length,1);
+ const a=(await ref.collection('activities').doc(both[0].id).get()).data();assert.equal(a.source,'manual_timer');assert.equal(a.provider,'manual');assert.equal(a.recordingUrl,null);assert.equal(a.phoneDialed,timing.phoneDialed);assert.equal(a.durationSeconds,35);assert.equal(a.measuredDurationSeconds,50);assert.equal(a.talkDurationSeconds,0);assert.equal(a.connectedReported,false);assert.equal(a.createdBy,'caller');
+ const lead=(await ref.get()).data();assert.equal(lead.callCount,1);assert.equal(lead.followUpPrecision,'minute');assert.equal(lead.nextFollowUpAt.toDate().toISOString(),'2099-01-03T09:00:00.000Z');assert.equal(lead.staleReviewAt,null);assert.equal(lead.firstResponseAt,undefined);
+ await assert.rejects(timed({...v,timing:{...timing,durationSeconds:36}}),{code:'already-exists'});
+ await assert.rejects(timed({...v,requestId:randomUUID()}),{code:'failed-precondition'});
+});
+
+test('converted lead cannot change precise follow-up time on the same date',async()=>{
+ const ref=db.doc('leads/converted-precise'),at=Timestamp.fromDate(new Date('2099-01-03T09:00:00.000Z'));await ref.set({...initial,stage:'converted',followUpDate:'2099-01-03',nextFollowUpAt:at,followUpPrecision:'minute'});
+ const v={...input({leadId:'converted-precise',expectedStage:'converted',expectedFollowUpDate:'2099-01-03',nextFollowUpDate:'2099-01-03'}),expectedAssignedToUid:'caller',expectedFollowUpAtMs:at.toMillis(),expectedFollowUpPrecision:'minute',nextFollowUpTime:'15:00',timing:null};
+ const timed=data=>recordCrmLeadCall.run({data,auth:{uid:'caller',token:{role:'telecaller'}}});
+ await assert.rejects(timed(v),{code:'failed-precondition'});assert.equal((await ref.get()).get('nextFollowUpAt').toMillis(),at.toMillis());assert.equal((await ref.collection('activities').get()).size,0);
+ const saved=await timed({...v,nextFollowUpTime:'14:30'});assert.equal(saved.saved,true);assert.equal((await ref.get()).get('stage'),'converted');assert.equal((await ref.get()).get('nextFollowUpAt').toMillis(),at.toMillis());
+});

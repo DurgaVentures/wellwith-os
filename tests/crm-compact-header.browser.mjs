@@ -41,7 +41,7 @@ try {
   const p=await pageFor(width,'crm','&role='+role);
   try{
    const nav=p.getByRole('navigation',{name:'CRM workspace'});await nav.waitFor();
-   const header=p.locator('.crm-page-heading');await header.getByRole('heading',{name:'Leads',exact:true}).waitFor();
+   const header=p.locator('.crm-page-heading');await header.getByRole('heading',{name:'Call Now',exact:true}).waitFor();await nav.getByRole('button',{name:/^All Leads/}).click();await header.getByRole('heading',{name:'All Leads',exact:true}).waitFor();
    const controls=p.locator('.crm-queue-controls:visible').first();await controls.waitFor();
    const first=p.locator('.mobile-manager-card:visible, .telecaller-lead-card:visible, .table-panel:visible tbody tr').first();await first.waitFor();
    const geometry=await p.evaluate(()=>{

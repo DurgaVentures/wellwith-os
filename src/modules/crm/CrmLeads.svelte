@@ -1,6 +1,7 @@
 <script lang="ts">
   import {takeLinkedCrmLead} from '../whatsapp/crmLeadLink';
   import RecordPager from '../shared/RecordPager.svelte';
+  import {dialNumber,beginManualTimer,elapsedManualSeconds,pauseManualTimer,resumeManualTimer,endManualTimer,durationLabel,indiaDay,timestampMs,callQueueRank,prioritizedCallQueue,type ManualTimer} from './callPanelModel';
   import { onMount } from 'svelte';
   import { onAuthStateChanged } from 'firebase/auth';
   import {
@@ -24,7 +25,7 @@
     address: string; city: string; state: string; pincode: string; postOffice: string;
     customerType: 'retail' | 'b2b' | 'online'; interest: string; source: Source;
     stage: Stage; priority: 'low' | 'normal' | 'high'; assignedTo: string;
-    followUpDate: string; estimatedValue: number; notes: string;
+    followUpDate: string; nextFollowUpAtMs?:number|null; followUpPrecision?:'date'|'minute'|null; estimatedValue: number; notes: string;
     customerId: string; lostReason: string; latestInvoiceNo?: string; convertedInvoiceNos?: string[]; campaignId?:string; campaignCode?:string; campaignName?:string; utmSource:string; utmMedium:string; utmCampaign:string; utmContent:string; utmTerm:string; convertedAt?: unknown; convertedBy?: string; lostAt?: unknown; lostBy?: string; callCount?: number; lastCallOutcome?: string; lastContactAt?: unknown; createdAt?: unknown; updatedAt?: unknown;
   };
   type LeadForm = Omit<Lead, 'id' | 'leadNo' | 'createdAt' | 'updatedAt'>;
@@ -237,7 +238,9 @@
   let callSaveNotice = $state('');
   let workbenchFilter = $state<'all'|'today'|'overdue'|'upcoming'|'uncontacted'>('all');
   let followUpQueueFilter = $state<'all'|'overdue'|'today'|'upcoming'|'unscheduled'>('all');
-  let crmWorkspaceTab = $state<'leads'|'followups'|'post_sale'|'telecaller'|'team'|'manager'|'reports'>('leads');
+  let crmWorkspaceTab = $state<'call_now'|'leads'|'followups'|'post_sale'|'telecaller'|'team'|'manager'|'reports'>('call_now');
+  let callQueueNow=$state(Date.now()),callQueueSearch=$state(''),callQueuePage=$state(1),callingSession=$state(false),autoDial=$state(false),sessionSeen=$state<string[]>([]),sessionSize=$state(0),callTimer=$state<ManualTimer|null>(null),timerTick=$state(Date.now()),durationEdit=$state<number|null>(null),nextCallTime=$state(''),connectedReported=$state(false),callMiniHistory=$state<{id:string;outcome:string;notes:string;createdAt:unknown;talkDurationSeconds:number|null;actor:string}[]>([]),callHistoryStamp=0;
+  onMount(()=>{const interval=setInterval(()=>{timerTick=Date.now();if(Math.floor(timerTick/60000)!==Math.floor(callQueueNow/60000))callQueueNow=timerTick;},1000);return()=>clearInterval(interval);});
   let managerQuickFilter = $state<'all'|'open_pipeline'|'new_today'|'converted_today'|'unassigned'>('all');
   let calendarMonth = $state(today().slice(0,7));
   let calendarSelectedDate = $state(today());
@@ -555,6 +558,8 @@
   const queueOutcomeCounts = $derived(Object.fromEntries(queueOutcomeOptions.map(o=>[o.value,queueBaseMatches.filter(l=>outcomeMatches(l,o.value)).length])));
   const filtered = $derived(queueBaseMatches.filter(l=>outcomeMatches(l,lastOutcomeFilter)));
   const openLeads = $derived(leads.filter(l => !['converted','lost'].includes(l.stage)));
+  const smartCallingQueue=$derived(prioritizedCallQueue(leads.filter(l=>[l.name,l.mobile,l.leadNo,l.interest].some(x=>x.toLowerCase().includes(callQueueSearch.trim().toLowerCase()))),callQueueNow));
+  const currentCallQueuePage=$derived(Math.max(1,Math.min(callQueuePage,Math.ceil(smartCallingQueue.length/25)||1)));
   const dueToday = $derived(leads.filter(l => l.stage !== 'converted' && l.stage !== 'lost' && l.followUpDate === today()));
   const pipelineValue = $derived(openLeads.reduce((n,l) => n + l.estimatedValue, 0));
   const totalEstimatedValue = $derived(leads.reduce((n,l) => n + l.estimatedValue, 0));
@@ -658,7 +663,7 @@
       interest: String(d.interest ?? ''), source: validSources.includes(d.source) ? d.source : 'Other',
       stage: stages.includes(d.stage) ? d.stage : 'new',
       priority: d.priority === 'high' || d.priority === 'low' ? d.priority : 'normal',
-      assignedTo: String(d.assignedTo ?? ''), assignedToUid: String(d.assignedToUid ?? ''), followUpDate: String(d.followUpDate ?? ''),
+      assignedTo: String(d.assignedTo ?? ''), assignedToUid: String(d.assignedToUid ?? ''), followUpDate: String(d.followUpDate ?? ''), nextFollowUpAtMs:timestampMs(d.nextFollowUpAt), followUpPrecision:d.followUpPrecision==='minute'||d.followUpPrecision==='date'?d.followUpPrecision:null,
       estimatedValue: Math.max(0, Number(d.estimatedValue ?? 0)), notes: String(d.notes ?? ''),
       customerId: String(d.customerId ?? ''), lostReason: String(d.lostReason ?? ''), convertedAt:d.convertedAt, convertedBy:String(d.convertedBy ?? ''), latestInvoiceNo:String(d.latestInvoiceNo ?? ''), convertedInvoiceNos:Array.isArray(d.convertedInvoiceNos) ? d.convertedInvoiceNos.map(String) : [], lostAt:d.lostAt, lostBy:String(d.lostBy ?? ''), callCount: Math.max(0, Number(d.callCount ?? 0)), lastCallOutcome: String(d.lastCallOutcome ?? ''), lastContactAt: d.lastContactAt, campaignId:String(d.campaignId ?? ''), campaignCode:String(d.campaignCode ?? ''), campaignName:String(d.campaignName ?? ''), utmSource:String(d.utmSource ?? ''), utmMedium:String(d.utmMedium ?? ''), utmCampaign:String(d.utmCampaign ?? ''), utmContent:String(d.utmContent ?? ''), utmTerm:String(d.utmTerm ?? ''), createdAt: d.createdAt, updatedAt: d.updatedAt
     };
@@ -969,7 +974,7 @@
   onMount(() => {
     linkedCrmMounted=true;
     if (!auth) { loading = false; error = 'Firebase Authentication is not configured.'; return; }
-    const stop = onAuthStateChanged(auth, user => { linkedCrmGeneration++;selectedLead=null; if(formCorrectionReview){formCorrectionReview=null;bulkCorrectionOpen=false;bulkCorrectionPreviewed=false;correctionPlan=null;selectedLeadIds=[];}formReviewBaseline=null;metadataPending=null;legacyMetadataVersions.clear();editingLegacyMetadataVersion=null;formOpen=false;editingId='';form=blank();pendingAutoAssignment=null;autoAssignmentBlocked=false;showAutoAssignPreview=false;if (!user) { leads=[]; customers=[]; billedByLead={}; dailySales=[]; dailyCalls=[]; crmPerformanceLoaded=false; crmPerformanceError=''; uid=''; authorized=false; loading=false; pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;error='Sign in to access CRM.'; } else {pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;reassignLeadTarget=null;bulkAssignOpen=false;void load().then(()=>{if(auth?.currentUser?.uid===user.uid){restoreSingleAssignment(user.uid);restoreBulkAssignment(user.uid);restoreAutoAssignment(user.uid);void openLinkedCrmLead(user.uid);}});} });
+    const stop = onAuthStateChanged(auth, user => { linkedCrmGeneration++;selectedLead=null;callLead=null;callTimer=null;callMiniHistory=[];callHistoryStamp++;callingSession=false;autoDial=false;sessionSeen=[];durationEdit=null;loggingCall=false;callRetryPending=false;restorePendingCall(user?.uid??''); if(formCorrectionReview){formCorrectionReview=null;bulkCorrectionOpen=false;bulkCorrectionPreviewed=false;correctionPlan=null;selectedLeadIds=[];}formReviewBaseline=null;metadataPending=null;legacyMetadataVersions.clear();editingLegacyMetadataVersion=null;formOpen=false;editingId='';form=blank();pendingAutoAssignment=null;autoAssignmentBlocked=false;showAutoAssignPreview=false;if (!user) { leads=[]; customers=[]; billedByLead={}; dailySales=[]; dailyCalls=[]; crmPerformanceLoaded=false; crmPerformanceError=''; uid=''; authorized=false; loading=false; pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;error='Sign in to access CRM.'; } else {pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;reassignLeadTarget=null;bulkAssignOpen=false;void load().then(()=>{if(auth?.currentUser?.uid===user.uid){restoreSingleAssignment(user.uid);restoreBulkAssignment(user.uid);restoreAutoAssignment(user.uid);void openLinkedCrmLead(user.uid);}});} });
     return ()=>{linkedCrmMounted=false;linkedCrmGeneration++;stop();};
   });
 
@@ -1244,16 +1249,31 @@
     error='Record a call outcome or ask a CRM manager to review a manual stage correction.';
   }
 
-    type LeadCallPayload={leadId:string;requestId:string;expectedStage:Stage;expectedFollowUpDate:string;nextFollowUpDate:string;outcome:CallOutcome;notes:string};
+    type TimedCallPayload={phoneDialed:string;startedAtMs:number;endedAtMs:number;measuredDurationSeconds:number;durationSeconds:number;durationSource:'manual_timer'|'manual_override';connectedReported:boolean};
+  type LeadCallPayload={leadId:string;requestId:string;expectedStage:Stage;expectedFollowUpDate:string;nextFollowUpDate:string;outcome:CallOutcome;notes:string;expectedAssignedToUid?:string;expectedFollowUpAtMs?:number|null;expectedFollowUpPrecision?:'date'|'minute'|null;nextFollowUpTime?:string;timing?:TimedCallPayload|null};
   const pendingLeadCalls=new Map<string,{uid:string;payload:LeadCallPayload}>();
-  let callRetryPending=$state(false);
-  function openCallLog(l:Lead) {
-    callLead=l;callOutcome='answered';callNotes='';nextCallDate=l.followUpDate||'';callSaveNotice='';error='';success='';callRetryPending=false;
-    const prior=pendingLeadCalls.get(l.id);
-    if(prior&&prior.uid===uid){callOutcome=prior.payload.outcome;callNotes=prior.payload.notes;nextCallDate=prior.payload.nextFollowUpDate;callRetryPending=true;error='Earlier call save was not confirmed. Retry unchanged.';}
-    else if(prior)pendingLeadCalls.delete(l.id);
-  }
+  const pendingCallKey='wellwith.crm.manual-call-pending.v1';
+  function persistPendingCall(){try{const entries=[...pendingLeadCalls.values()];if(entries.length===1){sessionStorage.setItem(pendingCallKey,JSON.stringify(entries[0]));}else sessionStorage.removeItem(pendingCallKey);}catch{/* Same-page exact UUID retry remains available. */}}
+  function restorePendingCall(actor:string){pendingLeadCalls.clear();try{const raw=sessionStorage.getItem(pendingCallKey);if(!raw)return;const item=JSON.parse(raw) as {uid?:unknown;payload?:LeadCallPayload};const data=item.payload;if(item.uid!==actor||!actor||!data||typeof data.leadId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(data.requestId)||typeof data.notes!=='string'||data.notes.length>12000){sessionStorage.removeItem(pendingCallKey);return;}pendingLeadCalls.set(data.leadId,{uid:actor,payload:data});}catch{try{sessionStorage.removeItem(pendingCallKey);}catch{/* unavailable */}}}
 
+  let callRetryPending=$state(false);
+  function dialCurrent(l:Lead){if(callRetryPending||callTimer||auth?.currentUser?.uid!==uid)return;const phone=dialNumber(l.mobile,l.alternateMobile);if(!phone){error='No valid customer telephone number.';return;}callTimer=beginManualTimer(phone);timerTick=Date.now();durationEdit=null;try{window.location.href='tel:'+phone;}catch{callSaveNotice='Device could not open the dialer. Use your phone to call the displayed number.';}}
+  function callDraftDirty(){return !!callTimer||!!callNotes.trim()||!!callLead&&(callOutcome!=='answered'||nextCallDate!==callLead.followUpDate||nextCallTime!==((callLead.followUpPrecision==='minute'&&callLead.nextFollowUpAtMs!=null&&indiaDay(callLead.nextFollowUpAtMs)===callLead.followUpDate)?new Date(callLead.nextFollowUpAtMs+19800000).toISOString().slice(11,16):''));}
+  function closeCallPanel(){if(loggingCall||callRetryPending)return false;if(callDraftDirty()&&!window.confirm('Discard this unsaved call draft?'))return false;callLead=null;callTimer=null;durationEdit=null;callMiniHistory=[];callHistoryStamp++;return true;}
+  async function openSavedLeadOrder(l:Lead){if(!db||callDraftDirty()||callRetryPending)return;const actor=uid;try{const current=await getDocFromServer(doc(db,'leads',l.id));if(uid!==actor||auth?.currentUser?.uid!==actor||!current.exists()||!['new','contacted','follow_up'].includes(String(current.data().stage))||userRole==='telecaller'&&current.data().assignedToUid!==actor)throw Error('Lead changed');createImmediateBill(mapLead(current.id,current.data()));}catch{error='Could not verify saved lead details. Refresh before creating the order.';}}
+  function openCallLog(l:Lead,dial=false) {
+    callLead=l;callOutcome='answered';callNotes='';nextCallDate=l.followUpDate||'';nextCallTime=l.followUpPrecision==='minute'&&l.nextFollowUpAtMs!=null&&indiaDay(l.nextFollowUpAtMs)===nextCallDate?new Date(l.nextFollowUpAtMs+19800000).toISOString().slice(11,16):'';callTimer=null;durationEdit=null;connectedReported=false;callMiniHistory=[];callSaveNotice='';error='';success='';callRetryPending=false;
+    const prior=pendingLeadCalls.get(l.id);
+    if(prior&&prior.uid===uid){callOutcome=prior.payload.outcome;callNotes=prior.payload.notes;nextCallDate=prior.payload.nextFollowUpDate;nextCallTime=prior.payload.nextFollowUpTime??'';if(prior.payload.timing){const t=prior.payload.timing;callTimer={phoneDialed:t.phoneDialed,startedAtMs:t.startedAtMs,endedAtMs:t.endedAtMs,pausedAtMs:null,pausedMs:Math.max(0,t.endedAtMs-t.startedAtMs-t.measuredDurationSeconds*1000),phase:'ended'};durationEdit=t.durationSeconds;connectedReported=t.connectedReported;}callRetryPending=true;error='Earlier call save was not confirmed. Retry unchanged.';}
+    else if(prior){pendingLeadCalls.delete(l.id);persistPendingCall();}
+    if(dial&&!callRetryPending)dialCurrent(l);
+    void loadCallMiniHistory(l);
+  }
+  async function loadCallMiniHistory(l:Lead){if(!db)return;const stamp=++callHistoryStamp,actor=uid;try{const rows=await getDocs(query(collection(db,'leads',l.id,'activities'),orderBy('createdAt','desc'),limit(5)));if(stamp!==callHistoryStamp||uid!==actor||auth?.currentUser?.uid!==actor||callLead?.id!==l.id)return;callMiniHistory=rows.docs.filter(d=>d.data().type==='call').map(d=>({id:d.id,outcome:String(d.data().outcome??''),notes:String(d.data().notes??''),createdAt:d.data().createdAt,actor:String(d.data().createdByName??''),talkDurationSeconds:Number.isSafeInteger(d.data().talkDurationSeconds)?Number(d.data().talkDurationSeconds):null}));}catch{if(stamp===callHistoryStamp)callMiniHistory=[];}}
+  function startCallingSession(){if(callLead||callingSession||!smartCallingQueue.length)return;callingSession=true;sessionSeen=[];sessionSize=smartCallingQueue.length;void openFreshNext();}
+  function stopCallingSession(){callingSession=false;autoDial=false;}
+  async function openFreshCall(l:Lead){if(!db||callLead)return;const actor=uid;try{const d=await getDocFromServer(doc(db,'leads',l.id));if(uid!==actor||auth?.currentUser?.uid!==actor||!d.exists())return;const raw=d.data();if(!['new','contacted','follow_up'].includes(String(raw.stage))||String(raw.assignedToUid??'')!==l.assignedToUid||userRole==='telecaller'&&raw.assignedToUid!==actor||normalizeIndianMobile(String(raw.mobile??''))!==normalizeIndianMobile(l.mobile)){error='Lead assignment or primary number changed. Refresh before calling.';return;}openCallLog(mapLead(d.id,raw),true);}catch{error='Could not confirm current lead assignment and number. Refresh before calling.';}}
+  async function openFreshNext(){const actor=uid;if(!db||auth?.currentUser?.uid!==actor)return;const candidates=smartCallingQueue.filter(x=>!sessionSeen.includes(x.lead.id));for(const c of candidates){try{const d=await getDocFromServer(doc(db,'leads',c.lead.id));if(uid!==actor||auth?.currentUser?.uid!==actor)return;if(!d.exists()||!['new','contacted','follow_up'].includes(String(d.data().stage))||String(d.data().assignedToUid??'')!==c.lead.assignedToUid||normalizeIndianMobile(String(d.data().mobile??''))!==normalizeIndianMobile(c.lead.mobile)||userRole==='telecaller'&&d.data().assignedToUid!==actor)continue;const fresh=mapLead(d.id,d.data()),rank=callQueueRank(fresh,Date.now());if(!rank)continue;openCallLog(fresh,callingSession&&autoDial&&rank.autoEligible);return;}catch{error='Could not verify the next lead. Refresh before calling.';return;}}callLead=null;callTimer=null;success='No other eligible customer is currently in your queue.';}
   function setQuickFollowUp(days:number) {
     if(callRetryPending||loggingCall)return;
     const d=new Date();
@@ -1277,32 +1297,37 @@
   async function saveCallLog(andNext=false) {
     if(!functions||!uid||!callLead||!authorized||loggingCall)return;
     const lead=callLead,operator=uid,prior=pendingLeadCalls.get(lead.id);
-    if(prior&&prior.uid!==operator){pendingLeadCalls.delete(lead.id);callRetryPending=false;return;}
+    if(prior&&prior.uid!==operator){pendingLeadCalls.delete(lead.id);persistPendingCall();callRetryPending=false;return;}
     const missedCallOutcomes:CallOutcome[]=['no_answer','busy','switched_off'];
     if(!missedCallOutcomes.includes(callOutcome)&&callNotes.trim().length<2){error='Add a short note about the conversation before saving.';return;}
     const leadIsOpen=!['converted','lost'].includes(lead.stage);
     if(!prior&&leadIsOpen&&!nextCallDate){error='Set the next follow-up date before saving. Every open lead must have a next action.';return;}
     if(!prior&&nextCallDate&&nextCallDate<today()){error='The next follow-up date cannot be in the past. Choose today or a future date.';return;}
-    if(prior&&(prior.payload.outcome!==callOutcome||prior.payload.notes!==callNotes.trim()||prior.payload.nextFollowUpDate!==nextCallDate)){error='Retry the earlier call unchanged before recording another.';return;}
-    const nextLead=andNext?workbenchLeads.find(candidate=>candidate.id!==lead.id&&!['converted','lost'].includes(candidate.stage))??null:null;
-    const payload:LeadCallPayload=prior?.payload??{leadId:lead.id,requestId:crypto.randomUUID(),expectedStage:lead.stage,expectedFollowUpDate:lead.followUpDate||'',nextFollowUpDate:nextCallDate,outcome:callOutcome,notes:callNotes.trim()};
-    pendingLeadCalls.set(lead.id,{uid:operator,payload});callRetryPending=true;loggingCall=true;error='';callSaveNotice='';
+    if(prior&&(prior.payload.outcome!==callOutcome||prior.payload.notes!==callNotes.trim()||prior.payload.nextFollowUpDate!==nextCallDate||(prior.payload.nextFollowUpTime??'')!==nextCallTime)){error='Retry the earlier call unchanged before recording another.';return;}
+    if(!prior&&callTimer&&callTimer.phase!=='ended'){error='End the manual timer before saving.';return;}
+    const measured=callTimer?elapsedManualSeconds(callTimer):0,duration=durationEdit??measured;
+    if(!prior&&callTimer&&(!Number.isSafeInteger(duration)||duration<0||duration>86400)){error='Enter a valid duration in seconds.';return;}
+    const timing:TimedCallPayload|undefined=callTimer&&callTimer.endedAtMs!==null?{phoneDialed:callTimer.phoneDialed,startedAtMs:callTimer.startedAtMs,endedAtMs:callTimer.endedAtMs,measuredDurationSeconds:measured,durationSeconds:duration,durationSource:duration!==measured?'manual_override':'manual_timer',connectedReported:['no_answer','busy','switched_off'].includes(callOutcome)?false:callOutcome==='callback'?connectedReported:true}:undefined;
+    const payload:LeadCallPayload=prior?.payload??{leadId:lead.id,requestId:crypto.randomUUID(),expectedStage:lead.stage,expectedFollowUpDate:lead.followUpDate||'',nextFollowUpDate:nextCallDate,outcome:callOutcome,notes:callNotes.trim(),expectedAssignedToUid:lead.assignedToUid,expectedFollowUpAtMs:lead.nextFollowUpAtMs??null,expectedFollowUpPrecision:lead.followUpPrecision??null,nextFollowUpTime:nextCallTime,timing:timing??null};
+    pendingLeadCalls.set(lead.id,{uid:operator,payload});persistPendingCall();callRetryPending=true;loggingCall=true;error='';callSaveNotice='';
     try{
       const result=await httpsCallable<LeadCallPayload,{id:string;saved:boolean;replayed:boolean}>(functions,'recordCrmLeadCall')(payload);
       if(!result.data.saved||!result.data.id)throw new Error('Call activity not confirmed.');
-      pendingLeadCalls.delete(lead.id);callRetryPending=false;if(uid!==operator)return;
+      if(uid!==operator||auth?.currentUser?.uid!==operator)return;pendingLeadCalls.delete(lead.id);persistPendingCall();callRetryPending=false;
       success='Call activity saved and verified for '+lead.name+'.';
       await load();if(uid!==operator)return;
       const refreshedLead=leads.find(item=>item.id===lead.id);
       if(refreshedLead&&selectedLead?.id===lead.id){selectedLead=refreshedLead;await loadLeadTimeline(refreshedLead);}
-      if(andNext&&nextLead){const next=leads.find(item=>item.id===nextLead.id);if(next){openCallLog(next);callSaveNotice='Saved '+lead.name+'. Next customer: '+next.name+'.';}else callLead=null;}
-      else{callLead=null;if(andNext)success='Call activity saved for '+lead.name+'. No other eligible customer is currently in your queue.';}
+      callTimer=null;callMiniHistory=[];sessionSeen=[...new Set([...sessionSeen,lead.id])];
+      if(andNext){if(crmWorkspaceTab==='call_now'||callingSession){await openFreshNext();if(callLead)callSaveNotice='Saved '+lead.name+'. Next customer: '+callLead.name+'.';}else{const next=workbenchLeads.find(candidate=>candidate.id!==lead.id&&!['converted','lost'].includes(candidate.stage));if(next){openCallLog(next);callSaveNotice='Saved '+lead.name+'. Next customer: '+next.name+'.';}else callLead=null;}}
+      else{callLead=null;}
     }catch(e){
+      if(uid!==operator||auth?.currentUser?.uid!==operator)return;
       const code=String((e as {code?:string})?.code??'');
-      if((!prior&&definitiveRecordError(e))||/failed-precondition/.test(code)){pendingLeadCalls.delete(lead.id);callRetryPending=false;}
+      if((!prior&&definitiveRecordError(e))||/failed-precondition/.test(code)){pendingLeadCalls.delete(lead.id);persistPendingCall();callRetryPending=false;}
       error='Unable to save call activity: '+(e instanceof Error?e.message:'Unknown error');
       if(callRetryPending)error+=' Retry unchanged to prevent duplicate records.';
-    }finally{loggingCall=false;}
+    }finally{if(uid===operator&&auth?.currentUser?.uid===operator)loggingCall=false;}
   }
 
   const whatsappTemplates = [
@@ -2035,8 +2060,10 @@
   <div class="page-heading crm-page-heading crm-compact-heading">
     <div class="crm-heading-content">
       <p class="eyebrow">SALES & CUSTOMER RELATIONSHIPS</p>
-      {#if crmWorkspaceTab === 'leads'}
-        <h1>Leads</h1><p class="muted">Capture enquiries, manage your pipeline and convert prospects.</p>
+      {#if crmWorkspaceTab === 'call_now'}
+        <h1>Call Now</h1><p class="muted">Overdue follow-ups, due today, then new leads.</p>
+      {:else if crmWorkspaceTab === 'leads'}
+        <h1>All Leads</h1><p class="muted">Capture enquiries, manage your pipeline and convert prospects.</p>
       {:else if crmWorkspaceTab === 'followups'}
         <h1>Follow-ups</h1><p class="muted">Prioritise callbacks and keep every customer conversation moving.</p>
       {:else if crmWorkspaceTab === 'post_sale'}
@@ -2074,7 +2101,9 @@
   {#if authorized && !loading}
     <CrmWorkspaceNav
       activeTab={crmWorkspaceTab}
-      dueCount={dueToday.length + overdueLeads.length}
+      dueCount={smartCallingQueue.length}
+      allCount={leads.length}
+      convertedCount={conversionCount}
       unassignedCount={managerUnassignedLeads.length}
       showTelecaller={!isManagerView&&userRole!=='cashier'}
       showManagement={isManagerView}
@@ -2082,6 +2111,7 @@
     />
   {/if}
   {#if authorized && !loading && crmWorkspaceTab === 'post_sale'}
+    {#if isManagerView}<button class="secondary" onclick={()=>{stageFilter='converted';workbenchFilter='all';managerQuickFilter='all';crmWorkspaceTab='leads';}}>View leads with recorded converted status ({conversionCount})</button>{/if}
     <PostSaleTasks />
   {/if}
 {/if}
@@ -2115,6 +2145,16 @@
 {#if pendingBulkAssignment && isManagerView}<div class="message">A bulk transfer is awaiting confirmation ({pendingBulkAssignment.next} of {pendingBulkAssignment.targets.length} confirmed). <button class="secondary compact" onclick={resumeBulkAssignment} disabled={savingBulkAssignment}>Retry saved bulk transfer</button></div>{:else if bulkAssignmentBlocked}<div class="message error">A saved bulk transfer could not be read. Review assignment history before retrying.</div>{/if}
 {#if pendingSingleAssignment && isManagerView}<div class="message">A lead transfer is awaiting confirmation. <button class="secondary compact" onclick={submitSingleAssignment} disabled={savingReassignment}>Retry saved transfer</button></div>{:else if singleAssignmentBlocked}<div class="message error">A saved transfer could not be read. Review the lead history before retrying.</div>{/if}
 {#if loading}<div class="panel empty">Loading CRM records…</div>{:else if !authorized}<div class="panel empty">CRM access is unavailable. Check your active profile and Firestore permissions.</div>{:else}
+  {#if crmWorkspaceTab==='call_now'}
+  <section class="smart-call-workspace" aria-label="Call Now queue">
+   <div class="smart-stat-pills"><span>Overdue <b>{smartCallingQueue.filter(x=>x.tier===0).length}</b></span><span>Due today <b>{smartCallingQueue.filter(x=>x.tier===1).length}</b></span><span>New <b>{smartCallingQueue.filter(x=>x.tier===2).length}</b></span><span>All leads <b>{leads.length}</b></span></div>
+   <div class="smart-call-controls"><input aria-label="Search calling queue" placeholder="Search name, number or interest" bind:value={callQueueSearch} oninput={()=>callQueuePage=1}/><button class="secondary" onclick={load} disabled={loading}>Refresh</button></div>
+   <div class="smart-session"><label><input type="checkbox" bind:checked={autoDial} disabled={!!callLead||callingSession}/> Auto-dial next eligible lead</label>{#if callingSession}<span>Session {Math.min(sessionSeen.length,sessionSize)} / {sessionSize}</span><button class="secondary" disabled={!!callLead} onclick={()=>void openFreshNext()}>Next lead</button><button class="secondary" onclick={stopCallingSession}>Pause / exit session</button>{:else}<button class="primary" disabled={!smartCallingQueue.length||!!callLead} onclick={startCallingSession}>Start calling session</button>{/if}</div>
+   <div class="smart-call-rows"><div class="smart-call-row smart-call-header"><span>Lead / contact</span><span>Interest / source</span><span>Priority / next call</span><span>Action</span></div>{#each smartCallingQueue.slice((currentCallQueuePage-1)*25,currentCallQueuePage*25) as entry(entry.lead.id)}{@const l=entry.lead}<article class="smart-call-row"><div><button class="text-button" onclick={()=>openLeadDetail(l)}>{l.name}</button><small>{l.mobile} · {l.source}</small></div><div><strong>{l.interest||'Interest not recorded'}</strong><small>{l.lastCallOutcome?.replaceAll('_',' ')||l.source}</small></div><div><span class:smart-overdue={entry.tier===0} class:smart-due={entry.tier===1} class:smart-new={entry.tier===2} class="smart-badge">{entry.label}</span><small>{l.priority} priority</small></div><div class="smart-row-actions"><button class="primary" disabled={!!callLead} onclick={()=>void openFreshCall(l)}>Call Now</button><button class="secondary" aria-label={'Find WhatsApp chat for '+l.name} onclick={()=>findWhatsAppChat(uid,l.mobile)}>WA</button></div></article>{:else}<p class="muted">No eligible leads in this queue.</p>{/each}</div>
+   <RecordPager page={currentCallQueuePage} pageSize={25} total={smartCallingQueue.length} onPage={(next)=>callQueuePage=next} label="calling leads"/>
+   <small class="muted">Calls are staff-operated mobile calls; browser timing is a manual estimate, not verified telephony.</small>
+  </section>
+  {/if}
   <div class:crm-view-hidden={crmWorkspaceTab!=='leads'}>
   {#if isManagerView}
   <section class="crm-leads-overview" aria-label="Lead pipeline overview">
@@ -2549,23 +2589,22 @@
 {/if}
 
 {#if callLead}
-  <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget)callLead=null;}}>
-    <div class="modal panel call-modal" role="dialog" aria-modal="true" aria-labelledby="call-log-title">
-      <div class="modal-head"><div><p class="eyebrow">TELECALLER ACTIVITY</p><h2 id="call-log-title">Log call · {callLead.name}</h2><p class="form-intro">Record the outcome of your normal mobile call. No telephony integration is required.</p></div><button class="icon-button" onclick={()=>callLead=null} aria-label="Close">×</button></div>
-      <div class="call-customer"><div><strong>{callLead.mobile}</strong><span>{callLead.leadNo} · {callLead.stage.replace('_',' ')}</span></div><a class="primary call-modal-dial" href={`tel:${normalizeIndianMobile(callLead.mobile)}`} aria-label={`Call ${callLead.name} now`}>Call customer</a></div>
-      {#if callSaveNotice}<div class="message success" role="status">{callSaveNotice}</div>{/if}
-      <div class="call-quick-outcomes" aria-label="Quick call outcomes">
-        <span class="muted">Quick outcome</span>
-        <button type="button" class:active={callOutcome==='answered'} class="secondary" disabled={loggingCall||callRetryPending} onclick={()=>callOutcome='answered'}>Answered</button>
-        <button type="button" class:active={callOutcome==='interested'} class="secondary" disabled={loggingCall||callRetryPending} onclick={()=>callOutcome='interested'}>Interested</button>
-        <button type="button" class:active={callOutcome==='callback'} class="secondary" disabled={loggingCall||callRetryPending} onclick={()=>callOutcome='callback'}>Callback</button>
-        <button type="button" class:active={callOutcome==='no_answer'} class="secondary" disabled={loggingCall||callRetryPending} onclick={()=>callOutcome='no_answer'}>No answer</button>
-        <button type="button" class:active={callOutcome==='not_interested'} class="secondary" disabled={loggingCall||callRetryPending} onclick={()=>callOutcome='not_interested'}>Not interested</button>
-      </div>
-      <div class="call-form-grid"><label>Call outcome<select bind:value={callOutcome} disabled={loggingCall||callRetryPending}><option value="answered">Answered</option><option value="interested">Interested</option><option value="callback">Requested callback</option><option value="no_answer">No answer</option><option value="busy">Busy</option><option value="switched_off">Switched off</option><option value="not_interested">Not interested</option></select></label><label>Next follow-up date {#if !['converted','lost'].includes(callLead.stage)}<em>Required for open leads</em>{/if}<input type="date" bind:value={nextCallDate} disabled={loggingCall||callRetryPending} min={today()}/><span class="call-date-shortcuts"><button type="button" class="text-button" disabled={loggingCall||callRetryPending} onclick={()=>setQuickFollowUp(1)}>Tomorrow</button><button type="button" class="text-button" disabled={loggingCall||callRetryPending} onclick={()=>setQuickFollowUp(3)}>In 3 days</button><button type="button" class="text-button" disabled={loggingCall||callRetryPending} onclick={()=>setQuickFollowUp(7)}>In 7 days</button><button type="button" class="text-button" disabled={loggingCall||callRetryPending} onclick={()=>nextCallDate=''}>Clear</button></span></label><label class="wide">Call notes {#if !['no_answer','busy','switched_off'].includes(callOutcome)}<em>Required</em>{:else}<small>Optional for missed calls — a standard note will be recorded automatically.</small>{/if}<textarea bind:value={callNotes} disabled={loggingCall||callRetryPending} rows="3" maxlength="1200" placeholder={['no_answer','busy','switched_off'].includes(callOutcome) ? 'Optional: add any useful detail…' : 'What did the customer say? Product interest, objection, callback time…'}></textarea></label></div>
-      <div class="modal-foot"><span class="muted">Open leads must have a future next action. Missed calls still need a retry date.</span><button class="secondary" onclick={()=>callLead=null} disabled={loggingCall}>Cancel</button><button class="secondary" onclick={()=>saveCallLog(true)} disabled={loggingCall}>{loggingCall?'Saving…':'Save & next'}</button><button class="primary" onclick={()=>saveCallLog(false)} disabled={loggingCall}>{loggingCall?'Saving…':callRetryPending?'Retry call activity':'Save call activity'}</button></div>
-    </div>
-  </div>
+ <div class="modal-backdrop smart-call-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget)closeCallPanel();}}>
+ <div class="modal panel call-modal smart-call-panel" role="dialog" aria-modal="true" aria-labelledby="call-log-title">
+  <div class="modal-head"><div><p class="eyebrow">CALL PANEL {callingSession?' · '+(sessionSeen.length+1)+' of '+sessionSize:''}</p><h2 id="call-log-title">{callLead.name}</h2><p class="form-intro">{callLead.leadNo} · {callLead.source} · {stageName(callLead.stage)}</p></div><button class="icon-button" onclick={closeCallPanel} disabled={loggingCall||callRetryPending} aria-label="Close">×</button></div>
+  <div class="call-customer"><div><strong>{dialNumber(callLead.mobile,callLead.alternateMobile)||'No valid number'}</strong><span>{callLead.interest||'Interest not recorded'}</span></div><button class="primary" disabled={!!callTimer||loggingCall||callRetryPending} onclick={()=>dialCurrent(callLead!)}>Call customer</button></div>
+  {#if callTimer}<div class="smart-timer" aria-label="Manual call timer"><div><small>Manual call estimate</small><strong>{durationLabel(elapsedManualSeconds(callTimer,timerTick))}</strong><small>{callTimer.phase}</small></div><div>{#if callTimer.phase==='running'}<button class="secondary" onclick={()=>callTimer=pauseManualTimer(callTimer!)} disabled={loggingCall||callRetryPending}>Pause</button>{:else if callTimer.phase==='paused'}<button class="secondary" onclick={()=>callTimer=resumeManualTimer(callTimer!)} disabled={loggingCall||callRetryPending}>Resume</button>{/if}{#if callTimer.phase!=='ended'}<a class="secondary" href={'tel:'+callTimer.phoneDialed}>Open dialer</a><button class="primary" onclick={()=>{callTimer=endManualTimer(callTimer!);durationEdit=elapsedManualSeconds(callTimer);}} disabled={loggingCall||callRetryPending}>End Call</button>{/if}</div>{#if callTimer.phase==='ended'}<label>Duration override (seconds)<input type="number" min="0" max="86400" step="1" bind:value={durationEdit} disabled={loggingCall||callRetryPending}/></label>{/if}</div>{/if}
+  <div class="smart-call-context"><small>Last recorded result: {callLead.lastCallOutcome?.replaceAll('_',' ')||'Not recorded'}</small><button class="text-button" disabled={!!callTimer||loggingCall||callRetryPending} onclick={()=>{const l=callLead!;if(closeCallPanel())openEdit(l);}}>Edit lead details</button></div>
+  {#if callSaveNotice}<div class="message success" role="status">{callSaveNotice}</div>{/if}
+  {#if error}<div class="message error" role="alert">{error}</div>{/if}
+  <div class="call-quick-outcomes" aria-label="Quick call outcomes">{#each [{key:'answered',label:'Answered'},{key:'interested',label:'Interested'},{key:'callback',label:'Call back'},{key:'no_answer',label:'No answer'},{key:'busy',label:'Busy'},{key:'switched_off',label:'Switched off'},{key:'not_interested',label:'Not interested'}] as option}<button type="button" class:active={callOutcome===option.key} class="secondary" disabled={loggingCall||callRetryPending} onclick={()=>callOutcome=option.key as CallOutcome}>{option.label}</button>{/each}</div>
+  {#if callOutcome==='callback'}<label class="smart-check"><input type="checkbox" bind:checked={connectedReported} disabled={loggingCall||callRetryPending}/> Customer spoke during this call</label>{/if}
+  <div class="call-form-grid"><label>Next follow-up date<input type="date" bind:value={nextCallDate} disabled={loggingCall||callRetryPending} min={today()}/><span class="call-date-shortcuts"><button class="text-button" disabled={loggingCall||callRetryPending} onclick={()=>setQuickFollowUp(1)}>Tomorrow</button><button class="text-button" disabled={loggingCall||callRetryPending} onclick={()=>setQuickFollowUp(3)}>In 3 days</button></span></label><label>Time (IST, optional)<input type="time" bind:value={nextCallTime} disabled={loggingCall||callRetryPending}/></label><label class="wide">Call notes<textarea bind:value={callNotes} disabled={loggingCall||callRetryPending} rows="2" maxlength="1200" placeholder="Short outcome / next action"/></label></div>
+  <div class="smart-mini-history"><h3>Recent call history</h3>{#each callMiniHistory as item(item.id)}<div><b>{item.outcome.replaceAll('_',' ')}</b><small>{formatTimestamp(item.createdAt)} · {item.actor||'Staff name not recorded'} · {item.talkDurationSeconds===null?'Duration not recorded':durationLabel(item.talkDurationSeconds)+' talk estimate'}</small><span>{item.notes}</span></div>{:else}<small>No recent call records loaded.</small>{/each}</div>
+  <div class="smart-panel-actions"><button class="secondary" disabled={callDraftDirty()||loggingCall||callRetryPending||['converted','lost'].includes(callLead.stage)} onclick={()=>void openSavedLeadOrder(callLead!)}>Create order / bill</button><button class="secondary" onclick={()=>findWhatsAppChat(uid,callLead!.mobile)} disabled={callDraftDirty()||callRetryPending}>Open WhatsApp chat</button></div>
+  <div class="modal-foot"><small>Manual timer only; missed calls contribute zero talk. Future exact follow-up required for open leads.</small><button class="secondary" onclick={()=>saveCallLog(false)} disabled={loggingCall||callTimer!==null&&callTimer.phase!=='ended'}>{callRetryPending?'Retry unchanged':'Save call'}</button><button class="primary" onclick={()=>saveCallLog(true)} disabled={loggingCall||callTimer!==null&&callTimer.phase!=='ended'}>{loggingCall?'Saving…':'Save & Next Lead →'}</button></div>
+ </div>
+ </div>
 {/if}
 
 {#if historyLead}
