@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'functions/src/whatsapp/visualSigned*'
+      - 'functions/src/whatsapp/visualRuntime*'
       - 'functions/src/whatsapp/visualServiceReplyProvider.ts'
       - 'functions/src/whatsapp/whatsappServiceTransport.ts'
       - 'functions/src/whatsapp/ctwaReplyWorker.ts'
@@ -11,6 +12,7 @@ on:
       - 'functions/src/whatsapp/whatsappWebhookSignature.ts'
       - 'functions/src/whatsapp/webhook.ts'
       - 'functions/test/visualSigned*'
+      - 'functions/test/visualRuntime*'
       - 'functions/test/visualServiceReplyProvider.test.mjs'
       - '.github/workflows/visual-signed-planner-validation.yml'
 permissions:
@@ -35,3 +37,7 @@ jobs:
           printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18565},"ui":{"enabled":false},"singleProjectMode":true}}' > .visual-signed-ci.json
           trap 'rm -f .visual-signed-ci.json' EXIT
           npx firebase emulators:exec --config .visual-signed-ci.json --project demo-visual-signed-planner --only firestore "GCLOUD_PROJECT=demo-visual-signed-planner node --test functions/test/visualSignedWorkflowRuntime.emulator.mjs"
+      - run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18566},"ui":{"enabled":false},"singleProjectMode":true}}' > .visual-control-ci.json
+          trap 'rm -f .visual-control-ci.json' EXIT
+          npx firebase emulators:exec --config .visual-control-ci.json --project demo-visual-runtime-control --only firestore "GCLOUD_PROJECT=demo-visual-runtime-control node --test functions/test/visualRuntimeControl.emulator.mjs"
