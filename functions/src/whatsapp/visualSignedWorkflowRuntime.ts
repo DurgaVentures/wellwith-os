@@ -1,14 +1,14 @@
 /** Visual signed planning / reservation foundation. Real provider routing is
  * not included. Production compile switch stays hard OFF. The only queue
  * and acceptance store reused are the existing linear runtime collections. */
-import {createHash,createHmac,timingSafeEqual} from 'node:crypto';
+import {createHash} from 'node:crypto';
 import {getApps} from 'firebase-admin/app';
 import {FieldValue,Timestamp,getFirestore,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {readAutomationControl,automationEventAllowed,automationRevisionAllowed} from './conversationAutomationControl.js';
 import {reviewVisualRuntime,VISUAL_RUNTIME_CAPABILITY} from './automationWorkflowPublication.js';
 import {VISUAL_ADAPTER_MODE,buildVisualServicePayload,resolveVisualReply,visualJobId,type Identity,type SignedIngress,type WaitIdentity} from './visualSignedReplyAdapter.js';
 import {matchVisualText,planVisualSegment} from './visualSignedSegmentPlan.js';
-import type {WorkflowGraph} from './automationWorkflowModel.js';
+import {validSignature} from './whatsappWebhookSignature.js';
 
 export const VISUAL_SIGNED_PLANNING_ENABLED=false;
 type Row=Record<string,any>;
@@ -109,7 +109,7 @@ async function reserveCore(db:Firestore,id:string,scope:Scope,now:number){
     now>=j.eventAtMs&&now-j.eventAtMs<DAY&&automationRevisionAllowed(control,j.controlRevision,j.eventAtMs)&&!stopRows.some(x=>x.exists)&&
     !!c&&c.state==='awaiting_send'&&c.pendingJobId===id&&c.runId===j.runId&&c.lastInboundId===j.messageId&&c.hops===j.ordinal&&c.controlRevision===j.controlRevision&&
     q?.source==='signed_whatsapp_webhook'&&q.mode===VISUAL_ADAPTER_MODE&&q.state==='queued'&&q.jobId===id&&q.payloadDigest===j.payloadDigest&&q.eventAtMs===j.eventAtMs&&q.waIdHash===hash(j.waId)&&same(q.scope,scope)&&
-    m?.visualWorkflowClaimId===j.messageId&&m.direction==='inbound'&&m.waId===j.waId&&m.phoneNumberId===scope.phoneNumberId&&wamid(m.wamid)&&hash(scope.phoneNumberId+':'+m.wamid)===j.messageId&&m.messageAt instanceof Timestamp&&m.messageAt.toMillis()===j.eventAtMs&&!m.adInquiryEvidenceId&&!m.ownerPaymentPilotEvidenceId&&!m.linearWorkflowEvidenceId&&!m.privateGraphPilotEvidenceId&&
+    m?.visualWorkflowClaimId===j.messageId&&m.direction==='inbound'&&m.waId===j.waId&&m.phoneNumberId===scope.phoneNumberId&&wamid(m.wamid)&&hash(scope.phoneNumberId+':'+m.wamid)===j.messageId&&m.messageAt instanceof Timestamp&&m.messageAt.toMillis()===j.eventAtMs&&!m.adInquiryEvidenceId&&!m.ownerPaymentPilotEvidenceId&&!m.privateGraphPilotEvidenceId&&
     cd?.waId===j.waId&&cd.phoneNumberId===scope.phoneNumberId&&!cd.ctwaTracked&&cd.lastInboundAt instanceof Timestamp&&cd.lastInboundAt.toMillis()===j.eventAtMs&&
     !!step?.outbound&&digest(step)===digest(j.step)&&step.hops+j.baseHops===j.ordinal&&digest([j.payload,j.choices,j.step])===j.payloadDigest;
   if(good)try{good=visualJobId(j as Identity,j.messageId,j.ordinal)===id;const p=j.payload;if(step!.outbound!.action==='text'){good=good&&digest(buildVisualServicePayload(j.waId,step!.outbound!.body).payload)===digest(p)&&Array.isArray(j.choices)&&j.choices.length===0;}else{const nonce=Array.isArray(p?.interactive?.action?.buttons)?p.interactive.action.buttons.map((b:Row)=>typeof b.reply?.id==='string'?b.reply.id.slice(4):''):[];let index=0;const built=buildVisualServicePayload(j.waId,step!.outbound!.body,step!.outbound!.buttons,()=>nonce[index++]);good=good&&digest(built.payload)===digest(p)&&digest(built.choices)===digest(j.choices);}}catch{good=false;}
@@ -143,7 +143,7 @@ export function visualRuntimeEmulatorHarness(db:Firestore){
  const project='demo-visual-signed-planner',app=getApps().find(a=>a.name==='visual-signed-test'&&a.options.projectId===project);
  if(!app||getFirestore(app)!==db||process.env.GCLOUD_PROJECT!==project||process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:18565')throw Error('Isolated runtime emulator only.');
  return {inspectSigned:async(tx:Transaction,raw:Buffer,signature:string,secret:string,scope:Scope,claimedByOther:boolean,now:number)=>{
-  const expected='sha256='+createHmac('sha256',secret).update(raw).digest('hex');if(!/^sha256=[a-f0-9]{64}$/.test(signature)||!timingSafeEqual(Buffer.from(signature),Buffer.from(expected)))return null;
+  if(!validSignature(raw,signature,secret))return null;
   let p:Row;try{p=JSON.parse(raw.toString('utf8'));}catch{return null;}
   const entry=p?.entry?.[0],change=entry?.changes?.[0],v=change?.value,m=v?.messages?.[0];if(p?.object!=='whatsapp_business_account'||p.entry.length!==1||entry.changes.length!==1||change.field!=='messages'||v.messaging_product!=='whatsapp'||v.messages.length!==1||!m)return null;
   const cid=hash(scope.phoneNumberId+':'+m.from),messageId=hash(scope.phoneNumberId+':'+m.id),conversation=(await tx.get(db.doc(conversationPath(cid)))).data(),existing=await tx.get(db.doc(conversationPath(cid)+'/messages/'+messageId));if(existing.exists)return null;
