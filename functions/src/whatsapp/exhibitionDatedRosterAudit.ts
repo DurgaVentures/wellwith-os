@@ -15,13 +15,13 @@ const indiaDate=(x:unknown)=>x instanceof Timestamp?new Date(x.toMillis()+198000
 const phone=(x:unknown)=>{if(typeof x!=='string'||!/^[+0-9 ()-]+$/.test(x.trim()))return '';let n=x.replace(/\D/g,'');if(n.length===12&&n.startsWith('91'))n=n.slice(2);if(n.length===11&&n.startsWith('0'))n=n.slice(1);return /^[6-9]\d{9}$/.test(n)?n:'';};
 const key=(x:unknown)=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(x)&&!/^__.*__$/.test(x);
 const hold=(reason:string)=>({state:'review_required' as const,reason,marketingEligible:0,sendEnabled:false,phonesExposed:false});
-type Customer=CrmRosterRow&{source?:unknown;acquisitionEventId?:unknown;acquisitionEventName?:unknown};
-type Source={kind:'sale'|'capture'|'import';id:string;customerId:string;mobile:string;normalizedMobile?:string;eventId:string;date:string;eventName?:string;venue?:string;city?:string;location?:string;startDate?:string;endDate?:string;status?:string;channel?:string;transactionChannel?:string;source?:string;rowDigest?:string;purchaseKind?:string;invoiceNo?:string};
+type Customer=CrmRosterRow&{source?:unknown;acquisitionEventId?:unknown;acquisitionEventName?:unknown;customerRevision?:string};
+type Source={kind:'sale'|'capture'|'import';id:string;customerId:string;mobile:string;normalizedMobile?:string;eventId:string;date:string;eventName?:string;venue?:string;city?:string;location?:string;startDate?:string;endDate?:string;status?:string;channel?:string;transactionChannel?:string;source?:string;rowDigest?:string;purchaseKind?:string;invoiceNo?:string;sourceRevision?:string};
 type Count={rows:number;customers:Set<string>};
 const add=(map:Map<string,Count>,kind:string,customerId='')=>{const c=map.get(kind)??{rows:0,customers:new Set<string>()};c.rows++;if(customerId)c.customers.add(customerId);map.set(kind,c);};
 const readonlyCounts=(m:Map<string,Count>)=>Object.fromEntries([...m].map(([k,c])=>[k,{rows:c.rows,customers:c.customers.size}]));
 const conflicts=(r:Source,e:EventSnapshot)=>!!(r.eventName&&r.eventName!==e.eventName||r.venue&&r.venue!==e.venue||r.city&&r.city!==e.city||r.location&&r.location!==e.venue+', '+e.city||r.startDate&&r.startDate!==e.startDate||r.endDate&&r.endDate!==e.endDate);
-export function planDatedExhibitionAudit(customers:Customer[],events:EventSnapshot[],assignedIds:string[],sources:Source[],asOf=indiaDate(Timestamp.now())){
+export function planDatedExhibitionAudit(customers:Customer[],events:EventSnapshot[],assignedIds:string[],sources:Source[],asOf=indiaDate(Timestamp.now()),onExactCandidate?:(c:Customer,r:Source,e:EventSnapshot)=>void){
  if(!day(asOf)||customers.length>MAX_CRM_ROSTER||events.length>51||sources.length>bounded*3||events.some(e=>!day(e.startDate)||!day(e.endDate)||e.startDate>e.endDate)||new Set(events.map(e=>e.id)).size!==events.length)return hold('source_or_event_cap');
  const canonical=events.filter(e=>e.id!==LEGACY_POS_EVENT_ID),legacy=events.find(e=>e.id===LEGACY_POS_EVENT_ID),byId=new Map<string,Customer>(),byPhone=new Map<string,Set<string>>();
  for(const c of customers){if(!key(c.id)||byId.has(c.id))return hold('ambiguous_customer_roster');byId.set(c.id,c);for(const n of [phone(c.mobile),phone(c.mobileNormalized),phone(c.alternateMobile)])if(n){const set=byPhone.get(n)??new Set<string>();set.add(c.id);byPhone.set(n,set);}}
@@ -66,7 +66,7 @@ export function planDatedExhibitionAudit(customers:Customer[],events:EventSnapsh
   if(conflicts(r,e)){add(reason,'contradictory_event_metadata',c.id);continue;}
   if(kind==='imported_purchase_date_review'){result.imported.add(c.id);imported.add(c.id);continue;}
   if(kind.includes('mobile_only')){result.mobile.add(c.id);mobileOnly.add(c.id);continue;}
-  result.exact.add(c.id);candidate.add(c.id);
+  result.exact.add(c.id);candidate.add(c.id);onExactCandidate?.(c,r,e);
   if(r.eventName&&r.eventName===e.eventName&&(r.location===e.venue+', '+e.city||r.venue===e.venue&&r.city===e.city))result.metadata.add(c.id);
   const candidateEvents=eventCandidates.get(c.id)??new Set<string>();candidateEvents.add(e.id);eventCandidates.set(c.id,candidateEvents);
  }
