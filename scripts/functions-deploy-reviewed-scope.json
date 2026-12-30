@@ -27,6 +27,6 @@
     ".github/workflows/deploy-role-claim-functions.yml": "ad67fa278ca00e2cd2489063f47e887bd243a528",
     ".github/workflows/one-time-crm-lead-cleanup.yml": "ae78f007d9aef3f1919ae5cd4bf5f905b214337d",
     "scripts/deploy-functions-serial.mjs": "437e4c24061fc9af06b4fb02bfe5fa3ca8cbb807",
-    "tests/functions-deploy-serial.test.mjs": "1c70a8c858038d1eb52fd65feb5fa46b51ed01d7"
+    "tests/functions-deploy-serial.test.mjs": "20c55e9339121d85c378f92a37e2187981b6e3cb"
   }
 }
