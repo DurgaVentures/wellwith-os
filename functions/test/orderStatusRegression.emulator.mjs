@@ -5,7 +5,8 @@ import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url);
 const express=createRequire(require.resolve('firebase-functions/v2/https'))('express');
 import {initializeApp} from 'firebase-admin/app';
-import {getFirestore} from 'firebase-admin/firestore';
+import {getFirestore,Timestamp} from 'firebase-admin/firestore';
+import {manageOnlineOrders} from '../lib/customerStore/onlineOrders.js';
 import {verifyCustomerCheckoutPayment,recordVerifiedRazorpayWebhookEvent,razorpayCustomerWebhook} from '../lib/customerStore/razorpay.js';
 import {syncCustomerOrderDispatchStatus} from '../lib/customerStore/syncDispatchStatus.js';
 assert.equal(process.env.GCLOUD_PROJECT,'demo-order-status-guard');
@@ -76,5 +77,16 @@ try{
   await dispatch.update({status});await syncCustomerOrderDispatchStatus.run({params:{saleId},data:{after:await dispatch.get()}});
   assert.equal((await ref.get()).data().status,status);
  }
+ // Both canonical writers set the immutable delivery revision only on the real transition.
+ await db.doc('users/fixture-dispatch').set({status:'active',role:'dispatch'});
+ await ref.update({status:'dispatched',crmDeliveryRevisionAt:null});await dispatch.update({status:'dispatched'});
+ await manageOnlineOrders.run({auth:{uid:'fixture-dispatch'},data:{action:'updateStatus',orderId:id,status:'delivered'}});
+ const appRevision=(await ref.get()).get('crmDeliveryRevisionAt');assert.ok(appRevision instanceof Timestamp);
+ await syncCustomerOrderDispatchStatus.run({params:{saleId},data:{after:await dispatch.get()}});assert.ok((await ref.get()).get('crmDeliveryRevisionAt').isEqual(appRevision));
+ await dispatch.update({status:'returned'});await syncCustomerOrderDispatchStatus.run({params:{saleId},data:{after:await dispatch.get()}});assert.equal((await ref.get()).get('crmDeliveryRevisionAt'),null);
+ await ref.update({status:'dispatched',crmDeliveryRevisionAt:null});await dispatch.update({status:'delivered'});
+ await syncCustomerOrderDispatchStatus.run({params:{saleId},data:{after:await dispatch.get()}});const mirrorRevision=(await ref.get()).get('crmDeliveryRevisionAt');assert.ok(mirrorRevision instanceof Timestamp);
+ await dispatch.update({trackingNumber:'SYNTHETIC'});await syncCustomerOrderDispatchStatus.run({params:{saleId},data:{after:await dispatch.get()}});assert.ok((await ref.get()).get('crmDeliveryRevisionAt').isEqual(mirrorRevision));
+ await dispatch.update({status:'cancelled'});await syncCustomerOrderDispatchStatus.run({params:{saleId},data:{after:await dispatch.get()}});assert.equal((await ref.get()).get('crmDeliveryRevisionAt'),null);
  console.log('Actual synthetic payment transactions and dispatch mirror regression fixtures passed.');
 }finally{globalThis.fetch=originalFetch;await new Promise(resolve=>server.close(resolve));}

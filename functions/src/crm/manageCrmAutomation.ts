@@ -1,0 +1,42 @@
+import {createHash} from 'node:crypto';
+import {getFirestore,Timestamp,FieldValue,type Firestore} from 'firebase-admin/firestore';
+import {onCall,HttpsError} from 'firebase-functions/v2/https';
+import {callableCors} from '../config/cors.js';
+import {CRM_AUTOMATION_SETTINGS,CRM_INDEX_REVISION,crmAutomationConfig} from './crmAutomationConfig.js';
+import {CRM_OPEN_STAGES} from './crmTelecallingSchema.js';
+const runtime='wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
+const id=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(x)&&!/^__.*__$/.test(x);
+const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v);
+const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
+const owner=(d:any,role:string)=>d?.status==='active'&&['owner','super_admin'].includes(role)&&d.role===role;
+async function probeIndexes(db:Firestore,uid:string){
+ const leads=db.collection('leads'),own=leads.where('assignedToUid','==',uid),now=Timestamp.now(),day=new Date(Date.now()+19800000).toISOString().slice(0,10),tasks=db.collection('crmReorderFollowUps'),activity=db.collectionGroup('activities');
+ await Promise.all([
+ own.where('stage','in',[...CRM_OPEN_STAGES]).where('nextFollowUpAt','<=',now).orderBy('nextFollowUpAt').limit(1).get(),
+ leads.where('stage','in',[...CRM_OPEN_STAGES]).where('nextFollowUpAt','<=',now).orderBy('nextFollowUpAt').limit(1).get(),
+ own.where('stage','==','new').limit(1001).count().get(),
+ own.where('stage','==','new').orderBy('createdAt').limit(1).get(),leads.where('stage','==','new').orderBy('createdAt').limit(1).get(),
+ tasks.where('assignedToUid','==',uid).where('state','==','open').where('dueAt','<=',now).orderBy('dueAt').limit(1).get(),
+ tasks.where('state','==','open').where('dueAt','<=',now).orderBy('dueAt').limit(1).get(),
+ activity.where('type','==','call').where('createdAt','<=',now).orderBy('createdAt').limit(1).get(),
+ activity.where('createdBy','==',uid).where('type','==','call').where('createdAt','<=',now).orderBy('createdAt').limit(1).get(),
+ own.where('stage','in',[...CRM_OPEN_STAGES]).where('followUpDate','<=',day).orderBy('followUpDate').limit(1).get(),
+ leads.where('stage','in',[...CRM_OPEN_STAGES]).where('followUpDate','<=',day).orderBy('followUpDate').limit(1).get()
+ ]);
+}
+export const manageCrmAutomation=onCall({cors:callableCors,region:'asia-south1',serviceAccount:runtime},async request=>{
+ const uid=request.auth?.uid,role=String(request.auth?.token?.role??'');if(!uid)throw new HttpsError('unauthenticated','Sign in first.');
+ const db=getFirestore(),profile=db.doc('users/'+uid),ref=db.doc(CRM_AUTOMATION_SETTINGS),check=async()=>{if(!owner((await profile.get()).data(),role))throw new HttpsError('permission-denied','Owner or Super Admin required.');};await check();const i=request.data??{};
+ if(i.action==='status'){const [s,products]=await Promise.all([ref.get(),db.collection('products').where('status','==','active').limit(201).get()]);await check();if(products.size>200)throw new HttpsError('resource-exhausted','Product catalogue needs narrower review.');const c=crmAutomationConfig(s.data());return {version:Number(s.get('version')??0),ready:c.ready,roundRobinWorkloadEnabled:c.roundRobinWorkloadEnabled,staleEnabled:c.staleEnabled,overdueEnabled:c.overdueEnabled,reorderEnabled:c.reorderEnabled,staleSlaMinutes:c.staleSlaMinutes,reorderDays:c.reorderDays,eligibleProductIds:c.eligibleProductIds,products:products.docs.map(d=>({id:d.id,name:String(d.get('name')??'').slice(0,150),sku:String(d.get('sku')??'').slice(0,80)}))};}
+ if(i.action!=='save'||Object.keys(i).sort().join(',')!=='action,eligibleProductIds,expectedVersion,overdueEnabled,reorderDays,reorderEnabled,requestId,roundRobinWorkloadEnabled,staleEnabled,staleSlaMinutes'||!uuid(i.requestId)||!Number.isSafeInteger(i.expectedVersion)||i.expectedVersion<0||typeof i.roundRobinWorkloadEnabled!=='boolean'||typeof i.staleEnabled!=='boolean'||typeof i.overdueEnabled!=='boolean'||typeof i.reorderEnabled!=='boolean'||!Number.isSafeInteger(i.staleSlaMinutes)||i.staleSlaMinutes<10||i.staleSlaMinutes>240||!Number.isSafeInteger(i.reorderDays)||i.reorderDays<25||i.reorderDays>30||!Array.isArray(i.eligibleProductIds)||i.eligibleProductIds.length>100||!i.eligibleProductIds.every(id)||new Set(i.eligibleProductIds).size!==i.eligibleProductIds.length||i.reorderEnabled&&!i.eligibleProductIds.length)throw new HttpsError('invalid-argument','Check automation settings and eligible products.');
+ const input={roundRobinWorkloadEnabled:i.roundRobinWorkloadEnabled,staleReassignmentEnabled:i.staleEnabled,overdueAlertsEnabled:i.overdueEnabled,reorderFollowUpsEnabled:i.reorderEnabled,staleSlaMinutes:i.staleSlaMinutes,reorderDays:i.reorderDays,reorderEligibleProductIds:[...i.eligibleProductIds].sort()},fingerprint=hash(JSON.stringify([uid,i.expectedVersion,input])),receipt=db.doc('crmAutomationSettingsReceipts/'+hash(uid+':'+i.requestId.toLowerCase()));
+ const saved=await receipt.get();if(saved.exists){await check();if(saved.get('fingerprint')!==fingerprint)throw new HttpsError('already-exists','Settings request already used.');return {saved:true,replayed:true};}
+ // No worker activation until every exact production composite query succeeds.
+ if(i.roundRobinWorkloadEnabled||i.staleEnabled||i.overdueEnabled||i.reorderEnabled){try{await probeIndexes(db,uid);}catch{throw new HttpsError('failed-precondition','CRM indexes are not ready. Wait for the reviewed index deployment.');}}
+ return db.runTransaction(async tx=>{const [actor,current,prior]=await Promise.all([tx.get(profile),tx.get(ref),tx.get(receipt)]);if(!owner(actor.data(),role))throw new HttpsError('permission-denied','Owner access changed.');if(prior.exists){if(prior.get('fingerprint')!==fingerprint)throw new HttpsError('already-exists','Settings request already used.');return {saved:true,replayed:true};}if(Number(current.get('version')??0)!==i.expectedVersion)throw new HttpsError('failed-precondition','Automation settings changed. Refresh.');
+  const ps=input.reorderEligibleProductIds.length?await tx.getAll(...input.reorderEligibleProductIds.map((p:string)=>db.doc('products/'+p))):[];if(ps.some(p=>!p.exists||p.get('status')!=='active'))throw new HttpsError('failed-precondition','An eligible product changed.');
+  const now=Timestamp.now(),v=i.expectedVersion+1,enabled=i.roundRobinWorkloadEnabled||i.staleEnabled||i.overdueEnabled||i.reorderEnabled;
+  const since=(flag:boolean,field:string,oldFlag:string)=>flag?(current.get(oldFlag)===true&&current.get(field) instanceof Timestamp?current.get(field):now):null;
+  tx.set(ref,{...input,version:v,...(enabled?{indexRevision:CRM_INDEX_REVISION,verifiedIndexesAt:now}:{}),roundRobinWorkloadEnabledAt:since(i.roundRobinWorkloadEnabled,'roundRobinWorkloadEnabledAt','roundRobinWorkloadEnabled'),staleEnabledAt:since(i.staleEnabled,'staleEnabledAt','staleReassignmentEnabled'),overdueEnabledAt:since(i.overdueEnabled,'overdueEnabledAt','overdueAlertsEnabled'),reorderEnabledAt:since(i.reorderEnabled,'reorderEnabledAt','reorderFollowUpsEnabled'),updatedAt:FieldValue.serverTimestamp(),updatedBy:uid},{merge:true});tx.create(receipt,{fingerprint,version:v,createdBy:uid,createdAt:now});return {saved:true,replayed:false};
+ });
+});

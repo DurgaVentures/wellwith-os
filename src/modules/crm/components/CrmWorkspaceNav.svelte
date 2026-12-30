@@ -1,14 +1,14 @@
 <script lang="ts">
  type WorkspaceTab='call_now'|'leads'|'followups'|'post_sale'|'telecaller'|'team'|'manager'|'reports';
- type Props={activeTab:WorkspaceTab;dueCount:number;allCount:number;convertedCount:number;unassignedCount:number;showTelecaller:boolean;showManagement:boolean;onSelect:(tab:WorkspaceTab)=>void};
- let {activeTab,dueCount,allCount,convertedCount,unassignedCount,showTelecaller,showManagement,onSelect}:Props=$props();
+ type Props={activeTab:WorkspaceTab;dueCount:number;allCount:number;countIsRaw:boolean;convertedCount:number;unassignedCount:number;showTelecaller:boolean;showManagement:boolean;onSelect:(tab:WorkspaceTab)=>void};
+ let {activeTab,dueCount,allCount,countIsRaw,convertedCount,unassignedCount,showTelecaller,showManagement,onSelect}:Props=$props();
  let toolsOpen=$state(false);
  function select(tab:WorkspaceTab){toolsOpen=false;onSelect(tab);}
 </script>
 <nav class="crm-workspace-nav" aria-label="CRM workspace">
  <div class="primary-nav" role="group" aria-label="Workspace views">
   <button type="button" class:active={activeTab==='call_now'} aria-pressed={activeTab==='call_now'} onclick={()=>select('call_now')}>Call Now <span class="count">{dueCount}</span></button>
-  <button type="button" class:active={activeTab==='leads'} aria-pressed={activeTab==='leads'} onclick={()=>select('leads')}>All Leads <span class="count">{allCount}</span></button>
+  <button type="button" class:active={activeTab==='leads'} aria-pressed={activeTab==='leads'} onclick={()=>select('leads')}>All Leads <span class="count" title={countIsRaw?'CRM records, including any legacy post-sale entries':'Exact visible lead records'}>{allCount}</span></button>
   <button type="button" class:active={activeTab==='post_sale'} aria-pressed={activeTab==='post_sale'} onclick={()=>select('post_sale')}>Converted / Post-sale <span class="count" title="Recorded converted lead status, not a sale count">{convertedCount}</span></button>
   <button type="button" class:active={!['call_now','leads','post_sale'].includes(activeTab)} aria-expanded={toolsOpen} onclick={()=>toolsOpen=!toolsOpen}>Tools <span aria-hidden="true">⌄</span></button>
  </div>

@@ -28,5 +28,5 @@ export function callQueueRank(l:LeadQueueFields,now=Date.now()){
 }
 export function prioritizedCallQueue<T extends LeadQueueFields>(leads:T[],now=Date.now()){
  const priority=(v?:string)=>v==='high'?0:v==='low'?2:1;
- const seen=new Set<string>();return leads.flatMap(lead=>{if(seen.has(lead.id))return [];seen.add(lead.id);const rank=callQueueRank(lead,now);return rank?[{lead,...rank}]:[];}).sort((a,b)=>a.tier-b.tier||priority(a.lead.priority)-priority(b.lead.priority)||a.due-b.due||a.lead.id.localeCompare(b.lead.id));
+ const seen=new Set<string>();return leads.flatMap(lead=>{if(seen.has(lead.id))return [];seen.add(lead.id);const rank=callQueueRank(lead,now);return rank?[{lead,...rank}]:[];}).sort((a,b)=>a.tier-b.tier||a.due-b.due||priority(a.lead.priority)-priority(b.lead.priority)||a.lead.id.localeCompare(b.lead.id));
 }

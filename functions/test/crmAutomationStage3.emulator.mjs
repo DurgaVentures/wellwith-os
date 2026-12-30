@@ -1,0 +1,86 @@
+import {test,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID,createHash} from 'node:crypto';
+import {initializeApp} from 'firebase-admin/app';
+import {getFirestore,Timestamp} from 'firebase-admin/firestore';
+assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8787');
+initializeApp({projectId:'demo-crm-stage3-'+randomUUID().slice(0,8)});const db=getFirestore();after(()=>db.terminate());
+const {readCrmCallingQueue}=await import('../lib/crm/readCrmCallingQueue.js');
+const {reassignOneStale,flagOneOverdue,manageMyCrmAlerts}=await import('../lib/crm/crmTelecallingWorkers.js');
+const {processCrmDeliveredOrder,syncCrmReorderAssignment,manageCrmReorderFollowUps}=await import('../lib/crm/crmReorderFollowUps.js');
+const {CRM_AUTOMATION_SETTINGS,CRM_INDEX_REVISION}=await import('../lib/crm/crmAutomationConfig.js');
+const {runtimePath,processIncomingCrmLead}=await import('../lib/whatsapp/crmLeadWorkflow.js');
+const {followUpAnchor}=await import('../lib/crm/crmTelecallingSchema.js');
+const {indiaAttendanceClock}=await import('../lib/hr/attendanceSites.js');
+const ts=n=>Timestamp.fromMillis(n),now=Date.now(),day=new Date(now+19800000).toISOString().slice(0,10),yesterday=new Date(now+19800000-86400000).toISOString().slice(0,10);
+const set=(p,d)=>db.doc(p).set(d),h=x=>createHash('sha256').update(x).digest('hex');
+const lead=(id,extra={})=>set('leads/'+id,{leadNo:id,name:'Synthetic '+id,mobile:'9000072000',stage:'new',assignedToUid:'caller-a',source:'Store',createdAt:ts(now-10000),...extra});
+const caller=(action,input,uid='caller-a')=>action.run({auth:{uid,token:{role:uid==='owner'?'owner':'telecaller'}},data:input});
+await Promise.all(['caller-a','caller-b','caller-c','wrong'].map(id=>set('users/'+id,{role:'telecaller',status:'active',displayName:id})));
+await set('users/owner',{role:'owner',status:'active',displayName:'Owner'});
+await set('users/inactive',{role:'telecaller',status:'inactive'});
+test('indexed legacy and precise queues dedupe, exact role, bounded continuation and terminal exclusion',async()=>{
+ const past=followUpAnchor(yesterday),n=new Date(now+19800000-60000).toISOString(),precise=followUpAnchor(n.slice(0,10),n.slice(11,16));
+ await Promise.all([lead('legacy',{followUpDate:yesterday}),lead('precise',{followUpDate:precise.followUpDate,followUpPrecision:'minute',nextFollowUpAt:ts(precise.queueAtMs)}),lead('date-precision',{followUpDate:yesterday,followUpPrecision:'date',nextFollowUpAt:ts(past.queueAtMs)}),lead('terminal',{stage:'converted',followUpDate:yesterday}),lead('other',{assignedToUid:'caller-b',followUpDate:yesterday}),lead('PS-pseudo',{followUpDate:yesterday})]);
+ for(let i=0;i<31;i++)await lead('new-'+String(i).padStart(2,'0'),{createdAt:ts(now-5000+i),followUpDate:''});
+ let p=await readCrmCallingQueue(db,'caller-a','telecaller','overdue',null,now);
+ assert.deepEqual(new Set(p.rows.map(x=>x.id)),new Set(['legacy','precise','date-precision']));assert.equal(p.rows.length,3);
+ let a=await readCrmCallingQueue(db,'caller-a','telecaller','new',null,now),ids=a.rows.map(x=>x.id);assert.equal(ids.length,25);assert.ok(a.nextCursor);
+ let b=await readCrmCallingQueue(db,'caller-a','telecaller','new',a.nextCursor,now);assert.equal(new Set([...ids,...b.rows.map(x=>x.id)]).size,31);assert.equal(b.complete,true);
+ await assert.rejects(readCrmCallingQueue(db,'caller-a','manager','new',null,now),{code:'permission-denied'});await assert.rejects(readCrmCallingQueue(db,'inactive','telecaller','new',null,now),{code:'permission-denied'});
+ await assert.rejects(readCrmCallingQueue(db,'caller-a','telecaller','new',a.nextCursor,now+16*60000),{code:'failed-precondition'});
+ const management=await readCrmCallingQueue(db,'owner','owner','overdue',null,now);assert.ok(management.rows.some(x=>x.id==='other'));
+});
+const config={indexRevision:CRM_INDEX_REVISION,verifiedIndexesAt:ts(now-7200000),roundRobinWorkloadEnabled:true,roundRobinWorkloadEnabledAt:ts(now-7200000),staleReassignmentEnabled:true,overdueAlertsEnabled:true,reorderFollowUpsEnabled:true,staleEnabledAt:ts(now-7200000),overdueEnabledAt:ts(now-7200000),reorderEnabledAt:ts(now-7200000),staleSlaMinutes:30,reorderDays:28,reorderEligibleProductIds:['product-a']};
+test('overdue creates one staff alert, role denial, stale dismissal; no fake call',async()=>{
+ const n=new Date(now+19800000-60000).toISOString(),due=followUpAnchor(n.slice(0,10),n.slice(11,16));await lead('due',{stage:'follow_up',followUpDate:due.followUpDate,followUpPrecision:'minute',nextFollowUpAt:ts(due.queueAtMs),followUpAlertDueAt:ts(due.alertDueAtMs)});
+ assert.equal(await flagOneOverdue(db,'due',now),'off_or_changed');await set(CRM_AUTOMATION_SETTINGS,config);
+ const both=await Promise.all([flagOneOverdue(db,'due',now),flagOneOverdue(db,'due',now)]);assert.equal(both.filter(x=>x==='created').length,1);
+ const a=await caller(manageMyCrmAlerts,{action:'list'});assert.equal(a.rows.length,1);assert.equal(a.rows[0].leadId,'due');
+ await assert.rejects(caller(manageMyCrmAlerts,{action:'ack',alertId:a.rows[0].id},'wrong'),{code:'permission-denied'});
+ assert.equal((await caller(manageMyCrmAlerts,{action:'ack',alertId:a.rows[0].id})).acknowledged,true);assert.equal((await caller(manageMyCrmAlerts,{action:'ack',alertId:a.rows[0].id})).replayed,true);
+ assert.equal((await db.doc('leads/due').collection('activities').get()).size,0);
+});
+test('stale reassign uses same present RR, least open load, actual response guard and hard cap',async()=>{
+ const current=indiaAttendanceClock().date,suffix=current.replaceAll('-','');
+ for(const id of ['caller-a','caller-b','caller-c']){await set('staffAttendanceProfiles/'+id,{status:'active',employeeId:id,gpsRequired:false});await set('staffShiftSessions/'+id+'_'+suffix,{date:current,staffUid:id,employeeId:id,status:'checked_in',checkInAt:ts(Date.now()-1000)});}
+ const draftId=randomUUID();await set('whatsappWorkflowDrafts/'+draftId,{status:'draft',revision:1,definition:{trigger:{kind:'message_received',match:'',template:''},requireConsent:false,steps:[{kind:'create_crm_lead',value:'default',language:''}]}});
+ await set(runtimePath,{enabled:true,enabledBy:'owner',enabledAt:ts(now-7200000),version:1,draftId,draftRevision:1,routingMode:'present_round_robin',routingCursorDay:current,routingCursorUid:'caller-a'});
+ // Existing caller-b has one open record; caller-c has none. Lowest open load wins.
+ const convo=h('synthetic-stale'),wa='919000072000';await set('whatsappConversations/'+convo,{waId:wa,phoneNumberId:'synthetic'});
+ const base={source:'WhatsApp',whatsappConversationId:convo,assignmentSource:'round_robin',automaticAssignedToUid:'caller-a',automaticAssignmentHistoryId:'initial-proof',lastAssignmentHistoryId:'initial-proof',stage:'new',assignedAt:ts(Date.now()-31*60000),staleReviewAt:ts(Date.now()-60000),reassignCount:0};
+ await lead('stale',base);const at=Date.now();assert.equal(await reassignOneStale(db,'stale',at),'reassigned');let x=(await db.doc('leads/stale').get()).data();assert.equal(x.assignedToUid,'caller-c');assert.equal(x.reassignCount,1);assert.equal((await db.doc(runtimePath).get()).get('routingCursorUid'),'caller-c');assert.equal((await db.doc('leads/stale').collection('assignmentHistory').get()).size,1);
+ assert.equal(await reassignOneStale(db,'stale',at),'off_or_changed');
+ // The SLA toggle alone uses existing cyclic RR even when the next caller has more open records.
+ await db.doc(CRM_AUTOMATION_SETTINGS).update({roundRobinWorkloadEnabled:false,roundRobinWorkloadEnabledAt:null});await db.doc(runtimePath).update({routingCursorUid:'caller-a'});
+ await lead('extra-b',{assignedToUid:'caller-b'});await lead('extra-b2',{assignedToUid:'caller-b'});
+ await lead('stale-cyclic',base);assert.equal(await reassignOneStale(db,'stale-cyclic',Date.now()),'reassigned');assert.equal((await db.doc('leads/stale-cyclic').get()).get('assignedToUid'),'caller-b');
+ await db.doc(CRM_AUTOMATION_SETTINGS).update({roundRobinWorkloadEnabled:true,roundRobinWorkloadEnabledAt:ts(now-7200000)});
+
+ await lead('cap',{...base,reassignCount:3});assert.equal(await reassignOneStale(db,'cap',Date.now()),'escalated');assert.equal((await db.doc('leads/cap').get()).get('assignedToUid'),'caller-a');
+ await set('whatsappConversations/'+convo+'/messages/human',{direction:'outbound',phoneNumberId:'synthetic',waId:wa,senderUid:'caller-a',status:'sent',createdAt:Timestamp.now()});
+ await lead('human-worked',base);assert.equal(await reassignOneStale(db,'human-worked',Date.now()),'staff_replied');assert.equal((await db.doc('leads/human-worked').get()).get('assignedToUid'),'caller-a');
+ const unknown=h('unknown');await set('whatsappConversations/'+unknown,{waId:wa,phoneNumberId:'synthetic'});await set('whatsappConversations/'+unknown+'/messages/template',{direction:'outbound',phoneNumberId:'synthetic',waId:wa,status:'sent',createdAt:Timestamp.now()});await lead('unknown-outbound',{...base,whatsappConversationId:unknown});assert.equal(await reassignOneStale(db,'unknown-outbound',Date.now()),'outbound_review');
+ await lead('manual-changed',{...base,lastAssignmentHistoryId:'manual-proof'});assert.equal(await reassignOneStale(db,'manual-changed',Date.now()),'worked_or_ineligible');
+ await lead('already-called',{...base,lastCallAt:Timestamp.now()});assert.equal(await reassignOneStale(db,'already-called',Date.now()),'worked_or_ineligible');
+ // Two real existing incoming-workflow transactions, with the independent policy OFF/ON.
+ async function inbound(mobile){const waId='91'+mobile,provider='synthetic',wamid=randomUUID(),conversationId=h(provider+':'+waId),messageId=h(provider+':'+wamid);await set('whatsappConversations/'+conversationId,{waId,phoneNumberId:provider,customerName:'Synthetic inbound'});await set('whatsappConversations/'+conversationId+'/messages/'+messageId,{direction:'inbound',type:'text',phoneNumberId:provider,waId,wamid,createdAt:Timestamp.now()});assert.equal((await processIncomingCrmLead(db,conversationId,messageId,provider)).result,'created_assigned');return (await db.collection('leads').where('mobile','==',mobile).get()).docs[0].data();}
+ await db.doc(CRM_AUTOMATION_SETTINGS).update({roundRobinWorkloadEnabled:false,roundRobinWorkloadEnabledAt:null});await db.doc(runtimePath).update({routingCursorUid:'caller-a'});const cyclic=await inbound('9000072001');assert.equal(cyclic.assignedToUid,'caller-b');
+ await db.doc(CRM_AUTOMATION_SETTINGS).update({roundRobinWorkloadEnabled:true,roundRobinWorkloadEnabledAt:ts(now-7200000)});await db.doc(runtimePath).update({routingCursorUid:'caller-a'});const balanced=await inbound('9000072002');assert.equal(balanced.assignedToUid,'caller-c');assert.equal(balanced.automaticAssignedToUid,'caller-c');
+
+});
+test('exact delivered revision creates one reorder, current assignment/role, stale metadata, close and no historic catchup',async()=>{
+ await db.doc(CRM_AUTOMATION_SETTINGS).update({reorderEnabledAt:ts(now-31*86400000)});
+ const delivery=ts(now-29*86400000),product={productId:'product-a',sku:'PA',quantity:2},order={status:'delivered',crmDeliveryRevisionAt:delivery,customerId:'buyer',customerMobile:'9000072000',saleId:'sale-a',payment:{provider:'razorpay',status:'captured',paymentId:'payment-a'},items:[product]},convo=h('buyer');
+ await set('customers/buyer',{name:'Synthetic Buyer',mobile:'9000072000',status:'active'});await lead('buyer-lead',{customerId:'buyer',whatsappConversationId:convo});await set('whatsappConversations/'+convo,{waId:'919000072000',phoneNumberId:'synthetic'});
+ await set('sales/sale-a',{source:'customer_store_order',sourceOrderId:'order-a',status:'completed',channel:'online',paymentStatus:'paid',customerId:'buyer',sourcePaymentId:'payment-a',items:[product]});await set('customerStoreOrders/order-a',order);
+ const result=await Promise.all([processCrmDeliveredOrder(db,'order-a',{status:'dispatched'},order,delivery),processCrmDeliveredOrder(db,'order-a',{status:'dispatched'},order,delivery)]);
+ assert.equal(result.filter(x=>x==='created').length,1);const task=db.doc('crmReorderFollowUps/order-a');assert.equal((await task.get()).get('dueAt').toMillis(),delivery.toMillis()+28*86400000);assert.equal((await task.get()).get('assignedToUid'),'caller-a');assert.deepEqual((await task.get()).get('eligibleProducts'),[product]);assert.equal(await processCrmDeliveredOrder(db,'order-a',order,{...order,staffNote:'changed'},Timestamp.now()),'ignored');
+ await assert.rejects(caller(manageCrmReorderFollowUps,{action:'open',taskId:'order-a'},'wrong'),{code:'failed-precondition'});
+ const opened=await caller(manageCrmReorderFollowUps,{action:'open',taskId:'order-a'});assert.equal(opened.conversationId,convo);assert.deepEqual(opened.products,[product]);
+ await db.doc('leads/buyer-lead').update({assignedToUid:'caller-b'});await syncCrmReorderAssignment(db,'buyer-lead');assert.equal((await task.get()).get('assignedToUid'),'caller-b');
+ await assert.rejects(caller(manageCrmReorderFollowUps,{action:'open',taskId:'order-a'}),{code:'failed-precondition'});
+ await db.doc('customerStoreOrders/order-a').update({status:'returned',crmDeliveryRevisionAt:null});assert.equal(await processCrmDeliveredOrder(db,'order-a',order,{...order,status:'returned',crmDeliveryRevisionAt:null},Timestamp.now()),'closed_or_unchanged');assert.equal((await task.get()).get('state'),'cancelled');
+ assert.equal(await processCrmDeliveredOrder(db,'order-a',{status:'dispatched'},order,delivery),'existing');
+ assert.equal((await db.collection('customerReorderOrders').get()).size,0);assert.equal((await db.collection('sales').get()).size,1);
+});

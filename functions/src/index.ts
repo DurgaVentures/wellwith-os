@@ -154,3 +154,9 @@ export {notifyWhatsAppOrderService} from './whatsapp/orderServiceDelivery.js';
 export {readMetaAdsInsights} from './marketing/readMetaAdsInsights.js';
 
 export {manageWhatsAppConversationAutomation} from './whatsapp/conversationAutomationControl.js';
+
+// Stage 3 CRM queue, private staff reminders and future delivered-order reminders.
+export {readCrmCallingQueuePage} from './crm/readCrmCallingQueue.js';
+export {manageCrmAutomation} from './crm/manageCrmAutomation.js';
+export {flagCrmOverdueFollowUps,reassignStaleCrmLeads,manageMyCrmAlerts} from './crm/crmTelecallingWorkers.js';
+export {scheduleCrmReorderFromDelivery,syncCrmReorderLeadAssignment,manageCrmReorderFollowUps} from './crm/crmReorderFollowUps.js';
