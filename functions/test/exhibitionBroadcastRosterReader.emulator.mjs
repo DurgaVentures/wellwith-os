@@ -223,10 +223,32 @@ test('354-recipient approved image queue stages once and safely recovers same lo
  assert.equal((await readRecordedBroadcastScope(db,'fixture-owner','owner',requested,scope.receiptId)).state,'review_required');await assert.rejects(()=>readRecordedBroadcastScope(db,'fixture-cashier','cashier',requested),/Owner/);
  const reused=await readRecordedBroadcastScope(db,uid,role,requested,scope.receiptId);assert.equal(reused.receiptId,scope.receiptId);
  const spec=rehearseExhibitionInstallTemplate(),template={...spec,id:'2001',status:'APPROVED',components:[{type:'HEADER',format:'IMAGE',example:{header_handle:['synthetic sample never used']}},...spec.components]},provider=await readExactBroadcastTemplate('synthetic-only',async()=>new Response(JSON.stringify({data:[template]}),{status:200}));
- const image=await readBroadcastImagePreview(db,imageId,reader),input={physical:scope.physical,selection:scope.requested,templateId:'2001',requestId:'bulk-campaign',mapping:[{index:1,source:'exhibition_name'}],imageId,imageDigest:image.digest};
+ const image=await readBroadcastImagePreview(db,imageId,reader),input={physical:scope.physical,selection:scope.requested,cohortDigestVersion:2,templateId:'2001',requestId:'bulk-campaign',mapping:[{index:1,source:'exhibition_name'}],imageId,imageDigest:image.digest};
  const started=Date.now(),r=await reviewBroadcastQueue(db,uid,role,input,line,provider,reader);assert.equal(r.state,'campaign_review');assert.equal(r.count,count);assert.equal(r.missingEvidenceRows,1);
+ // Held-only churn must not invalidate a still-identical reviewed cohort.
+ await db.doc('customers/bulk-new').update({name:'Changed unrecorded name'});
+ await db.doc('customers/bulk-new-two').set({name:'Another unrecorded customer',mobile:'9000100998',mobileNormalized:'9000100998',crmSegmentChannel:'exhibition',acquisitionEventId:eventId,acquisitionEventName:'Fixture Bulk Exhibition',acquisitionEventCity:'Fixture City',status:'active'});
+ const unchanged=await reviewBroadcastQueue(db,uid,role,input,line,provider,reader);assert.equal(unchanged.count,count);assert.equal(unchanged.missingEvidenceRows,2);assert.equal(unchanged.digest,r.digest,'Unrecorded/held-only churn does not invalidate same exact recipients');
  const confirmed={digest:r.digest,count,confirmed:true,presentationDigest:r.presentationDigest},savedStarted=Date.now(),saved=await stageBroadcastQueue(db,uid,role,input,line,provider,confirmed,reader);assert.equal(saved.state,'review');assert.equal(saved.count,count);
  const recovered=await stageBroadcastQueue(db,uid,role,input,line,provider,confirmed,reader);assert.equal(recovered.id,saved.id);assert.equal(recovered.duplicate,true);const head=await db.doc('whatsappBroadcastCampaigns/'+saved.id).get();assert.equal(head.get('state'),'review');assert.equal((await head.ref.collection('recipients').get()).size,count);assert.equal((await head.ref.collection('recipients').where('state','==','queued').get()).size,count);assert.ok((await head.ref.collection('recipients').get()).docs.every(d=>d.get('eventId')===eventId&&d.get('customerId')!=='bulk-new'));
  assert.equal((await db.collection('whatsappBroadcastAttempts').where('campaignId','==',saved.id).get()).size,0);
+ // Production callable wire shape (not just the core stage helper). Mock only
+ // the provider's GET, with no message sends or live Storage needed here.
+ const originalFetch=globalThis.fetch,oldToken=process.env.WHATSAPP_ACCESS_TOKEN,wireTemplate={...spec,id:'2002',status:'APPROVED'};
+ let catalogueReads=0;process.env.WHATSAPP_ACCESS_TOKEN='synthetic-only';globalThis.fetch=async(url,opts)=>{assert.match(String(url),/message_templates/);assert.equal(opts?.method??'GET','GET');catalogueReads++;return new Response(JSON.stringify({data:[wireTemplate]}),{status:200});};
+ try{
+  const wire={...requested,useRecordedEvidence:true,sources:[],requestId:'bulk-wire-campaign',templateId:'2002',mapping:[{index:1,source:'exhibition_name'}]};
+  const wr=await invoke({action:'reviewCampaign',...wire});assert.equal(wr.state,'campaign_review');assert.equal(wr.count,count);assert.equal(wr.recordedEvidenceKey,scope.receiptId);
+  const wireReview={digest:wr.digest,count:wr.count,confirmed:true,presentationDigest:wr.presentationDigest};
+  await db.doc('customers/bulk-new-two').update({name:'Changed held-only name'});
+  const ws=await invoke({action:'stageCampaign',...wire,recordedEvidenceKey:wr.recordedEvidenceKey,review:wireReview});assert.equal(ws.state,'review');assert.equal(ws.count,count);
+  assert.equal((await invoke({action:'stageCampaign',...wire,recordedEvidenceKey:wr.recordedEvidenceKey,review:wireReview})).duplicate,true);
+  const wa=await invoke({action:'approveCampaign',campaignId:ws.id,review:wireReview});assert.equal(wa.state,'approved');assert.equal((await db.doc('whatsappBroadcastCampaigns/'+ws.id).get()).get('reviewInput.cohortDigestVersion'),2);
+  assert.equal((await db.collection('whatsappBroadcastAttempts').where('campaignId','==',ws.id).get()).size,0);
+  const changedWire={...wire,requestId:'bulk-wire-eligible-changed'},before=await invoke({action:'reviewCampaign',...changedWire});assert.equal(before.count,count);
+  await db.doc('customers/bulk-0').update({name:'Changed eligible customer name'});
+  await assert.rejects(()=>invoke({action:'stageCampaign',...changedWire,recordedEvidenceKey:before.recordedEvidenceKey,review:{digest:before.digest,count:before.count,confirmed:true,presentationDigest:before.presentationDigest}}),e=>e.code==='failed-precondition'&&e.details?.reason==='eligible_recipient_count_changed');
+  assert.equal(catalogueReads,6);
+ }finally{globalThis.fetch=originalFetch;if(oldToken===undefined)delete process.env.WHATSAPP_ACCESS_TOKEN;else process.env.WHATSAPP_ACCESS_TOKEN=oldToken;}
  console.log('354 synthetic exact rows: review '+(savedStarted-started)+'ms; stage+idempotent recovery '+(Date.now()-savedStarted)+'ms; complete fixture '+(Date.now()-now)+'ms. No provider POST.');
 });
