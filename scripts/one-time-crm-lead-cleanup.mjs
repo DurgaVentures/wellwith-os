@@ -42,12 +42,17 @@ export async function archiveOne(db, archive, original, stamp) {
 }
 export async function cleanup(db, stamp) {
   const archive=db.collection('crmLeadCleanupArchive').doc(RUN);
+  console.log('Cleanup phase: checking existing archive lock');
   const prior=await archive.get();
-  if(prior.exists) throw new Error('A cleanup audit already exists; refusing repeat execution.');
+  if(prior.exists) {console.log('Cleanup stopped: existing archive lock.');throw new Error('A cleanup audit already exists; refusing repeat execution.');}
+  console.log('Cleanup phase: reading lead source counts');
   const before=classify((await db.collection('leads').get()).docs);
+  console.log('Scope matches approved snapshot: '+before.valid);
   if(!before.valid) throw new Error('Live source counts differ from the approved scope; no records removed.');
   // One-time lock; reruns cannot expand the authorized scope or overwrite the backup.
+  console.log('Cleanup phase: creating one-time private archive lock');
   await archive.create({status:'running',approvedCounts:APPROVED,whatsappBefore:before.keep.length,startedAt:stamp()});
+  console.log('Cleanup phase: atomic lead archive and removal');
   const totals={archived:0,protected:0,changed:0,errors:0};
   let cursor=0;
   await Promise.all(Array.from({length:8},async()=>{
@@ -78,6 +83,6 @@ if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url))
       const app=initializeApp({credential:applicationDefault(),projectId:'wellwithosnew'});
       try { const result=await cleanup(getFirestore(app),()=>FieldValue.serverTimestamp()); console.log(JSON.stringify(result)); }
       finally {await deleteApp(app);}
-    } catch(e) {console.error('CRM cleanup stopped or requires review. No customer-level data has been logged.');process.exitCode=1;}
+    } catch(e) {console.error('CRM cleanup stopped or requires review. Error category: '+(typeof e?.code==='number'?e.code:typeof e?.code==='string'&&/^[a-zA-Z0-9_-]{1,50}$/.test(e.code)?e.code:'precondition_or_runtime')+'. No customer-level data has been logged.');process.exitCode=1;}
   }
 }
