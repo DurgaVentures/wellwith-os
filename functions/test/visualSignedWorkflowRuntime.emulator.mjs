@@ -1,9 +1,10 @@
 import {test,after} from 'node:test';import assert from 'node:assert/strict';
 import {createHash,createHmac} from 'node:crypto';
 import {initializeApp,deleteApp} from 'firebase-admin/app';import {getFirestore,Timestamp} from 'firebase-admin/firestore';
-import {VISUAL_SIGNED_PLANNING_ENABLED,visualRuntimeEmulatorHarness,writeSignedVisualInbound,inspectSignedVisualInbound} from '../lib/whatsapp/visualSignedWorkflowRuntime.js';
+import {VISUAL_SIGNED_PLANNING_ENABLED,VISUAL_SIGNED_DISPATCH_ENABLED,VISUAL_SIGNED_RECONCILIATION_ENABLED,visualRuntimeEmulatorHarness,writeSignedVisualInbound,inspectSignedVisualInbound,dispatchVisualSignedReply,captureVisualSignedProviderStatus} from '../lib/whatsapp/visualSignedWorkflowRuntime.js';
 import {VISUAL_RUNTIME_CAPABILITY,reviewVisualRuntime} from '../lib/whatsapp/automationWorkflowPublication.js';
 import {messageContent} from '../lib/whatsapp/messageContent.js';
+import {sendVisualReviewedServiceReply,VISUAL_CALLBACK_PREFIX} from '../lib/whatsapp/visualServiceReplyProvider.js';
 const project='demo-visual-signed-planner';if(process.env.GCLOUD_PROJECT!==project||process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:18565')throw Error('Exact emulator required');
 const app=initializeApp({projectId:project},'visual-signed-test'),db=getFirestore(app),h=s=>createHash('sha256').update(s).digest('hex'),d=v=>h(JSON.stringify(v));
 const scope={accountId:'1024692244044681',phoneNumberId:'1234'},sk=d(['automation-authoring-v1',scope.accountId,scope.phoneNumberId]),wid='10000000-0000-4000-8000-000000000001',base=1700000000000,secret='synthetic-signature-only';
@@ -30,10 +31,10 @@ async function intake(m,{claimed=false,valid=true,account=scope.accountId,line=s
   return plan.writes.find(x=>x.path.startsWith('whatsappLinearWorkflowOutbox/'))?.data.jobId??'terminal';
  });
 }
-async function accept(id,w,t){const reserve=await harness.reserve(id,scope,t);assert.ok(reserve);assert.equal(await harness.reserve(id,scope,t),null);assert.equal(await harness.preflight(id,scope,t+1),true);assert.equal(await harness.preflight(id,scope,t+2),false);assert.equal(await harness.finish(id,scope,w,t+3),true);return reserve.payload;}
+async function accept(id,w,t){const reserve=await harness.reserve(id,scope,t);assert.ok(reserve);assert.equal(await harness.reserve(id,scope,t),null);assert.equal(await harness.preflight(reserve,t+1),true);assert.equal(await harness.preflight(reserve,t+2),false);assert.equal(await harness.finish(reserve,w,t+3),true);return reserve.payload;}
 after(async()=>{await db.terminate();await deleteApp(app)});
 test('hard OFF production gate, synthetic signed first insert, nonce/WAMID loop and exact no duplicate',async()=>{
- await seed();assert.equal(VISUAL_SIGNED_PLANNING_ENABLED,false);
+ await seed();assert.equal(VISUAL_SIGNED_PLANNING_ENABLED,false);assert.equal(VISUAL_SIGNED_DISPATCH_ENABLED,false);assert.equal(VISUAL_SIGNED_RECONCILIATION_ENABLED,false);
  const to=recipient(1),first=text(to,'first',base);assert.equal(await intake(first,{valid:false}),null);assert.equal(await intake(first,{account:'wrong'}),null);assert.equal(await intake(first,{line:'9999'}),null);assert.equal(await intake(first,{claimed:true}),null);
  const off=await db.runTransaction(tx=>inspectSignedVisualInbound(db,tx,{scope,accountId:scope.accountId,phoneNumberId:scope.phoneNumberId,waId:to,wamid:first.id,messageId:mid(first.id),conversationId:cid(to),message:first,conversation:undefined,claimedByOther:false,now:base+1}));assert.equal(off,null);
  const [a,b]=await Promise.all([intake(first),intake(first)]);assert.equal([a,b].filter(Boolean).length,1);const id=a??b;assert.ok(id);assert.equal((await job(id).get()).get('schema'),2);
@@ -47,19 +48,54 @@ test('hard OFF production gate, synthetic signed first insert, nonce/WAMID loop 
  const payload2=await accept(id2,'wamid.accept-two',base+3000);assert.equal(payload2.interactive.body.text,'Choose b');
  assert.equal(await intake(click(to,'old-context',base+4000,'wamid.accept-one',token)),null);
  const id3=await intake(click(to,'third',base+4000,'wamid.accept-two',payload2.interactive.action.buttons[0].reply.id));assert.ok(id3);assert.equal((await job(id3).get()).get('payload.interactive.body.text'),'Choose a');
- assert.ok(await harness.reserve(id3,scope,base+4500));
+ const a3=await harness.reserve(id3,scope,base+4500);assert.ok(a3);
  await db.doc('whatsappConversationAutomationControls/'+cid(to)).set({schema:1,revision:1,mode:'paused',changedAt:Timestamp.fromMillis(base+4501),stoppedAt:null});
- assert.equal(await harness.preflight(id3,scope,base+4502),false);assert.equal((await job(id3).get()).get('state'),'held');
- assert.equal(await harness.finish(id3,scope,'wamid.must-not-accept',base+4503),false);
+ assert.equal(await harness.preflight(a3,base+4502),false);assert.equal((await job(id3).get()).get('state'),'held');
+ assert.equal(await harness.finish(a3,'wamid.must-not-accept',base+4503),false);
 });
 test('STOP, stale queue, 24-hour expiry and ambiguous outcome hold without retries',async()=>{
- const to=recipient(3),j=await intake(text(to,'stop-start',base+10000));assert.ok(j);assert.ok(await harness.reserve(j,scope,base+10500));
- assert.equal(await intake(text(to,'signed-stop',base+11000,'STOP')),'terminal');assert.equal(await harness.preflight(j,scope,base+11500),false);assert.equal((await job(j).get()).get('state'),'held');assert.equal(await intake(text(to,'after-stop',base+12000)),null);
+ const to=recipient(3),j=await intake(text(to,'stop-start',base+10000));assert.ok(j);const a=await harness.reserve(j,scope,base+10500);assert.ok(a);
+ assert.equal(await intake(text(to,'signed-stop',base+11000,'STOP')),'terminal');assert.equal(await harness.preflight(a,base+11500),false);assert.equal((await job(j).get()).get('state'),'held');assert.equal(await intake(text(to,'after-stop',base+12000)),null);
  const to2=recipient(4),j2=await intake(text(to2,'expired',base+20000));assert.ok(j2);assert.equal(await harness.reserve(j2,scope,base+20000+86400000),null);assert.equal((await job(j2).get()).get('state'),'held');
- const to3=recipient(5),j3=await intake(text(to3,'unknown',base+30000));assert.ok(await harness.reserve(j3,scope,base+30500));assert.equal(await harness.preflight(j3,scope,base+30501),true);assert.equal(await harness.finish(j3,scope,null,base+30502),false);assert.equal((await job(j3).get()).get('state'),'send_unknown');assert.equal(await harness.reserve(j3,scope,base+30503),null);assert.equal(await harness.preflight(j3,scope,base+30503),false);assert.equal(await intake(text(to3,'after-unknown',base+31000)),null);
+ const to3=recipient(5),j3=await intake(text(to3,'unknown',base+30000));const a3=await harness.reserve(j3,scope,base+30500);assert.ok(a3);assert.equal(await harness.preflight(a3,base+30501),true);assert.equal(await harness.finish(a3,null,base+30502),false);assert.equal((await job(j3).get()).get('state'),'send_unknown');assert.equal(await harness.reserve(j3,scope,base+30503),null);assert.equal(await harness.preflight(a3,base+30503),false);assert.equal(await intake(text(to3,'after-unknown',base+31000)),null);
  const to4=recipient(6),j4=await intake(text(to4,'stale-job',base+40000));await db.doc('whatsappConversations/'+cid(to4)).update({lastInboundAt:Timestamp.fromMillis(base+41000)});assert.equal(await harness.reserve(j4,scope,base+41500),null);
  const to5=recipient(7),j5=await intake(text(to5,'stop-existing',base+50000));await db.doc('whatsappInvoiceStops/'+cid(to5)).set({synthetic:true});assert.equal(await harness.reserve(j5,scope,base+50500),null);
  // Two accepted outbound timeline records, no duplicate/unknown speculative sends.
  assert.equal((await db.collection('whatsappLinearWorkflowAccepted').get()).size,2);
  assert.equal((await db.collection('whatsappConversations/'+cid(recipient(1))+'/messages').get()).docs.filter(x=>x.get('direction')==='outbound').length,2);
+});
+
+async function callback(a,w,state,at,{token=VISUAL_CALLBACK_PREFIX+a.attemptId,recipient=a.waId,account=scope.accountId,line=scope.phoneNumberId,valid=true,now=at+1000}={}){
+ const status={id:w,recipient_id:recipient,status:state,timestamp:String(at/1000),...(token===null?{}:{biz_opaque_callback_data:token})};
+ const raw=Buffer.from(JSON.stringify({object:'whatsapp_business_account',entry:[{id:account,changes:[{field:'messages',value:{messaging_product:'whatsapp',metadata:{phone_number_id:line},statuses:[status]}}]}]})),sig='sha256='+createHmac('sha256',valid?secret:'bad').update(raw).digest('hex');
+ return db.runTransaction(tx=>harness.reconcileSigned(tx,raw,sig,secret,now));
+}
+test('sealed unknown acceptance only exact signed callback, never recipient inference; byte-identical mock payload',async()=>{
+ const to=recipient(8),id=await intake(text(to,'sealed-start',base+60000));const a=await harness.reserve(id,scope,base+60500);assert.ok(a);
+ const invalid={...a,payloadDigest:'a'.repeat(64)};assert.equal(await harness.preflight(invalid,base+60501),false);
+ const modified=structuredClone(a);modified.wirePayload.interactive.body.text='wrong';assert.equal(await harness.preflight(modified,base+60501),false);
+ assert.equal(await harness.preflight(a,base+60501),true);assert.equal(await harness.preflight(a,base+60502),false);
+ let calls=0;const mock=async(url,opts)=>{calls++;assert.equal(url,'https://graph.facebook.com/v27.0/'+scope.phoneNumberId+'/messages');assert.equal(opts.body,JSON.stringify(a.wirePayload));throw Error('Synthetic ambiguous response');};
+ await assert.rejects(sendVisualReviewedServiceReply(scope.phoneNumberId,a,'synthetic-access',mock));assert.equal(calls,1);
+ assert.equal(await harness.finish(a,null,base+60502),false);assert.equal((await job(id).get()).get('state'),'send_unknown');
+ const w='wamid.callback-exact',at=base+61000;
+ assert.equal(await callback(a,w,'sent',at,{valid:false}),false);assert.equal(await callback(a,w,'sent',at,{token:null}),false);
+ assert.equal(await callback(a,w,'sent',at,{token:VISUAL_CALLBACK_PREFIX+'0'.repeat(64)}),false);assert.equal(await callback(a,w,'sent',at,{recipient:recipient(9)}),false);
+ assert.equal(await callback(a,w,'sent',at,{account:'other'}),false);assert.equal(await callback(a,w,'sent',at,{line:'9999'}),false);
+ assert.equal(await callback(a,w,'sent',base+59000),false);assert.equal((await job(id).get()).get('state'),'send_unknown');
+ assert.equal(await callback(a,w,'sent',at),true);assert.equal((await job(id).get()).get('state'),'accepted');
+ assert.equal(await callback(a,w,'read',at+1000,{token:null}),true);assert.equal(await callback(a,w,'sent',at+2000),true);
+ const row=await db.doc('whatsappConversations/'+cid(to)+'/messages/'+mid(w)).get();assert.equal(row.get('status'),'read');assert.equal(await callback(a,'wamid.conflicting','sent',at+3000),false);
+ assert.equal(await harness.finish(a,w,at+3001),true);assert.equal(await harness.reserve(id,scope,at+4000),null);assert.equal(calls,1);
+ const off=await dispatchVisualSignedReply(db,id,scope,async()=>{calls++;return w;},()=>at+4001);assert.equal(off,false);assert.equal(calls,1);
+ assert.equal(await db.runTransaction(tx=>captureVisualSignedProviderStatus(db,tx,scope.accountId,scope.phoneNumberId,{id:w,recipient_id:to,status:'sent',timestamp:String(at/1000),biz_opaque_callback_data:VISUAL_CALLBACK_PREFIX+a.attemptId},at+1000)),false);
+});
+test('same dispatcher mock once, exact failed callback holds, tampered persisted payload cannot preflight or settle',async()=>{
+ const to=recipient(9),id=await intake(text(to,'mock-dispatch',base+70000));let calls=0,t=base+70500;
+ const ok=await harness.dispatch(id,scope,async a=>sendVisualReviewedServiceReply(scope.phoneNumberId,a,'synthetic-access',async(url,opts)=>{calls++;assert.equal(opts.body,JSON.stringify(a.wirePayload));return new Response(JSON.stringify({contacts:[{wa_id:to}],messages:[{id:'wamid.mock-accepted'}]}));}),()=>++t);assert.equal(ok,true);assert.equal(calls,1);
+ assert.equal(await harness.dispatch(id,scope,async()=>{calls++;return 'wamid.duplicate';},()=>++t),false);assert.equal(calls,1);
+ const to2=recipient(10),j2=await intake(text(to2,'failed-callback',base+80000)),a2=await harness.reserve(j2,scope,base+80500);assert.equal(await harness.preflight(a2,base+80501),true);assert.equal(await harness.finish(a2,null,base+80502),false);
+ assert.equal(await callback(a2,'wamid.rejected','failed',base+81000),true);assert.equal((await job(j2).get()).get('state'),'held');assert.equal(await callback(a2,'wamid.rejected','sent',base+82000),false);
+ const to3=recipient(11),j3=await intake(text(to3,'tamper-queue',base+90000)),a3=await harness.reserve(j3,scope,base+90500);await job(j3).update({'payload.interactive.body.text':'tampered'});assert.equal(await harness.preflight(a3,base+90501),false);
+ const to4=recipient(12),j4=await intake(text(to4,'tamper-settle',base+100000)),a4=await harness.reserve(j4,scope,base+100500);assert.equal(await harness.preflight(a4,base+100501),true);await job(j4).update({'payload.interactive.body.text':'tampered'});assert.equal(await harness.finish(a4,'wamid.tampered',base+100502),false);assert.equal(await callback(a4,'wamid.tampered','sent',base+101000),false);
 });
