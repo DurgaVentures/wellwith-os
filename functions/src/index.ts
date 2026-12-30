@@ -138,3 +138,8 @@ export {manageWhatsAppPaymentLinkActivation} from './whatsapp/paymentLinkActivat
 
 export {manageWhatsAppBroadcastCentre} from './whatsapp/exhibitionBroadcastCallable.js';
 export {reviewExhibitionDatedRoster} from './whatsapp/exhibitionDatedRosterAudit.js';
+
+export {manageWhatsAppGraphConfigurations} from './whatsapp/workflowGraphConfiguration.js';
+export {manageWhatsAppLinearWorkflow} from './whatsapp/linearWorkflowRuntime.js';
+export {dispatchQueuedLinearKeywordReply} from './whatsapp/linearKeywordReplyWorker.js';
+export {manageWhatsAppLinearOwnerPilot} from './whatsapp/linearOwnerPilotActivation.js';

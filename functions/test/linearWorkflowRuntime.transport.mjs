@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import {createHash,createHmac,randomUUID} from 'node:crypto';
+import {initializeApp,deleteApp} from 'firebase-admin/app';
+import {getAuth} from 'firebase-admin/auth';
+import {getFirestore,Timestamp} from 'firebase-admin/firestore';
+import {inspectSignedCtwa} from '../lib/whatsapp/ctwaPrepaidRuntime.js';
+import {linearInboundClaimedByOther} from '../lib/whatsapp/linearWorkflowRuntime.js';
+import {WHATSAPP_BUSINESS_ACCOUNT_ID} from '../lib/whatsapp/templateSync.js';
+const project='demo-wa-linear-protected-transport';
+if(process.env.GCLOUD_PROJECT!==project||process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:8080'||process.env.FIREBASE_AUTH_EMULATOR_HOST!=='127.0.0.1:9099')throw Error('Demo transport only.');
+const app=initializeApp({projectId:project},'linear-protected-transport'),auth=getAuth(app),db=getFirestore(app);
+const sha=x=>createHash('sha256').update(x).digest('hex'),hash=x=>sha(JSON.stringify(x));
+const draftId=randomUUID(),definition={name:'Transport fixture',trigger:{kind:'keyword',match:'sea buckthorn',template:''},requireConsent:false,steps:[{kind:'reply_text',value:'Thanks for asking.',language:''},{kind:'add_tag',value:'Enquiry',language:''}]};
+const original={status:'draft',executionEnabled:false,revision:1,definition,fingerprint:hash(definition)};
+const url='http://127.0.0.1:5001/'+project+'/asia-south1/';
+async function identity(uid,role){
+ await auth.createUser({uid,email:uid+'@example.test',password:'fixture-password-123'});await db.doc('users/'+uid).set({uid,role,status:'active'});
+ const token=await auth.createCustomToken(uid),r=await fetch('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=fake',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,returnSecureToken:true})});
+ assert.equal(r.ok,true);return (await r.json()).idToken;
+}
+async function call(token,data,name='manageWhatsAppLinearWorkflow'){const r=await fetch(url+name,{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify({data})});return {status:r.status,body:await r.json()};}
+try{
+ const owner=await identity('owner-fixture','super_admin'),cashier=await identity('cashier-fixture','cashier');
+ await db.doc('whatsappWorkflowDrafts/'+draftId).set(original);
+ assert.equal((await call(null,{action:'status'})).body.error.status,'UNAUTHENTICATED');
+ assert.equal((await call(cashier,{action:'status'})).body.error.status,'PERMISSION_DENIED');
+ const review={action:'review',requestId:randomUUID(),expectedVersion:0,draftId,draftRevision:1};
+ const reviewed=await call(owner,review);assert.equal(reviewed.status,200,JSON.stringify(reviewed.body));assert.equal(reviewed.body.result.executionEnabled,false);
+ const publication={action:'publish',requestId:randomUUID(),expectedVersion:0,reviewToken:reviewed.body.result.reviewToken,confirmedServiceReply:true};
+ const p=await call(owner,publication);assert.equal(p.status,200,JSON.stringify(p.body));assert.equal(p.body.result.state,'published_configuration');assert.equal(p.body.result.executionEnabled,false);
+ assert.equal((await call(owner,publication)).body.result.replayed,true);
+ assert.equal((await call(owner,{...publication,requestId:randomUUID()})).body.error.status,'FAILED_PRECONDITION');
+ assert.equal((await call(null,{action:'status'},'manageWhatsAppLinearOwnerPilot')).body.error.status,'UNAUTHENTICATED');
+ assert.equal((await call(cashier,{action:'status'},'manageWhatsAppLinearOwnerPilot')).body.error.status,'PERMISSION_DENIED');
+ const ownerStatus=await call(owner,{action:'status'},'manageWhatsAppLinearOwnerPilot');assert.equal(ownerStatus.body.result.state,'not_armed');assert.equal(ownerStatus.body.result.runtimeReleaseEnabled,true);
+ assert.equal((await call(owner,{action:'review',requestId:randomUUID(),expectedVersion:1},'manageWhatsAppLinearOwnerPilot')).body.error.status,'FAILED_PRECONDITION');
+ const privateDoc=(await db.collection('whatsappLinearWorkflowHeads').limit(1).get()).docs[0];
+ for(const path of [privateDoc.ref.path,'whatsappLinearWorkflowActivations/probe','whatsappLinearWorkflowOutbox/probe']){
+  const rest='http://127.0.0.1:8080/v1/projects/'+project+'/databases/(default)/documents/'+path,headers={Authorization:'Bearer '+owner,'Content-Type':'application/json'};
+  assert.equal((await fetch(rest,{headers})).status,403);assert.equal((await fetch(rest,{method:'PATCH',headers,body:JSON.stringify({fields:{probe:{booleanValue:true}}})})).status,403);
+ }
+ // Actual HMAC registered webhook receives a mock inbound source while compiled release is available but private activation is absent/OFF. Only synthetic ordinary inbox message exists.
+ const line='999',recipient='919876500001',wamid='wamid.synthetic_transport',raw=JSON.stringify({object:'whatsapp_business_account',entry:[{id:WHATSAPP_BUSINESS_ACCOUNT_ID,changes:[{field:'messages',value:{messaging_product:'whatsapp',metadata:{phone_number_id:line},messages:[{id:wamid,from:recipient,type:'text',timestamp:String(Math.floor(Date.now()/1000)),text:{body:'sea buckthorn'}}]}}]}]});
+ const signature='sha256='+createHmac('sha256','synthetic-webhook-secret').update(raw).digest('hex');
+ const send=sig=>fetch(url+'whatsappWebhook',{method:'POST',headers:{'Content-Type':'application/json','x-hub-signature-256':sig},body:raw});
+ assert.equal((await send('sha256='+'0'.repeat(64))).status,401);
+ assert.equal((await send(signature)).status,200);
+ const msg=db.doc('whatsappConversations/'+sha(line+':'+recipient)+'/messages/'+sha(line+':'+wamid));assert.equal((await msg.get()).data().content.text,'sea buckthorn');
+ assert.equal((await msg.get()).data().linearWorkflowEvidenceId,undefined);
+ assert.equal((await send(signature)).status,200);
+ assert.equal((await db.collection('whatsappLinearWorkflowOutbox').limit(1).get()).empty,true);
+ // Even with compiled release ON, legacy activation or explicit private OFF
+ // cannot queue a real send. No activation callable is committed in this test.
+ const scope={accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:line},scopeId=hash(['linear-scope-v1',scope.accountId,line]),activation=db.doc('whatsappLinearWorkflowActivations/'+scopeId);
+ const sendFresh=async suffix=>{const obj=JSON.parse(raw),m=obj.entry[0].changes[0].value.messages[0];m.id='wamid.synthetic_'+suffix;m.timestamp=String(Math.floor(Date.now()/1000));const body=JSON.stringify(obj),sig='sha256='+createHmac('sha256','synthetic-webhook-secret').update(body).digest('hex');const res=await fetch(url+'whatsappWebhook',{method:'POST',headers:{'Content-Type':'application/json','x-hub-signature-256':sig},body});assert.equal(res.status,200);return sha(line+':'+m.id);};
+ await activation.set({schema:1,enabled:true,mode:'single_verified_recipient',scope,recipientHash:sha(recipient)});
+ const oldGate=await sendFresh('old_gate');assert.equal((await db.doc('whatsappLinearWorkflowEvidence/'+oldGate).get()).exists,false);
+ // Existing generic greeting configuration is enabled only in isolated emulator;
+ // an exact recent outbound forces a diagnostic (no CTWA queue/provider call).
+ await db.doc('whatsappWorkflowRuntime/adInquiryEvidence').set({enabled:true,accountId:scope.accountId,phoneNumberId:line,version:1,enabledBy:'owner-fixture',enabledAt:Timestamp.fromMillis(Date.now()-60000)});
+ const conv=msg.parent.parent,manual='wamid.synthetic_manual',manualAt=Timestamp.fromMillis(Date.now()-2000);
+ await conv.collection('messages').doc(sha(line+':'+manual)).set({direction:'outbound',type:'text',wamid:manual,phoneNumberId:line,waId:recipient,messageAt:manualAt});
+ await activation.set({schema:2,enabled:false,mode:'single_verified_owner_keyword_pilot_v1',scope,recipientHash:sha(recipient)});
+ const privateOff=await sendFresh('private_off');assert.equal((await db.doc('whatsappLinearWorkflowEvidence/'+privateOff).get()).data().queued,false);
+ assert.equal((await db.doc('whatsappAdOrderRuns/'+privateOff).get()).data().result,'incoming_history_review');
+ assert.equal((await db.collection('whatsappLinearWorkflowOutbox').limit(1).get()).empty,true);
+ assert.equal((await db.collection('whatsappAdOrderOutbox').limit(1).get()).empty,true);
+ // Read-only actual generic intake planner: ordinary guest remains tracked
+ // and would retain priority. Never write or dispatch this synthetic plan.
+ const guest='919876500009',guestWamid='wamid.synthetic_guest',guestId=sha(line+':'+guestWamid),guestCid=sha(line+':'+guest);
+ const guestProof=await db.runTransaction(tx=>inspectSignedCtwa(db,tx,{accountId:scope.accountId,phoneNumberId:line,waId:guest,wamid:guestWamid,messageId:guestId,conversationId:guestCid,message:{id:guestWamid,from:guest,type:'text',timestamp:String(Math.floor(Date.now()/1000)),text:{body:'Hello'}},conversation:undefined,now:Date.now()}));
+ assert.equal(guestProof.kind,'tracked');assert.equal(linearInboundClaimedByOther(null,guestProof),true);
+ assert.equal((await call(owner,{action:'pause',requestId:randomUUID(),expectedVersion:1})).body.result.state,'paused');
+ assert.deepEqual((await db.doc('whatsappWorkflowDrafts/'+draftId).get()).data(),original);
+ await db.doc('users/owner-fixture').update({status:'inactive'});assert.equal((await call(owner,publication)).body.error.status,'PERMISSION_DENIED');
+ console.log('Registered linear configuration owner/denied/replay/stale, direct-rule deny and actual signed webhook with private activation absent/OFF transport PASS.');
+}finally{await deleteApp(app);}

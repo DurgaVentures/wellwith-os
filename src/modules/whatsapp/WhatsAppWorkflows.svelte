@@ -3,6 +3,7 @@
   import OwnerPaymentVerification from './OwnerPaymentVerification.svelte';
   import { onMount, tick } from 'svelte';
   import WorkflowCanvas from './WorkflowCanvas.svelte';
+  import LinearWorkflowPublication from './LinearWorkflowPublication.svelte';
   import TemplateJourneyBuilder from './TemplateJourneyBuilder.svelte';
   import { httpsCallable } from 'firebase/functions';
   import { auth,functions } from '../../services/firebase/client';
@@ -328,6 +329,7 @@
         {:else}<div class="wa-wf-policy"><label for="crm-routing-policy">Assignment policy</label><select id="crm-routing-policy" bind:value={enableRoutingMode} disabled={!verifiedOwner||activating||runtimeLoading}><option value="legacy_default">Default assignment</option><option value="present_round_robin">Present telecallers only</option></select>{#if enableRoutingMode==='present_round_robin'}<small>{routingExplanation}</small>{/if}</div><button class="wa-wf-primary" disabled={!savedRecipe||activating||runtimeLoading||saving||!!pending||!verifiedOwner} onclick={()=>void changeActivation('enable')}>Enable CRM lead workflow</button><small class="wa-wf-hint">Save first, then enable. New enquiries create or reuse one lead per matched sender. No historical import or messages sent.</small>{/if}
       </div>
     {/if}
+    {#if verifiedOwner&&definition.trigger.kind==='keyword'&&id}{#key runtimeActorUid+':'+id}<LinearWorkflowPublication actorUid={runtimeActorUid} draftId={id} draftRevision={revision} savedExact={revision>0&&JSON.stringify(definition)===confirmedDefinition&&!saving&&!pending} requireConsent={definition.requireConsent} keyword={definition.trigger.match}/>{/key}{/if}
     <div class="wa-wf-flow-card wa-wf-simulator"><div class="wa-wf-step-heading"><span>✓</span><div><h3>Test with sample event</h3><p>No real customer data or messages</p></div></div>
       <fieldset disabled={locked} oninput={()=>preview=null} onchange={()=>preview=null}>
         <label>Sample event<select bind:value={sample.kind}>{#each triggers as t}<option value={t.value}>{t.label}</option>{/each}</select></label>

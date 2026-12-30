@@ -11,11 +11,14 @@ import {inspectOwnerPaymentPilotInbound,writeOwnerPaymentPilotInbound} from './o
 import { captureInvoiceProviderStatus } from './invoiceProviderStatus.js';
 import {captureBroadcastProviderStatus} from './exhibitionBroadcastRepository.js';
 import {BROADCAST_RUNTIME_ENABLED} from './exhibitionBroadcastModel.js';
+import {LINEAR_KEYWORD_EXECUTION_ENABLED,inspectSignedLinearInbound,writeSignedLinearInbound,linearInboundClaimedByOther,type LinearScope} from './linearWorkflowRuntime.js';
+import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
 const appSecret = defineSecret('WHATSAPP_APP_SECRET');
 const verifyToken = defineSecret('WHATSAPP_VERIFY_TOKEN');
+const linearPhone=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
 
 function digest(value: string): string {
   return createHash('sha256').update(value).digest('hex');
@@ -33,7 +36,7 @@ function validSignature(rawBody: Buffer, supplied: string, secret: string): bool
   return safeEqual(supplied.toLowerCase(), expected);
 }
 
-export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNumber: string, contactName: string, message: Record<string, any>, signedAccountId: unknown): Promise<{ inserted: boolean; conversationId: string; sender: string; preview: string }> {
+export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNumber: string, contactName: string, message: Record<string, any>, signedAccountId: unknown, linearSignedScope:LinearScope|null=null): Promise<{ inserted: boolean; conversationId: string; sender: string; preview: string }> {
   const waId = String(message.from ?? '').trim();
   const wamid = String(message.id ?? '').trim();
   if (!waId || waId.length > 64 || waId.includes('/') || !wamid || wamid.length > 512 || wamid.includes('/')) return { inserted: false, conversationId: '', sender: '', preview: '' };
@@ -56,6 +59,8 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
     const ownerPilot=await inspectOwnerPaymentPilotInbound(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,conversationId,messageId,wamid,message,atMs:messageAt.toMillis(),now:Date.now()});
     const ctwa=ownerPilot?null:await inspectSignedCtwa(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),now:Date.now()});
 
+    const linear=linearSignedScope?await inspectSignedLinearInbound(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),claimedByOther:linearInboundClaimedByOther(ownerPilot,ctwa),now:Date.now()}):null;
+
     // Only the explicit permission text or exact withdrawal command needs the
     // server-only config read. Missing config is disabled. This is evidence
     // intake only; it never grants permission or sends a message.
@@ -73,6 +78,7 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
     if(ctwa)writeSignedCtwa(db,transaction,ctwa);
     const ctwaTracked=ctwa?.kind==='tracked'?ctwa:null;
     if(ownerPilot)writeOwnerPaymentPilotInbound(db,transaction,ownerPilot);
+    if(linear)writeSignedLinearInbound(db,transaction,linear);
     transaction.create(messageRef, {
       wamid,
       direction: 'inbound',
@@ -80,6 +86,7 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
       content,
       ...(ctwaTracked?{adInquiryEvidenceId:messageId}:{}),
       ...(ownerPilot?{ownerPaymentPilotEvidenceId:messageId}:{}),
+      ...(linear?{linearWorkflowEvidenceId:linear.evidenceId}:{}),
       status: 'received',
       phoneNumberId,
       waId,
@@ -196,7 +203,7 @@ export async function storeMessageStatus(phoneNumberId: string, status: Record<s
 }
 
 export const whatsappWebhook = onRequest(
-  { region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [appSecret, verifyToken] },
+  { region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [appSecret, verifyToken, linearPhone] },
   async (req, res) => {
     if (req.method === 'GET') {
       const mode = String(req.query['hub.mode'] ?? '');
@@ -258,7 +265,8 @@ export const whatsappWebhook = onRequest(
           if (Array.isArray(value.messages)) {
             for (const message of value.messages) {
               const waId = String(message.from ?? '');
-              const stored = await storeIncomingMessage(phoneNumberId, displayPhoneNumber, contacts.get(waId) ?? '', message, entry.id);
+              const linearScope=LINEAR_KEYWORD_EXECUTION_ENABLED&&value.messaging_product==='whatsapp'&&entry.id===WHATSAPP_BUSINESS_ACCOUNT_ID&&/^\d{1,40}$/.test(linearPhone.value().trim())&&linearPhone.value().trim()===phoneNumberId?{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId}:null;
+              const stored = await storeIncomingMessage(phoneNumberId, displayPhoneNumber, contacts.get(waId) ?? '', message, entry.id,linearScope);
               if (stored.inserted) {
                 try { await sendWhatsAppPushNotifications(stored.conversationId, stored.sender, stored.preview); }
                 catch (pushError) { console.error('WhatsApp push notification delivery failed', pushError); }
