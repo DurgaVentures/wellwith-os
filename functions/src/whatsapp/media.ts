@@ -4,6 +4,7 @@ import { defineSecret } from 'firebase-functions/params';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
 import { uploadWhatsAppLibraryImage } from './whatsappImageUpload.js';
+import { readBroadcastImagePreview } from './exhibitionBroadcastImage.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -56,6 +57,13 @@ export const manageWhatsAppMedia = onCall(
     const action = request.data?.action;
 
     if(action==='uploadImage')return uploadWhatsAppLibraryImage(db,staff.uid,String(request.auth?.token?.role??''),request.data);
+
+    if (action === 'previewImage') {
+      if(Object.keys(request.data??{}).length!==2||!Object.hasOwn(request.data,'mediaId'))throw new HttpsError('invalid-argument','Choose one registered image.');
+      const result=await readBroadcastImagePreview(db,request.data.mediaId);
+      await requireStaff(request); // Recheck the same active library role before returning private bytes.
+      return result;
+    }
 
     if (action === 'list') {
       const snapshot = await collection.orderBy('createdAt', 'desc').limit(200).get();

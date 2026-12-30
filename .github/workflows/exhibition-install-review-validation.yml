@@ -6,6 +6,7 @@ on:
       - 'functions/src/whatsapp/exhibitionInstall*.ts'
       - 'functions/src/whatsapp/media.ts'
       - 'functions/src/whatsapp/whatsappImageUpload.ts'
+      - 'functions/src/whatsapp/savedTemplateImage.ts'
       - 'functions/test/whatsappImageUpload.emulator.mjs'
       - 'src/modules/whatsapp/WhatsAppMediaLibrary.svelte'
       - 'src/modules/whatsapp/whatsappImageFile.ts'

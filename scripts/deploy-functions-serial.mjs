@@ -3,11 +3,11 @@ import {readFileSync,appendFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 
 const PROJECT='wellwithosnew',REGION='asia-south1',MAX_BATCH=5;
-const REVIEWED_BEFORE='599cabf5d6c6f930bb9fffd8f50d56376cdb5751';
+const REVIEWED_BEFORE='1e6a784a93e8f5e8d3483625205ba090b1b2d666';
 const MANIFEST_PATH='scripts/functions-deploy-reviewed-scope.json';
 const TRIGGER='functions:materializeTelecallerPosFollowUp';
-const SCOPED_TARGETS=[];
-const REVIEWED_SCOPE_KIND='no_registered_runtime_change';
+const SCOPED_TARGETS=['functions:manageWhatsAppMedia','functions:manageWhatsAppTemplates','functions:sendApprovedWhatsAppTemplate'];
+const REVIEWED_SCOPE_KIND='reviewed_saved_template_image';
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const exact=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&new Set(a).size===a.length&&a.slice().sort().every((v,i)=>v===b.slice().sort()[i]);
 const reviewed=()=>JSON.parse(readFileSync(new URL('./functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
@@ -71,7 +71,7 @@ function main(){
  const action=process.argv[2];
  if(action==='plan'){
   const mode=determine();appendFileSync(process.env.GITHUB_OUTPUT,'mode='+mode+'\n');
-  console.log(mode==='scoped'?'Exact reviewed registered runtime unchanged; no deployment.':'Complete existing allowlist: bounded serial batches.');
+  console.log(mode==='scoped'?'Exact reviewed source closure: '+SCOPED_TARGETS.join(', ')+'.':'Complete existing allowlist: bounded serial batches.');
  }else if(action==='deploy'){
   if(process.env.GITHUB_EVENT_NAME!=='push'||process.env.GITHUB_REF!=='refs/heads/main')throw Error('Production deployment requires main push');
   const mode=determine();if(mode!==process.env.DEPLOY_MODE)throw Error('Deployment plan changed after review');

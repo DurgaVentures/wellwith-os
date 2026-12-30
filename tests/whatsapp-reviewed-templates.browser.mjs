@@ -15,7 +15,7 @@ const fixture=`const httpsCallable=(_:unknown,name:string)=>async(data:any)=>{
 const vite=await createServer({configFile:false,cacheDir:'/tmp/wellwith-wa-reviewed-templates-vite',server:{host:'127.0.0.1',port:5177,strictPort:true},plugins:[
  {name:'reviewed-template-fixture',enforce:'pre',transform(source,id){
    if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Hub from './modules/whatsapp/WhatsAppHub.svelte';import './styles/global.css';import './styles/mobile-foundation.css';mount(Hub,{target:document.getElementById('app')});`;
-   if(id.endsWith('/services/firebase/client.ts'))return 'export const db=null,functions={};';
+   if(id.endsWith('/services/firebase/client.ts'))return 'export const db=null,functions={},auth={currentUser:{uid:"fixture-owner"}};';
    if(id.endsWith('/WhatsAppHub.svelte'))return source.replace("import { httpsCallable } from 'firebase/functions';",fixture);
    if(id.endsWith('/WhatsAppWorkflows.svelte')||id.endsWith('/WhatsAppInvoiceDeliveryConfig.svelte'))return '<script>let {call}=$props();</script>';
  }},svelte()]});
