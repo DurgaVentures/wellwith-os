@@ -6,6 +6,7 @@ import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {getApps} from 'firebase-admin/app';
 import {FieldValue,getFirestore,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {validateGraphDraft,type GraphDraft,type GraphTemplate} from './workflowGraphModel.js';
+import {reviewGraphStaticReplyBranch} from './workflowGraphReplyPlan.js';
 export const WHATSAPP_GRAPH_SIGNED_RUNTIME_ENABLED=false;
 const project='demo-wa-graph-runtime',appName='workflow-graph-runtime-test',host='127.0.0.1:18561';
 const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
@@ -167,7 +168,11 @@ export async function captureSyntheticGraphSignedEvidence(db:Firestore,raw:Buffe
   if(!validActor(actor.data())||!verifyCatalogue(cat.data(),scope,v.graph.template!,now,v.catalogueId)||cat.data()?.componentDigest!==v.catalogueDigest)return record('held','actor_or_catalogue');
   const chosen=v.choices.filter(c=>c.payload===e.payload);
   if(chosen.length!==1||!Array.isArray(b.choiceHashes)||b.choiceHashes.length!==v.choices.length||!v.choices.every(c=>b.choiceHashes.some((x:Row)=>x.index===c.index&&x.payloadHash===hash(c.payload)))||v.graph.template!.buttons[chosen[0].index]?.kind!=='reply')return record('held','payload_or_position');
-  tx.create(db.doc(collection.evidence+'/'+e.messageId),{schema:1,mode:'synthetic_preview',source:'synthetic_hmac_verified',graphVersionId:v.versionId,graphDigest:v.graphDigest,catalogueDigest:v.catalogueDigest,templateId:b.templateId,language:b.language,replyIndex:chosen[0].index,contextBindingId:bindId,recipientHash:hash(e.recipient),conversationId:e.conversationId,scope,messageId:e.messageId,atMs:e.atMs,executionEnabled:false,createdAt:stamp()});
+  // Store the deterministic no-send intent in the same immutable signed evidence.
+  // The actual provider action and all live execution remain absent.
+  const branch=reviewGraphStaticReplyBranch(v.graph,chosen[0].index,actor.data()?.role);
+  const replyPlan=branch.status==='candidate'?{state:'no_send_candidate',plan:branch.plan,digest:digest(['graph-static-reply-intent-v1',v.versionId,v.epoch,v.graphDigest,v.catalogueDigest,e.messageId,bindId,branch.plan])}:{state:'preview_only',reason:branch.reason};
+  tx.create(db.doc(collection.evidence+'/'+e.messageId),{replyPlan,schema:1,mode:'synthetic_preview',source:'synthetic_hmac_verified',graphVersionId:v.versionId,graphDigest:v.graphDigest,catalogueDigest:v.catalogueDigest,templateId:b.templateId,language:b.language,replyIndex:chosen[0].index,contextBindingId:bindId,recipientHash:hash(e.recipient),conversationId:e.conversationId,scope,messageId:e.messageId,atMs:e.atMs,executionEnabled:false,createdAt:stamp()});
   tx.update(bindRef,{state:'consumed',consumedMessageId:e.messageId,consumedAt:stamp()});return record('evidence_only');
  });
 }

@@ -15,7 +15,7 @@ const mkResponse=(id='wamid.synthetic-out',to=recipient)=>({messaging_product:'w
 async function reset(){for(const col of await db.listCollections())await db.recursiveDelete(col);await db.doc('users/'+actorUid).set({role:'super_admin',status:'active'});await db.doc('whatsappGraphTemplateProofs/'+catalogueId).set({schema:1,mode:'synthetic_preview',source:'synthetic_catalogue_fixture',status:'APPROVED',...scope,template:graph.template,componentDigest,checkedAtMs:now-1000});}
 const stage=(g=graph,expectedVersion=0)=>stageSyntheticGraphVersion(db,{graph:g,actorUid,scope,catalogueId,expectedVersion,now});
 const reserve=(requestId='request1',version=1)=>reserveSyntheticGraphOutbound(db,{actorUid,graphId:graph.id,version,recipient,requestId,now});
-async function setup(out='wamid.synthetic-out'){await reset();const ver=await stage(),r=await reserve();assert.equal((await recordSyntheticGraphAccepted(db,r.reservationId,mkResponse(out),now)).state,'accepted');return {ver,r,out};}
+async function setup(out='wamid.synthetic-out',g=graph){await reset();const ver=await stage(g),r=await reserve();assert.equal((await recordSyntheticGraphAccepted(db,r.reservationId,mkResponse(out),now)).state,'accepted');return {ver,r,out};}
 function envelope(message,{accountId=scope.accountId,line=scope.phoneNumberId}={}){
  return Buffer.from(JSON.stringify({object:'whatsapp_business_account',entry:[{id:accountId,changes:[{field:'messages',value:{metadata:{phone_number_id:line},messages:[message]}}]}]}));
 }
@@ -41,7 +41,7 @@ test('HMAC and exact template type/context/recipient/line/payload; one accepted 
  assert.equal((await send(reply('wg1_'+'f'.repeat(32),'wamid.synthetic-out','wamid.wrongpayload',now+3000),now+5000)).state,'held');
  assert.equal((await send(reply(p,'wamid.synthetic-out','wamid.wrongrecipient',now+3000,'918765432109'),now+5000)).state,'held');
  const m=reply(p,'wamid.synthetic-out','wamid.exact',now+4000);assert.equal((await send(m,now+5000)).state,'evidence_only');assert.equal((await send(m,now+5000)).state,'duplicate');assert.equal((await send(reply(p,'wamid.synthetic-out','wamid.second',now+5000),now+6000)).state,'held');
- const evidence=(await db.collection('whatsappGraphSignedEvidence').get()).docs;assert.equal(evidence.length,1);assert.equal(evidence[0].data().replyIndex,2);assert.equal(evidence[0].data().executionEnabled,false);assert.equal(JSON.stringify(evidence[0].data()).includes(p),false);assert.equal(JSON.stringify(evidence[0].data()).includes(recipient),false);
+ const evidence=(await db.collection('whatsappGraphSignedEvidence').get()).docs;assert.equal(evidence.length,1);assert.equal(evidence[0].data().replyIndex,2);assert.equal(evidence[0].data().executionEnabled,false);assert.deepEqual(evidence[0].data().replyPlan,{state:'preview_only',reason:'unsupported_branch'});assert.equal(JSON.stringify(evidence[0].data()).includes(p),false);assert.equal(JSON.stringify(evidence[0].data()).includes(recipient),false);
  assert.equal((await db.collection('sales').get()).empty,true);assert.equal((await db.collection('customerStoreOrders').get()).empty,true);
 });
 test('concurrent distinct signed quick replies consume exactly one binding and no action',async()=>{
@@ -62,4 +62,16 @@ test('pause/revision, revoked actor, stale catalogue and unrelated outbound log 
  x=await setup();await db.doc('whatsappConversations/'+conversation+'/messages/'+h(scope.phoneNumberId+':'+x.out)).update({'content.templateSnapshot.templateId':'9999'});assert.equal((await send(reply(x.ver.choices[0].payload))).state,'held');
  x=await setup();await db.doc('whatsappGraphOutboundReservations/'+x.r.reservationId).update({outboundWamid:'wamid.unrelated'});assert.equal((await send(reply(x.ver.choices[0].payload))).state,'held');
  assert.equal((await db.collection('whatsappGraphSignedEvidence').get()).empty,true);
+});
+
+
+test('exact signed button creates one immutable no-send static reply intent; STOP and stale versions cannot plan',async()=>{
+ const g=structuredClone(graph);g.nodes.push({id:'reply',kind:'reply_text',config:{text:'Thanks for asking.'}},{id:'tag',kind:'add_tag',config:{tag:'Product enquiry'}});g.edges.find(e=>e.from==='source'&&e.port==='reply:0').to='reply';g.edges.push({id:'e3',from:'reply',port:'next',to:'tag'},{id:'e4',from:'tag',port:'next',to:'n1'});
+ let x=await setup('wamid.synthetic-out',g),m=reply(x.ver.choices[0].payload,'wamid.synthetic-out','wamid.graph-plan');assert.equal((await send(m)).state,'evidence_only');
+ const ref=db.doc('whatsappGraphSignedEvidence/'+h(scope.phoneNumberId+':'+m.id));const first=(await ref.get()).data();assert.equal(first.replyPlan.state,'no_send_candidate');assert.equal(first.replyPlan.plan.replyIndex,0);assert.equal(first.replyPlan.plan.text,'Thanks for asking.');assert.equal(first.replyPlan.plan.tag,'Product enquiry');assert.equal(first.replyPlan.plan.executionEnabled,false);assert.equal(first.executionEnabled,false);assert.match(first.replyPlan.digest,/^[a-f0-9]{64}$/);assert.equal(JSON.stringify(first.replyPlan).includes(recipient),false);assert.equal(JSON.stringify(first.replyPlan).includes(x.ver.choices[0].payload),false);
+ assert.equal((await send(m)).state,'duplicate');assert.deepEqual((await ref.get()).data(),first);assert.equal((await send(reply(x.ver.choices[0].payload,'wamid.synthetic-out','wamid.graph-second',now+2000))).state,'held');assert.equal((await db.collection('whatsappGraphSignedEvidence').get()).size,1);
+ for(const name of ['whatsappGraphActionOutbox','whatsappLinearWorkflowOutbox','whatsappAdOrderOutbox','customers','leads','customerStoreOrders','sales','whatsappPaymentLinkConfirmations'])assert.equal((await db.collection(name).limit(1).get()).empty,true);
+ const messages=(await db.collection('whatsappConversations/'+conversation+'/messages').get()).docs;assert.equal(messages.length,1);assert.equal(messages[0].data().direction,'outbound');assert.equal((await db.doc('whatsappConversations/'+conversation).get()).data()?.tags,undefined);
+ x=await setup('wamid.synthetic-out',g);await pauseSyntheticGraph(db,actorUid,graph.id,1);assert.equal((await send(reply(x.ver.choices[0].payload))).state,'held');assert.equal((await db.collection('whatsappGraphSignedEvidence').get()).empty,true);
+ x=await setup('wamid.synthetic-out',g);await db.doc('whatsappGraphStops/'+conversation).set({source:'synthetic'});assert.equal((await send(reply(x.ver.choices[0].payload))).state,'held');assert.equal((await db.collection('whatsappGraphSignedEvidence').get()).empty,true);
 });
