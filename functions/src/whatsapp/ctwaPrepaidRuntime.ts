@@ -1,3 +1,4 @@
+import {acceptedCtwaReplyButtons} from './ctwaReplyHistory.js';
 import {createHash} from 'node:crypto';
 import {FieldValue,Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
@@ -189,7 +190,8 @@ export async function dispatchCtwaReply(db:Firestore,replyHash:string,transport:
  const msg=c.ref.collection('messages').doc(hash(state.phoneNumberId+':'+wamid)),existing=await tx.get(msg);
  if(existing.exists){tx.update(ref,{state:'uncertain',finishedAt:FieldValue.serverTimestamp()});return 'uncertain';}
  const body=claimed.q.payload?.interactive?.body?.text??claimed.q.payload?.text?.body??'';
- tx.create(msg,{wamid,direction:'outbound',type:claimed.q.payload.type,content:{type:claimed.q.payload.type,text:body},phoneNumberId:state.phoneNumberId,waId:state.waId,status:'sent',messageAt:Timestamp.fromMillis(now),createdAt:FieldValue.serverTimestamp(),adOrderReplyHash:replyHash,adOrderStage:claimed.q.stage});
+ const interactiveButtons=acceptedCtwaReplyButtons(claimed.q.payload);
+ tx.create(msg,{wamid,direction:'outbound',type:claimed.q.payload.type,content:{type:claimed.q.payload.type,text:body,...(interactiveButtons?{interactiveButtons}:{})},phoneNumberId:state.phoneNumberId,waId:state.waId,status:'sent',messageAt:Timestamp.fromMillis(now),createdAt:FieldValue.serverTimestamp(),adOrderReplyHash:replyHash,adOrderStage:claimed.q.stage});
  if(c.get('ctwaLatestInboundId')===state.lastInboundId&&(!(c.get('lastMessageAt') instanceof Timestamp)||c.get('lastMessageAt').toMillis()<=now))tx.set(c.ref,{lastMessageAt:Timestamp.fromMillis(now),lastMessagePreview:body.slice(0,180),lastMessageDirection:'outbound',updatedAt:FieldValue.serverTimestamp()},{merge:true});
  tx.set(s.ref,clean(next));tx.update(ref,{state:'accepted',wamid,finishedAt:FieldValue.serverTimestamp()});return 'accepted';
  });

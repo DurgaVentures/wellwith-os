@@ -1,3 +1,4 @@
+import {acceptedCtwaReplyButtons} from './ctwaReplyHistory.js';
 import {createHash} from 'node:crypto';
 import {FieldValue,Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
@@ -108,7 +109,8 @@ export async function dispatchGenericWelcome(db:Firestore,replyHash:string,trans
  const [item,state,conv,existing]=await Promise.all([tx.get(ref),tx.get(s),tx.get(c),tx.get(msg)]),n=state.data() as Neutral|undefined,now=clock();
  if(item.get('state')!=='claimed'||!n||n.revision!==claim.n.revision||n.pendingReplyHash!==replyHash||existing.exists){tx.update(ref,{state:'uncertain',finishedAt:FieldValue.serverTimestamp()});return 'uncertain';}
  const body=claim.q.payload.interactive?.body?.text??claim.q.payload.text?.body??'';
- tx.create(msg,{wamid:accepted,direction:'outbound',type:claim.q.payload.type,content:{type:claim.q.payload.type,text:body},phoneNumberId:phone,waId:n.waId,status:'sent',messageAt:Timestamp.fromMillis(now),createdAt:FieldValue.serverTimestamp(),adOrderReplyHash:replyHash,adOrderStage:'welcome'});
+ const interactiveButtons=acceptedCtwaReplyButtons(claim.q.payload);
+ tx.create(msg,{wamid:accepted,direction:'outbound',type:claim.q.payload.type,content:{type:claim.q.payload.type,text:body,...(interactiveButtons?{interactiveButtons}:{})},phoneNumberId:phone,waId:n.waId,status:'sent',messageAt:Timestamp.fromMillis(now),createdAt:FieldValue.serverTimestamp(),adOrderReplyHash:replyHash,adOrderStage:'welcome'});
  if(conv.get('ctwaLatestInboundId')===n.lastInboundId&&ms(conv.get('lastMessageAt'))===n.lastInboundMs)tx.set(c,{lastMessageAt:Timestamp.fromMillis(now),lastMessagePreview:body.slice(0,180),lastMessageDirection:'outbound',updatedAt:FieldValue.serverTimestamp()},{merge:true});
  tx.update(s,{pendingReplyHash:null,lastOutboundWamid:accepted,lastOutboundAtMs:now,lastOutboundReplyHash:replyHash});tx.update(ref,{state:'accepted',wamid:accepted,finishedAt:FieldValue.serverTimestamp()});return 'accepted';
  });

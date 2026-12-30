@@ -62,6 +62,7 @@
   <button type="button" class="crm-link-open" onclick={()=>void refresh(lead?.leadId)}>Open CRM lead →</button>
  {:else}
   <small role="status">{status==='loading'?'Checking CRM link…':status==='error'?'CRM link could not be checked. Retry.':status==='expired'?'Refresh to check current CRM status.':'CRM link unavailable'}</small>
+  {#if status==='unavailable'}<small>Review Lead fields if available. Existing unmatched links need manager review; do not create a duplicate.</small>{/if}
  {/if}
 </section>
 <style>

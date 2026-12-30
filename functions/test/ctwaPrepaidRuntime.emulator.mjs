@@ -5,7 +5,8 @@ import {initializeApp,deleteApp} from 'firebase-admin/app';
 import {getFirestore,Timestamp} from 'firebase-admin/firestore';
 import {inspectSignedCtwa,writeSignedCtwa,processCtwaInbound,dispatchCtwaReply} from '../lib/whatsapp/ctwaPrepaidRuntime.js';
 import {prepareGenericWelcome,dispatchGenericWelcome,genericChoiceFallback,routeGenericWelcomeChoice} from '../lib/whatsapp/ctwaWelcomeRuntime.js';
-import {PROPOSED_PREFILL} from '../lib/whatsapp/ctwaPrepaidConversationPlan.js';
+import {PROPOSED_PREFILL,servicePayload} from '../lib/whatsapp/ctwaPrepaidConversationPlan.js';
+import {acceptedCtwaReplyButtons} from '../lib/whatsapp/ctwaReplyHistory.js';
 if(!process.env.FIRESTORE_EMULATOR_HOST)throw Error('Emulator required');
 const app=initializeApp({projectId:'demo-ctwa-runtime'}),db=getFirestore(app),hash=x=>createHash('sha256').update(x).digest('hex'),base=Date.parse('2026-12-29T08:00:00Z'),account='1024692244044681',phone='1234',owner='owner-synthetic';
 const offer={mrpPaise:84900,prepaidPaise:74900,revision:1},nativeHash=hash('synthetic-native-readiness'),readiness=async(_tx,input)=>({ready:true,versionHash:nativeHash,offer,product:{productId:input.productId,sku:input.sku,label:'Synthetic Product',quantity:1}});
@@ -32,6 +33,14 @@ async function fixture(enabled=true,adapter=async()=>null){
  const button=(id,context)=>inbound({type:'interactive',interactive:{type:'button_reply',button_reply:{id}},context:{id:context}});
  return {c,conv,state,first,button,inbound,mobile,now:()=>ts+20};
 }
+test('accepted history metadata is exact, bounded and never reconstructed',()=>{
+ const payload=servicePayload('919000000001','Synthetic',['ww_order_now','ww_product_info']);
+ assert.deepEqual(acceptedCtwaReplyButtons(payload),[{id:'ww_order_now',title:'Order Now'},{id:'ww_product_info',title:'Product Info'}]);
+ assert.equal(acceptedCtwaReplyButtons(servicePayload('919000000001','Text only',[])),undefined);
+ const wrong=structuredClone(payload);wrong.interactive.action.buttons[0].reply.title='Changed';assert.equal(acceptedCtwaReplyButtons(wrong),undefined);
+ const duplicate=structuredClone(payload);duplicate.interactive.action.buttons[1]=duplicate.interactive.action.buttons[0];assert.equal(acceptedCtwaReplyButtons(duplicate),undefined);
+ assert.equal(acceptedCtwaReplyButtons({type:'interactive',interactive:{type:'cta_url'}}),undefined);
+});
 test('default off or unsigned first has no evidence/outbox',async()=>{
  const f=await fixture(false),e=await f.first();assert.equal(e.evidence,null);assert.equal(await e.process(),'ignored');assert.equal((await f.state.get()).exists,false);
  const g=await fixture(),x=await g.inbound({type:'text',text:{body:PROPOSED_PREFILL},referral:{source_type:'ad',source_id:'12345',ctwa_clid:'synthetic-click'}},{signed:false});assert.equal(x.evidence,null);assert.equal(await x.process(),'ignored');
@@ -42,6 +51,7 @@ test('signed first runs once; concurrent claim sends mock only once; next contex
  const results=await Promise.all([dispatchCtwaReply(db,s.pendingReplyHash,mock,f.now,readiness,phone),dispatchCtwaReply(db,s.pendingReplyHash,mock,f.now,readiness,phone)]);
  assert.equal(results.filter(x=>x==='accepted').length,1);assert.equal(calls.length,1);assert.equal(calls[0].interactive.action.buttons.length,3);
  const accepted=(await f.state.get()).data();assert.equal(accepted.lastOutboundWamid,'wamid.mock.welcome.'+f.c);
+ const history=(await f.conv.collection('messages').doc(hash(phone+':'+accepted.lastOutboundWamid)).get()).data();assert.deepEqual(history.content.interactiveButtons,calls[0].interactive.action.buttons.map(x=>x.reply));
  const b=await f.button('ww_order_now',accepted.lastOutboundWamid);assert.equal(b.evidence.evidence.storedOutboundContext,true);assert.equal(await b.process(),'reply_plan');assert.equal((await f.state.get()).get('stage'),'address_choice');
 });
 test('uncertain provider never retries; STOP blocks queued response',async()=>{
@@ -125,6 +135,7 @@ test('independent generic welcome without CRM/payment readiness; contextual veri
  const mock=async p=>{calls++;assert.deepEqual(p.interactive.action.buttons.map(x=>x.reply.id),['ww_order_now','ww_product_info','ww_talk_team']);return 'wamid.generic.'+f.c};
  assert.equal(await dispatchGenericWelcome(db,s.pendingReplyHash,mock,phone,f.now),'accepted');
  assert.equal(await dispatchGenericWelcome(db,s.pendingReplyHash,mock,phone,f.now),'ignored');assert.equal(calls,1);
+ const genericHistory=(await f.conv.collection('messages').doc(hash(phone+':'+(await ref.get()).get('lastOutboundWamid'))).get()).data();assert.deepEqual(genericHistory.content.interactiveButtons,[{id:'ww_order_now',title:'Order Now'},{id:'ww_product_info',title:'Product Info'},{id:'ww_talk_team',title:'Talk to Us'}]);
  const b=await f.button('ww_order_now',(await ref.get()).get('lastOutboundWamid'));
  if(ready){assert.equal(await processCtwaInbound(db,f.c,b.eventId,phone,f.now,async()=>null,readiness,true),'reply_plan');assert.equal((await f.state.get()).get('stage'),'address_choice');assert.equal((await ref.get()).get('stage'),'transferred');}
  else{await db.doc('whatsappWorkflowRuns/'+hash(f.c+':'+b.eventId)).set({result:'identity_review_required'});assert.equal(await genericChoiceFallback(db,f.c,b.eventId,phone,f.now()),'queued');assert.equal((await ref.get()).get('stage'),'order_team');assert.equal((await f.state.get()).exists,false);}
