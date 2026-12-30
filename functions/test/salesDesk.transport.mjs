@@ -46,6 +46,12 @@ try{
  const created=ok(await call('profile',{conversationId:newConversation},t));assert.ok(created.leadId);assert.equal(created.orderReady,false);
  deny(await call('profile',{conversationId:newConversation},o),'PERMISSION_DENIED');
  assert.equal((await db.collection('leads').where('mobile','==',newNumber).get()).size,1);
+ const raceNumber='9000071236',raceWa='91'+raceNumber,raceId=createHash('sha256').update(phoneNumberId+':'+raceWa).digest('hex'),raceAlias=createHash('sha256').update(phoneNumberId+':'+raceNumber).digest('hex');
+ await Promise.all([db.doc('whatsappConversations/'+raceId).set({waId:raceWa,phoneNumberId}),db.doc('whatsappConversations/'+raceAlias).set({waId:raceNumber,phoneNumberId})]);
+ const race=await Promise.all([call('createProfile',{conversationId:raceId,requestId:randomUUID(),details},t),call('createProfile',{conversationId:raceAlias,requestId:randomUUID(),details},o)]);
+ const createdRace=race.filter(r=>r.ok&&r.body.result?.saved===true);assert.equal(createdRace.length,1);deny(race.find(r=>!r.ok),'FAILED_PRECONDITION');
+ const raceLeads=await db.collection('leads').where('mobile','==',raceNumber).get();assert.equal(raceLeads.size,1);assert.equal((await db.doc('whatsappWorkflowLeadLinks/'+createHash('sha256').update(raceNumber).digest('hex')).get()).get('leadId'),raceLeads.docs[0].id);
+
  for(const name of ['sales','customerStoreOrders','customerStoreCredentials','stockMovements'])assert.equal((await db.collection(name).get()).size,0);
  console.log('PASS actual authenticated Sales Desk transport: saved assigned CRM profile, authoritative quote, exact retry/recovery, distinct reorder, manager queue, no payment or sale');
 }finally{await db.terminate();}

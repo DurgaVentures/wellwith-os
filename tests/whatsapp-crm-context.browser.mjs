@@ -35,6 +35,7 @@ export const httpsCallable=(_f,name)=>async(payload)=>{
    if(mode==='null'||window.__role==='denied'||payload.conversationId!==window.__conversations[0].id)return {data:{lead:null}};
    return {data:{lead:{leadId:'lead0',stage:'follow_up',lastCallOutcome:'busy'}}};
  }
+ if(name==='manageWhatsAppSalesDesk'&&payload.action==='profile')throw Error('Synthetic profile identity unavailable');
  if(name==='manageWhatsAppInbox'){
   if(payload.action==='list')return {data:{conversations:window.__conversations}};
   if(payload.action==='messages')return {data:{messages:[]}};
@@ -64,7 +65,7 @@ async function page(width,role){
 async function choose(p,name,width){await p.locator('.conversation').filter({hasText:name}).click();if(width<=1050)await p.getByRole('button',{name:'Customer details',exact:true}).click();}
 async function back(p,width){if(width<=1050)await p.getByRole('button',{name:'Back to chat',exact:true}).click();if(width<=760)await p.getByRole('button',{name:'Back to conversations',exact:true}).click();}
 function card(p){return p.getByRole('region',{name:'CRM lead status'});}
-async function check(p){assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));assert.equal(await p.evaluate(()=>window.__directWrites||0),0);assert.ok(await p.evaluate(()=>window.__calls.every(c=>['getWhatsAppCrmLeadContext','manageWhatsAppInbox','manageWhatsAppTemplates'].includes(c.name))));}
+async function check(p){assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));assert.equal(await p.evaluate(()=>window.__directWrites||0),0);assert.ok(await p.evaluate(()=>window.__calls.every(c=>['getWhatsAppCrmLeadContext','manageWhatsAppInbox','manageWhatsAppTemplates'].includes(c.name)||c.name==='manageWhatsAppSalesDesk'&&c.payload.action==='profile')));}
 try{
  for(const width of (process.env.WA_CRM_CONTEXT_RACE_ONLY?[]:[320,390,768,1280])){
   const p=await page(width,'cashier');await choose(p,'First fixture',width);

@@ -86,7 +86,7 @@
  {#if openOrder&&!detailsExpanded}
  <div class="card-heading"><div><h2>{details.name}</h2><p>{profile.primaryMobile} · Verified number</p></div><button class="mini-edit" disabled={locked||!!preview||!!result} onclick={()=>detailsExpanded=true}>Edit</button></div><p class="address-summary">{details.address}, {details.city}, {details.state} {details.pincode}</p>
  {:else}
- <div class="card-heading"><div><h2>{mode==='profile'?'Lead fields':'Customer details'}</h2><p>{profile.missingLead?'New CRM lead · verified WhatsApp number':'Linked CRM lead'}</p></div><span class="chip">{profile.missingLead?'New':dirty?'Unsaved':'✓ Saved'}</span></div>
+ <div class="card-heading"><div><h2>{mode==='profile'?'Lead fields':'Customer details'}</h2><p>{profile.missingLead?'No linked lead · verified WhatsApp number':mode==='profile'?'Verified CRM lead details':'Linked CRM lead'}</p></div><span class="chip">{profile.missingLead?'New':dirty?'Unsaved':'✓ Saved'}</span></div>
  <fieldset disabled={!online||saving||locked||!!pendingSave||!!preview||!!result}>
  <label>Name<input bind:value={details.name} placeholder="Customer name" maxlength="100" required={mode==='profile'}/></label>
  <label>WhatsApp number<input value={profile.primaryMobile} readonly aria-label="WhatsApp number"/><small>Verified conversation number · locked</small></label>
@@ -95,7 +95,7 @@
  <div class="field-grid"><label>City<input bind:value={details.city} maxlength="70"/></label><label>PIN code<input bind:value={details.pincode} inputmode="numeric" maxlength="6"/></label></div>
  <label>State<input bind:value={details.state} maxlength="70" placeholder="State"/></label>
  </fieldset>
- <button class="secondary wide" disabled={!online||saving||locked||!!preview||!!result||(!pendingSave&&(!validProfile||!dirty))} onclick={()=>void save()}>{saving?'Saving…':pendingSave?'Retry same save':profile.missingLead?'Create CRM lead':'Save to CRM'}</button>
+ <button class="secondary wide" disabled={!online||saving||locked||!!preview||!!result||(!pendingSave&&(!validProfile||!dirty))} onclick={()=>void save()}>{saving?'Saving…':pendingSave?'Retry same save':profile.missingLead?(mode==='profile'?'＋ Create CRM Lead':'Create CRM lead'):'Save to CRM'}</button>
  {#if openOrder&&!dirty}<button class="secondary wide" onclick={()=>detailsExpanded=false} disabled={saving||locked||!!pendingSave}>Done editing</button>{/if}
  {/if}
  </div>

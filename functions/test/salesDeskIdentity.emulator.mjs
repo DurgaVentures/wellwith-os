@@ -70,3 +70,14 @@ test('missing lead shows editable empty profile, explicit creation uses one cano
  await assert.rejects(readSalesDeskIdentity(db,'identity-caller',cid),/Multiple CRM leads/);
  await assert.rejects(createSalesDeskLead(db,'identity-caller',{...request,requestId:randomUUID()}),/Multiple CRM leads/);
 });
+
+test('distinct request IDs and normalized phone aliases race to exactly one CRM lead',async()=>{
+ const n='9000012351',wa='91'+n,cid=createHash('sha256').update(phoneNumberId+':'+wa).digest('hex'),alias=createHash('sha256').update(phoneNumberId+':'+n).digest('hex');
+ await Promise.all([db.doc('whatsappConversations/'+cid).set({waId:wa,phoneNumberId}),db.doc('whatsappConversations/'+alias).set({waId:n,phoneNumberId})]);
+ const requests=[{conversationId:cid,requestId:randomUUID(),details:empty},{conversationId:alias,requestId:randomUUID(),details:empty}];
+ const results=await Promise.allSettled([createSalesDeskLead(db,'identity-caller',requests[0]),createSalesDeskLead(db,'identity-other',requests[1])]);
+ assert.equal(results.filter(r=>r.status==='fulfilled').length,1);assert.match(results.find(r=>r.status==='rejected').reason.message,/now exists|linked/);
+ const found=await db.collection('leads').where('mobile','==',n).get();assert.equal(found.size,1);
+ const lock=await db.doc('whatsappWorkflowLeadLinks/'+createHash('sha256').update(n).digest('hex')).get();assert.equal(lock.get('leadId'),found.docs[0].id);
+ assert.equal((await db.collection('whatsappSalesDeskProfileReceipts').where('leadId','==',found.docs[0].id).get()).size,1);
+});

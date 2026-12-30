@@ -48,6 +48,7 @@ try{
  for(let retry=0;retry<60;retry++){if((await neutral.get()).get('lastOutboundWamid'))break;await new Promise(r=>setTimeout(r,500));}
  const greeting=(await neutral.get()).data();assert(greeting.lastOutboundWamid);assert.equal(greeting.stage,'welcome');assert.equal(greeting.pendingReplyHash,null);
  const queue=await db.collection('whatsappAdOrderOutbox').where('messageId','==',id).get();assert.equal(queue.size,1);assert.equal(queue.docs[0].get('state'),'accepted');assert.equal(queue.docs[0].get('mode'),'business_welcome_v1');
+ const history=(await db.doc('whatsappConversations/'+hash(phone+':'+n.from)+'/messages/'+hash(phone+':'+greeting.lastOutboundWamid)).get()).data();assert.deepEqual(history.content.interactiveButtons,queue.docs[0].get('payload').interactive.action.buttons.map(x=>x.reply));
  assert.equal((await inbound(n)).status,200);assert.equal((await db.collection('whatsappAdOrderOutbox').where('messageId','==',id).get()).size,1);
  // Actual signed contextual Order Now reaches the registered CRM trigger. No live provider
  // configuration is seeded; fallback must be explicit, mock-sent exactly once and terminal.
@@ -60,6 +61,7 @@ try{
  const held=(await neutral.get()).data();assert.equal(held.stage,'order_team');assert.equal(held.pendingReplyHash,null);assert.notEqual(held.lastOutboundWamid,greeting.lastOutboundWamid);
  const heldOut=await db.collection('whatsappAdOrderOutbox').where('messageId','==',orderId).get();
  assert.equal(heldOut.size,1);assert.equal(heldOut.docs[0].get('state'),'accepted');assert.match(heldOut.docs[0].get('payload').text.body,/Automatic ordering is temporarily unavailable/);
+ const heldHistory=(await db.doc('whatsappConversations/'+hash(phone+':'+n.from)+'/messages/'+hash(phone+':'+held.lastOutboundWamid)).get()).data();assert.equal(heldHistory.content.interactiveButtons,undefined);
  assert.equal((await inbound(orderClick)).status,200);assert.equal((await db.collection('whatsappAdOrderOutbox').where('messageId','==',orderId).get()).size,1);
  const late={...orderClick,id:'wamid.synthetic.ctwa.stale.order'};
  assert.equal((await inbound(late)).status,200);
