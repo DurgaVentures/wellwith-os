@@ -103,7 +103,7 @@ try{
   await p.addInitScript(({copy,prefill,owner,superAdmin})=>{window.__calls=[];window.__superAdmin=superAdmin;window.__pilotState='not_armed';window.__pilotVerify='not_created';window.__pilotExpiry=Date.now()+1800000;window.__pilotArms=0;window.__productReads=[];window.__owner=owner;window.__ready=false;window.__receipts={};window.__offerVersion=0;window.__offerReviewed=false;window.__offerReceipt=null;window.__status={paymentMode:'razorpay_link',enabled:false,version:0,adId:'',productId:'',sku:'',copy,prefill,buttons:['Order Now','Product Info','Talk to Us'],prepaidOnly:true,recent:[],recentRuns:[]};},{copy,prefill,owner,superAdmin});
   await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
   await p.goto('http://127.0.0.1:'+port+'/',{waitUntil:'domcontentloaded'});
-  await p.getByRole('heading',{name:'Workflows',exact:true}).waitFor();return p;
+  if(owner)await p.getByRole('heading',{name:'Workflows',exact:true}).waitFor();else await p.getByText('Only owners and super administrators can manage workflows.',{exact:true}).waitFor();return p;
  }
  for(const width of [320,390,768,1280]){
   const p=await open(width);const launch=p.getByRole('button',{name:'＋ New visual workflow',exact:true});await launch.click();
@@ -119,5 +119,5 @@ try{
   const record=await p.evaluate(()=>window.__phaseDraft);assert.equal(record.graph.nodes.length,2);assert.equal(record.graph.schemaVersion,1);assert.ok(record.graph.nodes.every(n=>Object.keys(n).sort().join(',')==='data,id,position,type'));assert.equal(record.expectedRevision,0);assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await dialog.getByRole('button',{name:'← Back',exact:true}).click();await launch.waitFor();await p.close();console.log('Phase1 actual full-screen draft and synthetic preview PASS '+width);
  }
- const deniedPage=await open(390,false,false);assert.equal(await deniedPage.getByRole('button',{name:'＋ New visual workflow',exact:true}).count(),0);await deniedPage.close();
+ const deniedPage=await open(390,false,false);assert.equal(await deniedPage.getByRole('button',{name:'＋ New visual workflow',exact:true}).count(),0);assert.equal(await deniedPage.evaluate(()=>window.__calls.filter(c=>c.name==='manageAutomationWorkflowDrafts').length),0);await deniedPage.close();console.log('Non-owner authoring denied before any draft callable PASS');
 }finally{await browser?.close();await vite.close();}
