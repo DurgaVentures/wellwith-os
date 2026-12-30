@@ -23,7 +23,7 @@
     "src/modules/crm/components/CrmLeadCleanupPanel.svelte": "8ed349a1a2dcacb937681b5a01a7ccebd3f4f9b1",
     "functions/test/cleanupCrmLegacyLeads.emulator.mjs": "5f521c979d81fc17d3217389881b3ae42770771a",
     "functions/src/crm/correctCrmLeadRecords.ts": "0b4f301649ea8e44f92d564afadf0bfbfc5c90fe",
-    "src/modules/crm/CrmLeads.svelte": "ccfb141a1dbc2e2fac63737ab29431dc487f33ec",
+    "src/modules/crm/CrmLeads.svelte": "8cff3f17df4d350e0c4fb2faa90a95e3e9712bdd",
     ".github/workflows/deploy-role-claim-functions.yml": "ad67fa278ca00e2cd2489063f47e887bd243a528",
     ".github/workflows/one-time-crm-lead-cleanup.yml": "ae78f007d9aef3f1919ae5cd4bf5f905b214337d",
     "scripts/deploy-functions-serial.mjs": "437e4c24061fc9af06b4fb02bfe5fa3ca8cbb807",

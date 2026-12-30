@@ -2192,7 +2192,6 @@
   {/if}
   <div class:crm-view-hidden={crmWorkspaceTab!=='leads'}>
   {#if isManagerView}
-  {#if crmWorkspaceTab==='leads' && userRole==='super_admin'}<CrmLeadCleanupPanel {uid} role={userRole} onComplete={load}/>{/if}
   <section class="crm-leads-overview" aria-label="Lead pipeline overview">
     <article class="crm-lead-metric"><span>Total leads</span><strong>{leads.length}</strong><small>All recorded enquiries</small></article>
     <article class="crm-lead-metric"><span>Open pipeline</span><strong>{leads.filter(l=>!['converted','lost'].includes(l.stage)).length}</strong><small>Still being worked</small></article>
@@ -2418,6 +2417,7 @@
   {/if}
 
   {#if crmWorkspaceTab==='manager' && isManagerView}
+    {#if userRole==='super_admin'}<CrmLeadCleanupPanel {uid} role={userRole} onComplete={load}/>{/if}
     {#if ['owner','super_admin'].includes(userRole)}<CrmAutomationPanel {uid} role={userRole}/>{/if}
     <section class="crm-section-workspace">
       <div class="crm-section-heading"><div><p class="eyebrow">MANAGEMENT OVERVIEW</p><h2>Manager Control Centre</h2><p class="muted">A focused operational view of pipeline health, follow-up risk and team execution.</p></div><span class="workbench-date">{new Date().toLocaleDateString('en-IN',{weekday:'long',day:'2-digit',month:'long'})}</span></div>
