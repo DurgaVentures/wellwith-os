@@ -1,6 +1,6 @@
 <script lang="ts">
  import type {WorkflowGraph} from '../../../functions/src/whatsapp/automationWorkflowModel';
- type Saved={id:string;name:string;draftRevision:number;activationState:string;archived?:boolean};
+ type Saved={id:string;name:string;draftRevision:number;activationState:string;archived?:boolean;publicationVersion?:number;publishedDraftRevision?:number|null};
  type Version={revision:number;createdAtMs:number|null;restoredFromRevision:number|null};
  type History={id:string;draftRevision:number;versions:Version[];nextBeforeRevision:number|null;executionEnabled:false};
  type Receipt={id:string;draftRevision:number;executionEnabled:false;archived?:boolean};
@@ -18,7 +18,7 @@
 </script>
 <div class="management">
  {#snippet draftCard(d:Saved)}
- <div class="draft-card"><button class="draft-row" disabled={!ready||busy||!!pending||!!mode||d.archived===true} onclick={()=>onOpen(d.id)}><span>{d.name}</span><small>{d.archived?'Archived':'Draft'} · v{d.draftRevision} ›</small></button><div class="row-actions"><button disabled={!ready||busy||!!pending||!!mode||d.archived===true} onclick={()=>choose(d,'rename')}>Rename <span class="sr-only">{d.name}</span></button><button disabled={!ready||busy||!!pending||!!mode||d.archived===true} onclick={()=>choose(d,'duplicate')}>Duplicate <span class="sr-only">{d.name}</span></button><button disabled={!ready||busy||!!pending||!!mode} onclick={()=>choose(d,'history')}>History <span class="sr-only">{d.name}</span></button><button disabled={!ready||busy||!!pending||!!mode} onclick={()=>choose(d,'archive')}>{d.archived?'Unarchive':'Archive'} <span class="sr-only">{d.name}</span></button></div></div>
+ <div class="draft-card"><button class="draft-row" disabled={!ready||busy||!!pending||!!mode||d.archived===true} onclick={()=>onOpen(d.id)}><span>{d.name}</span><small>{d.publicationVersion?'Configuration v'+d.publicationVersion+' · OFF · draft':d.archived?'Archived':'Draft'} · v{d.draftRevision} ›</small></button><div class="row-actions"><button disabled={!ready||busy||!!pending||!!mode||d.archived===true} onclick={()=>choose(d,'rename')}>Rename <span class="sr-only">{d.name}</span></button><button disabled={!ready||busy||!!pending||!!mode||d.archived===true} onclick={()=>choose(d,'duplicate')}>Duplicate <span class="sr-only">{d.name}</span></button><button disabled={!ready||busy||!!pending||!!mode} onclick={()=>choose(d,'history')}>History <span class="sr-only">{d.name}</span></button><button disabled={!ready||busy||!!pending||!!mode||!!d.publicationVersion} onclick={()=>choose(d,'archive')} title={d.publicationVersion?'Published configurations retain their immutable history':''}>{d.archived?'Unarchive':'Archive'} <span class="sr-only">{d.name}</span></button></div></div>
  {/snippet}
  {#each saved.filter(d=>!d.archived) as d(d.id)}{@render draftCard(d)}{/each}
  {#if saved.some(d=>d.archived)}<details class="archive-list"><summary>Archived workflows ({saved.filter(d=>d.archived).length})</summary>{#each saved.filter(d=>d.archived) as d(d.id)}{@render draftCard(d)}{/each}</details>{/if}
