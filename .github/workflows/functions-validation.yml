@@ -138,6 +138,19 @@ jobs:
         run: firebase emulators:exec --config firebase.json --project demo-drawer-duplicate-void --only auth,firestore,functions "GCLOUD_PROJECT=demo-drawer-duplicate-void node functions/test/voidDuplicateCounterExpenses.transport.mjs"
 
   # Balanced using completed #673 native step durations; each job gets its own runner.
+      - name: Test disconnected signed graph evidence in isolated Firestore
+        run: |
+          printf '%s\n' "rules_version = '2'; service cloud.firestore { match /databases/{db}/documents { match /{doc=**} { allow read, write: if false; } } }" > "$RUNNER_TEMP/graph-runtime.rules"
+          printf '%s\n' '{"firestore":{"rules":"graph-runtime.rules"},"emulators":{"firestore":{"host":"127.0.0.1","port":18561},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/graph-runtime.json"
+          firebase emulators:exec --config "$RUNNER_TEMP/graph-runtime.json" --project demo-wa-graph-runtime --only firestore "GCLOUD_PROJECT=demo-wa-graph-runtime node --test functions/test/workflowGraphSignedRuntime.emulator.mjs"
+
+      - name: Test graph configuration publication with isolated Firestore
+        run: |
+          printf '%s\n' "rules_version = '2'; service cloud.firestore { match /databases/{db}/documents { match /{doc=**} { allow read, write: if false; } } }" > "$RUNNER_TEMP/graph-publication.rules"
+          printf '%s\n' '{"firestore":{"rules":"graph-publication.rules"},"emulators":{"firestore":{"host":"127.0.0.1","port":18562},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/graph-publication.json"
+          firebase emulators:exec --config "$RUNNER_TEMP/graph-publication.json" --project demo-wa-graph-publication --only firestore "GCLOUD_PROJECT=demo-wa-graph-publication node --test functions/test/workflowGraphConfiguration.emulator.mjs"
+
+
   functions-validation-shard-b:
     runs-on: ubuntu-latest
     steps:
@@ -244,6 +257,19 @@ jobs:
         run: firebase emulators:exec --config firebase.json --project demo-sequence-advance --only auth,firestore,functions "GCLOUD_PROJECT=demo-sequence-advance node functions/test/invoiceSequenceAdvance.transport.mjs"
 
   # Balanced using completed #673 native step durations; each job gets its own runner.
+      - name: Test registered graph configuration callable in isolated emulators
+        run: |
+          printf '%s\n' 'WHATSAPP_PHONE_NUMBER_ID=999' 'WHATSAPP_ACCESS_TOKEN=synthetic-fixture' > functions/.secret.local
+          trap 'rm -f functions/.secret.local' EXIT
+          firebase emulators:exec --config firebase.json --project demo-wa-graph-publication-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-wa-graph-publication-transport node functions/test/workflowGraphConfiguration.transport.mjs"
+
+      - name: Test disconnected signed linear keyword workflow rehearsal
+        run: |
+          printf '%s\n' "rules_version = '2'; service cloud.firestore { match /databases/{db}/documents { match /{doc=**} { allow read, write: if false; } } }" > "$RUNNER_TEMP/linear-runtime.rules"
+          printf '%s\n' '{"firestore":{"rules":"linear-runtime.rules"},"emulators":{"firestore":{"host":"127.0.0.1","port":18563},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/linear-runtime.json"
+          firebase emulators:exec --config "$RUNNER_TEMP/linear-runtime.json" --project demo-wa-linear-runtime --only firestore "GCLOUD_PROJECT=demo-wa-linear-runtime node --test functions/test/linearWorkflowRuntimeRehearsal.emulator.mjs"
+
+
   functions-validation-shard-c:
     runs-on: ubuntu-latest
     steps:
@@ -363,6 +389,19 @@ jobs:
         run: firebase emulators:exec --config firebase.json --project demo-expense-create-review --only auth,firestore,functions "GCLOUD_PROJECT=demo-expense-create-review node functions/test/expenseCreateReview.transport.mjs"
 
   # Balanced using completed #673 native step durations; each job gets its own runner.
+      - name: Test protected linear keyword runtime through synthetic Firestore transactions
+        run: |
+          printf '%s\n' "rules_version = '2'; service cloud.firestore { match /databases/{db}/documents { match /{doc=**} { allow read, write: if false; } } }" > "$RUNNER_TEMP/linear-protected.rules"
+          printf '%s\n' '{"firestore":{"rules":"linear-protected.rules"},"emulators":{"firestore":{"host":"127.0.0.1","port":18564},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/linear-protected.json"
+          firebase emulators:exec --config "$RUNNER_TEMP/linear-protected.json" --project demo-wa-linear-protected --only firestore "GCLOUD_PROJECT=demo-wa-linear-protected node --test functions/test/linearWorkflowRuntime.emulator.mjs"
+
+      - name: Test registered linear callable and signed webhook (private pilot OFF)
+        run: |
+          printf '%s\n' 'WHATSAPP_PHONE_NUMBER_ID=999' 'WHATSAPP_ACCESS_TOKEN=synthetic-fixture' 'WHATSAPP_APP_SECRET=synthetic-webhook-secret' 'WHATSAPP_VERIFY_TOKEN=synthetic-verify-token' > functions/.secret.local
+          trap 'rm -f functions/.secret.local' EXIT
+          firebase emulators:exec --config firebase.json --project demo-wa-linear-protected-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-wa-linear-protected-transport node functions/test/linearWorkflowRuntime.transport.mjs"
+
+
   functions-validation-shard-d:
     runs-on: ubuntu-latest
     steps:
@@ -404,6 +443,13 @@ jobs:
         run: |
           printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18511},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/expo-predictor-rules.json"
           firebase emulators:exec --config "$RUNNER_TEMP/expo-predictor-rules.json" --project demo-expo-predictor-rules --only firestore "node --test functions/test/exhibitionPredictorDefaultDeny.emulator.mjs"
+
+      - name: Test verified single-owner keyword activation proof in isolated Auth and Firestore
+        run: |
+          printf '%s\n' "rules_version = '2'; service cloud.firestore { match /databases/{db}/documents { match /{doc=**} { allow read, write: if false; } } }" > "$RUNNER_TEMP/linear-owner-pilot.rules"
+          printf '%s\n' '{"firestore":{"rules":"linear-owner-pilot.rules"},"emulators":{"firestore":{"host":"127.0.0.1","port":18565},"auth":{"host":"127.0.0.1","port":18965},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/linear-owner-pilot.json"
+          firebase emulators:exec --config "$RUNNER_TEMP/linear-owner-pilot.json" --project demo-wa-linear-owner-pilot --only auth,firestore "GCLOUD_PROJECT=demo-wa-linear-owner-pilot node --test functions/test/linearOwnerPilotActivation.emulator.mjs"
+
 
   # Keep the previous required status name. All independent shards must succeed.
   functions-build-and-claims-tests:

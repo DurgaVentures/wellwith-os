@@ -15,6 +15,33 @@ export const getDocsFromServer=async(q)=>{window.__productReads.push(q);return {
 const denied=()=>Object.assign(Error('Not authorized'),{code:'functions/permission-denied'});
 export const httpsCallable=(_f,name)=>async payload=>{
  const w=window;w.__calls.push({name,payload:JSON.parse(JSON.stringify(payload))});
+ if(name==='manageWhatsAppLinearOwnerPilot'){
+  if(!w.__owner||!w.__superAdmin)throw denied();
+  w.__ownerKeyword??={state:'not_armed',version:w.__linear?.version??1,executionScope:'one_verified_owner',expiresAtMs:null,ownerPhoneLast4:null};w.__ownerKeywordReceipts??={};
+  const common={...w.__ownerKeyword,runtimeReleaseEnabled:w.__ownerKeywordRelease===true};
+  if(payload.action==='status')return {data:common};
+  if(w.__ownerKeywordReceipts[payload.requestId])return {data:{...w.__ownerKeywordReceipts[payload.requestId],replayed:true}};
+  if(!w.__ownerKeywordRelease||payload.expectedVersion!==w.__linear.version)throw Object.assign(Error('Not ready'),{code:'functions/failed-precondition'});
+  let result;
+  if(payload.action==='review')result={...common,state:'review',reviewToken:'e'.repeat(64),expiresAtMs:Date.now()+300000,ownerPhoneLast4:'0001',definition:w.__workflowList.find(x=>x.id===w.__linear.draftId).definition};
+  else if(payload.action==='commit'&&payload.reviewToken==='e'.repeat(64)&&payload.confirmed===true){result={...common,state:'armed',expiresAtMs:Date.now()+900000,ownerPhoneLast4:'0001'};w.__ownerKeyword=result;}
+  else if(payload.action==='pause'){result={...common,state:'paused'};w.__ownerKeyword=result;}
+  else throw Error('Unexpected owner keyword action');
+  w.__ownerKeywordReceipts[payload.requestId]=result;if(w.__ownerKeywordLost){w.__ownerKeywordLost=false;throw Error('Synthetic lost owner test response');}return {data:result};
+ }
+ if(name==='manageWhatsAppLinearWorkflow'){
+  if(!w.__owner)throw denied();
+  w.__linear??={state:'unpublished',version:0,epoch:0,draftId:null,draftRevision:null,executionEnabled:false,activationRequired:true};w.__linearReceipts??={};
+  if(payload.action==='status')return {data:w.__linear};
+  if(w.__linearReceipts[payload.requestId])return {data:{...w.__linearReceipts[payload.requestId],replayed:true}};
+  if(payload.expectedVersion!==w.__linear.version)throw Object.assign(Error('Changed'),{code:'functions/failed-precondition'});
+  let result;
+  if(payload.action==='review'){w.__linearReviewed={draftId:payload.draftId,draftRevision:payload.draftRevision};result={...w.__linear,reviewToken:'d'.repeat(64),expiresAtMs:Date.now()+300000,reviewedDraftId:payload.draftId,reviewedDraftRevision:payload.draftRevision};}
+  else if(payload.action==='publish'&&payload.reviewToken==='d'.repeat(64)&&payload.confirmedServiceReply===true){result={...w.__linear,...w.__linearReviewed,state:'published_configuration',version:w.__linear.version+1,epoch:w.__linear.epoch+1};w.__linear=result;}
+  else if(payload.action==='pause'){result={...w.__linear,state:'paused',epoch:w.__linear.epoch+1};w.__linear=result;}
+  else throw Error('Unexpected linear publication action');
+  w.__linearReceipts[payload.requestId]=result;if(w.__linearLost){w.__linearLost=false;throw Error('Synthetic lost response');}return {data:result};
+ }
  if(name==='manageWhatsAppWorkflowDrafts'){
   if(!w.__owner)throw denied();
   if(payload.action==='list')return {data:{drafts:w.__workflowList||[],hasMore:false}};
@@ -65,7 +92,7 @@ export const httpsCallable=(_f,name)=>async payload=>{
 `;
 const vite=await createServer({configFile:false,cacheDir:'/tmp/wellwith-workflow-canvas-browser-vite',server:{host:'127.0.0.1',port,strictPort:true},plugins:[{name:'ctwa-owner-fixture',enforce:'pre',resolveId(id){if(['firebase/functions','firebase/auth','firebase/firestore'].includes(id))return '\0ctwa-fixture';},load(id){if(id==='\0ctwa-fixture')return fixture;},transform(source,id){
  if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Workflows from './modules/whatsapp/WhatsAppWorkflows.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';import {auth} from './services/firebase/client';document.getElementById('app').innerHTML='<div class="app-frame"><main class="main-area"><section class="page-content" id="fixture"></section></main></div>';mount(Workflows,{target:document.getElementById('fixture')});window.__switch=(owner,uid='other-owner')=>{window.__owner=owner;auth.currentUser={uid,getIdTokenResult:async()=>({claims:{role:window.__superAdmin?'super_admin':'owner'}})};window.dispatchEvent(new Event('fixture-auth'));};`;
- if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:{uid:'fixture-owner',getIdTokenResult:async()=>({claims:{role:window.__superAdmin?'super_admin':'owner'}})}},functions={},db={},app=null;`;
+ if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:{uid:'fixture-owner',getIdTokenResult:async()=>({claims:{role:window.__superAdmin?'super_admin':'owner'}})}},db={},app=null;export let functions={};window.__setWorkflowFunctionsAvailable=available=>{functions=available?{}:null;};`;
 }},svelte()]});await vite.listen();
 let browser;
 try{
@@ -109,4 +136,28 @@ try{
  const p=await open(390);await p.getByRole('button',{name:'＋ New workflow',exact:true}).click();await p.getByLabel('Workflow name').fill('Account-bound sample');await p.getByLabel('Reply text').fill('Synthetic draft');await p.evaluate(()=>window.__holdSave=true);await p.getByRole('button',{name:'Save draft',exact:true}).click();await p.waitForFunction(()=>typeof window.__releaseSave==='function');
  await p.evaluate(()=>{window.__switch(true,'other-owner');window.__releaseSave();});await p.getByRole('heading',{name:'Saved workflows'}).waitFor();assert.equal(await graph(p).count(),0);assert.equal((await calls(p)).filter(x=>x.action==='save').length,1);
  await p.evaluate(()=>{window.__holdSave=false;window.__switch(true,'fixture-owner');});await p.getByRole('button',{name:'Retry exact save',exact:true}).waitFor();assert.equal(await p.getByLabel('Workflow name').inputValue(),'Account-bound sample');await p.getByRole('button',{name:'Retry exact save',exact:true}).click();await p.getByText('Draft saved. This draft is not active.',{exact:true}).waitFor();const saves=(await calls(p)).filter(x=>x.action==='save');assert.equal(saves.length,2);assert.deepEqual(saves[0],saves[1]);await p.close();console.log('Fixed CRM recipe and UID-bound pending save recovery PASS');
+
+ for(const width of [320,390,768,1280]){
+  const q=await open(width);await q.addInitScript(()=>{window.__workflowList=[{id:'12345678-1234-4abc-8abc-123456789abc',revision:1,status:'draft',definition:{name:'Saved keyword demo',trigger:{kind:'keyword',match:'sea buckthorn',template:''},requireConsent:false,steps:[{kind:'reply_text',value:'Thanks for asking.',language:''},{kind:'add_tag',value:'Enquiry',language:''}]},updatedAt:''},{id:'22345678-1234-4abc-8abc-123456789abc',revision:1,status:'draft',definition:{name:'Consent required demo',trigger:{kind:'keyword',match:'hello',template:''},requireConsent:true,steps:[{kind:'reply_text',value:'Hello',language:''}]},updatedAt:''}];});
+  await q.reload({waitUntil:'domcontentloaded'});await q.getByRole('button',{name:/Saved keyword demo/}).click();
+  const panel=q.getByRole('region',{name:'Linear workflow publication'});if(width===390){await panel.getByRole('button',{name:'Review saved workflow',exact:true}).waitFor();const before=await q.evaluate(()=>window.__calls.filter(c=>c.name==='manageWhatsAppLinearWorkflow'&&c.payload.action==='review').length);await q.evaluate(()=>window.__setWorkflowFunctionsAvailable(false));await panel.getByRole('button',{name:'Review saved workflow',exact:true}).click();await panel.getByText('Workflow service unavailable; nothing sent.',{exact:true}).waitFor();assert.equal(await q.evaluate(()=>window.__calls.filter(c=>c.name==='manageWhatsAppLinearWorkflow'&&c.payload.action==='review').length),before);assert.equal(await q.evaluate(()=>sessionStorage.getItem('ww-linear-publication-v1:fixture-owner')),null);await q.evaluate(()=>window.__setWorkflowFunctionsAvailable(true));}await panel.getByRole('button',{name:'Review saved workflow',exact:true}).click();await panel.getByText('Saved workflow reviewed.',{exact:true}).waitFor();
+  q.once('dialog',d=>d.accept());if(width===390)await q.evaluate(()=>window.__linearLost=true);
+  await panel.getByRole('button',{name:'Publish configuration (does not activate)',exact:true}).click();
+  if(width===390){await panel.getByText('Outcome not verified.',{exact:false}).waitFor();await q.evaluate(()=>window.__switch(true,'other-owner'));await q.getByRole('heading',{name:'Saved workflows'}).waitFor();await q.getByRole('button',{name:/Saved keyword demo/}).click();await panel.getByText('Published configuration',{exact:true}).waitFor();assert.equal(await panel.getByRole('button',{name:'Retry exact request',exact:true}).count(),0);await q.evaluate(()=>window.__switch(true,'fixture-owner'));await panel.getByRole('button',{name:'Retry exact request',exact:true}).waitFor();await panel.getByRole('button',{name:'Retry exact request',exact:true}).click();}
+  await panel.getByText('Configuration published. No messages sent.',{exact:true}).waitFor();
+  const own=panel.getByRole('region',{name:'Controlled owner keyword test'});await own.getByText('Runtime release unavailable. No automated reply will be sent.',{exact:true}).waitFor();assert.equal(await own.getByRole('button',{name:'Review owner-only test',exact:true}).count(),0);
+  if(width===390){
+   await q.evaluate(()=>window.__ownerKeywordRelease=true);await own.getByRole('button',{name:'Check status',exact:true}).click();await own.getByRole('button',{name:'Review owner-only test',exact:true}).click();await own.getByText('Verified owner phone ending 0001',{exact:true}).waitFor();
+   const beforeArm=await q.evaluate(()=>window.__calls.filter(c=>c.name==='manageWhatsAppLinearOwnerPilot'&&c.payload.action==='commit').length);await q.evaluate(()=>window.__setWorkflowFunctionsAvailable(false));q.once('dialog',d=>d.accept());await own.getByRole('button',{name:'Arm owner keyword test',exact:true}).click();await own.getByText('Owner workflow service unavailable; nothing sent.',{exact:true}).waitFor();assert.equal(await q.evaluate(()=>window.__calls.filter(c=>c.name==='manageWhatsAppLinearOwnerPilot'&&c.payload.action==='commit').length),beforeArm);assert.equal(await q.evaluate(()=>sessionStorage.getItem('ww-linear-owner-test-v1:fixture-owner')),null);await q.evaluate(()=>window.__setWorkflowFunctionsAvailable(true));q.once('dialog',d=>d.accept());await q.evaluate(()=>window.__ownerKeywordLost=true);await own.getByRole('button',{name:'Arm owner keyword test',exact:true}).click();await own.getByText('Outcome not verified.',{exact:false}).waitFor();
+   await own.getByRole('button',{name:'Retry exact owner test request',exact:true}).click();await own.getByText('Owner test armed.',{exact:false}).waitFor();await own.getByText('sea buckthorn',{exact:true}).waitFor();
+   const ops=await q.evaluate(()=>window.__calls.filter(c=>c.name==='manageWhatsAppLinearOwnerPilot'&&c.payload.action==='commit').map(c=>c.payload));assert.equal(ops.length,2);assert.deepEqual(ops[0],ops[1]);
+   q.once('dialog',d=>d.accept());await own.getByRole('button',{name:'Pause owner test',exact:true}).click();await own.getByText('Owner test paused.',{exact:true}).waitFor();
+  }
+  q.once('dialog',d=>d.accept());await panel.getByRole('button',{name:'Pause configuration',exact:true}).click();await panel.getByText('Configuration paused.',{exact:true}).waitFor();
+  assert(await q.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.equal(await q.evaluate(()=>window.__calls.filter(c=>c.name==='sendWhatsAppMessage'||c.name==='sendApprovedWhatsAppTemplate'||c.name==='manageWhatsAppWorkflowDrafts'&&c.payload.action==='save').length),0);
+  if(width===390){const requests=await q.evaluate(()=>window.__calls.filter(c=>c.name==='manageWhatsAppLinearWorkflow'&&c.payload.action==='publish').map(c=>c.payload));assert.equal(requests.length,2);assert.deepEqual(requests[0],requests[1]);}
+  if(width===320){await q.reload({waitUntil:'domcontentloaded'});await q.getByRole('button',{name:/Consent required demo/}).click();await panel.getByRole('button',{name:'Review saved workflow',exact:true}).waitFor();assert(await panel.getByRole('button',{name:'Review saved workflow',exact:true}).isDisabled());await panel.getByText('Recorded service consent is not verified',{exact:false}).waitFor();}
+  await q.close();console.log('Saved original keyword configuration publish/pause OFF, safe retry PASS '+width);
+ }
 }finally{await browser?.close();await vite.close();}

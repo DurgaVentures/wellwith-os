@@ -1,5 +1,6 @@
 <script lang="ts">
   import {onMount} from 'svelte';
+  import GraphConfigurationPanel from './GraphConfigurationPanel.svelte';
   import {auth} from '../../services/firebase/client';
   import {validateGraphDraft,simulateGraphDraft,type GraphSample} from '../../../functions/src/whatsapp/workflowGraphModel';
   type ButtonMeta={index:number;kind:'reply'|'external_url'|'phone'|'unsupported';label:string};
@@ -103,10 +104,11 @@
     if(!d?.id||!Number.isInteger(count)||Number(count)<0||Number(count)>10){notice='This template has unavailable or unsupported variable metadata.';return;}
     node.config={templateId:d.id,templateName:d.name,language:d.language,bodyVariableCount:count,parameters:Array.from({length:Number(count)},(_,i)=>({slot:i+1,variable:'name'}))};changed();
   }
-  function saveLocal(){
-    if(!live()||!canPreview)return;
-    try{const raw=JSON.stringify(copy(graph));if(raw.length>90000)throw Error('Too large');sessionStorage.setItem(storageKey(),raw);saved=true;notice='Saved in this browser tab only. No server workflow or message was created.';}catch{notice='This browser could not save the local draft.';}
+  function saveLocal(draft:Record<string,any>){
+    if(!live()||!validateGraphDraft(draft,role).ok)return;
+    try{const raw=JSON.stringify(draft);if(raw.length>90000)throw Error('Too large');sessionStorage.setItem(storageKey(),raw);saved=true;}catch{/* server save is authoritative */}
   }
+  function loadServerDraft(draft:Record<string,any>){if(!live()||!validateGraphDraft(draft,role).ok)return;graph=copy(draft) as Graph;selected='source';pending=null;changed();resetSample();saveLocal(draft);}
   function run(){if(!live()||!graphValid||!activeSource)return;testResult=simulateGraphDraft(copy(graph),copy(sample),role);}
   function clear(){if(!live()||!window.confirm('Clear this local graph and start again?'))return;try{sessionStorage.removeItem(storageKey());}catch{/* no server state */}graph=blank();selected='source';pending=null;changed();resetSample();}
   type Box={id:string;x:number;y:number;h:number;level:number};
@@ -121,10 +123,10 @@
 </script>
 {#if role}
 <section class="graph-workspace" aria-label="Template journey builder">
-  <button class="graph-open" type="button" aria-expanded={open} onclick={toggle}><span><small>FLOW BUILDER · LOCAL PREVIEW</small><strong>Build template journey</strong><span>Connect approved template buttons to draft actions and branches</span></span><b aria-hidden="true">{open?'−':'+'}</b></button>
+  <button class="graph-open" type="button" aria-expanded={open} onclick={toggle}><span><small>FLOW BUILDER · CONFIGURATION</small><strong>Build template journey</strong><span>Connect approved template buttons to draft actions and branches</span></span><b aria-hidden="true">{open?'−':'+'}</b></button>
   {#if open}
   <div class="graph-content">
-    <div class="draft-note"><b>Preview only.</b> Graphs are saved only in this browser tab; no customer messages, lead changes, payment links or scheduled jobs. Existing live CRM workflow remains separate.</div>
+    <div class="draft-note"><b>Runtime off.</b> Save and publish a configuration, or test a fake sample. No customer messages, lead changes, payment links or scheduled jobs. Existing live CRM workflow remains separate.</div>
     <div class="graph-identity"><label>Journey name<input maxlength="80" bind:value={graph.name} oninput={changed}/></label>
     <div class="template-picker">
       <label>Approved source template<select value={sourceKey} onchange={chooseSource} disabled={templateLoading}><option value="">Choose template</option>{#each approved as t}<option value={t.id+'|'+t.language}>{t.name} · {t.language}{t.buttonMetadataState==='available'?'':t.buttonMetadataState==='none'?' (no buttons)':' (button details unavailable)'}</option>{/each}</select></label>
@@ -132,7 +134,7 @@
     </div></div>
     {#if templateError}<p class="graph-notice" role="alert">{templateError}</p>{/if}
     {#if catalogueHasMore}<p class="graph-note">The existing provider catalogue returns up to 100 templates. More may exist; no approval is inferred.</p>{/if}
-    {#if graph.template&&!activeSource}<p class="graph-note">Saved source metadata must match the currently loaded approved catalogue before simulation or local save.</p>{/if}
+    {#if graph.template&&!activeSource}<p class="graph-note">Saved source metadata must match the currently loaded approved catalogue before simulation or server save.</p>{/if}
     {#if !actionTemplatesCurrent}<p class="graph-note">Refresh or reselect action templates to match the current approved catalogue.</p>{/if}
     {#if graph.template&&!sourceReplyPorts.length}<p class="graph-note">This template has no quick-reply buttons. URL and phone buttons are external navigation, not incoming reply triggers.</p>{/if}
     <div class="graph-toolbar"><label>Add node<select bind:value={kindToAdd}>{#each kinds as k}<option value={k.kind}>{k.label}</option>{/each}</select></label><button type="button" onclick={addNode} disabled={graph.nodes.length>=20}>＋ Add node</button><button type="button" onclick={clear}>Clear local graph</button></div>
@@ -171,7 +173,7 @@
     {#if notice}<p class="graph-notice" role="status">{notice}</p>{/if}
     <details class="validation" open={!graphValid}><summary>{graphValid?'✓ Graph validation passed':issueList.length+' graph issue(s) · connect required paths'}</summary>{#each issueList.slice(0,12) as issue}<p>{issueText[issue.code]??'Review this graph field.'}{issue.nodeId?' · '+issue.nodeId:''}{issue.port?' · '+issue.port:''}</p>{/each}</details>
     </aside></div><div class="graph-output-grid">
-    <div class="graph-actions"><button type="button" disabled={!canPreview} onclick={saveLocal}>{saved?'Saved locally':'Save local draft'}</button></div>
+    <GraphConfigurationPanel {actorUid} {role} {graph} valid={canPreview} onLoad={loadServerDraft} onSaved={saveLocal}/>
     <details class="simulation"><summary>Test with fake sample input</summary>
       <p>No customer information or real payment. The fixed sample order is synthetic.</p>
       <label>Sample reply button<select bind:value={sample.replyIndex} onchange={()=>testResult=null}><option value={-1}>Select reply</option>{#each sourceReplyPorts as b}<option value={b.index}>{b.label}</option>{/each}</select></label>
