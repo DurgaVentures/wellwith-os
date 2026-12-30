@@ -4,7 +4,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {type Firestore,type Transaction,FieldValue} from 'firebase-admin/firestore';
 import {HttpsError} from 'firebase-functions/v2/https';
 import {readPhysical,readPhysicalSuppression,type PhysicalInput} from './exhibitionBroadcastPhysicalPaperReader.js';
-import {EXHIBITION_INSTALL_TEMPLATE,verifiedExhibitionInstallTemplateCatalog} from './exhibitionInstallTemplateDraft.js';
+import {EXHIBITION_INSTALL_TEMPLATE,exhibitionInstallTemplatePresentation} from './exhibitionInstallTemplateDraft.js';
 import {readExactBroadcastTemplate,sendExactBroadcastMessage} from './exhibitionBroadcastProvider.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 import {sealBroadcastSnapshot,digestBroadcastRecipients,BROADCAST_RUNTIME_ENABLED,BROADCAST_SEND_TTL_MS,validBroadcastSendWindow,canApproveCampaign,type Campaign,type RecipientRecord} from './exhibitionBroadcastModel.js';
@@ -23,7 +23,9 @@ const hex=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s)
 const id=(s:unknown):s is string=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(s)&&!/^__.*__$/.test(s);
 type Provider=Awaited<ReturnType<typeof readExactBroadcastTemplate>>;
 type ReviewInput={physical:PhysicalInput;templateId:string;requestId:string;mapping:{index:number;source:string}[]};
-type Prepared={campaign:Campaign;rows:RecipientRecord[];digest:string;missing:number;ties:number;proofCount:number;reviewedInput:ReviewInput};
+type TemplatePresentation=NonNullable<ReturnType<typeof exhibitionInstallTemplatePresentation>>;
+type ReviewConfirmation={digest:string;count:number;confirmed:boolean;presentationDigest?:string};
+type Prepared={presentation:TemplatePresentation;campaign:Campaign;rows:RecipientRecord[];digest:string;missing:number;ties:number;proofCount:number;reviewedInput:ReviewInput};
 const held=(reason:string)=>({state:'review_required' as const,reason,count:0,sendEnabled:false});
 const bounded=(x:ReviewInput)=>!!x&&id(x.requestId)&&/^\d{1,64}$/.test(x.templateId)&&Array.isArray(x.mapping)&&x.mapping.length===1&&x.mapping[0]?.index===1&&x.mapping[0]?.source==='exhibition_name'&&!!x.physical;
 const proofCollection=(promised:boolean)=>promised?'whatsappBroadcastPromisedLinkEvidence':'whatsappBroadcastPhysicalPaperEvidence';
@@ -31,7 +33,8 @@ const receiptCollection=(promised:boolean)=>promised?'whatsappBroadcastPromisedL
 const validReceipt=(receipt:any,uid:string,promised:boolean)=>!!receipt&&receipt.uid===uid&&(promised?receipt.source==='owner-attested-promised-app-link'&&receipt.independentPaperInspection===false&&receipt.offlineWithdrawalsIndependentlyReviewed===false:receipt.source==='owner-attested-physical-paper');
 const validProofFlags=(v:any,promised:boolean)=>promised?v.source==='owner-attested-promised-app-link'&&v.scope===PROMISED_LINK_SCOPE&&v.attestationVersion===PROMISED_LINK_VERSION&&v.ownerAttestedPromisedLink===true:v.source==='owner-attested-physical-paper'&&v.ownerAttestedEveryListedRowMatched===true&&v.ownerAttestedExplicitMarketingScope===true&&v.ownerAttestedKnownOfflineWithdrawalsReviewed===true;
 async function prepare(db:Firestore,tx:Transaction,uid:string,claim:string,input:ReviewInput,line:string,provider:Provider,now:number):Promise<Prepared|null>{
- if(!bounded(input)||!verifiedExhibitionInstallTemplateCatalog(provider.catalog)||input.templateId!==provider.templateId||!active((await tx.get(db.doc('users/'+uid))).data(),claim))return null;
+ if(!bounded(input)||input.templateId!==provider.templateId||!active((await tx.get(db.doc('users/'+uid))).data(),claim))return null;
+ const presentation=exhibitionInstallTemplatePresentation(provider.catalog);if(!presentation)return null;
  const fresh=await readPhysical(db,tx,uid,input.physical,line);if(fresh.preview.state!=='review_only'||!fresh.proofs.length)return null;
  const promised=!!input.physical.promisedLink;const docs=await tx.getAll(...fresh.proofs.map(p=>db.doc(proofCollection(promised)+'/'+p.digest)));
  const uniqueReceipts=[...new Set(docs.filter(d=>d.exists&&id(d.get('receiptId'))).map(d=>d.get('receiptId') as string))];
@@ -49,32 +52,32 @@ async function prepare(db:Firestore,tx:Transaction,uid:string,claim:string,input
  if(!chosen.length)return null;
  const manifestDigest=hash([input.physical.manifest,input.physical.aliasReview??null,fresh.preview.digest]);
  const {campaign,rows}=sealBroadcastSnapshot({uid,requestId:input.requestId,templateId:provider.templateId,templateName:EXHIBITION_INSTALL_TEMPLATE.name,language:EXHIBITION_INSTALL_TEMPLATE.language,templateDigest:provider.templateDigest,manifestDigest,accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:line,now,recipients:chosen});
- return {campaign,rows,digest:hash([uid,campaign.id,campaign.rosterDigest,campaign.manifestDigest,campaign.templateDigest,missing,ties]),missing,ties,proofCount:fresh.proofs.length,reviewedInput:input};
+ return {presentation,campaign,rows,digest:hash([uid,campaign.id,campaign.rosterDigest,campaign.manifestDigest,campaign.templateDigest,missing,ties]),missing,ties,proofCount:fresh.proofs.length,reviewedInput:input};
 }
 const cleanInput=(input:ReviewInput)=>({requestId:input.requestId,templateId:input.templateId,mapping:[{index:1,source:'exhibition_name'}],physical:{manifest:{audience:input.physical.manifest.audience,events:input.physical.manifest.events.map(e=>({id:e.id,revision:e.revision}))},sources:input.physical.sources.map(s=>({eventId:s.eventId,eventRevision:s.eventRevision,sourceLocation:s.sourceLocation,batchReference:s.batchReference,captureStartDate:s.captureStartDate,captureEndDate:s.captureEndDate,exactScopeText:s.exactScopeText})),...(input.physical.aliasReview?{aliasReview:{legacyRevision:input.physical.aliasReview.legacyRevision,targetId:input.physical.aliasReview.targetId,targetRevision:input.physical.aliasReview.targetRevision,confirmed:true}}:{}),...(input.physical.promisedLink?{promisedLink:{version:input.physical.promisedLink.version,sourceReferences:[...input.physical.promisedLink.sourceReferences]},...(input.physical.datedRoster===true?{datedRoster:true}:{})}:{})}});
-const safe=(p:Prepared)=>({state:'campaign_review' as const,digest:p.digest,id:p.campaign.id,count:p.campaign.count,missingEvidenceRows:p.missing,ambiguousRecentCustomers:p.ties,proofRowsReviewed:p.proofCount,templateName:p.campaign.templateName,installationUrl:EXHIBITION_INSTALL_TEMPLATE.url,sendEnabled:false});
+const safe=(p:Prepared)=>({state:'campaign_review' as const,digest:p.digest,id:p.campaign.id,count:p.campaign.count,missingEvidenceRows:p.missing,ambiguousRecentCustomers:p.ties,proofRowsReviewed:p.proofCount,templateName:p.campaign.templateName,installationUrl:EXHIBITION_INSTALL_TEMPLATE.url,templatePresentation:p.presentation,presentationDigest:p.campaign.templateDigest,sendEnabled:false});
 export async function reviewBroadcastQueue(db:Firestore,uid:string,claim:string,input:ReviewInput,line:string,provider:Provider){
  if(!bounded(input))return held('exact_template_mapping_and_manifest_required');
  const p=await db.runTransaction(tx=>prepare(db,tx,uid,claim,input,line,provider,Date.now()),{readOnly:true});return p?safe(p):held('current_attested_evidence_or_template_required');
 }
-export async function stageBroadcastQueue(db:Firestore,uid:string,claim:string,input:ReviewInput,line:string,provider:Provider,review:{digest:string;count:number;confirmed:boolean}){
+export async function stageBroadcastQueue(db:Firestore,uid:string,claim:string,input:ReviewInput,line:string,provider:Provider,review:ReviewConfirmation){
  if(!bounded(input)||!review||review.confirmed!==true||!hex(review.digest)||!Number.isSafeInteger(review.count)||review.count<1||review.count>400)throw new HttpsError('invalid-argument','Exact campaign review required.');
  const campaignId=createHash('sha256').update(uid+':'+input.requestId).digest('hex'),ref=db.doc('whatsappBroadcastCampaigns/'+campaignId);
  return db.runTransaction(async tx=>{
   const [actor,old]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(ref)]);
   if(!active(actor.data(),claim))throw new HttpsError('permission-denied','Owner authorization changed.');
   if(old.exists){if(old.get('createdBy')!==uid||old.get('reviewDigest')!==review.digest||old.get('count')!==review.count)throw new HttpsError('failed-precondition','Campaign request already used.');return {state:old.get('state'),id:campaignId,count:old.get('count'),duplicate:true,sendEnabled:false};}
-  const p=await prepare(db,tx,uid,claim,input,line,provider,Date.now());if(!p||p.digest!==review.digest||p.campaign.count!==review.count)throw new HttpsError('failed-precondition','Campaign review changed.');
-  tx.create(ref,{...p.campaign,state:'review',reviewDigest:p.digest,reviewInput:cleanInput(p.reviewedInput),sealedAt:FieldValue.serverTimestamp()});
+  const p=await prepare(db,tx,uid,claim,input,line,provider,Date.now());if(!p||p.digest!==review.digest||p.campaign.count!==review.count||p.presentation.expanded&&review.presentationDigest!==p.campaign.templateDigest)throw new HttpsError('failed-precondition','Campaign review changed.');
+  tx.create(ref,{...p.campaign,state:'review',reviewDigest:p.digest,templatePresentation:p.presentation,reviewInput:cleanInput(p.reviewedInput),sealedAt:FieldValue.serverTimestamp()});
   for(const row of p.rows)tx.create(ref.collection('recipients').doc(row.recipientId),row);
   return {state:'review',id:campaignId,count:p.campaign.count,duplicate:false,sendEnabled:false};
  });
 }
-export async function approveBroadcastQueue(db:Firestore,uid:string,claim:string,id:string,review:{digest:string;count:number;confirmed:boolean},line:string,provider:Provider){
+export async function approveBroadcastQueue(db:Firestore,uid:string,claim:string,id:string,review:ReviewConfirmation,line:string,provider:Provider){
  if(!BROADCAST_RUNTIME_ENABLED)return held('sender_release_disabled');
  return approveBroadcastQueueCore(db,uid,claim,id,review,line,provider);
 }
-async function approveBroadcastQueueCore(db:Firestore,uid:string,claim:string,id:string,review:{digest:string;count:number;confirmed:boolean},line:string,provider:Provider){
+async function approveBroadcastQueueCore(db:Firestore,uid:string,claim:string,id:string,review:ReviewConfirmation,line:string,provider:Provider){
  if(!hex(id)||!review||!hex(review.digest)||review.confirmed!==true)throw new HttpsError('invalid-argument','Exact campaign confirmation required.');
  const ref=db.doc('whatsappBroadcastCampaigns/'+id);
  return db.runTransaction(async tx=>{
@@ -82,7 +85,7 @@ async function approveBroadcastQueueCore(db:Firestore,uid:string,claim:string,id
   if(!active(actor.data(),claim)||head.get('createdBy')!==uid||head.get('reviewDigest')!==review.digest||head.get('count')!==review.count)throw new HttpsError('permission-denied','Campaign confirmation mismatch.');
   if(head.get('state')==='approved')return {state:'approved',id,duplicate:true};
   const p=await prepare(db,tx,uid,claim,head.get('reviewInput'),line,provider,Date.now());const approvedAtMs=Date.now();
-  if(!p||p.digest!==review.digest||!canApproveCampaign(head.data() as Campaign,rows.docs.map(d=>d.data() as RecipientRecord),p.campaign,uid,approvedAtMs,true))throw new HttpsError('failed-precondition','Campaign expired or changed.');
+  if(!p||p.digest!==review.digest||p.presentation.expanded&&review.presentationDigest!==p.campaign.templateDigest||!canApproveCampaign(head.data() as Campaign,rows.docs.map(d=>d.data() as RecipientRecord),p.campaign,uid,approvedAtMs,true))throw new HttpsError('failed-precondition','Campaign expired or changed.');
   tx.update(ref,{state:'approved',approvedBy:uid,approvedAt:FieldValue.serverTimestamp(),approvedAtMs,sendUntil:approvedAtMs+BROADCAST_SEND_TTL_MS});return {state:'approved',id,duplicate:false};
  });
 }

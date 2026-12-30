@@ -5,14 +5,14 @@ import {EXHIBITION_INSTALL_TEMPLATE,exhibitionInstallTemplateCatalogReason} from
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 import {createHash} from 'node:crypto';
 const graph='https://graph.facebook.com/v27.0/';
-export type BroadcastTemplateDiagnostic={catalogueMatches:number;componentTypes:string[];parameterFormat:string;buttonCount:number;buttonType:string;buttonLabel:string;installOriginMatches:boolean;installPathMatches:boolean;installQueryMatches:boolean;installFragmentEmpty:boolean};
+export type BroadcastTemplateDiagnostic={catalogueMatches:number;componentTypes:string[];headerFormat:string;parameterFormat:string;buttonCount:number;buttonType:string;buttonLabel:string;installOriginMatches:boolean;installPathMatches:boolean;installQueryMatches:boolean;installFragmentEmpty:boolean};
 const known=(v:unknown,options:string[])=>typeof v==='string'&&options.includes(v)?v:'unknown';
 function describeBroadcastTemplate(catalog:any):BroadcastTemplateDiagnostic{
  const matches=Array.isArray(catalog?.data)?catalog.data.filter((x:any)=>x?.name===EXHIBITION_INSTALL_TEMPLATE.name&&x.language===EXHIBITION_INSTALL_TEMPLATE.language):[];
  const x=matches.length===1?matches[0]:null,parts=Array.isArray(x?.components)?x.components:[],buttons=parts.find((v:any)=>v?.type==='BUTTONS')?.buttons,b=Array.isArray(buttons)&&buttons.length===1?buttons[0]:null;
  let u:URL|null=null;try{if(typeof b?.url==='string'&&b.url.length<=2048)u=new URL(b.url);}catch{}
  const expected=new URL(EXHIBITION_INSTALL_TEMPLATE.url);
- return {catalogueMatches:matches.length,componentTypes:parts.slice(0,10).map((v:any)=>known(v?.type,['BODY','HEADER','FOOTER','BUTTONS'])),parameterFormat:x?.parameter_format==null?'omitted':known(x.parameter_format,['POSITIONAL','NAMED']),buttonCount:Array.isArray(buttons)?buttons.length:0,buttonType:known(b?.type,['URL','QUICK_REPLY','PHONE_NUMBER','COPY_CODE','FLOW']),buttonLabel:typeof b?.text==='string'&&b.text.length<=40&&!/[\x00-\x1F\x7F]/.test(b.text)?b.text:'',installOriginMatches:u?.origin===expected.origin,installPathMatches:u?.pathname===expected.pathname,installQueryMatches:u?.search===expected.search,installFragmentEmpty:u?.hash===''};
+ return {catalogueMatches:matches.length,componentTypes:parts.slice(0,10).map((v:any)=>known(v?.type,['BODY','HEADER','FOOTER','BUTTONS'])),headerFormat:known(parts.find((v:any)=>v?.type==='HEADER')?.format,['TEXT','IMAGE','VIDEO','DOCUMENT','LOCATION']),parameterFormat:x?.parameter_format==null?'omitted':known(x.parameter_format,['POSITIONAL','NAMED']),buttonCount:Array.isArray(buttons)?buttons.length:0,buttonType:known(b?.type,['URL','QUICK_REPLY','PHONE_NUMBER','COPY_CODE','FLOW']),buttonLabel:typeof b?.text==='string'&&b.text.length<=40&&!/[\x00-\x1F\x7F]/.test(b.text)?b.text:'',installOriginMatches:u?.origin===expected.origin,installPathMatches:u?.pathname===expected.pathname,installQueryMatches:u?.search===expected.search,installFragmentEmpty:u?.hash===''};
 }
 export class BroadcastTemplateReadError extends Error{constructor(readonly reason:string,readonly diagnostic?:BroadcastTemplateDiagnostic){super(reason);}}
 /** Owner review only. If strict provider query was rejected, project the

@@ -16,9 +16,29 @@ const exactLabel=(v:unknown):v is string=>typeof v==='string'&&v.trim()===v&&v.l
  * and positional example, no arbitrary user-selected destinations. */
 export function rehearseExhibitionInstallTemplate(){const t=EXHIBITION_INSTALL_TEMPLATE;return {name:t.name,category:t.category,language:t.language,parameter_format:'POSITIONAL' as const,components:[{type:'BODY',text:t.body,example:{body_text:[[t.example]]}},{type:'BUTTONS',buttons:[{type:'URL',text:t.buttonText,url:t.url}]}]};}
 export function planExhibitionInstallTemplateSubmission(){if(!EXHIBITION_INSTALL_TEMPLATE_SUBMISSION_ENABLED)return {ready:false as const,reason:'submission_disabled'};return {ready:false as const,reason:'provider_review_required'};}
-/** Future server reader verifies unique approved live metadata. Reject any
- * unexpected body, footer/header, category/language, URL or extra buttons. */
+/** Exact approved app-install presentation. Optional static text-only header
+ * and footer are shown to the owner and bound by the provider template digest.
+ * No media, unknown components, duplicate parts or additional parameters. */
+const onlyKeys=(v:any,keys:string[])=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).every(k=>keys.includes(k));
+const staticText=(v:unknown):v is string=>typeof v==='string'&&v.trim().length>0&&v.length<=60&&!/[{}\x00-\x1F\x7F]/.test(v);
 export function exhibitionInstallTemplateCatalogReason(result:unknown){
+ const v=result as {data?:unknown;paging?:{next?:unknown}};if(!Array.isArray(v?.data))return 'provider_catalog_invalid';
+ if(v?.paging?.next)return 'provider_catalog_incomplete';
+ const t=EXHIBITION_INSTALL_TEMPLATE;
+ const matches=v.data.filter((x:any)=>x?.name===t.name&&x.language===t.language);if(matches.length!==1)return 'provider_exact_template_not_unique';
+ const x=matches[0] as any;if(x?.status!=='APPROVED'||x.category!==t.category||typeof x.id!=='string'||!x.id)return 'provider_template_approval_mismatch';
+ if(!Array.isArray(x.components)||x.parameter_format&&x.parameter_format!=='POSITIONAL')return 'provider_template_structure_mismatch';
+ const order=x.components.map((p:any)=>p?.type).join(',');
+ if(!['BODY,BUTTONS','HEADER,BODY,BUTTONS','BODY,FOOTER,BUTTONS','HEADER,BODY,FOOTER,BUTTONS'].includes(order))return 'provider_template_structure_mismatch';
+ const header=x.components.find((p:any)=>p?.type==='HEADER'),footer=x.components.find((p:any)=>p?.type==='FOOTER');
+ if(header&&(!onlyKeys(header,['type','format','text'])||header.format!=='TEXT'||!staticText(header.text)))return 'provider_static_text_header_required';
+ if(footer&&(!onlyKeys(footer,['type','text'])||!staticText(footer.text)))return 'provider_static_text_footer_required';
+ const body=x.components.find((p:any)=>p?.type==='BODY'),buttonPart=x.components.find((p:any)=>p?.type==='BUTTONS'),buttons=buttonPart?.buttons;
+ if(!onlyKeys(body,['type','text','example'])||body?.text!==t.body)return 'provider_template_body_mismatch';
+ if(!onlyKeys(buttonPart,['type','buttons'])||!Array.isArray(buttons)||buttons.length!==1||!onlyKeys(buttons[0],['type','text','url'])||buttons[0]?.type!=='URL'||![t.buttonText,'Install Now'].includes(buttons[0]?.text)||buttons[0]?.url!==t.url)return 'provider_template_install_button_mismatch';
+ return null;
+}
+function legacyExhibitionInstallTemplateCatalogReason(result:unknown){
  const v=result as {data?:unknown;paging?:{next?:unknown}};if(!Array.isArray(v?.data))return 'provider_catalog_invalid';
  if(v?.paging?.next)return 'provider_catalog_incomplete';
  const t=EXHIBITION_INSTALL_TEMPLATE;
@@ -30,7 +50,14 @@ export function exhibitionInstallTemplateCatalogReason(result:unknown){
  if(!Array.isArray(buttons)||buttons.length!==1||buttons[0]?.type!=='URL'||buttons[0]?.text!==t.buttonText||buttons[0]?.url!==t.url)return 'provider_template_install_button_mismatch';
  return null;
 }
-export function verifiedExhibitionInstallTemplateCatalog(result:unknown){return exhibitionInstallTemplateCatalogReason(result)===null;}
+export function verifiedExhibitionInstallTemplateCatalog(result:unknown){return legacyExhibitionInstallTemplateCatalogReason(result)===null;}
+
+export function exhibitionInstallTemplatePresentation(result:unknown){
+ if(exhibitionInstallTemplateCatalogReason(result)!==null)return null;
+ const t=EXHIBITION_INSTALL_TEMPLATE,x=(result as {data:any[]}).data.find(p=>p?.name===t.name&&p.language===t.language),parts=x.components as any[];
+ const header=parts.find(p=>p.type==='HEADER')?.text??'',footer=parts.find(p=>p.type==='FOOTER')?.text??'',buttonLabel=parts.find(p=>p.type==='BUTTONS').buttons[0].text as string;
+ return {header:String(header),body:t.body,footer:String(footer),buttonLabel,installationUrl:t.url,expanded:!!header||!!footer||buttonLabel!==t.buttonText};
+}
 /** Preview from the exact selected canonical event's label only, not typed
  * audience data. Never a provider request or marketing grant. */
 export function rehearseExhibitionInstallMessage(eventLabel:unknown){if(!exactLabel(eventLabel))return {ready:false as const,reason:'event_label_review'};const t=EXHIBITION_INSTALL_TEMPLATE;return {ready:true as const,text:t.body.replace('{{1}}',eventLabel),bodyParameters:[{type:'text',text:eventLabel}],button:{text:t.buttonText,url:t.url}};}
