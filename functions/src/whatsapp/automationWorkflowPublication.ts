@@ -94,7 +94,7 @@ export async function publishVisualWorkflowReview(db:Firestore,uid:string,role:s
   const [a,r,d,p,prior]=await Promise.all([tx.get(actor),tx.get(ref),tx.get(draft),tx.get(version),tx.get(receipt)]);
   if(a.get('status')!=='active'||a.get('role')!==role)throw denied();
   if(!r.exists||r.get('scopeKey')!==scopeKey||r.get('scope.accountId')!==scope.accountId||r.get('scope.phoneNumberId')!==scope.phoneNumberId||
-     r.get('activationState')!=='off'||r.get('activeVersion')!==null||r.get('activationEpoch')!==0||r.get('archived')===true||r.get('deletionLocked')===true)throw held('Draft scope or runtime state changed.');
+     r.get('activationState')!=='off'||r.get('activeVersion')!==null||(!Number.isSafeInteger(r.get('activationEpoch'))||r.get('activationEpoch')<0||r.get('activationEpoch')>=1000000)||r.get('archived')===true||r.get('deletionLocked')===true)throw held('Draft scope or runtime state changed.');
   const safeVersion=()=>p.exists&&p.get('kind')==='published_review'&&p.get('scopeKey')===scopeKey&&p.get('sourceDraftRevision')===input.expectedRevision&&p.get('publicationVersion')===publicationNumber&&p.get('digest')===input.expectedDigest&&p.get('capability')===VISUAL_RUNTIME_CAPABILITY&&p.get('executionEnabled')===false&&hash(p.get('graph'))===input.expectedDigest;
   if(prior.exists){if(prior.get('fingerprint')!==fingerprint||!safeVersion())throw held('Publication receipt integrity needs review.');return {id:ref.id,draftRevision:input.expectedRevision,publicationVersion:publicationNumber,executionEnabled:false as const,replayed:true};}
   if(p.exists||r.get('publishedDraftRevision')===input.expectedRevision||r.get('publicationVersion')!==input.expectedPublicationVersion||r.get('draftRevision')!==input.expectedRevision||r.get('draftDigest')!==input.expectedDigest||
@@ -125,7 +125,7 @@ export async function reviewVisualWorkflowPublication(db:Firestore,uid:string,ro
   if(a.get('status')!=='active'||a.get('role')!==role)throw denied();
   const publicationVersion=r.get('publicationVersion'),digest=r.get('draftDigest');
   if(!r.exists||r.get('scopeKey')!==scopeKey||r.get('scope.accountId')!==scope.accountId||r.get('scope.phoneNumberId')!==scope.phoneNumberId||
-     r.get('activationState')!=='off'||r.get('activationEpoch')!==0||r.get('activeVersion')!==null||r.get('archived')===true||r.get('deletionLocked')===true||
+     r.get('activationState')!=='off'||(!Number.isSafeInteger(r.get('activationEpoch'))||r.get('activationEpoch')<0||r.get('activationEpoch')>=1000000)||r.get('activeVersion')!==null||r.get('archived')===true||r.get('deletionLocked')===true||
      r.get('draftRevision')!==expectedRevision||!Number.isSafeInteger(publicationVersion)||publicationVersion<0||publicationVersion>=999999||typeof digest!=='string'||!/^[0-9a-f]{64}$/.test(digest)||
      !d.exists||d.get('kind')!=='draft_snapshot'||d.get('scopeKey')!==scopeKey||d.get('revision')!==expectedRevision||
      d.get('executionEnabled')!==false||d.get('publicationEnabled')!==false||d.get('digest')!==digest||hash(d.get('graph'))!==digest||hash(r.get('draftGraph'))!==digest)

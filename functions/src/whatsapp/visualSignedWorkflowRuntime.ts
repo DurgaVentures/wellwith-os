@@ -11,13 +11,12 @@ import {matchVisualText,planVisualSegment} from './visualSignedSegmentPlan.js';
 import {validSignature} from './whatsappWebhookSignature.js';
 import {reviewedVisualAttempt,VISUAL_CALLBACK_PREFIX,type SealedVisualAttempt} from './visualServiceReplyProvider.js';
 
-export const VISUAL_SIGNED_PLANNING_ENABLED=false;
-export const VISUAL_SIGNED_DISPATCH_ENABLED=false;
-export const VISUAL_SIGNED_RECONCILIATION_ENABLED=false;
+import {VISUAL_SIGNED_PLANNING_ENABLED,VISUAL_SIGNED_DISPATCH_ENABLED,VISUAL_SIGNED_RECONCILIATION_ENABLED} from './visualRuntimeRelease.js';
+export {VISUAL_SIGNED_PLANNING_ENABLED,VISUAL_SIGNED_DISPATCH_ENABLED,VISUAL_SIGNED_RECONCILIATION_ENABLED} from './visualRuntimeRelease.js';
 type Row=Record<string,any>;
 type Scope={accountId:string;phoneNumberId:string};
 type Input=SignedIngress&{conversation:Row|undefined;claimedByOther:boolean};
-type Plan={claimId:string;writes:Array<{path:string;data:Row;create:boolean}>};
+type Plan={claimId:string;writes:Array<{path:string;data:Row;create:boolean;merge?:boolean}>};
 const hash=(v:string)=>createHash('sha256').update(v).digest('hex'),digest=(v:unknown)=>hash(JSON.stringify(v));
 const same=(a:Row|undefined,b:Scope)=>a?.accountId===b.accountId&&a?.phoneNumberId===b.phoneNumberId;
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -34,6 +33,15 @@ const jobPath=(j:string)=>'whatsappLinearWorkflowOutbox/'+j,bindingPath=(line:st
 const conversationPath=(c:string)=>'whatsappConversations/'+c;
 const stops=(c:string)=>['automationVisualWorkflowStops/','whatsappLinearWorkflowStops/','whatsappAdStops/','whatsappInvoiceStops/'].map(p=>p+c);
 const stamp=()=>FieldValue.serverTimestamp(),DAY=86400000,FRESH=300000;
+/** Only operational state and hashed run identity. No customer data or payload.
+ * All updates share the transaction that owns the corresponding claim/attempt. */
+const runPath=(w:string,r:string)=>'automationWorkflows/'+w+'/runs/'+r;
+function runProjection(j:Row,state:string,reason:string|null,counts:{event?:boolean;attempt?:boolean;accepted?:boolean}={}){
+ return {schema:1,scopeKey:scopeKey(j.scope),workflowId:j.workflowId,version:j.version,epoch:j.epoch,nodeId:j.nodeId,state,reason,updatedAt:stamp(),...(counts.event?{events:FieldValue.increment(1)}:{}),...(counts.attempt?{attempts:FieldValue.increment(1)}:{}),...(counts.accepted?{accepted:FieldValue.increment(1)}:{})};
+}
+function logTransition(db:Firestore,tx:Transaction,j:Row,state:string,reason:string|null,counts:{attempt?:boolean;accepted?:boolean}={}){
+ if(!uuid(j.workflowId)||!hex(j.runId))return;tx.update(db.doc(runPath(j.workflowId,j.runId)),runProjection(j,state,reason,counts));
+}
 const stopText=(t:unknown)=>typeof t==='string'&&['stop','unsubscribe','stop messages','stop invoices','stop all'].includes(t.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' '));
 function checkIngress(i:Input){
  return scopeOk(i.scope)&&i.accountId===i.scope.accountId&&i.phoneNumberId===i.scope.phoneNumberId&&wa(i.waId)&&wamid(i.wamid)&&i.messageId===hash(i.phoneNumberId+':'+i.wamid)&&i.conversationId===hash(i.phoneNumberId+':'+i.waId)&&i.message?.from===i.waId&&i.message.id===i.wamid&&typeof i.message.timestamp==='string'&&/^\d{10}$/.test(i.message.timestamp)&&pos(i.now)&&Number(i.message.timestamp)*1000<=i.now&&i.now-Number(i.message.timestamp)*1000<=FRESH;
@@ -42,11 +50,11 @@ function checkIngress(i:Input){
  * in this change is the restricted, emulator-only test harness below. */
 async function activeGraph(db:Firestore,tx:Transaction,scope:Scope,now:number){
  const h=(await tx.get(db.doc('automationWorkflowRuntime/'+scopeKey(scope)))).data();
- if(!h||h.schema!==1||h.mode!==VISUAL_ADAPTER_MODE||h.enabled!==true||!same(h.scope,scope)||!uuid(h.workflowId)||!pos(h.version)||!pos(h.epoch)||!hex(h.digest)||!pos(h.enabledAtMs)||h.enabledAtMs>now)return null;
+ if(!h||h.schema!==1||h.mode!==VISUAL_ADAPTER_MODE||h.enabled!==true||!same(h.scope,scope)||!uuid(h.workflowId)||!pos(h.version)||!pos(h.epoch)||!hex(h.digest)||!pos(h.enabledAtMs)||h.enabledAtMs>now||h.executionScope!=='single_verified_owner'||!hex(h.recipientHash)||!hex(h.providerProofDigest)||!uid(h.activatedBy)||!pos(h.expiresAtMs)||h.expiresAtMs<=now||h.expiresAtMs-h.enabledAtMs>15*60000)return null;
  const ref=db.doc('automationWorkflows/'+h.workflowId),[r,p]=await Promise.all([tx.get(ref),tx.get(ref.collection('versions').doc('published-'+h.version))]);
  const root=r.data(),v=p.data();
  if(!root||root.scopeKey!==scopeKey(scope)||!same(root.scope,scope)||root.archived===true||root.deletionLocked===true||root.activationState!=='active'||root.activeVersion!==h.version||root.activationEpoch!==h.epoch||root.publicationVersion!==h.version||root.publishedDigest!==h.digest||!v||v.schemaVersion!==1||v.kind!=='published_review'||v.scopeKey!==scopeKey(scope)||v.publicationVersion!==h.version||v.sourceDraftRevision!==root.publishedDraftRevision||v.digest!==h.digest||v.capability!==VISUAL_RUNTIME_CAPABILITY||v.executionEnabled!==false||v.publicationEnabled!==false||!uid(v.createdBy))return null;
- const actor=(await tx.get(db.doc('users/'+v.createdBy))).data();if(actor?.status!=='active'||!['owner','super_admin'].includes(actor.role))return null;
+ const [publisher,activator]=await Promise.all([tx.get(db.doc('users/'+v.createdBy)),tx.get(db.doc('users/'+h.activatedBy))]);if([publisher.data(),activator.data()].some(a=>a?.status!=='active'||!['owner','super_admin'].includes(a.role)))return null;
  const reviewed=reviewVisualRuntime(v.graph);if(!reviewed.graph||reviewed.issues.length||digest(reviewed.graph)!==h.digest)return null;
  return {head:h,graph:reviewed.graph,scopeKey:scopeKey(scope)};
 }
@@ -58,11 +66,11 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input):Promise<Plan|nul
  const [prior,session,...stopRows]=await Promise.all([tx.get(db.doc(claimPath(i.messageId))),tx.get(db.doc(sessionPath(cid))),...stops(cid).map(p=>tx.get(db.doc(p)))]);
  if(prior.exists)return null;
  const current=await activeGraph(db,tx,i.scope,i.now);if(!current)return null;
- const h=current.head,c=session.data(),writes:Plan['writes']=[],add=(path:string,data:Row,create=true)=>writes.push({path,data,create});
+ const h=current.head;if(h.recipientHash!==hash(i.waId))return null;const c=session.data(),writes:Plan['writes']=[],add=(path:string,data:Row,create=true,merge=false)=>writes.push({path,data,create,merge});
  const baseEvidence={schema:2,mode:VISUAL_ADAPTER_MODE,source:'signed_whatsapp_webhook',scope:i.scope,conversationId:cid,waIdHash:hash(i.waId),messageId:i.messageId,eventAtMs:at,createdAt:stamp()};
  if(i.message.type==='text'&&stopText((i.message as Row).text?.body)){
   if(!stopRows[0].exists)add(stops(cid)[0],{...baseEvidence,stop:true});
-  if(c&&sameSession(c,h,i))add(sessionPath(cid),{...c,state:'held',holdReason:'signed_stop',waiting:null,updatedAt:stamp()},false);
+  if(c&&sameSession(c,h,i)){add(sessionPath(cid),{...c,state:'held',holdReason:'signed_stop',waiting:null,updatedAt:stamp()},false);if(c.state!=='ended')add(runPath(c.workflowId,c.runId),runProjection(c,'held','signed_stop',{event:true}),false,true);}
   add(claimPath(i.messageId),{...baseEvidence,state:'stop'});return {claimId:i.messageId,writes};
  }
  const control=await readAutomationControl(db,tx,cid);
@@ -85,10 +93,12 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input):Promise<Plan|nul
  const step=planVisualSegment(current.graph,entry,{windowOpen:true,sessionHops:hops,startedAtMs,expiresAtMs,now:i.now});if(!step)return null;
  const ordinal=hops+step.hops,ident=identity(h,i,runId,step.outbound?.nodeId??current.graph.nodes.find(n=>n.type==='trigger')!.id);
  const cursor={...ident,schema:2,mode:VISUAL_ADAPTER_MODE,digest:h.digest,controlRevision:control.revision,lastInboundId:i.messageId,lastInboundAtMs:at,startedAtMs,expiresAtMs,hops:ordinal,waiting:null,updatedAt:stamp()};
- if(!step.outbound){add(sessionPath(cid),{...cursor,state:'ended',terminal:step.terminal},false);add(claimPath(i.messageId),{...baseEvidence,state:'terminal',runId,entry,terminal:step.terminal});return {claimId:i.messageId,writes};}
+ const log=(state:string)=>{const row=runProjection(ident,state,null,entry.mode==='reply'?{event:true}:{});if(entry.mode==='initial')add(runPath(ident.workflowId,ident.runId),{...row,events:1,attempts:0,accepted:0,createdAt:stamp()},true);else add(runPath(ident.workflowId,ident.runId),row,false,true);};
+ if(!step.outbound){log('ended');add(sessionPath(cid),{...cursor,state:'ended',terminal:step.terminal},false);add(claimPath(i.messageId),{...baseEvidence,state:'terminal',runId,entry,terminal:step.terminal});return {claimId:i.messageId,writes};}
  const id=visualJobId(ident,i.messageId,ordinal),old=await tx.get(db.doc(jobPath(id)));if(old.exists)return null;
  const built=buildVisualServicePayload(i.waId,step.outbound.body,step.outbound.buttons);
  const payloadDigest=digest([built.payload,built.choices,step]);
+ log('queued');
  add(jobPath(id),{...ident,schema:2,mode:VISUAL_ADAPTER_MODE,state:'queued',digest:h.digest,jobId:id,waId:i.waId,messageId:i.messageId,eventAtMs:at,entry,ordinal,baseHops:hops,startedAtMs,expiresAtMs,controlRevision:control.revision,step,payload:built.payload,choices:built.choices,payloadDigest,createdAt:stamp()});
  add(sessionPath(cid),{...cursor,state:'awaiting_send',pendingJobId:id},false);
  const sourceEvidence=entry.mode==='initial'?{kind:'text',textDigest:hash(String((i.message as Row).text?.body))}:{kind:'button',contextWamid:i.message.context?.id,nonceHash:hash(String(i.message.interactive?.button_reply?.id))};
@@ -99,7 +109,7 @@ export async function inspectSignedVisualInbound(db:Firestore,tx:Transaction,i:I
  if(!VISUAL_SIGNED_PLANNING_ENABLED)return null;
  return inspectCore(db,tx,i);
 }
-export function writeSignedVisualInbound(db:Firestore,tx:Transaction,p:Plan){for(const w of p.writes){if(w.create)tx.create(db.doc(w.path),w.data);else tx.set(db.doc(w.path),w.data);}}
+export function writeSignedVisualInbound(db:Firestore,tx:Transaction,p:Plan){for(const w of p.writes){if(w.create)tx.create(db.doc(w.path),w.data);else if(w.merge)tx.update(db.doc(w.path),w.data);else tx.set(db.doc(w.path),w.data);}}
 /** Reservation/acceptance logic for synthetic emulator only. Future real
  * dispatcher must reuse this transaction and perform final send-time guard. */
 function makeSealed(j:Row,attemptId:string):SealedVisualAttempt|null{
@@ -119,7 +129,7 @@ async function reserveCore(db:Firestore,id:string,scope:Scope,now:number){
   const current=await activeGraph(db,tx,scope,now),[sess,claim,conv,msg,...stopRows]=await Promise.all([tx.get(db.doc(sessionPath(j.conversationId))),tx.get(db.doc(claimPath(j.messageId))),tx.get(db.doc(conversationPath(j.conversationId))),tx.get(db.doc(conversationPath(j.conversationId)+'/messages/'+j.messageId)),...stops(j.conversationId).map(p=>tx.get(db.doc(p)))]);
   const c=sess.data(),q=claim.data(),cd=conv.data(),m=msg.data(),control=await readAutomationControl(db,tx,j.conversationId);
   const step=current&&planVisualSegment(current.graph,j.entry,{windowOpen:now-j.eventAtMs<DAY,sessionHops:j.baseHops,startedAtMs:j.startedAtMs,expiresAtMs:j.expiresAtMs,now});
-  let good=!!current&&current.head.workflowId===j.workflowId&&current.head.version===j.version&&current.head.epoch===j.epoch&&current.head.digest===j.digest&&
+  let good=!!current&&current.head.workflowId===j.workflowId&&current.head.version===j.version&&current.head.epoch===j.epoch&&current.head.digest===j.digest&&current.head.recipientHash===hash(j.waId)&&
     now>=j.eventAtMs&&now-j.eventAtMs<DAY&&automationRevisionAllowed(control,j.controlRevision,j.eventAtMs)&&!stopRows.some(x=>x.exists)&&
     !!c&&c.state==='awaiting_send'&&c.pendingJobId===id&&c.runId===j.runId&&c.lastInboundId===j.messageId&&c.hops===j.ordinal&&c.controlRevision===j.controlRevision&&
     q?.source==='signed_whatsapp_webhook'&&q.mode===VISUAL_ADAPTER_MODE&&q.state==='queued'&&q.jobId===id&&q.runId===j.runId&&q.messageId===j.messageId&&q.conversationId===j.conversationId&&digest(q.entry)===digest(j.entry)&&q.payloadDigest===j.payloadDigest&&q.eventAtMs===j.eventAtMs&&q.waIdHash===hash(j.waId)&&same(q.scope,scope)&&
@@ -133,11 +143,11 @@ async function reserveCore(db:Firestore,id:string,scope:Scope,now:number){
    else{const prior=(await tx.get(db.doc(bindingPath(scope.phoneNumberId,proof.contextWamid)))).data();good=!!prior&&prior.schema===2&&prior.mode===VISUAL_ADAPTER_MODE&&same(prior.scope,scope)&&prior.runId===j.runId&&prior.workflowId===j.workflowId&&prior.version===j.version&&prior.epoch===j.epoch&&prior.nodeId===j.entry.nodeId&&prior.conversationId===j.conversationId&&prior.waIdHash===hash(j.waId)&&Array.isArray(prior.choices)&&prior.choices.some((x:Row)=>x.nonceHash===proof.nonceHash&&'button:'+x.choiceId===j.entry.sourceHandle);}
   }
   if(good)try{good=visualJobId(j as Identity,j.messageId,j.ordinal)===id;const p=j.payload;if(step!.outbound!.action==='text'){good=good&&digest(buildVisualServicePayload(j.waId,step!.outbound!.body).payload)===digest(p)&&Array.isArray(j.choices)&&j.choices.length===0;}else{const nonce=Array.isArray(p?.interactive?.action?.buttons)?p.interactive.action.buttons.map((b:Row)=>typeof b.reply?.id==='string'?b.reply.id.slice(4):''):[];let index=0;const built=buildVisualServicePayload(j.waId,step!.outbound!.body,step!.outbound!.buttons,()=>nonce[index++]);good=good&&digest(built.payload)===digest(p)&&digest(built.choices)===digest(j.choices);}}catch{good=false;}
-  if(!good){tx.update(ref,{state:'held',holdReason:'signed_context_changed',updatedAt:stamp()});if(c?.pendingJobId===id)tx.update(db.doc(sessionPath(j.conversationId)),{state:'held',holdReason:'signed_context_changed',updatedAt:stamp()});return null;}
+  if(!good){logTransition(db,tx,j,'held','signed_context_changed');tx.update(ref,{state:'held',holdReason:'signed_context_changed',updatedAt:stamp()});if(c?.pendingJobId===id)tx.update(db.doc(sessionPath(j.conversationId)),{state:'held',holdReason:'signed_context_changed',updatedAt:stamp()});return null;}
   const attemptId=randomBytes(32).toString('hex'),a=makeSealed(j,attemptId),ar=db.doc(attemptPath(attemptId));if(!a||(await tx.get(ar)).exists)return null;
   const reservationSeal=seal(a);
   tx.create(ar,{schema:2,mode:VISUAL_ADAPTER_MODE,attemptId,jobId:id,scope,waIdHash:hash(j.waId),conversationId:j.conversationId,payloadDigest:a.payloadDigest,sendPayloadDigest:a.sendPayloadDigest,reservationSeal,reservedAtMs:now,state:'reserved',createdAt:stamp()});
-  tx.update(ref,{state:'send_reserved',attemptId,sendPayloadDigest:a.sendPayloadDigest,reservationSeal,reservedAtMs:now,updatedAt:stamp()});return a;
+  logTransition(db,tx,j,'send_reserved',null);tx.update(ref,{state:'send_reserved',attemptId,sendPayloadDigest:a.sendPayloadDigest,reservationSeal,reservedAtMs:now,updatedAt:stamp()});return a;
  });
 }
 /** Settlement uses the same sealed attempt for provider response or an exact
@@ -147,7 +157,7 @@ async function settleCore(db:Firestore,tx:Transaction,a:SealedVisualAttempt,j:Ro
  if(!attemptMatches(a,j,p)||!reviewedVisualAttempt(a)||j.providerAttemptStarted!==true||!pos(j.providerAttemptAtMs)||j.providerAttemptAtMs!==p.providerAttemptAtMs||now<j.providerAttemptAtMs)return false;
  const currentSeal=makeSealed(j,a.attemptId);
  if(!currentSeal||seal(currentSeal)!==seal(a)){
-  if(['send_reserved','send_unknown'].includes(j.state)&&['sending','unknown'].includes(p.state)){const sr=db.doc(sessionPath(j.conversationId)),c=(await tx.get(sr)).data();tx.update(ref,{state:'send_unknown',holdReason:'attempt_payload_integrity_changed',updatedAt:stamp()});tx.update(ar,{state:'unknown',holdReason:'attempt_payload_integrity_changed',updatedAt:stamp()});if(c?.pendingJobId===a.jobId)tx.update(sr,{state:'send_unknown',waiting:null,updatedAt:stamp()});}return false;
+  if(['send_reserved','send_unknown'].includes(j.state)&&['sending','unknown'].includes(p.state)){const sr=db.doc(sessionPath(j.conversationId)),c=(await tx.get(sr)).data();logTransition(db,tx,j,'send_unknown','attempt_payload_integrity_changed');tx.update(ref,{state:'send_unknown',holdReason:'attempt_payload_integrity_changed',updatedAt:stamp()});tx.update(ar,{state:'unknown',holdReason:'attempt_payload_integrity_changed',updatedAt:stamp()});if(c?.pendingJobId===a.jobId)tx.update(sr,{state:'send_unknown',waiting:null,updatedAt:stamp()});}return false;
  }
  if(j.state==='accepted'){
   if(!wamid(outbound)||j.outboundWamid!==outbound||p.outboundWamid!==outbound||p.state!=='accepted')return false;
@@ -162,7 +172,7 @@ async function settleCore(db:Firestore,tx:Transaction,a:SealedVisualAttempt,j:Ro
  const sr=db.doc(sessionPath(j.conversationId)),c=(await tx.get(sr)).data();
  const hold=(reason:string)=>{
   const state=reason==='signed_provider_failed'?'held':'send_unknown';
-  tx.update(ref,{state,holdReason:reason,updatedAt:stamp()});tx.update(ar,{state:reason==='signed_provider_failed'?'failed':'unknown',updatedAt:stamp()});
+  logTransition(db,tx,j,state,reason);tx.update(ref,{state,holdReason:reason,updatedAt:stamp()});tx.update(ar,{state:reason==='signed_provider_failed'?'failed':'unknown',updatedAt:stamp()});
   if(c?.pendingJobId===a.jobId)tx.update(sr,{state,waiting:null,holdReason:reason,updatedAt:stamp()});return false;
  };
  if(status==='failed'){hold('signed_provider_failed');return source==='signed_callback';}
@@ -177,6 +187,7 @@ async function settleCore(db:Firestore,tx:Transaction,a:SealedVisualAttempt,j:Ro
  tx.create(mr,{wamid:outbound,direction:'outbound',type:isButtons?'interactive':'text',content,status,phoneNumberId:a.scope.phoneNumberId,waId:j.waId,messageAt:Timestamp.fromMillis(acceptedAtMs),visualWorkflowJobId:a.jobId,visualWorkflowAttemptId:a.attemptId,createdAt:stamp()});
  if(!(cd?.lastMessageAt instanceof Timestamp)||cd.lastMessageAt.toMillis()<=acceptedAtMs)tx.update(db.doc(path),{lastMessageAt:Timestamp.fromMillis(acceptedAtMs),lastMessagePreview:j.step.outbound.body.slice(0,180),lastMessageDirection:'outbound',updatedAt:stamp()});
  if(c?.pendingJobId===a.jobId)tx.update(sr,{state:canWait?(isButtons?'waiting_reply':'ended'):'held',waiting:canWait&&isButtons?binding:null,pendingJobId:null,updatedAt:stamp()});
+ logTransition(db,tx,j,canWait?(isButtons?'waiting_reply':'ended'):'held',canWait?null:'runtime_inactive',{accepted:true});
  tx.update(ref,{state:'accepted',outboundWamid:outbound,acceptedVia:source,updatedAt:stamp()});
  tx.update(ar,{state:'accepted',outboundWamid:outbound,acceptedVia:source,providerStatus:status,providerStatusAt:Timestamp.fromMillis(providerAtMs),updatedAt:stamp()});return true;
 }
@@ -197,12 +208,12 @@ async function preflightCore(db:Firestore,a:SealedVisualAttempt,now:number){
   const [job,attempt]=await Promise.all([tx.get(ref),tx.get(ar)]),j=job.data(),p=attempt.data();
   if(!j||!p||j.schema!==2||j.mode!==VISUAL_ADAPTER_MODE||j.state!=='send_reserved'||p.state!=='reserved'||!same(j.scope,scope)||!pos(j.reservedAtMs)||now<j.reservedAtMs||j.providerAttemptStarted===true||!attemptMatches(a,j,p))return false;
   const exact=makeSealed(j,a.attemptId);
-  if(!exact||seal(exact)!==seal(a)){const sr=db.doc(sessionPath(j.conversationId)),c=(await tx.get(sr)).data();tx.update(ref,{state:'held',holdReason:'attempt_payload_integrity_changed',updatedAt:stamp()});tx.update(ar,{state:'held',holdReason:'attempt_payload_integrity_changed',updatedAt:stamp()});if(c?.pendingJobId===id)tx.update(sr,{state:'held',waiting:null,updatedAt:stamp()});return false;}
+  if(!exact||seal(exact)!==seal(a)){const sr=db.doc(sessionPath(j.conversationId)),c=(await tx.get(sr)).data();logTransition(db,tx,j,'held','attempt_payload_integrity_changed');tx.update(ref,{state:'held',holdReason:'attempt_payload_integrity_changed',updatedAt:stamp()});tx.update(ar,{state:'held',holdReason:'attempt_payload_integrity_changed',updatedAt:stamp()});if(c?.pendingJobId===id)tx.update(sr,{state:'held',waiting:null,updatedAt:stamp()});return false;}
   const sr=db.doc(sessionPath(j.conversationId)),[sess,conv,...stopRows]=await Promise.all([tx.get(sr),tx.get(db.doc(conversationPath(j.conversationId))),...stops(j.conversationId).map(z=>tx.get(db.doc(z)))]);
   const c=sess.data(),cd=conv.data(),current=await activeGraph(db,tx,scope,now),control=await readAutomationControl(db,tx,j.conversationId);
   const allowed=!!current&&current.head.workflowId===j.workflowId&&current.head.version===j.version&&current.head.epoch===j.epoch&&current.head.digest===j.digest&&c?.pendingJobId===id&&c.state==='awaiting_send'&&c.lastInboundId===j.messageId&&cd?.lastInboundAt instanceof Timestamp&&cd.lastInboundAt.toMillis()===j.eventAtMs&&now-j.eventAtMs<DAY&&now<j.expiresAtMs&&automationRevisionAllowed(control,j.controlRevision,j.eventAtMs)&&!stopRows.some(x=>x.exists);
-  if(!allowed){tx.update(ref,{state:'held',holdReason:'send_time_control_changed',updatedAt:stamp()});tx.update(ar,{state:'held',updatedAt:stamp()});if(c?.pendingJobId===id)tx.update(sr,{state:'held',holdReason:'send_time_control_changed',waiting:null,updatedAt:stamp()});return false;}
-  tx.update(ref,{providerAttemptStarted:true,providerAttemptAtMs:now,updatedAt:stamp()});tx.update(ar,{state:'sending',providerAttemptAtMs:now,updatedAt:stamp()});return true;
+  if(!allowed){logTransition(db,tx,j,'held','send_time_control_changed');tx.update(ref,{state:'held',holdReason:'send_time_control_changed',updatedAt:stamp()});tx.update(ar,{state:'held',updatedAt:stamp()});if(c?.pendingJobId===id)tx.update(sr,{state:'held',holdReason:'send_time_control_changed',waiting:null,updatedAt:stamp()});return false;}
+  logTransition(db,tx,j,'sending',null,{attempt:true});tx.update(ref,{providerAttemptStarted:true,providerAttemptAtMs:now,updatedAt:stamp()});tx.update(ar,{state:'sending',providerAttemptAtMs:now,updatedAt:stamp()});return true;
  });
 }
 /** Exact existing dispatcher calls this only after hard release gates pass. */

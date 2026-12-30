@@ -1,0 +1,96 @@
+/** Owner-only readiness and history reads; transition core is emulator-only.
+ * No real activation/deactivation route or provider access in this release. */
+import {createHash} from 'node:crypto';
+import {getApps} from 'firebase-admin/app';
+import {FieldValue,getFirestore,Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
+import {HttpsError} from 'firebase-functions/v2/https';
+import {reviewVisualRuntime,VISUAL_RUNTIME_CAPABILITY} from './automationWorkflowPublication.js';
+import {VISUAL_SIGNED_PLANNING_ENABLED,VISUAL_SIGNED_DISPATCH_ENABLED,VISUAL_SIGNED_RECONCILIATION_ENABLED,VISUAL_OWNER_ACTIVATION_ENABLED} from './visualRuntimeRelease.js';
+type Scope={accountId:string;phoneNumberId:string};
+type Row=Record<string,any>;
+const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
+const integer=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<1000000;
+const millis=(v:unknown)=>v instanceof Timestamp?v.toMillis():null;
+const scopeOk=(s:Scope)=>s?.accountId==='1024692244044681'&&/^[1-9]\d{0,31}$/.test(s.phoneNumberId);
+const key=(s:Scope)=>hash(['automation-authoring-v1',s.accountId,s.phoneNumberId]);
+const same=(a:Row|undefined,b:Scope)=>a?.accountId===b.accountId&&a?.phoneNumberId===b.phoneNumberId;
+const active=(a:Row|undefined,role:string)=>a?.status==='active'&&a.role===role&&['owner','super_admin'].includes(role);
+const denied=()=>new HttpsError('permission-denied','Verified active Owner or Super Admin required.');
+const held=(m:string)=>new HttpsError('failed-precondition',m);
+const invalid=()=>new HttpsError('invalid-argument','Invalid visual runtime review request.');
+function check(uid:string,role:string,s:Scope,w:string){
+ if(!uid||uid.includes('/')||uid.length>128||!['owner','super_admin'].includes(role))throw denied();
+ if(!scopeOk(s)||!uuid(w))throw invalid();
+}
+async function selected(db:Firestore,tx:Transaction,uid:string,role:string,s:Scope,w:string){
+ const ref=db.doc('automationWorkflows/'+w),headRef=db.doc('automationWorkflowRuntime/'+key(s));
+ const [a,r,h]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(ref),tx.get(headRef)]);
+ if(!active(a.data(),role))throw denied();const root=r.data(),head=h.data(),v=root?.publicationVersion;
+ if(!root||root.scopeKey!==key(s)||!same(root.scope,s)||!integer(v)||v<1||!integer(root.activationEpoch)||root.archived===true||root.deletionLocked===true||!hex(root.publishedDigest)||!integer(root.publishedDraftRevision)||root.publishedDraftRevision<1)throw held('Published configuration unavailable.');
+ const pub=(await tx.get(ref.collection('versions').doc('published-'+v))).data(),review=reviewVisualRuntime(pub?.graph);
+ if(!pub||pub.kind!=='published_review'||pub.schemaVersion!==1||pub.scopeKey!==key(s)||pub.publicationVersion!==v||pub.sourceDraftRevision!==root.publishedDraftRevision||pub.digest!==root.publishedDigest||pub.capability!==VISUAL_RUNTIME_CAPABILITY||pub.executionEnabled!==false||pub.publicationEnabled!==false||!review.graph||hash(review.graph)!==pub.digest)throw held('Published configuration integrity needs review.');
+ if(head&&(!same(head.scope,s)||head.schema!==1||head.mode!=='visual_graph_v1'||typeof head.enabled!=='boolean'||!integer(head.epoch)||!uuid(head.workflowId)||!integer(head.version)||head.version<1||!hex(head.digest)))throw held('Line runtime state needs review.');
+ const isSelected=!!head&&head.workflowId===w,consistent=root.activationState==='active'?isSelected&&head!.enabled===true&&root.activeVersion===head!.version&&root.activationEpoch===head!.epoch&&root.publicationVersion===head!.version&&root.publishedDigest===head!.digest:root.activationState==='off'&&root.activeVersion===null&&!(isSelected&&head!.enabled);
+ if(!consistent)throw held('Runtime state changed or needs review.');
+ return {ref,headRef,root,head,pub,review,isSelected};
+}
+const releaseAvailable=()=>VISUAL_SIGNED_PLANNING_ENABLED&&VISUAL_SIGNED_DISPATCH_ENABLED&&VISUAL_SIGNED_RECONCILIATION_ENABLED&&VISUAL_OWNER_ACTIVATION_ENABLED;
+export async function readVisualRuntimeStatus(db:Firestore,uid:string,role:string,s:Scope,w:string,expectedVersion?:number,expectedDigest?:string){
+ check(uid,role,s,w);if(expectedVersion!==undefined&&(!integer(expectedVersion)||expectedVersion<1||!hex(expectedDigest)))throw invalid();
+ return db.runTransaction(async tx=>{
+  const {root,head,pub,review,isSelected}=await selected(db,tx,uid,role,s,w);
+  if(expectedVersion!==undefined&&(root.publicationVersion!==expectedVersion||pub.digest!==expectedDigest))throw held('Published configuration changed. Reopen review.');
+  const reasons:string[]=[];
+  if(!releaseAvailable())reasons.push('Live runtime release is OFF.');
+  reasons.push('Verified owner-recipient provider proof and explicit pilot authorization are not available in this release.');
+  reasons.push('Existing WhatsApp/CRM routing must be reviewed before live activation.');
+  if(head?.enabled===true&&!isSelected)reasons.push('Another workflow already holds this WhatsApp line.');
+  if(review.issues.length)reasons.push(...review.issues);
+  return {workflowId:w,publicationVersion:root.publicationVersion,publishedDraftRevision:root.publishedDraftRevision,publishedDigest:pub.digest,lineEpoch:head?.epoch??0,storedState:isSelected&&head?.enabled?'configured_active':'off',lineOccupied:head?.enabled===true,activeVersion:isSelected&&head?.enabled?head.version:null,runtimeEnabled:false,activationAvailable:false,deactivationAvailable:false,reasons};
+ });
+}
+const states=new Set(['queued','send_reserved','sending','waiting_reply','ended','held','send_unknown','accepted']);
+const reasonLabels=new Set(['signed_stop','signed_context_changed','send_time_control_changed','attempt_payload_integrity_changed','provider_acceptance_unknown','provider_binding_conflict','signed_provider_failed','runtime_inactive']);
+const nodeId=(x:unknown)=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(x);
+export async function readVisualRunLogs(db:Firestore,uid:string,role:string,s:Scope,w:string,beforeId:string|null){
+ check(uid,role,s,w);if(beforeId!==null&&!hex(beforeId))throw invalid();
+ return db.runTransaction(async tx=>{
+  const {ref,head}=await selected(db,tx,uid,role,s,w),runs=ref.collection('runs');let query=runs.orderBy('updatedAt','desc');
+  if(beforeId){const cursor=await tx.get(runs.doc(beforeId));if(!cursor.exists||cursor.get('scopeKey')!==key(s)||cursor.get('workflowId')!==w)throw held('Run history cursor changed.');query=query.startAfter(cursor);}
+  const page=await tx.get(query.limit(51)),docs=page.docs.slice(0,50);
+  const rows=docs.map(doc=>{
+   const d=doc.data();if(!hex(doc.id)||d.schema!==1||d.scopeKey!==key(s)||d.workflowId!==w||!integer(d.version)||d.version<1||!integer(d.epoch)||d.epoch<1||!states.has(d.state)||!nodeId(d.nodeId)||!integer(d.events)||!integer(d.attempts)||!integer(d.accepted)||d.accepted>d.attempts||millis(d.updatedAt)===null||millis(d.createdAt)===null||d.reason!==null&&!reasonLabels.has(d.reason))throw held('Run log integrity needs review.');
+   return {runId:doc.id,publicationVersion:d.version,activationEpoch:d.epoch,state:d.state,lastNodeId:d.nodeId,events:d.events,attempts:d.attempts,accepted:d.accepted,reason:d.reason,startedAtMs:millis(d.createdAt),updatedAtMs:millis(d.updatedAt),currentActivation:head?.enabled===true&&head.workflowId===w&&head.epoch===d.epoch&&releaseAvailable()};
+  });
+  return {workflowId:w,rows,nextBeforeId:page.size>50?docs.at(-1)!.id:null,runtimeEnabled:false};
+ });
+}
+type Transition={action:'activate'|'deactivate';workflowId:string;requestId:string;expectedEpoch:number;expectedVersion:number;expectedDigest:string;confirmed:true};
+type SyntheticProof={recipientHash:string;providerProofDigest:string;expiresAtMs:number};
+/** Strict transition core is intentionally NOT exported or reachable via a
+ * registered callable. Its only entry is the isolated named emulator below. */
+async function transitionCore(db:Firestore,uid:string,role:string,s:Scope,i:Transition,now:number,proof?:SyntheticProof){
+ check(uid,role,s,i.workflowId);if(!['activate','deactivate'].includes(i.action)||i.confirmed!==true||!uuid(i.requestId)||!integer(i.expectedEpoch)||!integer(i.expectedVersion)||i.expectedVersion<1||!hex(i.expectedDigest)||!Number.isSafeInteger(now)||now<=0)throw invalid();
+ const fingerprint=hash(['visual-control-v1',key(s),uid,i.action,i.expectedEpoch,i.expectedVersion,i.expectedDigest,i.workflowId,proof??null]);
+ return db.runTransaction(async tx=>{
+  const {ref,headRef,root,head,pub,review,isSelected}=await selected(db,tx,uid,role,s,i.workflowId),receipt=ref.collection('receipts').doc(hash([uid,i.requestId])),prior=await tx.get(receipt);
+  if(prior.exists){if(prior.get('fingerprint')!==fingerprint)throw held('Request ID already used.');return {...prior.get('result'),replayed:true};}
+  if(root.publicationVersion!==i.expectedVersion||pub.digest!==i.expectedDigest||(head?.epoch??0)!==i.expectedEpoch||i.expectedEpoch>=999998)throw held('Line/runtime revision changed. Reopen review.');
+  const epoch=i.expectedEpoch+1,enabled=i.action==='activate';
+  if(enabled){
+   if(head?.enabled===true||root.activationState!=='off'||root.activeVersion!==null||review.issues.length||!proof||!hex(proof.recipientHash)||!hex(proof.providerProofDigest)||!Number.isSafeInteger(proof.expiresAtMs)||proof.expiresAtMs<=now||proof.expiresAtMs-now>15*60000)throw held('Exact pilot proof or line availability is missing.');
+  }else if(!head?.enabled||!isSelected||root.activationState!=='active'||root.activeVersion!==i.expectedVersion||root.activationEpoch!==i.expectedEpoch)throw held('No exact active configuration to deactivate.');
+  const stamp=FieldValue.serverTimestamp();
+  const next={schema:1,mode:'visual_graph_v1',scope:s,workflowId:i.workflowId,version:i.expectedVersion,digest:i.expectedDigest,epoch,enabled,...(enabled?{executionScope:'single_verified_owner',recipientHash:proof!.recipientHash,providerProofDigest:proof!.providerProofDigest,expiresAtMs:proof!.expiresAtMs,activatedBy:uid,enabledAtMs:now}:{disabledAtMs:now,disabledBy:uid}),updatedAt:stamp};
+  tx.set(headRef,next);tx.update(ref,{activationEpoch:epoch,activationState:enabled?'active':'off',activeVersion:enabled?i.expectedVersion:null,updatedAt:stamp,updatedBy:uid});
+  const result={workflowId:i.workflowId,epoch,storedState:enabled?'configured_active':'off',activeVersion:enabled?i.expectedVersion:null,runtimeEnabled:false};
+  tx.create(receipt,{fingerprint,result,createdAt:stamp,actorUid:uid});return {...result,replayed:false};
+ });
+}
+export function visualRuntimeControlEmulatorHarness(db:Firestore){
+ const project='demo-visual-runtime-control',app=getApps().find(a=>a.name==='visual-runtime-control-test'&&a.options.projectId===project);
+ if(!app||getFirestore(app)!==db||process.env.GCLOUD_PROJECT!==project||process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:18566')throw held('Isolated runtime-control emulator only.');
+ return {transition:(uid:string,role:string,s:Scope,i:Transition,now:number,proof?:SyntheticProof)=>transitionCore(db,uid,role,s,i,now,proof)};
+}
