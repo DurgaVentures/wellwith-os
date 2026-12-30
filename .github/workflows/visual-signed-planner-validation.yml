@@ -4,9 +4,14 @@ on:
     branches: [main]
     paths:
       - 'functions/src/whatsapp/visualSigned*'
+      - 'functions/src/whatsapp/visualServiceReplyProvider.ts'
+      - 'functions/src/whatsapp/whatsappServiceTransport.ts'
+      - 'functions/src/whatsapp/ctwaReplyWorker.ts'
+      - 'functions/src/whatsapp/linearKeywordReplyWorker.ts'
       - 'functions/src/whatsapp/whatsappWebhookSignature.ts'
       - 'functions/src/whatsapp/webhook.ts'
       - 'functions/test/visualSigned*'
+      - 'functions/test/visualServiceReplyProvider.test.mjs'
       - '.github/workflows/visual-signed-planner-validation.yml'
 permissions:
   contents: read
@@ -25,7 +30,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm --prefix functions install --no-audit --no-fund
       - run: npm --prefix functions run build
-      - run: node --test functions/test/visualSignedReplyAdapter.test.mjs
+      - run: node --test functions/test/visualSignedReplyAdapter.test.mjs functions/test/visualServiceReplyProvider.test.mjs
       - run: |
           printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18565},"ui":{"enabled":false},"singleProjectMode":true}}' > .visual-signed-ci.json
           trap 'rm -f .visual-signed-ci.json' EXIT
