@@ -3,6 +3,7 @@
  * No client-supplied permission, phone, recipient list or template definition
  * is accepted. No provider calls here. */
 import {reviewBroadcastQueue,stageBroadcastQueue,approveBroadcastQueue,sendBroadcastQueueBatch} from './exhibitionBroadcastQueue.js';
+import {readBroadcastImagePreview} from './exhibitionBroadcastImage.js';
 import {readPromisedDatedCounts} from './exhibitionBroadcastDatedMembers.js';
 import {readExactBroadcastTemplate,BroadcastTemplateReadError,diagnoseBroadcastTemplate} from './exhibitionBroadcastProvider.js';
 import {getFirestore,type DocumentSnapshot} from 'firebase-admin/firestore';
@@ -25,6 +26,7 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
  const requireOwner=async()=>{if(!matchingOwner((await role.get()).data(),claim))throw new HttpsError('permission-denied','Refresh Owner or Super Admin sign-in.');};await requireOwner();
  const checked=async <T>(read:Promise<T>)=>{const response=await read;await requireOwner();return response;};
  const i=request.data??{};
+ if(i.action==='previewCampaignImage')return checked(readBroadcastImagePreview(db,i.imageId));
  if(i.action==='results'){if(typeof i.campaignId!=='string'||!/^[a-f0-9]{64}$/.test(i.campaignId))throw new HttpsError('invalid-argument','Select a campaign.');return checked(readBroadcastResults(db,uid,i.campaignId));}
  if(i.action==='list'){
   const data=await db.runTransaction(async tx=>{const [actor,events,legacy,campaigns]=await Promise.all([tx.get(role),tx.get(db.collection('exhibitionEvents').limit(51)),tx.get(db.doc('businessSettings/invoice')),tx.get(db.collection('whatsappBroadcastCampaigns').orderBy('createdAt','desc').limit(25))]);if(!matchingOwner(actor.data(),claim))throw new HttpsError('permission-denied','Owner authorization changed.');
@@ -40,7 +42,7 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
   const provider=await readExactBroadcastTemplate(token).catch(async error=>{if(i.action!=='reviewCampaign')throw error;await requireOwner();if(!(error instanceof BroadcastTemplateReadError))return {heldReason:'provider_catalog_unavailable',diagnostic:null};const diagnostic=error.diagnostic??(error.reason==='provider_catalog_request_rejected'?await diagnoseBroadcastTemplate(token):undefined);return {heldReason:error.reason,diagnostic:diagnostic??null};});await requireOwner();
   if('heldReason' in provider)return {state:'review_required',reason:provider.heldReason,diagnostic:provider.diagnostic,count:0,sendEnabled:false};
   if(i.action==='approveCampaign')return approveBroadcastQueue(db,uid,claim,i.campaignId,i.review,line,provider);
-  const input={physical:{manifest:{audience:i.audience,events:i.events},sources:i.sources,...(i.aliasReview?{aliasReview:i.aliasReview}:{}),...(i.promisedLink?{promisedLink:i.promisedLink,...(i.datedRoster===true?{datedRoster:true}:{})}:{})},requestId:i.requestId,templateId:i.templateId,mapping:i.mapping};
+  const input={physical:{manifest:{audience:i.audience,events:i.events},sources:i.sources,...(i.aliasReview?{aliasReview:i.aliasReview}:{}),...(i.promisedLink?{promisedLink:i.promisedLink,...(i.datedRoster===true?{datedRoster:true}:{})}:{})},requestId:i.requestId,templateId:i.templateId,mapping:i.mapping,...(i.imageId!==undefined||i.imageDigest!==undefined?{imageId:i.imageId,imageDigest:i.imageDigest}:{})};
   if(i.action==='reviewCampaign')return checked(reviewBroadcastQueue(db,uid,claim,input,line,provider).catch(()=>({state:'review_required',reason:'current_roster_or_evidence_read_failed',count:0,sendEnabled:false})));
   return stageBroadcastQueue(db,uid,claim,input,line,provider,i.review);
  }

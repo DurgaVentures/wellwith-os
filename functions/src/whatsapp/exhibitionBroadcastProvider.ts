@@ -1,9 +1,10 @@
 /** Single-post Graph transport; hard OFF by default and never imported from
  * an untrusted callable. Fresh approved exact catalogue is required in worker. */
 import {BROADCAST_RUNTIME_ENABLED,type Campaign,type RecipientRecord} from './exhibitionBroadcastModel.js';
-import {EXHIBITION_INSTALL_TEMPLATE,exhibitionInstallTemplateCatalogReason} from './exhibitionInstallTemplateDraft.js';
+import {EXHIBITION_INSTALL_TEMPLATE,exhibitionInstallTemplateCatalogReason,exhibitionInstallTemplatePresentation} from './exhibitionInstallTemplateDraft.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 import {createHash} from 'node:crypto';
+import {broadcastImageDigest,type BroadcastImageBinding} from './exhibitionBroadcastImage.js';
 const graph='https://graph.facebook.com/v27.0/';
 export type BroadcastTemplateDiagnostic={catalogueMatches:number;componentTypes:string[];headerFormat:string;parameterFormat:string;buttonCount:number;buttonType:string;buttonLabel:string;installOriginMatches:boolean;installPathMatches:boolean;installQueryMatches:boolean;installFragmentEmpty:boolean};
 const known=(v:unknown,options:string[])=>typeof v==='string'&&options.includes(v)?v:'unknown';
@@ -33,15 +34,32 @@ export async function readExactBroadcastTemplate(token:string,fetcher=fetch){
  const templateDigest=createHash('sha256').update(JSON.stringify([t.id,t.name,t.language,t.category,t.status,t.parameter_format??'POSITIONAL',t.components])).digest('hex');
  return {catalog,templateId:String(t.id),templateDigest};
 }
-export async function sendExactBroadcastMessage(token:string,c:Campaign,r:RecipientRecord,fetcher=fetch,beforePost:()=>Promise<boolean>=async()=>false){
- if(!BROADCAST_RUNTIME_ENABLED)return {kind:'uncertain' as const};
- return sendExactBroadcastMessageCore(token,c,r,fetcher,beforePost);
+type ProviderImage={id:string;binding:BroadcastImageBinding};
+const mediaId=(v:unknown):v is string=>typeof v==='string'&&/^\d{1,64}$/.test(v);
+function mediaHash(v:unknown){if(typeof v!=='string')return '';if(/^[a-fA-F0-9]{64}$/.test(v))return v.toLowerCase();if(/^[A-Za-z0-9+/]{43}=$/.test(v))return Buffer.from(v,'base64').toString('hex');return '';}
+export async function verifyProviderBroadcastImage(token:string,line:string,image:ProviderImage,fetcher=fetch){
+ if(!token||!mediaId(line)||!mediaId(image.id))return false;
+ try{const u=new URL(graph+image.id);u.searchParams.set('phone_number_id',line);
+ const r=await fetcher(u,{headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(20000)});if(!r.ok)return false;const d=await r.json() as any;
+ return d?.id===image.id&&d.messaging_product==='whatsapp'&&d.mime_type===image.binding.mimeType&&Number(d.file_size)===image.binding.size&&mediaHash(d.sha256)===image.binding.sha256;
+ }catch{return false;}
 }
-async function sendExactBroadcastMessageCore(token:string,c:Campaign,r:RecipientRecord,fetcher=fetch,beforePost:()=>Promise<boolean>=async()=>false){
+export async function uploadProviderBroadcastImage(token:string,line:string,source:{binding:BroadcastImageBinding;bytes:Uint8Array},fetcher=fetch){
+ if(!token||!mediaId(line)||createHash('sha256').update(source.bytes).digest('hex')!==source.binding.sha256||source.bytes.length!==source.binding.size)throw Error('Image binding mismatch');
+ const form=new FormData();form.append('messaging_product','whatsapp');form.append('type',source.binding.mimeType);form.append('file',new Blob([new Uint8Array(source.bytes)],{type:source.binding.mimeType}),source.binding.name);
+ const r=await fetcher(graph+line+'/media',{method:'POST',headers:{Authorization:'Bearer '+token},body:form,redirect:'error',signal:AbortSignal.timeout(30000)});if(!r.ok)throw Error('Image upload could not be verified');const d=await r.json() as any;if(!mediaId(d?.id))throw Error('Image upload ID unavailable');
+ const image={id:d.id,binding:source.binding};if(!await verifyProviderBroadcastImage(token,line,image,fetcher))throw Error('Uploaded image metadata mismatch');return image;
+}
+export async function sendExactBroadcastMessage(token:string,c:Campaign,r:RecipientRecord,fetcher=fetch,beforePost:()=>Promise<boolean>=async()=>false,image?:ProviderImage){
+ if(!BROADCAST_RUNTIME_ENABLED)return {kind:'uncertain' as const};
+ return sendExactBroadcastMessageCore(token,c,r,fetcher,beforePost,image);
+}
+async function sendExactBroadcastMessageCore(token:string,c:Campaign,r:RecipientRecord,fetcher=fetch,beforePost:()=>Promise<boolean>=async()=>false,image?:ProviderImage){
  if(!token||c.accountId!==WHATSAPP_BUSINESS_ACCOUNT_ID||c.templateName!==EXHIBITION_INSTALL_TEMPLATE.name||c.language!==EXHIBITION_INSTALL_TEMPLATE.language||!/^\d{1,64}$/.test(c.phoneNumberId)||r.state!=='sending'||!r.attemptId||!/^\d{10}$/.test(r.mobile))return {kind:'uncertain' as const};
  try{const fresh=await readExactBroadcastTemplate(token,fetcher);if(fresh.templateId!==c.templateId||fresh.templateDigest!==c.templateDigest)return {kind:'uncertain' as const};
+  const presentation=exhibitionInstallTemplatePresentation(fresh.catalog),bound=c as Campaign&{imageBinding?:BroadcastImageBinding;providerImageId?:string;providerImageUploadState?:string};if(!presentation||presentation.headerType==='image'&&(!image||!bound.imageBinding||bound.providerImageId!==image.id||bound.providerImageUploadState!=='ready'||broadcastImageDigest(bound.imageBinding)!==broadcastImageDigest(image.binding)||!await verifyProviderBroadcastImage(token,c.phoneNumberId,image,fetcher))||presentation.headerType!=='image'&&image)return {kind:'uncertain' as const};
   if(!await beforePost())return {kind:'suppressed' as const};
-  const res=await fetcher(graph+c.phoneNumberId+'/messages',{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},signal:AbortSignal.timeout(30000),body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to:'91'+r.mobile,type:'template',template:{name:c.templateName,language:{code:c.language},components:[{type:'body',parameters:[{type:'text',text:r.eventLabel}]}]},biz_opaque_callback_data:'ww-broadcast:'+r.attemptId})});
+  const res=await fetcher(graph+c.phoneNumberId+'/messages',{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},signal:AbortSignal.timeout(30000),body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to:'91'+r.mobile,type:'template',template:{name:c.templateName,language:{code:c.language},components:[...(image?[{type:'header',parameters:[{type:'image',image:{id:image.id}}]}]:[]),{type:'body',parameters:[{type:'text',text:r.eventLabel}]}]},biz_opaque_callback_data:'ww-broadcast:'+r.attemptId})});
   const result=await res.json() as any;if(!res.ok){const code=Number.isSafeInteger(result?.error?.code)?result.error.code:undefined;return res.status>=400&&res.status<500?{kind:'rejected' as const,code}:{kind:'uncertain' as const};}
   const id=result?.messages?.length===1?result.messages[0]?.id:null;return typeof id==='string'&&/^wamid\.[^\s/]{1,506}$/.test(id)?{kind:'accepted' as const,wamid:id}:{kind:'uncertain' as const};
  }catch{return {kind:'uncertain' as const};}
