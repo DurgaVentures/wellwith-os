@@ -1,38 +1,32 @@
 {
-  "before": "39ecbf4b7b4d3b7ff118da4a80be25ac3b439555",
-  "reviewedSourceHead": "e03be3e2e9c5c248e6c35f58b0a15c03f9735b57",
-  "previousVerifiedProduction": "39ecbf4b7b4d3b7ff118da4a80be25ac3b439555",
-  "reviewKind": "reviewed_meta_ads_readonly",
+  "before": "046f50e0e22b8949873841b5e8e6596f028d2e71",
+  "reviewedSourceHead": "169a0392ab5179934e5cf5b99ffea8d6df8d75f3",
+  "previousVerifiedProduction": "046f50e0e22b8949873841b5e8e6596f028d2e71",
+  "reviewKind": "reviewed_recorded_broadcast_centre",
   "reviewedExports": [
-    "readMetaAdsInsights"
+    "manageWhatsAppBroadcastCentre"
   ],
   "paths": [
-    ".github/workflows/deploy-role-claim-functions.yml",
-    ".github/workflows/meta-development-report-validation.yml",
-    "functions/src/index.ts",
-    "functions/src/marketing/readMetaAdsInsights.ts",
+    "functions/src/whatsapp/exhibitionBroadcastCallable.ts",
+    "functions/src/whatsapp/exhibitionBroadcastQueue.ts",
+    "functions/src/whatsapp/exhibitionBroadcastRecordedScope.ts",
+    "functions/test/exhibitionBroadcastRosterReader.emulator.mjs",
     "functions/test/invoiceDeployment.test.mjs",
-    "functions/test/metaAdsReadOnly.test.mjs",
-    "functions/test/metaAdsReadOnly.transport.mjs",
     "scripts/deploy-functions-serial.mjs",
     "scripts/functions-deploy-reviewed-scope.json",
-    "src/modules/marketing/Marketing.svelte",
-    "src/modules/marketing/MetaDevelopmentReports.svelte",
+    "src/modules/whatsapp/WhatsAppBroadcastCentre.svelte",
     "tests/functions-deploy-serial.test.mjs",
-    "tests/meta-development-report.browser.mjs"
+    "tests/whatsapp-reviewed-templates.browser.mjs"
   ],
   "blobs": {
-    ".github/workflows/deploy-role-claim-functions.yml": "85ec4d65a85fd51b30b4e71f46bbd1610ca27211",
-    ".github/workflows/meta-development-report-validation.yml": "4db817aaefd73ecd1fb38dc55a7eff2a98c0fd35",
-    "functions/src/index.ts": "03cf8935e4e0146ee4d28d53b31e6a23bfda0a1e",
-    "functions/src/marketing/readMetaAdsInsights.ts": "f79e4fdf8974f91455a7a784809e8de35a7daae2",
-    "functions/test/invoiceDeployment.test.mjs": "c3c47d60c29b8426d3b82a3336e15e33ca386e95",
-    "functions/test/metaAdsReadOnly.test.mjs": "ef9e473fc68f907f1fce8df7c6085c119c2671da",
-    "functions/test/metaAdsReadOnly.transport.mjs": "0e913fe0ce2785692d532fc17c2643f4bc9d1ca1",
-    "scripts/deploy-functions-serial.mjs": "abed1cca2a5a0ec05069dbb8ba7f550460c1be0e",
-    "src/modules/marketing/Marketing.svelte": "13958eb93a5d21c5d03e50fcd23ae57423e759c4",
-    "src/modules/marketing/MetaDevelopmentReports.svelte": "92cc8da2254201025d1e43f7a91f0f78c42cfd30",
-    "tests/functions-deploy-serial.test.mjs": "e91b2c4590d0ac4dcc58d354d34fda7decb46d09",
-    "tests/meta-development-report.browser.mjs": "3a0fe6e79e0adb4aa7a038a36c1165ec5dcc0dcf"
+    "functions/src/whatsapp/exhibitionBroadcastCallable.ts": "2c6c943eccc0a456ec8de3d847779f9293cc96bb",
+    "functions/src/whatsapp/exhibitionBroadcastQueue.ts": "639cd80fd1680d63cfbd538513f64dac08e5ef31",
+    "functions/src/whatsapp/exhibitionBroadcastRecordedScope.ts": "3657ea3b7640bc298f94d102a2a6e46d9573c140",
+    "functions/test/exhibitionBroadcastRosterReader.emulator.mjs": "37700e31134a858f7da4fb231c9945a0aa95865b",
+    "functions/test/invoiceDeployment.test.mjs": "afbf1ecc2d26af26743946f7e5e5390320994c9c",
+    "scripts/deploy-functions-serial.mjs": "98aa1516e4519698613615497c7e1eecfd18369f",
+    "src/modules/whatsapp/WhatsAppBroadcastCentre.svelte": "3e2ae558bb05d7189b6209c52b597fbaf7f7d38f",
+    "tests/functions-deploy-serial.test.mjs": "dd2ef465a2177d68230ba5ebca6e9cdc793605e9",
+    "tests/whatsapp-reviewed-templates.browser.mjs": "ecc8c5ba9200159b0500715812af664984f5fd39"
   }
 }
