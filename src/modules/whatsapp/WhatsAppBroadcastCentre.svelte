@@ -68,7 +68,11 @@
   const code=String((e as {code?:unknown})?.code??''),message=String((e as {message?:unknown})?.message??'');
   if(code==='functions/deadline-exceeded'||code==='functions/unavailable'||code==='functions/aborted')return 'Queue saving was interrupted or timed out. Keep this page open and retry the same reviewed queue; a saved result will be recovered without duplicates.';
   if(code==='functions/permission-denied'||code==='functions/unauthenticated')return 'Owner authorization changed. Check account access before retrying the same reviewed queue.';
-  if(code==='functions/failed-precondition'&&message.includes('Campaign review changed.'))return 'The verified audience, consent, approved template or selected image changed. Prepare the current reviewed campaign again before saving.';
+  if(code==='functions/failed-precondition'&&message.includes('Campaign review changed.')){const reason=(e as {details?:{reason?:unknown}})?.details?.reason;
+   if(reason==='approved_template_presentation_changed')return 'The approved template changed. Preview the current message again before sending.';
+   if(reason==='recorded_scope_changed'||reason==='current_exact_scope_unavailable')return 'The selected exhibition or recorded audience changed. Refresh and preview again.';
+   if(reason==='eligible_recipient_count_changed'||reason==='eligible_recipient_or_scope_changed')return 'The verified recipients changed since preview. Preview the current recipients again before sending.';
+   return 'The verified audience, consent, approved template or selected image changed. Preview again before sending.';}
   if(code==='functions/failed-precondition'&&message.includes('Campaign request already used.'))return 'This exact request already has a different saved review. Check Campaign history before preparing another queue.';
   if(code==='functions/invalid-argument')return 'The exact campaign confirmation was not accepted. Prepare and confirm the current reviewed campaign again.';
   return 'Queue saving was not confirmed. Keep this page open and retry the same reviewed queue. No message is sent by this action.';

@@ -48,8 +48,8 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
   if(i.useRecordedEvidence===true){
    if(i.action==='stageCampaign'&&typeof i.recordedEvidenceKey!=='string')throw new HttpsError('invalid-argument','Exact recorded campaign review required.');
    const scope=await checked(readRecordedBroadcastScope(db,uid,claim,{audience:i.audience,events:i.events},i.recordedEvidenceKey));
-   if(scope.state!=='recorded_scope'){if(i.action==='reviewCampaign')return scope;throw new HttpsError('failed-precondition','Campaign review changed.');}
-   input.physical=scope.physical;input.selection=scope.requested;recordedEvidenceKey=scope.receiptId;
+   if(scope.state!=='recorded_scope'){if(i.action==='reviewCampaign')return scope;throw new HttpsError('failed-precondition','Campaign review changed.',{reason:'recorded_scope_changed',scopeReason:scope.reason});}
+   input.physical=scope.physical;input.selection=scope.requested;input.cohortDigestVersion=2;recordedEvidenceKey=scope.receiptId;
   }
   if(i.action==='reviewCampaign'){const result=await checked(reviewBroadcastQueue(db,uid,claim,input,line,provider).catch(()=>({state:'review_required',reason:'current_roster_or_evidence_read_failed',count:0,sendEnabled:false})));return {...result,...(recordedEvidenceKey?{recordedEvidenceKey}:{})};}
   return stageBroadcastQueue(db,uid,claim,input,line,provider,i.review);

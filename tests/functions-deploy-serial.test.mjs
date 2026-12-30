@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import {classifyReviewedScope,deploymentBatches,deploySerial,verifyFunctionOutput} from '../scripts/deploy-functions-serial.mjs';
 const workflow=readFileSync(new URL('../.github/workflows/deploy-role-claim-functions.yml',import.meta.url),'utf8');
 const raw=workflow.match(/node scripts\/deploy-functions-serial[.]mjs deploy (functions:[^\n]+)/)?.[1].trim();
-const manifest={reviewKind:'reviewed_recorded_broadcast_centre',reviewedExports:['manageWhatsAppBroadcastCentre'],before:'046f50e0e22b8949873841b5e8e6596f028d2e71',paths:['functions/src/whatsapp/one.ts','scripts/ci.mjs','scripts/functions-deploy-reviewed-scope.json'],blobs:{'functions/src/whatsapp/one.ts':'c'.repeat(40),'scripts/ci.mjs':'d'.repeat(40)}};
+const manifest={reviewKind:'reviewed_recorded_broadcast_cohort_v2',reviewedExports:['manageWhatsAppBroadcastCentre'],before:'8070cdde32f58d78453959b23e187a5d841e11c3',paths:['functions/src/whatsapp/one.ts','scripts/ci.mjs','scripts/functions-deploy-reviewed-scope.json'],blobs:{'functions/src/whatsapp/one.ts':'c'.repeat(40),'scripts/ci.mjs':'d'.repeat(40)}};
 const evidence={event:{ref:'refs/heads/main',forced:false,deleted:false,before:manifest.before,after:'b'.repeat(40)},head:'b'.repeat(40),files:manifest.paths,blobs:manifest.blobs,manifest};
 const scoped=['functions:manageWhatsAppBroadcastCentre'];
 const output=(targets)=>targets.filter(t=>t!=='storage').map(t=>'functions['+t.slice(10)+'(asia-south1)] Successful update operation.').join('\n');

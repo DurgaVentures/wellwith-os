@@ -32,7 +32,17 @@ export async function readExactBroadcastTemplate(token:string,fetcher=fetch){
  const mismatch=exhibitionInstallTemplateCatalogReason(catalog);if(mismatch)throw new BroadcastTemplateReadError(mismatch,describeBroadcastTemplate(catalog));
  const t=catalog.data.find((x:any)=>x.name===EXHIBITION_INSTALL_TEMPLATE.name&&x.language===EXHIBITION_INSTALL_TEMPLATE.language);
  const templateDigest=createHash('sha256').update(JSON.stringify([t.id,t.name,t.language,t.category,t.status,t.parameter_format??'POSITIONAL',t.components])).digest('hex');
- return {catalog,templateId:String(t.id),templateDigest};
+ // Provider approval/example shape is checked above. The selected image is
+ // independently verified and bound by the queue. Meta's sample upload
+ // handle and example payload are not sent, can rotate, and must not change
+ // the identity of the otherwise identical approved message.
+ const presentation=exhibitionInstallTemplatePresentation(catalog)!;
+ const semanticTemplateDigest=createHash('sha256').update(JSON.stringify(['approved-template-presentation-v2',String(t.id),t.name,t.language,t.category,t.status,t.parameter_format??'POSITIONAL',t.components.map((p:any)=>p.type),presentation.headerType,presentation.header,presentation.body,presentation.footer,presentation.buttonLabel,presentation.installationUrl])).digest('hex');
+ return {catalog,templateId:String(t.id),templateDigest,semanticTemplateDigest};
+}
+export function templateDigestForCampaign(provider:Awaited<ReturnType<typeof readExactBroadcastTemplate>>,campaign:Campaign){
+ const version=(campaign as Campaign&{templateDigestVersion?:number}).templateDigestVersion;
+ return version===2?provider.semanticTemplateDigest:version===undefined?provider.templateDigest:'';
 }
 type ProviderImage={id:string;binding:BroadcastImageBinding};
 const mediaId=(v:unknown):v is string=>typeof v==='string'&&/^\d{1,64}$/.test(v);
@@ -56,7 +66,7 @@ export async function sendExactBroadcastMessage(token:string,c:Campaign,r:Recipi
 }
 async function sendExactBroadcastMessageCore(token:string,c:Campaign,r:RecipientRecord,fetcher=fetch,beforePost:()=>Promise<boolean>=async()=>false,image?:ProviderImage){
  if(!token||c.accountId!==WHATSAPP_BUSINESS_ACCOUNT_ID||c.templateName!==EXHIBITION_INSTALL_TEMPLATE.name||c.language!==EXHIBITION_INSTALL_TEMPLATE.language||!/^\d{1,64}$/.test(c.phoneNumberId)||r.state!=='sending'||!r.attemptId||!/^\d{10}$/.test(r.mobile))return {kind:'uncertain' as const};
- try{const fresh=await readExactBroadcastTemplate(token,fetcher);if(fresh.templateId!==c.templateId||fresh.templateDigest!==c.templateDigest)return {kind:'uncertain' as const};
+ try{const fresh=await readExactBroadcastTemplate(token,fetcher);if(fresh.templateId!==c.templateId||templateDigestForCampaign(fresh,c)!==c.templateDigest)return {kind:'uncertain' as const};
   const presentation=exhibitionInstallTemplatePresentation(fresh.catalog),bound=c as Campaign&{imageBinding?:BroadcastImageBinding;providerImageId?:string;providerImageUploadState?:string};if(!presentation||presentation.headerType==='image'&&(!image||!bound.imageBinding||bound.providerImageId!==image.id||bound.providerImageUploadState!=='ready'||broadcastImageDigest(bound.imageBinding)!==broadcastImageDigest(image.binding)||!await verifyProviderBroadcastImage(token,c.phoneNumberId,image,fetcher))||presentation.headerType!=='image'&&image)return {kind:'uncertain' as const};
   if(!await beforePost())return {kind:'suppressed' as const};
   const res=await fetcher(graph+c.phoneNumberId+'/messages',{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},signal:AbortSignal.timeout(30000),body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to:'91'+r.mobile,type:'template',template:{name:c.templateName,language:{code:c.language},components:[...(image?[{type:'header',parameters:[{type:'image',image:{id:image.id}}]}]:[]),{type:'body',parameters:[{type:'text',text:r.eventLabel}]}]},biz_opaque_callback_data:'ww-broadcast:'+r.attemptId})});
