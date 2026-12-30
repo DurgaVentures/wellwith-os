@@ -1,0 +1,54 @@
+/** Owner-only authoring, not execution. No provider or worker imports. */
+import {createHash} from 'node:crypto';
+import {FieldValue,getFirestore,type Firestore} from 'firebase-admin/firestore';
+import {defineSecret} from 'firebase-functions/params';
+import {HttpsError,onCall} from 'firebase-functions/v2/https';
+import {callableCors} from '../config/cors.js';
+import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
+import {parseGraph,validateGraph,simulateGraph} from './automationWorkflowModel.js';
+const phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
+type Scope={accountId:string;phoneNumberId:string};
+const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const exact=(v:any,k:string[])=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(a=>Object.hasOwn(v,a));
+const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
+const active=(d:any,r:string)=>d?.status==='active'&&d.role===r&&['owner','super_admin'].includes(r);
+const denied=()=>new HttpsError('permission-denied','Verified active Owner or Super Admin required.');
+const invalid=()=>new HttpsError('invalid-argument','Invalid workflow draft request.');
+const held=(message:string)=>new HttpsError('failed-precondition',message);
+export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role:string,scope:Scope,input:unknown){
+ if(!uid||uid.includes('/')||uid.length>128||!['owner','super_admin'].includes(role))throw denied();
+ if(scope.accountId!==WHATSAPP_BUSINESS_ACCOUNT_ID||!/^[1-9]\d{0,31}$/.test(scope.phoneNumberId))throw held('WhatsApp account setup needs review.');
+ const scopeKey=hash(['automation-authoring-v1',scope.accountId,scope.phoneNumberId]),i=input as any,actor=db.doc('users/'+uid),root=db.collection('automationWorkflows');
+ if(!active((await actor.get()).data(),role))throw denied();
+ if(i?.action==='list'){
+  if(!exact(i,['action']))throw invalid();
+  const rows=await root.where('scopeKey','==',scopeKey).orderBy('updatedAt','desc').limit(51).get();
+  if(!active((await actor.get()).data(),role))throw denied();
+  return {workflows:rows.docs.slice(0,50).map(d=>({id:d.id,name:d.get('name'),draftRevision:d.get('draftRevision'),activationState:'off'})),hasMore:rows.size>50,executionEnabled:false};
+ }
+ if(i?.action==='validate'||i?.action==='simulate'){
+  if(!exact(i,['action','graph']))throw invalid();const graph=parseGraph(i.graph);if(!graph)throw invalid();
+  return i.action==='validate'?{issues:validateGraph(graph),executionEnabled:false}:simulateGraph(graph);
+ }
+ if(!['get','save'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
+ const ref=root.doc(i.workflowId);
+ if(i.action==='get'){
+  if(!exact(i,['action','workflowId']))throw invalid();
+  return db.runTransaction(async tx=>{const [a,r]=await Promise.all([tx.get(actor),tx.get(ref)]);if(!active(a.data(),role))throw denied();if(!r.exists||r.get('scopeKey')!==scopeKey||r.get('activationState')!=='off'||r.get('activeVersion')!==null)throw held('Draft unavailable.');const g=parseGraph(r.get('draftGraph'));if(!g||hash(g)!==r.get('draftDigest'))throw held('Draft integrity needs review.');return {id:ref.id,draftRevision:r.get('draftRevision'),graph:g,executionEnabled:false};});
+ }
+ if(!exact(i,['action','workflowId','requestId','expectedRevision','graph'])||!uuid(i.requestId)||!Number.isSafeInteger(i.expectedRevision)||i.expectedRevision<0||i.expectedRevision>=999999)throw invalid();
+ const graph=parseGraph(i.graph);if(!graph)throw invalid();const digest=hash(graph),receipt=ref.collection('receipts').doc(hash([uid,i.requestId])),fingerprint=hash([scopeKey,i.expectedRevision,digest]);
+ return db.runTransaction(async tx=>{
+  const [a,r,prior]=await Promise.all([tx.get(actor),tx.get(ref),tx.get(receipt)]);if(!active(a.data(),role))throw denied();
+  if(r.exists&&(r.get('scopeKey')!==scopeKey||r.get('activationState')!=='off'||r.get('activeVersion')!==null||r.get('publicationVersion')!==0))throw held('Draft scope or runtime state changed.');
+  if(prior.exists){if(prior.get('fingerprint')!==fingerprint)throw held('Request ID already used.');return {id:ref.id,draftRevision:prior.get('revision'),executionEnabled:false,replayed:true};}
+  if((r.exists?r.get('draftRevision'):0)!==i.expectedRevision)throw held('Draft changed. Reopen it before saving.');
+  const revision=i.expectedRevision+1,version=ref.collection('versions').doc('draft-'+revision),stamp=FieldValue.serverTimestamp();
+  tx.create(version,{schemaVersion:1,kind:'draft_snapshot',revision,scopeKey,graph,digest,createdAt:stamp,createdBy:uid,publicationEnabled:false,executionEnabled:false});
+  const data={schemaVersion:1,scopeKey,scope,name:graph.name,draftRevision:revision,draftDigest:digest,draftGraph:graph,publicationVersion:0,activeVersion:null,activationState:'off',activationEpoch:0,updatedAt:stamp,updatedBy:uid};
+  if(r.exists)tx.update(ref,data);else tx.create(ref,{...data,createdAt:stamp,createdBy:uid});
+  tx.create(receipt,{fingerprint,revision,createdAt:stamp,actorUid:uid});
+  return {id:ref.id,draftRevision:revision,executionEnabled:false,replayed:false};
+ });
+}
+export const manageAutomationWorkflowDrafts=onCall({region:'asia-south1',cors:callableCors,serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com',secrets:[phone]},req=>{if(!req.auth?.uid)throw new HttpsError('unauthenticated','Sign in first.');return manageAutomationWorkflowDraft(getFirestore(),req.auth.uid,String(req.auth.token.role??''),{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:phone.value().trim()},req.data);});
