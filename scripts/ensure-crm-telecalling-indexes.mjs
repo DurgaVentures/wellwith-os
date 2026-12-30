@@ -24,13 +24,15 @@ export const APPROVED=[
   ['leads','COLLECTION',[["assignedToUid","ASCENDING"],["stage","ASCENDING"],["followUpDate","ASCENDING"]]],
   ['leads','COLLECTION',[["stage","ASCENDING"],["followUpDate","ASCENDING"]]]
 ];
+// Exact additional authoring index; CRM writer remains restricted to APPROVED.
+const AUTOMATION=['automationWorkflows','COLLECTION',[["scopeKey","ASCENDING"],["updatedAt","DESCENDING"]]];
 const key=v=>JSON.stringify(v);
 const fields=v=>v.map(f=>[f.fieldPath,f.order]);
 const label=([group,scope,fs])=>group+' '+scope+' '+fs.map(([name,order])=>name+':'+order).join(',');
 export function verifyDeclaration(data){
  if(!data||!Array.isArray(data.indexes)||!Array.isArray(data.fieldOverrides)||data.fieldOverrides.length!==0)throw Error('Unexpected Firestore index declaration');
  const actual=data.indexes.map(i=>[i.collectionGroup,i.queryScope,fields(i.fields)]);
- if(actual.length!==ORIGINAL.length+APPROVED.length||new Set(actual.map(key)).size!==actual.length||![...ORIGINAL,...APPROVED].every(def=>actual.some(i=>key(i)===key(def))))throw Error('Expected the exact seven existing and ten reviewed CRM composite definitions');
+ if(actual.length!==ORIGINAL.length+APPROVED.length+1||new Set(actual.map(key)).size!==actual.length||![...ORIGINAL,...APPROVED,AUTOMATION].every(def=>actual.some(i=>key(i)===key(def))))throw Error('Expected the exact seven existing and ten reviewed CRM composite definitions plus one approved workflow authoring definition');
  return APPROVED;
 }
 export function currentIndexState(rows,definition){
@@ -68,7 +70,7 @@ function gcloud(args){const p=spawnSync('gcloud',args,{encoding:'utf8',maxBuffer
 async function main(){
  verifyDeclaration(JSON.parse(readFileSync(new URL('../firestore.indexes.json',import.meta.url),'utf8')));
  const action=process.argv[2];
- if(action==='verify'){console.log('Verified exactly 7 existing and 10 reviewed CRM indexes. No production writes.');return;}
+ if(action==='verify'){console.log('Verified exactly 7 existing, 10 reviewed CRM and one workflow authoring index. No production writes.');return;}
  if(action!=='ensure'||process.env.GITHUB_EVENT_NAME!=='push'||process.env.GITHUB_REF!=='refs/heads/main'||process.env.DEPLOY_MODE!=='scoped'||process.env.REVIEWED_DEPLOY_KIND!=='reviewed_crm_telecalling_stage2')throw Error('Production index creation is allowed only for the reviewed scoped main push');
  await ensureReviewedCrmIndexes({list:()=>JSON.parse(gcloud(['firestore','indexes','composite','list',...base,'--format=json'])),create:args=>{gcloud(args);},sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms))});
 }
