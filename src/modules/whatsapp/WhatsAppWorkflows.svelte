@@ -11,6 +11,8 @@
   import { auth,functions } from '../../services/firebase/client';
   import { onAuthStateChanged } from 'firebase/auth';
 
+  // The new board is the primary page. Legacy management is separately routed from Configuration.
+  let {legacyMode=false}:{legacyMode?:boolean}=$props();
   const triggers = [
     {value:'message_received',label:'Incoming message'},
     {value:'keyword',label:'Exact keyword'},
@@ -150,7 +152,7 @@
         editor=false;advancedOpen=false;definition=empty();sample={kind:'message_received',value:'',template:'',windowOpen:true,consent:false,existingLead:false};id='';revision=0;confirmedDefinition='';pending=null;preview=null;visualSelected='trigger';drafts=[];templates=[];templatesLoaded=false;templateLoading=false;templateError='';catalogueHasMore=false;saving=false;testing=false;ready=false;loading=!!next;hasMore=false;error='';notice='';review=null;reviewId='';inspecting='';reviewError='';
         runtimeGeneration++;runtimeActorUid=next;runtime=null;runtimeCheckedAt='';runtimeError='';runtimeLoading=false;
         activationPending=null;pendingActivationUid='';activating=false;enableRoutingMode='legacy_default';
-        if(next){void load();void loadRuntime();}
+        if(next){if(legacyMode)void load();void loadRuntime();}
       }
     }):()=>{};
     function refreshVisible(){if(!document.hidden&&navigator.onLine&&!activating&&!activationPending)void loadRuntime();}
@@ -281,6 +283,13 @@
 </script>
 
 <section class="wa-wf-workflows" aria-label="WhatsApp workflows">
+  {#if !legacyMode}
+    <h3 class="wa-wf-main-heading">Workflows</h3>
+    {#if runtimeLoading}<p role="status">Verifying workflow access…</p>
+    {:else if verifiedOwner}{#key runtimeActorUid}<AutomationWorkflowStudio actorUid={runtimeActorUid}/>{/key}
+    {:else if runtimeError}<p class="wa-wf-message wa-wf-error" role="alert">Workflow access could not be verified.</p><button class="wa-wf-secondary" onclick={()=>void loadRuntime()}>Retry access check</button>
+    {:else}<p class="wa-wf-message" role="status">Owner or super administrator access required.</p>{/if}
+  {:else}
   <div class="wa-wf-intro"><div class="wa-wf-title"><span aria-hidden="true" class="wa-wf-studio-mark">⌘</span><div><strong>Automation Studio</strong><small>Design, configure &amp; preview</small></div></div><div class="wa-wf-statuses"><span class="wa-wf-draft-chip" class:wa-wf-status-live={runtime?.enabled===true&&!runtimeLoading&&!runtimeError}>{runtimeLoading?'Checking CRM status':runtimeError?'CRM status unverified':runtime ? (runtime.enabled?'CRM capture active':'CRM capture disabled') : 'CRM status unverified'}</span><span class="wa-wf-draft-chip">Customer-wide replies off</span></div></div>
   <p class="wa-wf-safe-note">Text and template actions stay in test mode. Only an explicitly enabled CRM lead workflow can create internal leads.</p>
   {#if error}<p class="wa-wf-message wa-wf-error" role="alert">{error}</p>{/if}
@@ -347,7 +356,6 @@
     </div>
     </aside></div>
   {:else}
-    {#if verifiedOwner}{#key runtimeActorUid}<AutomationWorkflowStudio actorUid={runtimeActorUid}/>{/key}{/if}
     <div class="wa-wf-list-panel"><div class="wa-wf-list-heading"><div><h3>Workflows</h3><small>Active workflows</small></div><button class="wa-wf-primary" onclick={()=>newDraft()}>＋ New workflow</button></div>
       {#if runtimeLoading}<p role="status" class="wa-wf-empty">Checking active workflows…</p>
       {:else if runtimeError||!runtime}<p class="wa-wf-empty">Active workflow status unavailable.</p>
@@ -423,9 +431,11 @@
     {/if}
     </details>
   {/if}
+  {/if}
 </section>
 
 <style>
+.wa-wf-main-heading{margin:0 0 10px;font-size:18px;color:#492d21}
 .wa-wf-advanced{margin-top:12px}.wa-wf-advanced>summary{cursor:pointer;color:#536758;font-size:13px;padding:10px 2px}.wa-wf-advanced[open]>summary{margin-bottom:12px}
 .wa-wf-selected{outline:2px solid #73a081;outline-offset:1px;scroll-margin-top:10px}
 .wa-wf-policy{display:grid;gap:7px;padding:10px;border:1px solid #dce7db;border-radius:10px;background:#f8fbf7;min-width:0}.wa-wf-policy small{font-size:12px;line-height:1.4;color:#536758;overflow-wrap:anywhere}.wa-wf-policy select{min-height:40px;width:100%;border:1px solid #d0ded0;border-radius:8px;background:white;color:#24432c;padding:8px;font-size:13px}
