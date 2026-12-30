@@ -5,7 +5,7 @@ export type SyntheticTrace={nodeId:string;kind:string;state:'simulated'|'held'|'
 export function simulateAuthoringGraph(g:WorkflowGraph,s: SyntheticSample){
  const issues=validateGraph(g);if(issues.length)return {simulation:true,executed:false,issues,trace:g.nodes.map(n=>({nodeId:n.id,kind:n.data.kind,state:'invalid' as const,input:'Synthetic event',output:'None',reason:'Resolve structural validation first.'}))};
  const trace:SyntheticTrace[]=[],seen=new Set<string>();let n:WorkflowNode|undefined=g.nodes.find(n=>n.type==='trigger'),lastReply:string|null=null;
- for(let i=0;n&&i<32;i++){const node:WorkflowNode=n,k=node.data.kind,c=node.data.config;seen.add(node.id);let next='next',state:SyntheticTrace['state']='simulated',input='Synthetic event',output='Continue',reason='Previewed only; no action executed.';
+ for(let i=0;n&&i<32;i++){const node:WorkflowNode=n,k=node.data.kind,c=node.data.config;if(seen.has(node.id)){trace.push({nodeId:node.id,kind:k,state:'held',input:'Fresh synthetic input required',output:'Preview stopped',reason:'This path returns to a previous node. A fresh external reply is required to continue; no repeated sample response is replayed.'});break;}seen.add(node.id);let next='next',state:SyntheticTrace['state']='simulated',input='Synthetic event',output='Continue',reason='Previewed only; no action executed.';
   if(node.type==='trigger'){input='Synthetic '+k;output='Matched sample trigger';}
   else if(node.type==='condition'){
    const actual=c.field==='conversation.windowOpen'?s.windowOpen:c.field==='lead.stage'?s.leadStage:c.field==='order.totalPaise'?s.orderTotalPaise:c.field==='lead.tags'?s.leadTags:c.field==='reply.choice'?lastReply:null;
