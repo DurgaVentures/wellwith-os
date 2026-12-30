@@ -5,6 +5,7 @@
  import {auth,functions} from '../../services/firebase/client';
  import {httpsCallable} from 'firebase/functions';
  import {palette,defaultConfig,ports,parseGraph,validateGraph,simulateGraph,type WorkflowGraph,type WorkflowNode,type NodeType} from '../../../functions/src/whatsapp/automationWorkflowModel';
+ import AutomationWorkflowDraftManager from './AutomationWorkflowDraftManager.svelte';
  import AutomationSimulationPanel from './AutomationSimulationPanel.svelte';
  import type {SyntheticTrace} from '../../../functions/src/whatsapp/automationAuthoringSimulation';
  import AutomationFlowEdge from './AutomationFlowEdge.svelte';
@@ -19,6 +20,7 @@
  const nodeTypes={trigger:AutomationFlowNode,action:AutomationFlowNode,condition:AutomationFlowNode,delay:AutomationFlowNode};
  let nodes=$state.raw<FlowNode[]>([]),edges=$state.raw<Edge[]>([]),viewport=$state.raw({x:0,y:0,zoom:1}),dialog=$state<HTMLDialogElement>(),opened=$state(false),canvas=$state<HTMLDivElement>();
  let name=$state(''),workflowId=$state(''),revision=$state(0),selected=$state(''),saved=$state<Saved[]>([]),savedChoice=$state(''),issues=$state<string[]>([]),trace=$state<string[]>([]),status=$state(''),error=$state(''),busy=$state(false),catalogueReady=$state(false),pending=$state.raw<SavePayload|null>(null),generation=0;
+ let managementLocked=$state(false);
  let sampleOpen=$state(false),synthetic=$state.raw<SyntheticTrace[]>([]),syntheticGraph=$state(''),syntheticDuration=$state(0);
  let undoStack=$state.raw<WorkflowGraph[]>([]),redoStack=$state.raw<WorkflowGraph[]>([]),clip=$state.raw<SelectionClip|null>(null),toolSearch=$state(''),insertEdge=$state(''),insertKind=$state<string>('whatsapp.reply_text'),autoSave=$state(true),saveBlocked=$state(false);
  let current=$derived(nodes.find(n=>n.id===selected));
@@ -62,13 +64,14 @@
  function test(){selected='';sampleOpen=true;synthetic=[];syntheticGraph='';const g=parseGraph(graph);if(!g){issues=['Check draft node fields.'];return;}const r=simulateGraph(g);issues=r.issues;trace=r.trace;status='Synthetic preview only. Nothing sent or executed.';}
  async function save(){if(busy||!actorCurrent()||!catalogueReady)return;const g=parseGraph(graph);if(!g||!g.name.trim()){error='Name the draft and check its fields.';return;}const p=pending??{action:'save' as const,workflowId,requestId:crypto.randomUUID(),expectedRevision:revision,graph:g};pending=p;busy=true;saveBlocked=false;error='';let gen=generation;try{const r=await call<{id:string;draftRevision:number;executionEnabled:boolean}>(p);if(!actorCurrent()||gen!==generation)return;if(r.id!==p.workflowId||r.draftRevision!==p.expectedRevision+1||r.executionEnabled!==false)throw Error('Save receipt unverified.');revision=r.draftRevision;lastSaved=JSON.stringify(p.graph);pending=null;status='Draft saved. No activation or publication.';await refresh();}catch(e){if(actorCurrent()&&gen===generation){const code=String((e as {code?:string}).code??'');if(/failed-precondition|permission-denied|invalid-argument|unauthenticated/.test(code)){pending=null;saveBlocked=true;error='Save rejected. Reopen the current draft or check access.';}else error='Save not verified. Retry the same request.';}}finally{if(actorCurrent()&&gen===generation)busy=false;}}
 </script>
-<section class="launch"><div><strong>Visual workflow board</strong><small>Build, validate and test your drafts. Runtime OFF.</small></div><button onclick={open}>＋ New visual workflow</button></section>
+<section class="launch"><div><strong>Visual workflow board</strong><small>Build, validate and test your drafts. Runtime OFF.</small></div><button disabled={managementLocked} onclick={open}>＋ New visual workflow</button></section>
 <section class="new-draft-list" aria-label="Visual workflow drafts">
  <h4>Workflow drafts</h4>
  {#if !catalogueReady}
   {#if error}<p role="alert">Draft list unavailable.</p><button onclick={()=>void refresh()}>Retry</button>{:else}<p role="status">Loading drafts…</p>{/if}
  {:else if !saved.length}<p>No workflow drafts yet. Create a new workflow to start with a blank board.</p>
- {:else}{#each saved as d (d.id)}<button class="draft-row" onclick={()=>openSaved(d.id)}><span>{d.name}</span><small>Draft · v{d.draftRevision} ›</small></button>{/each}{/if}
+ {/if}
+ <AutomationWorkflowDraftManager {saved} ready={catalogueReady} onOpen={openSaved} {call} {actorCurrent} {refresh} bind:locked={managementLocked}/>
 </section>
 {#if opened}
 <dialog class="automation-fullscreen" bind:this={dialog} aria-label="Visual workflow studio" onkeydown={keyboard} oncancel={e=>{e.preventDefault();close();}}>
