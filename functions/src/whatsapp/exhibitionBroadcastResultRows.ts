@@ -32,8 +32,8 @@ export function broadcastFailureCategory(r:Pick<RecipientRecord,'state'|'errorCo
 const phone=(v:unknown)=>typeof v==='string'&&/^[+0-9 ()-]+$/.test(v.trim())?v.replace(/\D/g,'').replace(/^91(?=\d{10}$)|^0(?=\d{10}$)/,''):'';
 const safeName=(v:unknown)=>typeof v==='string'?v.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,150):'';
 const PAGE_SIZE=25;
-export async function readBroadcastResultRows(db:Firestore,uid:string,claim:string,input:{campaignId:unknown;group:unknown;page:unknown;reason?:unknown;revision?:unknown}){
- if(!hex(input?.campaignId)||!group(input.group)||!Number.isSafeInteger(input.page)||Number(input.page)<1||Number(input.page)>Math.ceil(BROADCAST_MAX_RECIPIENTS/PAGE_SIZE)||input.reason!==undefined&&(input.group!=='failed'||typeof input.reason!=='string'||!Object.hasOwn(failLabels,input.reason))||input.revision!==undefined&&!hex(input.revision))throw new HttpsError('invalid-argument','Select a result page.');
+export async function readBroadcastResultRows(db:Firestore,uid:string,claim:string,input:{campaignId:unknown;group:unknown;page:unknown;reason?:unknown;deliveryState?:unknown;revision?:unknown}){
+ if(!hex(input?.campaignId)||!group(input.group)||!Number.isSafeInteger(input.page)||Number(input.page)<1||Number(input.page)>Math.ceil(BROADCAST_MAX_RECIPIENTS/PAGE_SIZE)||input.reason!==undefined&&(input.group!=='failed'||typeof input.reason!=='string'||!Object.hasOwn(failLabels,input.reason))||input.deliveryState!==undefined&&(typeof input.deliveryState!=='string'||!(RESULT_GROUPS[input.group] as readonly string[]).includes(input.deliveryState))||input.revision!==undefined&&!hex(input.revision))throw new HttpsError('invalid-argument','Select a result page.');
  const selectedGroup=input.group,page=Number(input.page),reason=input.reason as FailureCategory|undefined,ref=db.doc('whatsappBroadcastCampaigns/'+input.campaignId);
  return db.runTransaction(async tx=>{
   const [actor,head,docs]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(ref),tx.get(ref.collection('recipients').limit(BROADCAST_MAX_RECIPIENTS+1))]);
@@ -46,7 +46,7 @@ export async function readBroadcastResultRows(db:Firestore,uid:string,claim:stri
   const revision=createHash('sha256').update(JSON.stringify(rows.map(r=>[r.recipientId,r.state,r.errorCode??null,r.providerStatusAt??null]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))))).digest('hex');
   const base={campaignId:input.campaignId,group:selectedGroup,page,pageSize:PAGE_SIZE,counts,stateCounts,failureReasons,revision};
   if(input.revision&&input.revision!==revision)return {...base,state:'changed' as const,total:0,rows:[]};
-  const filtered=(byGroup.get(selectedGroup)??[]).filter(r=>!reason||broadcastFailureCategory(r)===reason).sort((a,b)=>selectedGroup==='failed'?(broadcastFailureCategory(a).localeCompare(broadcastFailureCategory(b))||a.recipientId.localeCompare(b.recipientId)):a.recipientId.localeCompare(b.recipientId));
+  const filtered=(byGroup.get(selectedGroup)??[]).filter(r=>(!reason||broadcastFailureCategory(r)===reason)&&(!input.deliveryState||r.state===input.deliveryState)).sort((a,b)=>selectedGroup==='failed'?(broadcastFailureCategory(a).localeCompare(broadcastFailureCategory(b))||a.recipientId.localeCompare(b.recipientId)):a.recipientId.localeCompare(b.recipientId));
   if(page>Math.max(1,Math.ceil(filtered.length/PAGE_SIZE)))return {...base,state:'changed' as const,total:filtered.length,rows:[]};
   const slice=filtered.slice((page-1)*PAGE_SIZE,page*PAGE_SIZE);
   const profiles=slice.length?await tx.getAll(...slice.map(r=>db.doc('customers/'+r.customerId))):[];

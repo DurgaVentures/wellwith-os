@@ -18,7 +18,7 @@ export type AppRole =
 
 export type ModuleKey =
   | 'dashboard' | 'whatsapp' | 'whatsappInbox' | 'salesRecommendations' | 'customerStoreMembers' | 'customerSupport' | 'customerReorders' | 'appOrders' | 'pos' | 'sales' | 'exhibitionPriceGuide' | 'exhibitionAnalytics' | 'gstInvoice' | 'customers' | 'posAnalytics' | 'gstReports'
-  | 'productCategories' | 'customerLedger' | 'supplierMaster' | 'supplierLedger' | 'returns' | 'products' | 'crm' | 'books'
+  | 'productCategories' | 'lists' | 'customerLedger' | 'supplierMaster' | 'supplierLedger' | 'returns' | 'products' | 'crm' | 'books'
   | 'inventory' | 'fulfilment' | 'purchases' | 'purchaseOrders' | 'salesReturns' | 'expenses' | 'expensesMaster' | 'hr'
   | 'marketing' | 'reports' | 'settings' | 'admin' | 'exhibition' | 'wallet' | 'staffAttendance' | 'leaveRequests' | 'lunchAdmin' | 'attendanceCorrections' | 'attendancePeriodReview' | 'shiftSchedules' | 'shiftAttendanceReview' | 'payslips' | 'holidayCalendar' | 'announcements';
 
@@ -56,8 +56,8 @@ const allBusinessModules: ModuleKey[] = [
 ];
 
 const roleModules: Record<AppRole, readonly ModuleKey[]> = {
-  super_admin: [...allBusinessModules, 'salesRecommendations', 'customerSupport', 'admin', 'wallet', 'payslips', 'lunchAdmin', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview'],
-  owner: [...allBusinessModules, 'salesRecommendations', 'customerSupport', 'wallet', 'payslips', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview'],
+  super_admin: [...allBusinessModules, 'lists', 'salesRecommendations', 'customerSupport', 'admin', 'wallet', 'payslips', 'lunchAdmin', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview'],
+  owner: [...allBusinessModules, 'lists', 'salesRecommendations', 'customerSupport', 'wallet', 'payslips', 'attendanceCorrections', 'attendancePeriodReview', 'shiftSchedules', 'shiftAttendanceReview'],
   manager: [
     'dashboard', 'whatsapp', 'whatsappInbox', 'customerStoreMembers', 'customerSupport', 'appOrders', 'exhibitionPriceGuide', 'staffAttendance', 'payslips', 'leaveRequests', 'pos', 'sales', 'exhibitionAnalytics', 'salesReturns', 'customers', 'gstInvoice', 'posAnalytics',
     'customerLedger', 'customerReorders', 'products', 'productCategories', 'inventory', 'purchases', 'purchaseOrders', 'supplierMaster', 'returns',

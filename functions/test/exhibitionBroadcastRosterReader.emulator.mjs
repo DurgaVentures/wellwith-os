@@ -276,3 +276,24 @@ test('owner-only campaign customer result rows: exact categories, pagination, li
  const latest=await invoke('delivered');assert.equal(latest.counts.delivered,28);assert.equal(latest.counts.pending,4);assert.equal((await invoke('failed',1,{},'fixture-super','super_admin')).total,6);
  assert.equal((await db.collection('whatsappBroadcastAttempts').where('campaignId','==',campaignId).get()).size,0);
 });
+
+test('saved customer Lists: owner authorization, persistent filters, exact dynamic statuses and no customer mutation',async()=>{
+ const {manageCustomerLists}=await import('../lib/customerLists/manageCustomerLists.js'),uid='results-owner',role='owner',campaignId=createHash('sha256').update('synthetic-result-campaign').digest('hex');
+ await db.doc('customers/list-exact-customer').set({name:'List Synthetic Customer',mobile:'9000500000',mobileNormalized:'9000500000',status:'active',crmSegmentChannel:'exhibition',acquisitionEventId:'ex-1'});
+ await db.doc('customers/list-inactive-customer').set({name:'List Synthetic Inactive',mobile:'9000500001',mobileNormalized:'9000500001',status:'inactive',crmSegmentChannel:'exhibition',acquisitionEventId:'ex-1'});
+ await db.doc('leads/list-exact-lead').set({name:'List Synthetic Lead',mobile:'9000500002',stage:'follow_up',source:'Exhibition'});
+ const before=(await db.doc('customers/list-exact-customer').get()).data(),invoke=(data,actor=uid,claim=role)=>manageCustomerLists.run({auth:{uid:actor,token:{role:claim}},data});
+ await assert.rejects(()=>invoke({action:'menu'},'fixture-cashier','cashier'),/Owner/);await assert.rejects(()=>invoke({action:'menu'},uid,'super_admin'),/Owner/);
+ const menu=await invoke({action:'menu'});assert.ok(menu.campaigns.some(c=>c.id===campaignId));assert.ok(menu.exhibitions.some(e=>e.id==='ex-1'));
+ const filters={kind:'broadcast',campaignId,group:'delivered',deliveryState:'read'},r=await invoke({action:'rows',filter:filters,page:1});assert.equal(r.total,1);assert.equal(r.rows[0].state,'read');
+ const failed=await invoke({action:'rows',filter:{kind:'broadcast',campaignId,group:'failed',reason:'marketing_limit'},page:1});assert.equal(failed.total,1);assert.equal(failed.rows[0].errorCode,131049);
+ const uncertainty=await invoke({action:'rows',filter:{kind:'broadcast',campaignId,group:'pending',deliveryState:'uncertain'},page:1});assert.equal(uncertainty.total,1);
+ const saved=await invoke({action:'save',name:'Fixture Read Customers',filter:filters});assert.equal(saved.state,'saved');assert.equal((await invoke({action:'save',name:'fixture read customers',filter:filters})).duplicate,true);
+ await assert.rejects(()=>invoke({action:'save',name:'Fixture Read Customers',filter:{kind:'leads',stage:'new'}}),e=>e.code==='already-exists');
+ const after=(await invoke({action:'menu'},'fixture-super','super_admin')).saved.find(d=>d.id===saved.id);assert.deepEqual(after.filter,filters);
+ const exactCustomer={kind:'customers',status:'active',channel:'exhibition',exhibitionId:'ex-1'},customers=await invoke({action:'rows',filter:exactCustomer,page:1});assert.ok(customers.rows.some(r=>r.id==='list-exact-customer'));assert.ok(!customers.rows.some(r=>r.id==='list-inactive-customer'));
+ const leads=await invoke({action:'rows',filter:{kind:'leads',stage:'follow_up'},page:1});assert.ok(leads.rows.some(r=>r.id==='list-exact-lead'));assert.equal(leads.rows.find(r=>r.id==='list-exact-lead').status,'follow_up');
+ await assert.rejects(()=>invoke({action:'save',name:'Forged list',filter:{...exactCustomer,allowSending:true}}),/valid filters/);
+ assert.deepEqual((await db.doc('customers/list-exact-customer').get()).data(),before);
+ const doc=(await db.doc('customerListDefinitions/'+saved.id).get()).data();assert.ok(!JSON.stringify(doc).includes('9000500000'));assert.equal(doc.createdBy,uid);
+});

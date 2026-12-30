@@ -137,6 +137,7 @@ export {manageWhatsAppPaymentLinkReadiness} from './whatsapp/paymentLinkReadines
 export {manageWhatsAppPaymentLinkActivation} from './whatsapp/paymentLinkActivation.js';
 
 export {manageWhatsAppBroadcastCentre} from './whatsapp/exhibitionBroadcastCallable.js';
+export {manageCustomerLists} from './customerLists/manageCustomerLists.js';
 export {reviewExhibitionDatedRoster} from './whatsapp/exhibitionDatedRosterAudit.js';
 
 export {manageWhatsAppGraphConfigurations} from './whatsapp/workflowGraphConfiguration.js';
