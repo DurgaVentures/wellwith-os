@@ -1,0 +1,54 @@
+name: One-time approved WhatsApp-only CRM cleanup
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/one-time-crm-lead-cleanup.yml'
+      - 'scripts/one-time-crm-lead-cleanup.mjs'
+      - 'scripts/one-time-crm-lead-cleanup.test.mjs'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/one-time-crm-lead-cleanup.yml'
+      - 'scripts/one-time-crm-lead-cleanup.mjs'
+      - 'scripts/one-time-crm-lead-cleanup.test.mjs'
+permissions:
+  contents: read
+concurrency:
+  group: one-time-crm-lead-cleanup-2026-12-30
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test scripts/one-time-crm-lead-cleanup.test.mjs
+      - name: Prove direct invocation is blocked
+        run: '! node scripts/one-time-crm-lead-cleanup.mjs'
+  apply:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'DurgaVentures/wellwith-os'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm --prefix functions install --no-audit --no-fund
+      - name: Authenticate with existing WELLWITH deployment identity
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: wellwithosnew
+          workload_identity_provider: projects/368553456605/locations/global/workloadIdentityPools/github-actions/providers/github
+          service_account: wellwith-github-deploy@wellwithosnew.iam.gserviceaccount.com
+      - name: Apply approved source-scoped cleanup with atomic backup
+        env:
+          GCLOUD_PROJECT: wellwithosnew
+        run: node scripts/one-time-crm-lead-cleanup.mjs --apply-approved-2026-12-30
