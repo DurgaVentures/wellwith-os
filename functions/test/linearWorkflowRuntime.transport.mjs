@@ -7,6 +7,9 @@ import {inspectSignedCtwa} from '../lib/whatsapp/ctwaPrepaidRuntime.js';
 import {linearInboundClaimedByOther} from '../lib/whatsapp/linearWorkflowRuntime.js';
 import {ORDER_ONLY_PERMISSION_TEXT} from '../lib/whatsapp/orderEnrollmentChallengePlan.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from '../lib/whatsapp/templateSync.js';
+import {VISUAL_SIGNED_PLANNING_ENABLED,VISUAL_SIGNED_DISPATCH_ENABLED,VISUAL_SIGNED_RECONCILIATION_ENABLED} from '../lib/whatsapp/visualSignedWorkflowRuntime.js';
+import {buildVisualServicePayload} from '../lib/whatsapp/visualSignedReplyAdapter.js';
+import {VISUAL_CALLBACK_PREFIX} from '../lib/whatsapp/visualServiceReplyProvider.js';
 const project='demo-wa-linear-protected-transport';
 if(process.env.GCLOUD_PROJECT!==project||process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:8080'||process.env.FIREBASE_AUTH_EMULATOR_HOST!=='127.0.0.1:9099')throw Error('Demo transport only.');
 const app=initializeApp({projectId:project},'linear-protected-transport'),auth=getAuth(app),db=getFirestore(app);
@@ -40,7 +43,7 @@ try{
  const ownerStatus=await call(owner,{action:'status'},'manageWhatsAppLinearOwnerPilot');assert.equal(ownerStatus.body.result.state,'not_armed');assert.equal(ownerStatus.body.result.runtimeReleaseEnabled,true);
  assert.equal((await call(owner,{action:'review',requestId:randomUUID(),expectedVersion:1},'manageWhatsAppLinearOwnerPilot')).body.error.status,'FAILED_PRECONDITION');
  const privateDoc=(await db.collection('whatsappLinearWorkflowHeads').limit(1).get()).docs[0];
- for(const path of [privateDoc.ref.path,'whatsappLinearWorkflowActivations/probe','whatsappLinearWorkflowOutbox/probe','whatsappPrivateGraphPilots/probe','whatsappPrivateGraphPilotReviews/probe','whatsappPrivateGraphPilotReceipts/probe','whatsappPrivateGraphPilotBindings/probe','whatsappPrivateGraphPilotOutbox/probe','whatsappPrivateGraphPilotStops/probe','whatsappPrivateGraphPilotHeldEvidence/probe','automationWorkflowRuntime/probe','automationVisualWorkflowSessions/probe','automationVisualWorkflowClaims/probe','automationVisualWorkflowStops/probe']){
+ for(const path of [privateDoc.ref.path,'whatsappLinearWorkflowActivations/probe','whatsappLinearWorkflowOutbox/probe','whatsappPrivateGraphPilots/probe','whatsappPrivateGraphPilotReviews/probe','whatsappPrivateGraphPilotReceipts/probe','whatsappPrivateGraphPilotBindings/probe','whatsappPrivateGraphPilotOutbox/probe','whatsappPrivateGraphPilotStops/probe','whatsappPrivateGraphPilotHeldEvidence/probe','automationWorkflowRuntime/probe','automationVisualWorkflowSessions/probe','automationVisualWorkflowClaims/probe','automationVisualWorkflowStops/probe','automationVisualWorkflowAttempts/probe']){
   const rest='http://127.0.0.1:8080/v1/projects/'+project+'/databases/(default)/documents/'+path,headers={Authorization:'Bearer '+owner,'Content-Type':'application/json'};
   assert.equal((await fetch(rest,{headers})).status,403);assert.equal((await fetch(rest,{method:'PATCH',headers,body:JSON.stringify({fields:{probe:{booleanValue:true}}})})).status,403);
  }
@@ -99,5 +102,20 @@ try{
  assert.equal((await call(owner,{action:'pause',requestId:randomUUID(),expectedVersion:1})).body.result.state,'paused');
  assert.deepEqual((await db.doc('whatsappWorkflowDrafts/'+draftId).get()).data(),original);
  await db.doc('users/owner-fixture').update({status:'inactive'});assert.equal((await call(owner,publication)).body.error.status,'PERMISSION_DENIED');
+
+ // Actual existing registered outbox trigger and signed status callback remain OFF,
+ // despite a fully sealed synthetic unknown attempt and matching callback.
+ assert.equal(VISUAL_SIGNED_PLANNING_ENABLED,false);assert.equal(VISUAL_SIGNED_DISPATCH_ENABLED,false);assert.equal(VISUAL_SIGNED_RECONCILIATION_ENABLED,false);
+ const visualJob=sha('visual-job'),visualAttempt=sha('visual-attempt'),visualRun=sha('visual-run'),visualCid=sha(line+':'+recipient),at=Date.now()-5000;
+ const step={hops:3,outbound:{action:'text',nodeId:'r',body:'Synthetic only',buttons:[]},terminal:'end',awaitingReply:false},built=buildVisualServicePayload(recipient,step.outbound.body),payloadDigest=hash([built.payload,built.choices,step]),wirePayload={...built.payload,biz_opaque_callback_data:VISUAL_CALLBACK_PREFIX+visualAttempt},sendPayloadDigest=hash(wirePayload);
+ const reservationSeal=hash(['visual_graph_v1',visualJob,visualAttempt,visualScope.accountId,line,recipient,visualCid,visualId,1,1,visualRun,'r',at-1000,0,payloadDigest,sendPayloadDigest]);
+ const qref=db.doc('whatsappLinearWorkflowOutbox/'+visualJob),aref=db.doc('automationVisualWorkflowAttempts/'+visualAttempt);
+ await aref.set({schema:2,mode:'visual_graph_v1',attemptId:visualAttempt,jobId:visualJob,scope:visualScope,waIdHash:sha(recipient),conversationId:visualCid,payloadDigest,sendPayloadDigest,reservationSeal,reservedAtMs:at-100,providerAttemptAtMs:at,state:'unknown'});
+ await qref.set({schema:2,mode:'visual_graph_v1',state:'send_unknown',scope:visualScope,jobId:visualJob,attemptId:visualAttempt,waId:recipient,waIdHash:sha(recipient),conversationId:visualCid,workflowId:visualId,version:1,epoch:1,runId:visualRun,nodeId:'r',eventAtMs:at-1000,controlRevision:0,step,payload:built.payload,choices:built.choices,payloadDigest,sendPayloadDigest,reservationSeal,reservedAtMs:at-100,providerAttemptStarted:true,providerAttemptAtMs:at,expiresAtMs:at+86400000});
+ const w='wamid.visual_off_status',statusBody=JSON.stringify({object:'whatsapp_business_account',entry:[{id:visualScope.accountId,changes:[{field:'messages',value:{messaging_product:'whatsapp',metadata:{phone_number_id:line},statuses:[{id:w,recipient_id:recipient,status:'sent',timestamp:String(Math.floor(Date.now()/1000)),biz_opaque_callback_data:VISUAL_CALLBACK_PREFIX+visualAttempt}]}}]}]});
+ const statusSig='sha256='+createHmac('sha256','synthetic-webhook-secret').update(statusBody).digest('hex');
+ const response=await fetch(url+'whatsappWebhook',{method:'POST',headers:{'Content-Type':'application/json','x-hub-signature-256':statusSig},body:statusBody});assert.equal(response.status,200);
+ assert.equal((await qref.get()).get('state'),'send_unknown');assert.equal((await aref.get()).get('state'),'unknown');assert.equal((await db.doc('whatsappLinearWorkflowAccepted/'+sha(line+':'+w)).get()).exists,false);
+ assert.equal((await db.doc('whatsappConversations/'+visualCid+'/messages/'+sha(line+':'+w)).get()).exists,false);
  console.log('Registered linear configuration owner/denied/replay/stale, direct-rule deny and actual signed webhook with private activation absent/OFF transport PASS.');
 }finally{await deleteApp(app);}
