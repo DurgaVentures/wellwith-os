@@ -49,6 +49,22 @@ try{
  const greeting=(await neutral.get()).data();assert(greeting.lastOutboundWamid);assert.equal(greeting.stage,'welcome');assert.equal(greeting.pendingReplyHash,null);
  const queue=await db.collection('whatsappAdOrderOutbox').where('messageId','==',id).get();assert.equal(queue.size,1);assert.equal(queue.docs[0].get('state'),'accepted');assert.equal(queue.docs[0].get('mode'),'business_welcome_v1');
  assert.equal((await inbound(n)).status,200);assert.equal((await db.collection('whatsappAdOrderOutbox').where('messageId','==',id).get()).size,1);
+ // Actual signed contextual Order Now reaches the registered CRM trigger. No live provider
+ // configuration is seeded; fallback must be explicit, mock-sent exactly once and terminal.
+ const orderClick={from:n.from,id:'wamid.synthetic.ctwa.order',type:'interactive',interactive:{type:'button_reply',button_reply:{id:'ww_order_now',title:'Order Now'}},context:{id:greeting.lastOutboundWamid}};
+ const orderId=hash(phone+':'+orderClick.id),orderRun=db.doc('whatsappAdOrderRuns/'+orderId);
+ assert.equal((await inbound(orderClick)).status,200);
+ for(let retry=0;retry<60;retry++){if((await orderRun.get()).exists)break;await new Promise(r=>setTimeout(r,500));}
+ assert.equal((await orderRun.get()).get('result'),'business_welcome_order_held_provider_not_ready');
+ for(let retry=0;retry<60;retry++){const s=(await neutral.get()).data();if(s.stage==='order_team'&&s.lastOutboundWamid&&s.pendingReplyHash===null)break;await new Promise(r=>setTimeout(r,500));}
+ const held=(await neutral.get()).data();assert.equal(held.stage,'order_team');assert.equal(held.pendingReplyHash,null);assert.notEqual(held.lastOutboundWamid,greeting.lastOutboundWamid);
+ const heldOut=await db.collection('whatsappAdOrderOutbox').where('messageId','==',orderId).get();
+ assert.equal(heldOut.size,1);assert.equal(heldOut.docs[0].get('state'),'accepted');assert.match(heldOut.docs[0].get('payload').text.body,/Automatic ordering is temporarily unavailable/);
+ assert.equal((await inbound(orderClick)).status,200);assert.equal((await db.collection('whatsappAdOrderOutbox').where('messageId','==',orderId).get()).size,1);
+ const late={...orderClick,id:'wamid.synthetic.ctwa.stale.order'};
+ assert.equal((await inbound(late)).status,200);
+ assert.equal((await db.collection('whatsappAdOrderOutbox').where('messageId','==',hash(phone+':'+late.id)).get()).size,0);
+ assert.equal((await db.doc('whatsappAdOrderStates/'+hash(phone+':'+n.from)).get()).exists,false);
  // Capture-only release: unmatched signed wwl_ event has no enrolled intent,
  // must never invoke provider or generic payment path; invalid signature denied.
  const raw=JSON.stringify({entity:'event',event:'payment_link.paid',account_id:'acc_fixture',created_at:Math.floor(Date.now()/1000),payload:{payment_link:{entity:{reference_id:'wwl_'+'a'.repeat(30)}},payment:{entity:{id:'pay_fixture',order_id:'order_fixture'}}}});

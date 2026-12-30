@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {initializeApp,deleteApp} from 'firebase-admin/app';
 import {getFirestore,Timestamp} from 'firebase-admin/firestore';
 import {inspectSignedCtwa,writeSignedCtwa,processCtwaInbound,dispatchCtwaReply} from '../lib/whatsapp/ctwaPrepaidRuntime.js';
-import {prepareGenericWelcome,dispatchGenericWelcome,genericChoiceFallback} from '../lib/whatsapp/ctwaWelcomeRuntime.js';
+import {prepareGenericWelcome,dispatchGenericWelcome,genericChoiceFallback,routeGenericWelcomeChoice} from '../lib/whatsapp/ctwaWelcomeRuntime.js';
 import {PROPOSED_PREFILL} from '../lib/whatsapp/ctwaPrepaidConversationPlan.js';
 if(!process.env.FIRESTORE_EMULATOR_HOST)throw Error('Emulator required');
 const app=initializeApp({projectId:'demo-ctwa-runtime'}),db=getFirestore(app),hash=x=>createHash('sha256').update(x).digest('hex'),base=Date.parse('2026-12-29T08:00:00Z'),account='1024692244044681',phone='1234',owner='owner-synthetic';
@@ -127,7 +127,57 @@ test('independent generic welcome without CRM/payment readiness; contextual veri
  assert.equal(await dispatchGenericWelcome(db,s.pendingReplyHash,mock,phone,f.now),'ignored');assert.equal(calls,1);
  const b=await f.button('ww_order_now',(await ref.get()).get('lastOutboundWamid'));
  if(ready){assert.equal(await processCtwaInbound(db,f.c,b.eventId,phone,f.now,async()=>null,readiness,true),'reply_plan');assert.equal((await f.state.get()).get('stage'),'address_choice');assert.equal((await ref.get()).get('stage'),'transferred');}
- else{await db.doc('whatsappWorkflowRuns/'+hash(f.c+':'+b.eventId)).set({result:'identity_review_required'});assert.equal(await genericChoiceFallback(db,f.c,b.eventId,phone,f.now()),'queued');assert.equal((await ref.get()).get('stage'),'team');assert.equal((await f.state.get()).exists,false);}
+ else{await db.doc('whatsappWorkflowRuns/'+hash(f.c+':'+b.eventId)).set({result:'identity_review_required'});assert.equal(await genericChoiceFallback(db,f.c,b.eventId,phone,f.now()),'queued');assert.equal((await ref.get()).get('stage'),'order_team');assert.equal((await f.state.get()).exists,false);}
  assert.equal((await db.collection('whatsappPaymentLinkConfirmations').where('conversationId','==',f.c).get()).size,0);
  }
+});
+
+test('current generic Order Now keeps exact retry, transfers once; stale taps or STOP never take over',async()=>{
+ const f=await fixture(),first=await f.inbound({type:'text',text:{body:'Hi'}});
+ assert.equal(await prepareGenericWelcome(db,f.c,first.eventId,phone,f.now()),'neutral');
+ const ref=db.doc('whatsappGenericWelcomeStates/'+f.c);
+ assert.equal(await dispatchGenericWelcome(db,(await ref.get()).get('pendingReplyHash'),async()=> 'wamid.retry.'+f.c,phone,f.now),'accepted');
+ const context=(await ref.get()).get('lastOutboundWamid'),b=await f.button('ww_order_now',context);
+ let refreshes=0,transfers=0;
+ const route=(event,refresh)=>routeGenericWelcomeChoice(db,f.c,event.eventId,phone,async()=>{refreshes++;return refresh},async()=>{transfers++;return processCtwaInbound(db,f.c,event.eventId,phone,f.now,async()=>null,readiness,true)},f.now);
+ await assert.rejects(route(b,'retry'),/Scoped payment connection refresh pending/);
+ assert.equal(transfers,0);assert.equal((await ref.get()).get('stage'),'welcome');
+ assert.equal((await db.doc('whatsappAdOrderRuns/'+b.eventId).get()).exists,false);
+ assert.equal(await route(b,'refreshed'),'reply_plan');assert.equal(transfers,1);
+ assert.equal((await f.state.get()).get('stage'),'address_choice');
+ assert.equal(await route(b,'fresh'),'ignored');assert.equal(refreshes,2);assert.equal(transfers,1);
+ const out=(await db.collection('whatsappAdOrderOutbox').where('conversationId','==',f.c).get()).docs;
+ assert.equal(out.length,2);
+ const address=(await f.state.get()).data();
+ const payload=(await db.doc('whatsappAdOrderOutbox/'+address.pendingReplyHash).get()).get('payload');
+ assert.match(payload.interactive.body.text,/Choose delivery address/);
+ assert.equal((await db.collection('whatsappPaymentLinkConfirmations').where('conversationId','==',f.c).get()).size,0);
+});
+test('rapid stale Order Now cannot create payment; current unsupported order receives distinct one-shot handoff',async()=>{
+ for(const stop of [false,true]){
+ const f=await fixture(),first=await f.inbound({type:'text',text:{body:'Hi'}});
+ await prepareGenericWelcome(db,f.c,first.eventId,phone,f.now());
+ const ref=db.doc('whatsappGenericWelcomeStates/'+f.c);
+ await dispatchGenericWelcome(db,(await ref.get()).get('pendingReplyHash'),async()=> 'wamid.race.'+f.c,phone,f.now);
+ const context=(await ref.get()).get('lastOutboundWamid'),b=await f.button('ww_order_now',context);
+ let transfers=0,refreshes=0;
+ const route=(e,refresh=async()=> 'ignored')=>routeGenericWelcomeChoice(db,f.c,e.eventId,phone,async()=>{refreshes++;return refresh()},async()=>{transfers++;return 'provider_not_ready'},f.now);
+ const later=stop?await f.inbound({type:'text',text:{body:'STOP'}}):await f.button('ww_talk_team',context);
+ assert.equal(await route(b),'ignored');assert.equal(refreshes,0);assert.equal(transfers,0);
+ if(!stop){assert.equal(await route(later),'queued');assert.equal((await ref.get()).get('stage'),'team');const late=await f.button('ww_order_now',context);assert.equal(await route(late),'ignored');}
+ assert.equal((await f.state.get()).exists,false);
+ }
+ const f=await fixture(),first=await f.inbound({type:'text',text:{body:'Hi'}});
+ await prepareGenericWelcome(db,f.c,first.eventId,phone,f.now());
+ const ref=db.doc('whatsappGenericWelcomeStates/'+f.c);
+ await dispatchGenericWelcome(db,(await ref.get()).get('pendingReplyHash'),async()=> 'wamid.hold.'+f.c,phone,f.now);
+ const b=await f.button('ww_order_now',(await ref.get()).get('lastOutboundWamid'));
+ const route=()=>routeGenericWelcomeChoice(db,f.c,b.eventId,phone,async()=> 'ignored',async()=> 'provider_not_ready',f.now);
+ assert.equal(await route(),'queued');assert.equal(await route(),'ignored');
+ const s=(await ref.get()).data();assert.equal(s.stage,'order_team');
+ assert.equal((await db.doc('whatsappAdOrderRuns/'+b.eventId).get()).get('result'),'business_welcome_order_held_provider_not_ready');
+ let sent=0;assert.equal(await dispatchGenericWelcome(db,s.pendingReplyHash,async p=>{sent++;assert.match(p.text.body,/Automatic ordering is temporarily unavailable/);return 'wamid.hold.reply.'+f.c},phone,f.now),'accepted');
+ assert.equal(await dispatchGenericWelcome(db,s.pendingReplyHash,async()=>{sent++;return 'wamid.duplicate'},phone,f.now),'ignored');assert.equal(sent,1);
+ assert.equal((await f.state.get()).exists,false);
+ assert.equal((await db.collection('whatsappPaymentLinkConfirmations').where('conversationId','==',f.c).get()).size,0);
 });
