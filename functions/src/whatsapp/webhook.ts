@@ -1,7 +1,7 @@
 import {readAutomationControl,automationEventAllowed} from './conversationAutomationControl.js';
 import {validSignature} from './whatsappWebhookSignature.js';
 export {validSignature} from './whatsappWebhookSignature.js';
-import {VISUAL_SIGNED_PLANNING_ENABLED,inspectSignedVisualInbound,writeSignedVisualInbound} from './visualSignedWorkflowRuntime.js';
+import {VISUAL_SIGNED_PLANNING_ENABLED,VISUAL_SIGNED_RECONCILIATION_ENABLED,inspectSignedVisualInbound,writeSignedVisualInbound,captureVisualSignedProviderStatus} from './visualSignedWorkflowRuntime.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { FieldValue, Timestamp, getFirestore, type DocumentReference } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
@@ -187,6 +187,7 @@ export async function storeMessageStatus(phoneNumberId: string, status: Record<s
   // Broadcast projection uses its own signed transaction; invoice status and inbox
   // transaction remain unchanged. Disabled until independently approved release.
   if(BROADCAST_RUNTIME_ENABLED && typeof signedAccountId==='string')await db.runTransaction(tx=>captureBroadcastProviderStatus(db,tx,signedAccountId,phoneNumberId,status));
+  if(VISUAL_SIGNED_RECONCILIATION_ENABLED&&linearPhone.value().trim()===phoneNumberId)await db.runTransaction(tx=>captureVisualSignedProviderStatus(db,tx,signedAccountId,phoneNumberId,status));
   await db.runTransaction(async transaction => {
     const [event, message] = await Promise.all([
       transaction.get(eventRef),
@@ -207,7 +208,7 @@ export async function storeMessageStatus(phoneNumberId: string, status: Record<s
       errors: Array.isArray(status.errors) ? status.errors.slice(0, 3) : [],
       receivedAt: FieldValue.serverTimestamp()
     });
-    if (message.exists && !message.data()?.invoiceOutboxId) {
+    if (message.exists && !message.data()?.invoiceOutboxId && !message.data()?.visualWorkflowJobId) {
       transaction.update(messageRef, {
         status: state,
         statusAt,
