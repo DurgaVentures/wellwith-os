@@ -162,3 +162,6 @@ export {flagCrmOverdueFollowUps,reassignStaleCrmLeads,manageMyCrmAlerts} from '.
 export {scheduleCrmReorderFromDelivery,syncCrmReorderLeadAssignment,manageCrmReorderFollowUps} from './crm/crmReorderFollowUps.js';
 
 export {manageAutomationWorkflowDrafts} from './whatsapp/automationWorkflowDrafts.js';
+
+export {readCrmReporting,setCrmLeadDisposition} from './crm/crmReportingCallable.js';
+export {projectCrmCallerActivity,projectCrmCallerSale} from './crm/crmCallerStatsProjection.js';

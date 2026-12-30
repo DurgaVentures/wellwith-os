@@ -15,6 +15,7 @@
   import { normalizeIndianMobile } from '../../services/customerIdentity';
   import { findWhatsAppChat, inboxNumber } from '../whatsapp/callingDesk';
   import CrmWorkspaceNav from './components/CrmWorkspaceNav.svelte';
+  import CrmVerifiedReports from './components/CrmVerifiedReports.svelte';
   import PostSaleTasks from './components/PostSaleTasks.svelte';
   import CrmAutomationPanel from './components/CrmAutomationPanel.svelte';
   import CrmLeadCleanupPanel from './components/CrmLeadCleanupPanel.svelte';
@@ -391,7 +392,7 @@
   type DailyCall = { id:string; leadId:string; leadNo:string; leadName:string; mobile:string; assignedTo:string; outcome:string; notes:string; createdBy:string; createdByName:string; createdAt:unknown; nextFollowUpDate:string; completedFollowUpDate:string };
   type DailySale = { id:string; leadNo:string; leadName:string; assignedTo:string; assignedToUid:string; invoiceNo:string; total:number; createdAt:unknown; dispatched:boolean };
   let dailyReportDate = $state(today());
-  let reportWorkspaceTab = $state<'performance'|'data_quality'>('performance');
+  let reportWorkspaceTab = $state<'verified'|'performance'|'data_quality'>('verified');
   let dailyCalls = $state<DailyCall[]>([]);
   let dailySales = $state<DailySale[]>([]);
   let dailyReportLoading = $state(false);
@@ -2221,11 +2222,14 @@
   {#if isManagerView && crmWorkspaceTab==='reports'}
   <div class="crm-section-heading crm-reports-heading"><div><p class="eyebrow">INSIGHTS & GOVERNANCE</p><h2>Reports & Data Quality</h2><p class="muted">Performance reporting and data governance are separated into focused workspaces.</p></div></div>
   <div class="crm-report-switch" role="tablist" aria-label="Reports workspace">
-    <button type="button" role="tab" aria-selected={reportWorkspaceTab==='performance'} class:active={reportWorkspaceTab==='performance'} onclick={()=>reportWorkspaceTab='performance'}><strong>Performance reports</strong><small>Team KPIs, targets, calls and follow-ups</small></button>
+    <button type="button" role="tab" aria-selected={reportWorkspaceTab==='verified'} class:active={reportWorkspaceTab==='verified'} onclick={()=>reportWorkspaceTab='verified'}><strong>Verified dashboard</strong><small>Status, conversion, hourly calls and source ROI</small></button>
+    <button type="button" role="tab" aria-selected={reportWorkspaceTab==='performance'} class:active={reportWorkspaceTab==='performance'} onclick={()=>reportWorkspaceTab='performance'}><strong>Legacy performance reports</strong><small>Existing staff targets and historical reporting</small></button>
     <button type="button" role="tab" aria-selected={reportWorkspaceTab==='data_quality'} class:active={reportWorkspaceTab==='data_quality'} onclick={()=>reportWorkspaceTab='data_quality'}><strong>Data quality & governance</strong><small>Recovery, duplicates, corrections and integrity</small></button>
   </div>
   <div class="crm-reports-content">
+  {#if reportWorkspaceTab === 'verified'}<CrmVerifiedReports {uid} role={userRole} staff={assignableStaff} onOpenLead={id=>void openAlertLead(id)}/>{/if}
   {#if reportWorkspaceTab === 'performance'}
+  <p class="muted">Legacy report definitions are retained for existing staff targets. Use Verified dashboard for the new WhatsApp-only conversion, source and hourly figures.</p>
   {#if isManagerView}
   <section class="performance-panel panel"><div><p class="eyebrow">COMBINED TELECALLER KPI</p><h2>{isManagerView?'CRM team performance':'Your calling performance'}</h2><p class="muted">Combined score: calling activity (20%), positive conversations (20%), lead conversion (25%), actual attributed online revenue (25%) and dispatch completion (10%).</p><div class="performance-load-actions"><button class="secondary" onclick={()=>loadCrmPerformanceData(true)} disabled={dailyReportLoading}>{dailyReportLoading?'Loading performance data…':crmPerformanceLoaded?'Refresh performance & daily reports':'Load performance & daily reports'}</button>{#if crmPerformanceError}<span class="message error">{crmPerformanceError}</span>{:else if !crmPerformanceLoaded}<span class="kpi-note">Detailed call, sales and dispatch records load on demand to reduce initial Firestore reads.</span>{:else}<span class="kpi-note">Performance data is loaded for this session.</span>{/if}</div></div><div class="performance-grid"><div class="performance-score"><strong>{crmPerformanceLoaded?combinedScore:'—'}</strong><span>/100 score</span></div><div><small>Total call attempts</small><strong>{crmPerformanceLoaded?totalCalls:'—'}</strong></div><div><small>Positive last-call outcome</small><strong>{crmPerformanceLoaded?`${conversationRate}%`:'—'}</strong></div><div><small>Lead conversion rate</small><strong>{crmPerformanceLoaded?`${leadConversionRate}%`:'—'}</strong></div><div><small>Attributed online revenue</small><strong>{crmPerformanceLoaded?money(actualRevenue):'—'}</strong></div><div><small>Online orders / dispatched</small><strong>{crmPerformanceLoaded?`${actualOrders} / ${dispatchedOrders}`:'—'}</strong></div></div><p class="kpi-note">Scoring targets: 3 calls per lead for full activity points; positive latest call outcome per lead; converted leads divided by assigned leads; revenue target ₹1,000 per assigned lead (capped at full points); dispatched online orders divided by attributed online orders. Revenue and dispatch figures use completed online sales linked by sourceLeadId.</p>
     {#if isManagerView}<div class="performance-table-wrap"><h3>Telecaller leaderboard</h3><table class="performance-table"><thead><tr><th>Telecaller</th><th>Score</th><th>Leads</th><th>Calls</th><th>Positive outcomes</th><th>Converted</th><th>Online orders</th><th>Revenue</th><th>Dispatched</th></tr></thead><tbody>{#each telecallerPerformance as staff (staff.staffUid)}<tr><td>{staff.name}</td><td><strong>{crmPerformanceLoaded?`${staff.score}/100`:'—'}</strong></td><td>{staff.leads}</td><td>{crmPerformanceLoaded?staff.calls:'—'}</td><td>{crmPerformanceLoaded?staff.positive:'—'}</td><td>{staff.converted}</td><td>{crmPerformanceLoaded?staff.orders:'—'}</td><td>{crmPerformanceLoaded?money(staff.revenue):'—'}</td><td>{crmPerformanceLoaded?staff.dispatched:'—'}</td></tr>{/each}</tbody></table></div>{/if}

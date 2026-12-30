@@ -6,6 +6,8 @@ on:
       - 'src/modules/crm/components/CrmWorkspaceNav.svelte'
       - 'src/modules/crm/CrmLeads.svelte'
       - 'tests/crm-compact-navigation.browser.mjs'
+      - 'tests/crm-verified-report.browser.mjs'
+      - 'src/modules/crm/components/CrmVerifiedReports.svelte'
       - '.github/workflows/crm-compact-navigation-validation.yml'
 permissions:
   contents: read
@@ -28,3 +30,4 @@ jobs:
           export CHROMIUM_PATH="$(command -v google-chrome)"
           test -x "$CHROMIUM_PATH"
           node tests/crm-compact-navigation.browser.mjs
+          node tests/crm-verified-report.browser.mjs

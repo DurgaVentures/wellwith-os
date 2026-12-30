@@ -120,6 +120,17 @@ jobs:
       - name: Test registered CRM Stage 3 owner and current-assignee routes
         run: firebase emulators:exec --config firebase.json --project demo-crm-stage3-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-crm-stage3-transport node functions/test/crmAutomationStage3.transport.mjs"
 
+      - name: Test exact CRM Stage 4 reporting and projection (synthetic only)
+        run: |
+          node --test functions/test/crmReportingModel.test.mjs
+          firebase emulators:exec --config firebase.json --project demo-crm-stage4-projection --only firestore "GCLOUD_PROJECT=demo-crm-stage4-projection node --test functions/test/crmCallerStatsProjection.emulator.mjs"
+          firebase emulators:exec --config firebase.json --project demo-crm-stage4-report --only firestore "GCLOUD_PROJECT=demo-crm-stage4-report node --test functions/test/crmReportingCallable.emulator.mjs"
+      - name: Test exact registered CRM Stage 4 callable auth and reporting
+        run: |
+          printf '%s\n' 'META_ADS_READ_TOKEN=synthetic-fixture-only-never-read' > functions/.secret.local
+          trap 'rm -f functions/.secret.local' EXIT
+          firebase emulators:exec --config firebase.json --project demo-crm-stage4-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-crm-stage4-transport node functions/test/crmReporting.transport.mjs"
+
       - name: Test registered versioned CRM lead metadata in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-crm-metadata --only auth,firestore,functions "GCLOUD_PROJECT=demo-crm-metadata node functions/test/crmLeadMetadata.transport.mjs"
 
