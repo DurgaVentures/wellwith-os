@@ -451,6 +451,13 @@ jobs:
           firebase emulators:exec --config "$RUNNER_TEMP/linear-owner-pilot.json" --project demo-wa-linear-owner-pilot --only auth,firestore "GCLOUD_PROJECT=demo-wa-linear-owner-pilot node --test functions/test/linearOwnerPilotActivation.emulator.mjs"
 
 
+      - name: Rehearse exact private graph owner template, one signed-context reply and STOP fences
+        run: |
+          node --test functions/test/workflowGraphPrivatePilotRehearsal.test.mjs
+          printf '%s\n' "rules_version = '2'; service cloud.firestore { match /databases/{db}/documents { match /{doc=**} { allow read, write: if false; } } }" > "$RUNNER_TEMP/private-graph-pilot.rules"
+          printf '%s\n' '{"firestore":{"rules":"private-graph-pilot.rules"},"emulators":{"firestore":{"host":"127.0.0.1","port":18566},"auth":{"host":"127.0.0.1","port":18966},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/private-graph-pilot.json"
+          firebase emulators:exec --config "$RUNNER_TEMP/private-graph-pilot.json" --project demo-wa-private-graph-pilot --only auth,firestore "GCLOUD_PROJECT=demo-wa-private-graph-pilot node --test functions/test/privateGraphPilot.emulator.mjs"
+
   # Keep the previous required status name. All independent shards must succeed.
   functions-build-and-claims-tests:
     runs-on: ubuntu-latest

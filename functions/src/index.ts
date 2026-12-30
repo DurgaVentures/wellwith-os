@@ -140,6 +140,7 @@ export {manageWhatsAppBroadcastCentre} from './whatsapp/exhibitionBroadcastCalla
 export {reviewExhibitionDatedRoster} from './whatsapp/exhibitionDatedRosterAudit.js';
 
 export {manageWhatsAppGraphConfigurations} from './whatsapp/workflowGraphConfiguration.js';
+export {manageWhatsAppPrivateGraphPilot,dispatchQueuedPrivateGraphReply} from './whatsapp/privateGraphPilot.js';
 export {manageWhatsAppLinearWorkflow} from './whatsapp/linearWorkflowRuntime.js';
 export {dispatchQueuedLinearKeywordReply} from './whatsapp/linearKeywordReplyWorker.js';
 export {manageWhatsAppLinearOwnerPilot} from './whatsapp/linearOwnerPilotActivation.js';

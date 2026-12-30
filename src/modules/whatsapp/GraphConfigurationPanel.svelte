@@ -1,5 +1,6 @@
 <script lang="ts">
  import {onMount} from 'svelte';
+ import PrivateGraphPilotPanel from './PrivateGraphPilotPanel.svelte';
  import {httpsCallable} from 'firebase/functions';
  import {auth,functions} from '../../services/firebase/client';
  import {validateGraphDraft} from '../../../functions/src/whatsapp/workflowGraphModel';
@@ -58,6 +59,7 @@
   {:else}<button type="button" onclick={()=>start('save')} disabled={busy||!valid||exactDraft}>Save draft</button><button type="button" onclick={()=>start('review')} disabled={busy||!exactDraft||!valid}>Review for publication</button>{/if}
   {#if review&&exactDraft&&review.revision===status.revision&&status.state!=='published_configuration'}<button type="button" class="primary" onclick={()=>start('publish')} disabled={busy}>Publish configuration (runtime off)</button>{/if}
  </div>{/if}
+ {#if role==='super_admin'&&status?.state==='published_configuration'&&exactDraft&&!pending}{#key actorUid+':'+graph.id+':'+status.publicationVersion}<PrivateGraphPilotPanel {actorUid} {role} graphId={graph.id} version={status.publicationVersion}/>{/key}{/if}
  {#if status&&!exactDraft&&status.state==='published_configuration'}<small>Local edits are not published. Pause before saving a change.</small>{/if}
  {#if notice}<p role="status">{notice}</p>{/if}
 </section>

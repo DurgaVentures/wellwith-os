@@ -3,11 +3,11 @@ import {readFileSync,appendFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 
 const PROJECT='wellwithosnew',REGION='asia-south1',MAX_BATCH=5;
-const REVIEWED_BEFORE='1e6a784a93e8f5e8d3483625205ba090b1b2d666';
+const REVIEWED_BEFORE='dd2203c63d342cbeb029dbce484d3aa5f5995ba0';
 const MANIFEST_PATH='scripts/functions-deploy-reviewed-scope.json';
 const TRIGGER='functions:materializeTelecallerPosFollowUp';
-const SCOPED_TARGETS=['functions:manageWhatsAppMedia','functions:manageWhatsAppTemplates','functions:sendApprovedWhatsAppTemplate'];
-const REVIEWED_SCOPE_KIND='reviewed_saved_template_image';
+const SCOPED_TARGETS=['functions:dispatchQueuedPrivateGraphReply','functions:captureWhatsAppCrmLead','functions:whatsappWebhook','functions:manageWhatsAppPrivateGraphPilot'];
+const REVIEWED_SCOPE_KIND='reviewed_private_static_graph_pilot';
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const exact=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&new Set(a).size===a.length&&a.slice().sort().every((v,i)=>v===b.slice().sort()[i]);
 const reviewed=()=>JSON.parse(readFileSync(new URL('./functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));

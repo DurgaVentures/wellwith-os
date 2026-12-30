@@ -260,10 +260,17 @@ export async function processIncomingCrmLead(db:Firestore,conversationId:string,
   }catch(e){if(e instanceof Error&&e.message==='CRM lead numbering needs review.')return writeRun('sequence_review_required');throw e;}
  });
 }
+/** Server-only signed callback marker plus exact stored message/line identity.
+ * Never suppress an ordinary inbound, another automation claim or arbitrary marker. */
+export function isExactPrivateGraphCrmExclusion(m:FirebaseFirestore.DocumentData|undefined,conversationId:string,messageId:string){
+ return !!m&&m.direction==='inbound'&&m.type==='button'&&typeof m.content?.payload==='string'&&/^wg1_[a-f0-9]{32}$/.test(m.content.payload)&&typeof m.phoneNumberId==='string'&&/^[1-9]\d{0,39}$/.test(m.phoneNumberId)&&typeof m.waId==='string'&&/^91[6-9]\d{9}$/.test(m.waId)&&typeof m.wamid==='string'&&/^wamid\.[A-Za-z0-9._=+-]{1,500}$/.test(m.wamid)&&hash(m.phoneNumberId+':'+m.waId)===conversationId&&hash(m.phoneNumberId+':'+m.wamid)===messageId&&m.adInquiryEvidenceId===undefined&&m.orderServiceConsentEvidenceId===undefined&&m.linearWorkflowEvidenceId===undefined&&((m.privateGraphPilotEvidenceId===messageId&&m.privateGraphPilotHeldEvidenceId===undefined)||(m.privateGraphPilotHeldEvidenceId===messageId&&m.privateGraphPilotEvidenceId===undefined));
+}
 const phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
 export const captureWhatsAppCrmLead=onDocumentCreated({document:'whatsappConversations/{conversationId}/messages/{messageId}',region:'asia-south1',serviceAccount:runtimeAccount,secrets:[phone,...linkRefreshSecrets],retry:true},async event=>{
  // Exact owner verification messages are server-marked only by the signed webhook.
- if(event.data?.data()?.ownerPaymentPilotEvidenceId===event.params.messageId)return;
+ const source=event.data?.data(),id=event.params.messageId;
+ if(source?.ownerPaymentPilotEvidenceId===id)return;
+ if(isExactPrivateGraphCrmExclusion(source,event.params.conversationId,id))return;
  const db=getFirestore(),conversationId=event.params.conversationId,messageId=event.params.messageId,line=phone.value().trim(),signed=event.data?.data()?.adInquiryEvidenceId===messageId;
  const generic=signed?await prepareGenericWelcome(db,conversationId,messageId,line):'ignored';
  await processIncomingCrmLead(db,conversationId,messageId,line);

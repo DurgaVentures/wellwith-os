@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - 'src/modules/whatsapp/TemplateJourneyBuilder.svelte'
+      - 'src/modules/whatsapp/GraphConfigurationPanel.svelte'
+      - 'src/modules/whatsapp/PrivateGraphPilotPanel.svelte'
+      - 'tests/whatsapp-private-graph-pilot.browser.mjs'
       - 'src/modules/whatsapp/WhatsAppWorkflows.svelte'
       - 'functions/src/whatsapp/workflowGraphModel.ts'
       - 'functions/src/whatsapp/workflowGraphReplyPlan.ts'
@@ -31,3 +34,4 @@ jobs:
           export CHROMIUM_PATH="$(command -v google-chrome)"
           test -x "$CHROMIUM_PATH"
           node tests/whatsapp-template-graph.browser.mjs
+          node tests/whatsapp-private-graph-pilot.browser.mjs
