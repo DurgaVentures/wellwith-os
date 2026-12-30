@@ -8,6 +8,8 @@ on:
       - 'src/modules/marketing/metaDevelopmentReport.mjs'
       - 'src/modules/marketing/metaDevelopmentReport.d.mts'
       - 'tests/meta-development-report*'
+      - 'functions/src/marketing/readMetaAdsInsights.ts'
+      - 'functions/test/metaAdsReadOnly*'
       - '.github/workflows/meta-development-report-validation.yml'
 permissions:
   contents: read
@@ -40,3 +42,24 @@ jobs:
           name: synthetic-meta-report-responsive-proof
           path: meta-ui-proof/
           if-no-files-found: ignore
+
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: node --test functions/test/metaAdsReadOnly.test.mjs
+      - run: npm install --global firebase-tools@15.38.1
+      - name: Actual registered HTTP callable with local Auth and Firestore, mock provider only
+        run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"auth":{"host":"127.0.0.1","port":18994},"firestore":{"host":"127.0.0.1","port":18995},"ui":{"enabled":false},"singleProjectMode":true}}' > .meta-readonly-ci.json
+          trap 'rm -f .meta-readonly-ci.json' EXIT
+          firebase emulators:exec --config .meta-readonly-ci.json --project demo-meta-ads-readonly --only auth,firestore "GCLOUD_PROJECT=demo-meta-ads-readonly node functions/test/metaAdsReadOnly.transport.mjs"

@@ -7,12 +7,12 @@ const workflow=readFileSync(new URL('../.github/workflows/deploy-role-claim-func
 const raw=workflow.match(/node scripts\/deploy-functions-serial[.]mjs deploy (functions:[^\n]+)/)?.[1].trim();
 const manifest={reviewKind:'reviewed_private_static_graph_pilot',reviewedExports:['dispatchQueuedPrivateGraphReply','captureWhatsAppCrmLead','whatsappWebhook','manageWhatsAppPrivateGraphPilot'],before:'dd2203c63d342cbeb029dbce484d3aa5f5995ba0',paths:['functions/src/whatsapp/one.ts','scripts/ci.mjs','scripts/functions-deploy-reviewed-scope.json'],blobs:{'functions/src/whatsapp/one.ts':'c'.repeat(40),'scripts/ci.mjs':'d'.repeat(40)}};
 const evidence={event:{ref:'refs/heads/main',forced:false,deleted:false,before:manifest.before,after:'b'.repeat(40)},head:'b'.repeat(40),files:manifest.paths,blobs:manifest.blobs,manifest};
-const scoped=['functions:dispatchQueuedPrivateGraphReply','functions:captureWhatsAppCrmLead','functions:whatsappWebhook','functions:manageWhatsAppPrivateGraphPilot'];
+const scoped=['functions:dispatchQueuedPrivateGraphReply','functions:captureWhatsAppCrmLead','functions:whatsappWebhook','functions:manageWhatsAppPrivateGraphPilot','functions:readMetaAdsInsights'];
 const output=(targets)=>targets.filter(t=>t!=='storage').map(t=>'functions['+t.slice(10)+'(asia-south1)] Successful update operation.').join('\n');
 const mock=args=>({status:0,output:output(args[2].split(','))});
 test('full fallback retains complete allowlist once each, bounded batches, storage last and trigger first separately',()=>{
  const b=deploymentBatches(raw,'full');assert.deepEqual(b.flat(),raw.split(','));assert.equal(new Set(b.flat()).size,b.flat().length);
- assert.equal(b.flat().length,151);
+ assert.equal(b.flat().length,152);
  const added=['functions:manageWhatsAppOrderServiceMapping','functions:manageCustomerStoreOrderServiceEnrollment','functions:manageWhatsAppOrderServiceActivation','functions:notifyWhatsAppOrderService','functions:dispatchQueuedPrivateGraphReply','functions:manageWhatsAppPrivateGraphPilot'];
  assert.ok(added.every(target=>b.flat().filter(v=>v===target).length===1));
  assert.equal(createHash('sha256').update(b.flat().filter(v=>!['functions:dispatchQueuedPrivateGraphReply','functions:manageWhatsAppPrivateGraphPilot'].includes(v)).join(',')).digest('hex'),'01e2418aaf613490217285c6a0ed889243a3eb1363a634b88073d0415b42d3a9','all existing 149 entries exactly preserved');

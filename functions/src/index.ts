@@ -149,3 +149,5 @@ export {manageWhatsAppOrderServiceMapping} from './whatsapp/orderServiceMapping.
 export {manageCustomerStoreOrderServiceEnrollment} from './whatsapp/orderServiceEnrollment.js';
 export {manageWhatsAppOrderServiceActivation} from './whatsapp/orderServiceActivation.js';
 export {notifyWhatsAppOrderService} from './whatsapp/orderServiceDelivery.js';
+
+export {readMetaAdsInsights} from './marketing/readMetaAdsInsights.js';

@@ -377,7 +377,7 @@
   <div><p class="eyebrow">MANAGEMENT</p><h1>Marketing</h1><p class="muted">Campaign planning, budget tracking and performance reporting.</p></div>
   <div class="head-actions"><button class="secondary" onclick={loadCampaigns} disabled={loading}>↻ Refresh</button><button class="primary" onclick={()=>{openNew();focusCampaignForm();}} disabled={saving}>+ Add campaign</button></div>
 </header>
-{#if metaAllowed}<button class="secondary" style="margin-bottom:10px;min-height:44px" aria-expanded={metaOpen} disabled={metaChecking} onclick={toggleMeta}>{metaOpen?'Close Meta reports':metaChecking?'Checking access…':'Meta reports · Development'}</button>{#if metaOpen}<MetaDevelopmentReports/>{/if}{/if}{#if metaError}<p class="message error" role="alert">{metaError}</p>{/if}
+{#if metaAllowed}<button class="secondary" style="margin-bottom:10px;min-height:44px" aria-expanded={metaOpen} disabled={metaChecking} onclick={toggleMeta}>{metaOpen?'Close Meta reports':metaChecking?'Checking access…':'Meta reports · Read only'}</button>{#if metaOpen}<MetaDevelopmentReports/>{/if}{/if}{#if metaError}<p class="message error" role="alert">{metaError}</p>{/if}
 
 {#if error}<div class="message error">{error}</div>{/if}
 {#if success}<div class="message success">{success}</div>{/if}
