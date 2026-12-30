@@ -38,7 +38,7 @@
   let drafts=$state<Draft[]>([]), templates=$state<Template[]>([]);
   let loading=$state(true), ready=$state(false), hasMore=$state(false), saving=$state(false), testing=$state(false);
   let templateLoading=$state(false), templatesLoaded=$state(false), templateError=$state(''),catalogueHasMore=$state(false);
-  let error=$state(''), notice=$state(''), id=$state(''), revision=$state(0), editor=$state(false);
+  let error=$state(''), notice=$state(''), id=$state(''), revision=$state(0), editor=$state(false), advancedOpen=$state(false);
   let pending=$state<Save|null>(null), preview=$state<Preview|null>(null);
   const empty=():Definition=>({name:'',trigger:{kind:'message_received',match:'',template:''},requireConsent:false,steps:[{kind:'reply_text',value:'',language:''}]});
   let definition=$state<Definition>(empty());
@@ -146,7 +146,7 @@
         // Never carry a previous actor's activation retry or editable values.
         resumeSharedActiveId=editor&&!pending&&runtime?.enabled===true&&runtime.draftId===id?id:'';
         if(runtimeActorUid&&editor&&!resumeSharedActiveId)editorSessions.set(runtimeActorUid,{id,revision,definition:cloned(definition),sample:cloned(sample),confirmedDefinition,pending:pending?cloned(pending):null});
-        editor=false;definition=empty();sample={kind:'message_received',value:'',template:'',windowOpen:true,consent:false,existingLead:false};id='';revision=0;confirmedDefinition='';pending=null;preview=null;visualSelected='trigger';drafts=[];templates=[];templatesLoaded=false;templateLoading=false;templateError='';catalogueHasMore=false;saving=false;testing=false;ready=false;loading=!!next;hasMore=false;error='';notice='';review=null;reviewId='';inspecting='';reviewError='';
+        editor=false;advancedOpen=false;definition=empty();sample={kind:'message_received',value:'',template:'',windowOpen:true,consent:false,existingLead:false};id='';revision=0;confirmedDefinition='';pending=null;preview=null;visualSelected='trigger';drafts=[];templates=[];templatesLoaded=false;templateLoading=false;templateError='';catalogueHasMore=false;saving=false;testing=false;ready=false;loading=!!next;hasMore=false;error='';notice='';review=null;reviewId='';inspecting='';reviewError='';
         runtimeGeneration++;runtimeActorUid=next;runtime=null;runtimeCheckedAt='';runtimeError='';runtimeLoading=false;
         activationPending=null;pendingActivationUid='';activating=false;enableRoutingMode='legacy_default';
         if(next){void load();void loadRuntime();}
@@ -288,6 +288,7 @@
   {:else if !ready && !editor}<button class="wa-wf-secondary" onclick={()=>void load()}>Retry</button>
   {:else if editor}
     <div class="wa-wf-editor-heading"><button class="wa-wf-secondary" disabled={saving||testing||activating||!!pending||!!activationPending} onclick={closeEditor}>← Drafts</button><strong>{revision?'Edit workflow':'New workflow'}</strong><span class="wa-wf-draft-chip">{activeDraft?'Active':'Draft'}</span></div>
+    {#if !revision}<p class="wa-wf-hint">Existing draft editor. The new standalone workflow canvas is not part of this release.</p>{/if}
     <WorkflowCanvas {definition} {triggers} {actionTypes} {locked} {crmRecipe} onSelect={configureCanvasNode} onMove={moveCanvasStep} onAdd={addStep}/>
     <div class="wa-wf-editor-workbench"><div class="wa-wf-editor-main">
     <fieldset class="wa-wf-edit-fields" disabled={locked} oninput={()=>preview=null} onchange={()=>preview=null}>
@@ -345,8 +346,19 @@
     </div>
     </aside></div>
   {:else}
-    <div class="wa-wf-list-panel"><div class="wa-wf-list-heading"><div><h3>Saved workflows</h3><small>{drafts.length}{hasMore?'+':''} draft{drafts.length===1?'':'s'} · {runtime ? (runtime.enabled?'1 active':'0 active') : 'Live status unknown'}</small></div><button class="wa-wf-primary" onclick={()=>newDraft()}>＋ New workflow</button></div>
-    {#if drafts.length}<div class="wa-wf-draft-list">{#each drafts as draft (draft.id)}<button class="wa-wf-draft-row" onclick={()=>edit(draft)}><span><strong>{draft.definition.name}</strong><small>{label(triggers,draft.definition.trigger.kind)} · {draft.definition.steps.length} action(s)</small></span><span class="wa-wf-draft-chip">{runtime?.enabled&&runtime.draftId===draft.id?'Active ›':'Draft ›'}</span></button>{/each}</div>{:else}<p class="wa-wf-empty">No saved workflows yet. Choose a starting point below.</p>{/if}
+    <div class="wa-wf-list-panel"><div class="wa-wf-list-heading"><div><h3>Workflows</h3><small>Active workflows</small></div><button class="wa-wf-primary" onclick={()=>newDraft()}>＋ New workflow</button></div>
+      {#if runtimeLoading}<p role="status" class="wa-wf-empty">Checking active workflows…</p>
+      {:else if runtimeError||!runtime}<p class="wa-wf-empty">Active workflow status unavailable.</p>
+      {:else if runtime.enabled}
+        {@const active=drafts.find(draft=>draft.id===runtime?.draftId&&draft.revision===runtime?.draftRevision)}
+        {#if active}<div class="wa-wf-draft-list"><button class="wa-wf-draft-row" onclick={()=>edit(active)}><span><strong>{active.definition.name}</strong><small>{label(triggers,active.definition.trigger.kind)} · {active.definition.steps.length} action(s)</small></span><span class="wa-wf-draft-chip">Active ›</span></button></div>
+        {:else}<p class="wa-wf-empty">Active workflow is running. Its saved revision is unavailable.</p>{/if}
+      {:else}<p class="wa-wf-empty">No active CRM workflows.</p>{/if}
+    </div>
+    <details class="wa-wf-advanced" bind:open={advancedOpen}><summary>Advanced settings and drafts</summary>
+    {#if advancedOpen}
+    <div class="wa-wf-list-panel"><div class="wa-wf-list-heading"><div><h3>Saved workflows</h3><small>Saved drafts and existing workflow configuration</small></div></div>
+    {#if drafts.length}<div class="wa-wf-draft-list">{#each drafts.filter(draft=>!(runtime?.enabled&&runtime.draftId===draft.id)) as draft (draft.id)}<button class="wa-wf-draft-row" onclick={()=>edit(draft)}><span><strong>{draft.definition.name}</strong><small>{label(triggers,draft.definition.trigger.kind)} · {draft.definition.steps.length} action(s)</small></span><span class="wa-wf-draft-chip">Draft ›</span></button>{/each}</div>{:else}<p class="wa-wf-empty">No saved drafts yet.</p>{/if}
     {#if hasMore}<p class="wa-wf-hint">Showing 100 most recently updated drafts.</p>{/if}</div>
     {#if verifiedOwner}{#key runtimeActorUid}<TemplateJourneyBuilder actorUid={runtimeActorUid} {templates} {templatesLoaded} {templateLoading} {templateError} {catalogueHasMore} onLoadTemplates={loadTemplates}/>{/key}{/if}
     <div class="wa-wf-home-grid">
@@ -360,7 +372,7 @@
         </div>
         <small class="wa-wf-hint">Most recent {recentRuns.length} result{recentRuns.length===1?'':'s'} (up to 20), not lifetime totals.</small>
         {#if recentRuns.length}
-          <details class="wa-wf-run-list" open>
+          <details class="wa-wf-run-list">
             <summary>Recent activity</summary>
             {#each recentRuns as result (result.id)}
               <div class="wa-wf-run-row">
@@ -406,10 +418,13 @@
       <button class="wa-wf-preset" onclick={()=>newDraft(p.kind)}><strong>{p.title}</strong><small>{p.description}</small><span aria-hidden="true">›</span></button>
     {/each}</div></div></div>
     {#if verifiedOwner}{#key runtimeActorUid}<section class="wa-wf-owner-tools" aria-label="Owner automation controls"><h3>Owner controls</h3><div class="wa-wf-owner-grid"><CtwaOrderingControl actorUid={runtimeActorUid}/><OwnerPaymentVerification actorUid={runtimeActorUid}/><OrderLifecycleReview actorUid={runtimeActorUid}/></div></section>{/key}{/if}
+    {/if}
+    </details>
   {/if}
 </section>
 
 <style>
+.wa-wf-advanced{margin-top:12px}.wa-wf-advanced>summary{cursor:pointer;color:#536758;font-size:13px;padding:10px 2px}.wa-wf-advanced[open]>summary{margin-bottom:12px}
 .wa-wf-selected{outline:2px solid #73a081;outline-offset:1px;scroll-margin-top:10px}
 .wa-wf-policy{display:grid;gap:7px;padding:10px;border:1px solid #dce7db;border-radius:10px;background:#f8fbf7;min-width:0}.wa-wf-policy small{font-size:12px;line-height:1.4;color:#536758;overflow-wrap:anywhere}.wa-wf-policy select{min-height:40px;width:100%;border:1px solid #d0ded0;border-radius:8px;background:white;color:#24432c;padding:8px;font-size:13px}
 
