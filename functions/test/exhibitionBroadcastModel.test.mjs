@@ -1,0 +1,30 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';
+import {sealBroadcastSnapshot,canApproveCampaign,beginBroadcastAttempt,applyBroadcastHttpOutcome,applySignedBroadcastStatus,broadcastResultCounts,BROADCAST_RUNTIME_ENABLED,BROADCAST_CAMPAIGN_WRITES_ENABLED} from '../lib/whatsapp/exhibitionBroadcastModel.js';
+import {inspectBroadcastTemplateVariables,mapVerifiedBroadcastVariables} from '../lib/whatsapp/exhibitionBroadcastVariables.js';
+import {EXHIBITION_INSTALL_TEMPLATE} from '../lib/whatsapp/exhibitionInstallTemplateDraft.js';
+const now=Date.parse('2026-12-29T06:00:00Z'),r={mobile:'9000000001',customerId:'fixture',eventId:'event',eventRevision:'a'.repeat(64),eventLabel:'Bangalore Jathre',evidenceDigest:['b'.repeat(64)]};
+const input={uid:'owner',requestId:'request1',templateId:'99',templateName:'wellwith_exhibition_app_install_v1',language:'en',templateDigest:'c'.repeat(64),manifestDigest:'d'.repeat(64),accountId:'123',phoneNumberId:'456',now,recipients:[r]};
+const {campaign,rows}=sealBroadcastSnapshot(input);const review={...campaign,state:'review'},approved={...campaign,state:'approved'},fresh={rosterDigest:campaign.rosterDigest,manifestDigest:campaign.manifestDigest,templateDigest:campaign.templateDigest};
+test('snapshot exact digest bound, duplicate identity and stale review fail closed',()=>{
+ assert.throws(()=>sealBroadcastSnapshot({...input,recipients:[r,r]}));assert.throws(()=>sealBroadcastSnapshot({...input,recipients:[r,{...r,mobile:'9000000002'}]}));
+ assert.equal(canApproveCampaign(review,rows,fresh,'owner',now+1000,true),true);
+ for(const bad of [{...fresh,rosterDigest:'e'.repeat(64)},{...fresh,templateDigest:'e'.repeat(64)}])assert.equal(canApproveCampaign(review,rows,bad,'owner',now+1000,true),false);
+ assert.equal(canApproveCampaign(review,rows,fresh,'other',now+1000,true),false);assert.equal(canApproveCampaign(review,rows,fresh,'owner',now+1000,false),false);assert.equal(canApproveCampaign(review,rows,fresh,'owner',campaign.expiresAt,true),false);
+});
+test('only approved campaign and current consent claim; never retries ambiguous send',()=>{
+ assert.equal(beginBroadcastAttempt(review,rows[0],true,now),null);assert.equal(beginBroadcastAttempt(approved,rows[0],false,now).state,'held');
+ const claimed=beginBroadcastAttempt(approved,rows[0],true,now);assert.equal(claimed.state,'sending');assert.equal(beginBroadcastAttempt(approved,claimed,true,now),null);
+ const uncertain=applyBroadcastHttpOutcome(claimed,{kind:'uncertain'});assert.equal(uncertain.state,'uncertain');assert.equal(beginBroadcastAttempt(approved,uncertain,true,now),null);assert.equal(applyBroadcastHttpOutcome(claimed,{kind:'rejected',code:131026}).state,'undeliverable');
+});
+test('signed event exact provider/account/line/recipient receipt correlation and monotonic status',()=>{
+ const claim=beginBroadcastAttempt(approved,rows[0],true,now);const status={id:'wamid.fixture',recipient_id:'919000000001',status:'failed',timestamp:String(now/1000),biz_opaque_callback_data:'ww-broadcast:'+claim.attemptId,errors:[{code:131026}]};
+ assert.equal(applySignedBroadcastStatus(approved,claim,'other','123',status,now),claim);assert.equal(applySignedBroadcastStatus(approved,claim,'456','999',status,now),claim);assert.equal(applySignedBroadcastStatus(approved,claim,'456','123',{...status,recipient_id:'919000000002'},now),claim);
+ const f=applySignedBroadcastStatus(approved,claim,'456','123',status,now);assert.equal(f.state,'undeliverable');assert.equal(broadcastResultCounts([f]).confirmed_no_account,0);
+ const d=applySignedBroadcastStatus(approved,f,'456','123',{...status,status:'delivered'},now);assert.equal(d.state,'delivered');assert.equal(applySignedBroadcastStatus(approved,d,'456','123',status,now),d);
+});
+test('exact approved dynamic variable choice; unverified arbitrary body/source or audience stays unavailable',()=>{
+ const template={...EXHIBITION_INSTALL_TEMPLATE,status:'APPROVED'};assert.deepEqual(inspectBroadcastTemplateVariables(template,'exhibitions_all').variables,[{index:1,sources:['exhibition_name']}]);
+ assert.equal(mapVerifiedBroadcastVariables(template,'exhibitions_all',[{index:1,source:'exhibition_name'}],'Bangalore Jathre').ready,true);
+ assert.equal(mapVerifiedBroadcastVariables(template,'exhibitions_all',[{index:1,source:'owner_custom_text'}],'Bangalore Jathre').ready,false);assert.equal(inspectBroadcastTemplateVariables(template,'customers_all').supported,false);
+ assert.equal(inspectBroadcastTemplateVariables({...template,body:'other {{1}} {{2}}'},'exhibitions_all').supported,false);assert.equal(BROADCAST_RUNTIME_ENABLED,false);assert.equal(BROADCAST_CAMPAIGN_WRITES_ENABLED,false);
+});
