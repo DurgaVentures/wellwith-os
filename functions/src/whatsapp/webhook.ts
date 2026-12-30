@@ -1,5 +1,8 @@
 import {readAutomationControl,automationEventAllowed} from './conversationAutomationControl.js';
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import {validSignature} from './whatsappWebhookSignature.js';
+export {validSignature} from './whatsappWebhookSignature.js';
+import {VISUAL_SIGNED_PLANNING_ENABLED,inspectSignedVisualInbound,writeSignedVisualInbound} from './visualSignedWorkflowRuntime.js';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { FieldValue, Timestamp, getFirestore, type DocumentReference } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import { defineSecret } from 'firebase-functions/params';
@@ -34,12 +37,6 @@ function safeEqual(left: string, right: string): boolean {
   return a.length > 0 && a.length === b.length && timingSafeEqual(a, b);
 }
 
-export function validSignature(rawBody: Buffer, supplied: string, secret: string): boolean {
-  if (!/^sha256=[a-f0-9]{64}$/i.test(supplied)) return false;
-  const expected = `sha256=${createHmac('sha256', secret).update(rawBody).digest('hex')}`;
-  return safeEqual(supplied.toLowerCase(), expected);
-}
-
 export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNumber: string, contactName: string, message: Record<string, any>, signedAccountId: unknown, linearSignedScope:LinearScope|null=null): Promise<{ inserted: boolean; conversationId: string; sender: string; preview: string }> {
   const waId = String(message.from ?? '').trim();
   const wamid = String(message.id ?? '').trim();
@@ -71,6 +68,8 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
 
     const linear=linearSignedScope?await inspectSignedLinearInbound(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),claimedByOther:!automationAllowed||graphPrivate||orderControl||!!orderConsent||linearInboundClaimedByOther(ownerPilot,ctwa),now:Date.now()}):null;
 
+    const visual=VISUAL_SIGNED_PLANNING_ENABLED&&linearSignedScope?await inspectSignedVisualInbound(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),claimedByOther:graphPrivate||orderControl||!!orderConsent||linearInboundClaimedByOther(ownerPilot,ctwa)||!!linear?.writes.some(w=>w.path.startsWith('whatsappLinearWorkflowOutbox/')),now:Date.now()}):null;
+
     // Only the explicit permission text or exact withdrawal command needs the
     // server-only config read. Missing config is disabled. This is evidence
     // intake only; it never grants permission or sends a message.
@@ -91,6 +90,7 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
     const orderConsentId=orderConsent?writeOrderServiceInbound(transaction,orderConsent):null;
     if(linear)writeSignedLinearInbound(db,transaction,linear);
     if(graphPilot)writeSignedPrivateGraphInbound(db,transaction,graphPilot);
+    if(visual)writeSignedVisualInbound(db,transaction,visual);
     transaction.create(messageRef, {
       wamid,
       direction: 'inbound',
@@ -100,6 +100,7 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
       ...(ownerPilot?{ownerPaymentPilotEvidenceId:messageId}:{}),
       ...(orderConsentId?{orderServiceConsentEvidenceId:orderConsentId}:{}),
       ...(linear?{linearWorkflowEvidenceId:linear.evidenceId}:{}),
+      ...(visual?{visualWorkflowClaimId:visual.claimId}:{}),
       ...(graphPilot?.kind==='private'?{privateGraphPilotEvidenceId:messageId}:{}),
       ...(graphPilot?.kind==='private_held'?{privateGraphPilotHeldEvidenceId:messageId}:{}),
       status: 'received',
@@ -280,7 +281,7 @@ export const whatsappWebhook = onRequest(
           if (Array.isArray(value.messages)) {
             for (const message of value.messages) {
               const waId = String(message.from ?? '');
-              const linearScope=(LINEAR_KEYWORD_EXECUTION_ENABLED||GRAPH_PRIVATE_REPLY_PILOT_ENABLED)&&value.messaging_product==='whatsapp'&&entry.id===WHATSAPP_BUSINESS_ACCOUNT_ID&&/^\d{1,40}$/.test(linearPhone.value().trim())&&linearPhone.value().trim()===phoneNumberId?{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId}:null;
+              const linearScope=(LINEAR_KEYWORD_EXECUTION_ENABLED||GRAPH_PRIVATE_REPLY_PILOT_ENABLED||VISUAL_SIGNED_PLANNING_ENABLED)&&value.messaging_product==='whatsapp'&&entry.id===WHATSAPP_BUSINESS_ACCOUNT_ID&&/^\d{1,40}$/.test(linearPhone.value().trim())&&linearPhone.value().trim()===phoneNumberId?{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId}:null;
               const stored = await storeIncomingMessage(phoneNumberId, displayPhoneNumber, contacts.get(waId) ?? '', message, entry.id,linearScope);
               if (stored.inserted) {
                 try { await sendWhatsAppPushNotifications(stored.conversationId, stored.sender, stored.preview); }
