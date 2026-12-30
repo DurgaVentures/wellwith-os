@@ -3,7 +3,7 @@
  * No client-supplied permission, phone, recipient list or template definition
  * is accepted. No provider calls here. */
 import {reviewBroadcastQueue,stageBroadcastQueue,approveBroadcastQueue,sendBroadcastQueueBatch} from './exhibitionBroadcastQueue.js';
-import {readExactBroadcastTemplate} from './exhibitionBroadcastProvider.js';
+import {readExactBroadcastTemplate,BroadcastTemplateReadError,diagnoseBroadcastTemplate} from './exhibitionBroadcastProvider.js';
 import {getFirestore,type DocumentSnapshot} from 'firebase-admin/firestore';
 import {defineSecret} from 'firebase-functions/params';
 import {previewPhysicalPaper,readPhysicalPaperRosterPage,commitPhysicalPaper,commitPromisedLink} from './exhibitionBroadcastPhysicalPaperReader.js';
@@ -36,10 +36,11 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
   if(['approveCampaign','sendCampaignBatch'].includes(i.action)&&!BROADCAST_RUNTIME_ENABLED)return {state:'release_disabled',sendEnabled:false};
   const line=BROADCAST_LINE.value(),token=BROADCAST_TOKEN.value();
   if(i.action==='sendCampaignBatch')return sendBroadcastQueueBatch(db,uid,claim,i.campaignId,line,token);
-  const provider=await readExactBroadcastTemplate(token);await requireOwner();
+  const provider=await readExactBroadcastTemplate(token).catch(async error=>{if(i.action!=='reviewCampaign')throw error;await requireOwner();if(!(error instanceof BroadcastTemplateReadError))return {heldReason:'provider_catalog_unavailable',diagnostic:null};const diagnostic=error.diagnostic??(error.reason==='provider_catalog_request_rejected'?await diagnoseBroadcastTemplate(token):undefined);return {heldReason:error.reason,diagnostic:diagnostic??null};});await requireOwner();
+  if('heldReason' in provider)return {state:'review_required',reason:provider.heldReason,diagnostic:provider.diagnostic,count:0,sendEnabled:false};
   if(i.action==='approveCampaign')return approveBroadcastQueue(db,uid,claim,i.campaignId,i.review,line,provider);
   const input={physical:{manifest:{audience:i.audience,events:i.events},sources:i.sources,...(i.aliasReview?{aliasReview:i.aliasReview}:{}),...(i.promisedLink?{promisedLink:i.promisedLink}:{})},requestId:i.requestId,templateId:i.templateId,mapping:i.mapping};
-  if(i.action==='reviewCampaign')return checked(reviewBroadcastQueue(db,uid,claim,input,line,provider));
+  if(i.action==='reviewCampaign')return checked(reviewBroadcastQueue(db,uid,claim,input,line,provider).catch(()=>({state:'review_required',reason:'current_roster_or_evidence_read_failed',count:0,sendEnabled:false})));
   return stageBroadcastQueue(db,uid,claim,input,line,provider,i.review);
  }
  if(i.action==='previewLegacyAlias')return checked(readCrmLegacyAliasReview(db,uid,{audience:i.audience,events:i.events},i.review));
