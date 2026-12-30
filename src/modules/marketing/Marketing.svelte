@@ -435,7 +435,7 @@
 </section>
 
 <section class="panel">
-  <div class="panel-title"><div><h2>Campaign register</h2><p>Manual performance tracking; live Meta/Google account sync is not connected in V1.</p></div><button class="secondary" onclick={exportCsv} disabled={!filteredCampaigns.length}>Export CSV</button></div>
+  <div class="panel-title"><div><h2>Campaign register</h2><p>Manual performance tracking. Live Meta reporting above remains separate; Google Ads sync is not connected.</p></div><button class="secondary" onclick={exportCsv} disabled={!filteredCampaigns.length}>Export CSV</button></div>
   <div class="filters">
     <input class="search" aria-label="Search marketing campaigns" bind:value={search} oninput={resetCampaignPage} placeholder="Search campaign, geography, platform…"/>
     <select aria-label="Filter marketing platform" bind:value={platformFilter} onchange={resetCampaignPage}><option value="all">All platforms</option><option>Meta Ads</option><option>Google Ads</option><option>Organic</option><option>Influencer</option><option>Offline</option><option>Other</option></select>
@@ -470,7 +470,7 @@
     <div><strong>Accounting boundary</strong><span>Campaign spend is a marketing KPI. Record the actual supplier invoice/payment once in Expenses.</span></div>
   </div>
   <section class="panel roi-panel"><div class="panel-title"><div><h2>CRM-attributed campaign ROI</h2><p>Leads linked to campaigns and completed online invoices captured at billing. Revenue is actual POS invoice total.</p></div><button class="secondary" onclick={loadCampaignRoi} disabled={roiLoading}>↻ Refresh attribution</button></div>{#if roiLoading}<div class="empty">Calculating campaign attribution…</div>{:else if roiRows.length}<div class="table-wrap"><table><thead><tr><th>Campaign</th><th>Leads</th><th>Converted</th><th>Orders</th><th>Actual revenue</th><th>Recorded spend</th><th>ROAS</th><th>Cost / lead</th><th>Cost / order</th></tr></thead><tbody>{#each roiRows as row (row.campaignId)}<tr><td><strong>{row.name}</strong><small>{row.campaignCode}</small></td><td>{integer(row.leads)}</td><td>{integer(row.converted)}</td><td>{integer(row.orders)}</td><td>{money(row.revenue)}</td><td>{money(row.spend)}</td><td>{row.spend>0?`${row.roas.toFixed(2)}x`:'—'}</td><td>{row.leads?money(row.cpl):'—'}</td><td>{row.orders?money(row.cac):'—'}</td></tr>{/each}</tbody></table></div>{:else}<div class="empty">No campaign-attributed CRM leads or invoices yet. Link a campaign when creating a lead, then use CRM one-touch billing.</div>{/if}<p class="prototype-note">Attribution is based on campaignId stored on the lead and sourceLeadCampaignId snapshotted on the invoice. Revenue excludes unlinked invoices and is not profit. Spend is manually entered cumulative campaign spend; ad-platform sync is not included.</p></section>
-  <p class="prototype-note">V1 uses manually entered cumulative figures. It does not fetch Meta Ads or Google Ads data, create CRM leads, or automatically attribute POS orders to campaigns.</p>
+  <p class="prototype-note">This manual register uses entered cumulative figures. The read-only Meta report above is not imported into CRM leads, campaign spend, or POS order attribution.</p>
 </section>
 
 </div>
