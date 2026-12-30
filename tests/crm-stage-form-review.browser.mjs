@@ -35,6 +35,7 @@ async function photo(p,name){if(screens)await p.screenshot({path:`${screens}/${n
 async function overflow(p,label){assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),`${label}: document overflow`);const actions=await p.evaluate(()=>window.__calls??[]);assert.ok(actions.every(c=>['list'].includes(c.payload.action)),`${label}: attempted mutation`);}
 
 async function edit(p,role='owner'){
+ await p.getByRole('navigation',{name:'CRM workspace'}).getByRole('button',{name:/^All Leads/}).click();
 
  const button=role==='telecaller'||role==='cashier'?p.getByRole('button',{name:'Details →',exact:true}).first():p.locator('button:visible').filter({hasText:'Open lead'}).first();
  await button.click();await p.getByRole('button',{name:'Edit lead',exact:true}).click();return p.getByRole('dialog',{name:'Update lead'});

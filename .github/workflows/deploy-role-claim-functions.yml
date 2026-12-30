@@ -12,6 +12,8 @@ on:
       - 'scripts/deploy-functions-serial.mjs'
       - 'scripts/functions-deploy-reviewed-scope.json'
       - 'tests/functions-deploy-serial.test.mjs'
+      - 'scripts/ensure-crm-telecalling-indexes.mjs'
+      - 'tests/crm-telecalling-index-readiness.test.mjs'
   push:
     branches:
       - main
@@ -22,6 +24,8 @@ on:
       - 'scripts/deploy-functions-serial.mjs'
       - 'scripts/functions-deploy-reviewed-scope.json'
       - 'tests/functions-deploy-serial.test.mjs'
+      - 'scripts/ensure-crm-telecalling-indexes.mjs'
+      - 'tests/crm-telecalling-index-readiness.test.mjs'
   workflow_dispatch:
 
 permissions:
@@ -76,7 +80,13 @@ jobs:
         run: firebase emulators:exec --config firebase.json --project demo-crm-duplicate --only firestore "npm --prefix functions run test:crm-duplicate:emulator"
 
       - name: Verify exact bounded deployment plan and fail-closed runner
-        run: node --test tests/functions-deploy-serial.test.mjs tests/telecaller-activation-order.test.mjs
+        run: node --test tests/functions-deploy-serial.test.mjs tests/telecaller-activation-order.test.mjs tests/crm-telecalling-index-readiness.test.mjs
+
+      - name: Verify exact CRM composite index declarations without production access
+        run: node scripts/ensure-crm-telecalling-indexes.mjs verify
+
+      - name: Test CRM call schema and browser timer pure contracts
+        run: node --experimental-strip-types --test functions/test/crmTelecallingSchema.test.mjs tests/crm-call-panel-model.test.mjs
 
       - name: Classify exact reviewed deployment scope
         id: deploy-plan
@@ -89,6 +99,17 @@ jobs:
           project_id: wellwithosnew
           workload_identity_provider: projects/368553456605/locations/global/workloadIdentityPools/github-actions/providers/github
           service_account: wellwith-github-deploy@wellwithosnew.iam.gserviceaccount.com
+
+      - name: Set up Google Cloud CLI for reviewed CRM composite indexes
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.deploy-plan.outputs.mode == 'scoped' && steps.deploy-plan.outputs.review_kind == 'reviewed_crm_telecalling_stage2'
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Ensure additive reviewed CRM composite indexes are READY before callable release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.deploy-plan.outputs.mode == 'scoped' && steps.deploy-plan.outputs.review_kind == 'reviewed_crm_telecalling_stage2'
+        env:
+          DEPLOY_MODE: ${{ steps.deploy-plan.outputs.mode }}
+          REVIEWED_DEPLOY_KIND: ${{ steps.deploy-plan.outputs.review_kind }}
+        run: node scripts/ensure-crm-telecalling-indexes.mjs ensure
 
       # The marked-sale CRM trigger must exist before the updated prepare action
       # can authorize any marked telecaller sale. A failure stops this deployment.

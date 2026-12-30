@@ -874,3 +874,29 @@
   .crm-leads-module .telecaller-kpis{grid-template-columns:repeat(4,minmax(0,1fr))}
   .crm-leads-module .telecaller-kpis > button,.crm-leads-module .telecaller-kpis > div{padding:8px;gap:4px}
 }
+
+/* Warm Espresso / Terracotta smart calling workspace. Scoped, no global override. */
+.crm-leads-module .smart-call-workspace{display:grid;gap:.55rem;min-width:0;color:#292524}
+.crm-leads-module .smart-stat-pills,.crm-leads-module .smart-session,.crm-leads-module .smart-call-controls{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem;min-width:0}
+.crm-leads-module .smart-stat-pills span{border:1px solid #fed7aa;border-radius:999px;padding:.35rem .65rem;background:#fff7ed;color:#292524;font-size:.78rem}
+.crm-leads-module .smart-call-controls input{min-width:0;flex:1 1 160px;min-height:44px}
+.crm-leads-module .smart-session{background:#fafaf9;border:1px solid #fed7aa;border-radius:.7rem;padding:.55rem}
+.crm-leads-module .smart-session label{display:flex;align-items:center;gap:.3rem;font-size:.8rem}
+.crm-leads-module .smart-call-rows{border:1px solid #eaded2;background:#fff;border-radius:.75rem;overflow:hidden;min-width:0}
+.crm-leads-module .smart-call-row{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,.8fr) minmax(0,auto);gap:.5rem;align-items:center;padding:.55rem;border-bottom:1px solid #efe8e2;overflow-wrap:anywhere}
+.crm-leads-module .smart-call-row>div{display:grid;gap:.16rem;min-width:0;align-content:center}
+.crm-leads-module .smart-call-header{background:#fafaf9;font-size:.74rem;font-weight:700;color:#78716c}
+.crm-leads-module .smart-call-row .text-button{text-align:left;font-weight:700;color:#292524}
+.crm-leads-module .smart-call-row small,.smart-call-panel small{color:#78716c;font-size:.75rem;overflow-wrap:anywhere}
+.crm-leads-module .smart-call-row strong{font-size:.82rem}
+.crm-leads-module .smart-call-row .smart-row-actions{display:flex;align-items:center;gap:.3rem}
+.crm-leads-module .smart-call-row button,.crm-leads-module .smart-session button,.smart-call-panel button{min-height:44px}
+.crm-leads-module .smart-call-row .primary,.crm-leads-module .smart-session .primary,.smart-call-panel .primary{background:#c2410c;color:white;border-color:#c2410c}
+.crm-leads-module .smart-badge{width:fit-content;max-width:100%;padding:.2rem .4rem;border-radius:.5rem;font-size:.74rem;font-weight:700}.crm-leads-module .smart-overdue{background:#fff1e6;color:#b45309;border:1px solid #fed7aa}.crm-leads-module .smart-due{background:#ecfdf5;color:#166534}.crm-leads-module .smart-new{background:#eff6ff;color:#1d4ed8}
+.crm-leads-module .smart-call-backdrop{align-items:stretch;justify-content:flex-end;padding:0}
+.crm-leads-module .smart-call-panel{width:min(100%,460px);max-width:100%;max-height:100dvh;height:100dvh;overflow:auto;border-radius:0;background:#fafaf9;color:#292524;padding:.75rem;box-sizing:border-box}
+.smart-call-panel .smart-timer{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.5rem;background:#fff7ed;border:1px solid #fed7aa;border-radius:.7rem;padding:.6rem;color:#292524}
+.smart-call-panel .smart-timer>div{display:grid;gap:.2rem;align-content:start}.smart-call-panel .smart-timer strong{font:700 1.8rem ui-monospace,monospace}.smart-call-panel .smart-timer label{grid-column:1/-1}
+.smart-call-panel .smart-call-context,.smart-call-panel .smart-panel-actions{display:flex;justify-content:space-between;gap:.4rem;align-items:center;flex-wrap:wrap}.smart-call-panel .smart-check{display:flex;gap:.4rem;align-items:center;font-size:.8rem}
+.smart-call-panel .smart-mini-history{display:grid;gap:.3rem;min-width:0}.smart-call-panel .smart-mini-history h3{margin:.2rem 0}.smart-call-panel .smart-mini-history>div{display:grid;gap:.15rem;background:#fff;border:1px solid #eaded2;border-radius:.5rem;padding:.4rem;font-size:.78rem}.smart-call-panel .modal-foot{position:sticky;bottom:0;background:#fafaf9;padding:.4rem 0;box-shadow:0 -3px 9px #29252410}
+@media(max-width:620px){.crm-leads-module .smart-call-header{display:none}.crm-leads-module .smart-call-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:.4rem}.crm-leads-module .smart-call-row .smart-row-actions{justify-content:flex-end}.crm-leads-module .smart-call-panel{width:100%;max-width:100%;padding:.55rem}.smart-call-panel .modal-foot button{flex:1}}

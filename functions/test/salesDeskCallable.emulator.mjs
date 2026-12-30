@@ -1,4 +1,4 @@
-import {test,after} from 'node:test';import assert from 'node:assert/strict';import {randomUUID,createHash} from 'node:crypto';import {initializeApp} from 'firebase-admin/app';import {getFirestore} from 'firebase-admin/firestore';import {manageWhatsAppSalesDesk} from '../lib/whatsapp/salesDeskCallable.js';
+import {test,after} from 'node:test';import assert from 'node:assert/strict';import {randomUUID,createHash} from 'node:crypto';import {initializeApp} from 'firebase-admin/app';import {getFirestore,Timestamp} from 'firebase-admin/firestore';import {recordCrmLeadCall} from '../lib/crm/recordCrmLeadCall.js';import {manageWhatsAppSalesDesk} from '../lib/whatsapp/salesDeskCallable.js';
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:18511');
 const db=getFirestore(initializeApp({projectId:'demo-wa-salesdesk'}));after(()=>db.terminate());
 const n='9000071111',waId='91'+n,phoneNumberId='fixture-wa-salesdesk',conversationId=createHash('sha256').update(phoneNumberId+':'+waId).digest('hex');
@@ -13,20 +13,21 @@ test('native Sales Desk exact existing role scope, saved CRM fields, real quote 
   db.doc('users/salesdesk-marketing').set({status:'active',role:'marketing'}),
   db.doc('users/salesdesk-inactive').set({status:'inactive',role:'owner'}),
   db.doc('whatsappConversations/'+conversationId).set({waId,phoneNumberId,customerName:'Fixture WhatsApp Nickname'}),
-  lead.set({...details,mobile:n,assignedToUid:'salesdesk-caller',stage:'new',customerId:''}),
+  lead.set({...details,mobile:n,assignedToUid:'salesdesk-caller',stage:'new',customerId:'',followUpDate:'',estimatedValue:0,createdBy:'salesdesk-caller',createdAt:Timestamp.fromMillis(1)}),
   product.set({name:'Demo product',sku:'DEMO',status:'active',onlinePrice:600,minimumOnlinePrice:550,costPrice:100,gstRate:5})
  ]);
  const uid='salesdesk-caller';
  for(const a of [undefined,'salesdesk-other','salesdesk-marketing','salesdesk-inactive'])await assert.rejects(run(a,'profile',{conversationId}),/Sign in|denied|assigned/);
  const before=await run(uid,'profile',{conversationId});assert.equal(before.orderReady,false);assert.equal(before.primaryMobile,n);
  await assert.rejects(run(uid,'catalogue',{conversationId}),/identity needs review/);
- const edit={conversationId,version:before.version,details:{...details,name:'R Fixture Bhat'},requestId:randomUUID()};
+ const edit={conversationId,version:before.version,details:{...details,name:'R Fixture Bhat',alternateMobile:'9000071112',address:'Synthetic saved address number 2'},requestId:randomUUID()};
  assert.equal((await run(uid,'saveProfile',edit)).saved,true);
  assert.equal((await run(uid,'saveProfile',edit)).replayed,true);
- assert.equal((await lead.get()).data().mobile,n);assert.equal((await lead.get()).data().stage,'new');
+ assert.equal((await lead.get()).data().mobile,n);assert.equal((await lead.get()).data().stage,'new');const savedLead=(await lead.get()).data();assert.equal(savedLead.alternateMobile,'9000071112');assert.equal(savedLead.address,'Synthetic saved address number 2');
+ const now=Date.now();const call=await recordCrmLeadCall.run({auth:{uid,token:{role:'telecaller'}},data:{leadId:lead.id,requestId:randomUUID(),expectedStage:'new',expectedFollowUpDate:'',expectedAssignedToUid:uid,expectedFollowUpAtMs:null,expectedFollowUpPrecision:null,nextFollowUpDate:'2099-01-03',nextFollowUpTime:'11:30',outcome:'answered',notes:'Synthetic cross-screen call',timing:{phoneDialed:'+919000071112',startedAtMs:now-10000,endedAtMs:now,measuredDurationSeconds:10,durationSeconds:10,durationSource:'manual_timer',connectedReported:true}}});assert.equal(call.saved,true);assert.equal((await lead.collection('activities').doc(call.id).get()).get('phoneDialed'),'+919000071112');assert.equal((await lead.get()).get('address'),savedLead.address);
  await customer.set({status:'active',name:'Original CRM customer',mobile:n,mobileNormalized:n});
  await lead.update({customerId:customer.id});
- const profile=await run(uid,'profile',{conversationId});assert.equal(profile.orderReady,true);assert.equal(profile.details.name,'R Fixture Bhat');
+ const profile=await run(uid,'profile',{conversationId});assert.equal(profile.orderReady,true);assert.equal(profile.details.name,'R Fixture Bhat');assert.equal(profile.details.alternateMobile,'9000071112');assert.equal(profile.details.address,'Synthetic saved address number 2');
  const catalog=await run(uid,'catalogue',{conversationId});assert.deepEqual(catalog.products.find(x=>x.id===product.id),{id:product.id,name:'Demo product',sku:'DEMO'});
  const req={conversationId,requestId:randomUUID(),details:profile.details,payment:'prepaid',items:[{productId:product.id,quantity:1}]};
  await assert.rejects(run(uid,'previewOrder',{...req,payment:'cod'}),/COD requires/);
