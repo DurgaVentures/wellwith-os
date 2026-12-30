@@ -1,5 +1,6 @@
 import {refreshReleasedPaymentLink,linkRefreshSecrets} from './paymentLinkReachability.js';
 import {paymentLinkCtwaQuote,paymentLinkCtwaReadiness} from './ctwaPaymentLinkBridge.js';
+import {prepareGenericWelcome,genericChoiceFallback} from './ctwaWelcomeRuntime.js';
 import {processCtwaInbound} from './ctwaPrepaidRuntime.js';
 import {createHash} from 'node:crypto';
 import {FieldValue,getFirestore,Timestamp,type Firestore} from 'firebase-admin/firestore';
@@ -263,7 +264,14 @@ const phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
 export const captureWhatsAppCrmLead=onDocumentCreated({document:'whatsappConversations/{conversationId}/messages/{messageId}',region:'asia-south1',serviceAccount:runtimeAccount,secrets:[phone,...linkRefreshSecrets],retry:true},async event=>{
  // Exact owner verification messages are server-marked only by the signed webhook.
  if(event.data?.data()?.ownerPaymentPilotEvidenceId===event.params.messageId)return;
- await processIncomingCrmLead(getFirestore(),event.params.conversationId,event.params.messageId,phone.value());
+ const db=getFirestore(),conversationId=event.params.conversationId,messageId=event.params.messageId,line=phone.value().trim(),signed=event.data?.data()?.adInquiryEvidenceId===messageId;
+ const generic=signed?await prepareGenericWelcome(db,conversationId,messageId,line):'ignored';
+ await processIncomingCrmLead(db,conversationId,messageId,line);
+ if(generic==='neutral'){
+  // Greeting already queued; only exact contextual Order Now may transfer.
+  if(event.data?.data()?.type==='interactive'&&event.data?.data()?.content?.replyId==='ww_order_now'&&await refreshReleasedPaymentLink(db,{kind:'inbound',conversationId,messageId},line)!=='retry'&&await processCtwaInbound(db,conversationId,messageId,line,Date.now,(tx,state,gate)=>paymentLinkCtwaQuote(db,tx,state,gate),(tx,input)=>paymentLinkCtwaReadiness(db,tx,input),true)==='reply_plan')return;
+  await genericChoiceFallback(db,conversationId,messageId,line);return;
+ }
  // Explicit signed evidence + default-off server gate. Existing CRM capture is committed first.
- if(event.data?.data()?.adInquiryEvidenceId===event.params.messageId){const db=getFirestore();if(await refreshReleasedPaymentLink(db,{kind:'inbound',conversationId:event.params.conversationId,messageId:event.params.messageId},phone.value().trim())==='retry')throw Error('Scoped payment connection refresh pending');await processCtwaInbound(db,event.params.conversationId,event.params.messageId,phone.value(),Date.now,(tx,state,gate)=>paymentLinkCtwaQuote(db,tx,state,gate),(tx,input)=>paymentLinkCtwaReadiness(db,tx,input));}
+ if(generic==='order'){if(await refreshReleasedPaymentLink(db,{kind:'inbound',conversationId,messageId},line)==='retry')throw Error('Scoped payment connection refresh pending');await processCtwaInbound(db,conversationId,messageId,line,Date.now,(tx,state,gate)=>paymentLinkCtwaQuote(db,tx,state,gate),(tx,input)=>paymentLinkCtwaReadiness(db,tx,input));}
 });

@@ -36,13 +36,19 @@ try{
  const n={...m,from:'919000000002',id:'wamid.synthetic.ctwa.2',text:{body:'I want to know about Sea Buckthorn'}};
  assert.equal((await inbound(n)).status,200);const id=hash(phone+':'+n.id);
  for(let retry=0;retry<60;retry++){if((await db.doc('whatsappAdOrderRuns/'+id).get()).exists)break;await new Promise(r=>setTimeout(r,500));}
- assert.equal((await db.doc('whatsappAdOrderRuns/'+id).get()).get('result'),'provider_not_ready');
+ assert.equal((await db.doc('whatsappAdOrderRuns/'+id).get()).get('result'),'business_welcome_queued');
  const evidence=(await db.doc('whatsappAdInboundEvidence/'+id).get()).data();assert.equal(evidence.adReferralMatched,true);assert.equal(evidence.prefillMatched,false);
- for(const [index,patch] of [[4,{referral:undefined}],[5,{referral:{source_type:'ad',source_id:'999',ctwa_clid:'synthetic-click'}}],[8,{referral:{source_type:'ad',source_id:proposal.adId}}]]){const v={...n,...patch,from:'91900000000'+index,id:'wamid.synthetic.ctwa.'+index},eventId=hash(phone+':'+v.id);assert.equal((await inbound(v)).status,200);const ev=(await db.doc('whatsappAdInboundEvidence/'+eventId).get()).data();assert.equal(ev.genericWelcomeSession,true);assert.equal(ev.adReferralMatched,false);assert.equal(ev.adId,'');assert.equal(ev.clickHash,'');for(let retry=0;retry<60;retry++){if((await db.doc('whatsappAdOrderRuns/'+eventId).get()).exists)break;await new Promise(r=>setTimeout(r,500));}assert.equal((await db.doc('whatsappAdOrderRuns/'+eventId).get()).get('result'),'provider_not_ready');}
+ for(const [index,patch] of [[4,{referral:undefined}],[5,{referral:{source_type:'ad',source_id:'999',ctwa_clid:'synthetic-click'}}],[8,{referral:{source_type:'ad',source_id:proposal.adId}}]]){const v={...n,...patch,from:'91900000000'+index,id:'wamid.synthetic.ctwa.'+index},eventId=hash(phone+':'+v.id);assert.equal((await inbound(v)).status,200);const ev=(await db.doc('whatsappAdInboundEvidence/'+eventId).get()).data();assert.equal(ev.genericWelcomeSession,true);assert.equal(ev.adReferralMatched,false);assert.equal(ev.adId,'');assert.equal(ev.clickHash,'');for(let retry=0;retry<60;retry++){if((await db.doc('whatsappAdOrderRuns/'+eventId).get()).exists)break;await new Promise(r=>setTimeout(r,500));}assert.equal((await db.doc('whatsappAdOrderRuns/'+eventId).get()).get('result'),'business_welcome_queued');}
  for(const [index,patch,reason] of [[6,{text:{body:'STOP'}},'exact_ad_opt_out'],[7,{context:{id:'wamid.previous'}},'exact_ad_context_held']]){const v={...n,...patch,from:'91900000000'+index,id:'wamid.synthetic.ctwa.'+index},eventId=hash(phone+':'+v.id);assert.equal((await inbound(v)).status,200);assert.equal((await db.doc('whatsappAdInboundEvidence/'+eventId).get()).exists,false);const d=(await db.doc('whatsappAdOrderRuns/'+eventId).get()).data();assert.equal(d.result,reason);assert.deepEqual(Object.keys(d).sort(),['createdAt','result']);if(reason==='exact_ad_opt_out')assert((await db.doc('whatsappAdStops/'+hash(phone+':'+v.from)).get()).exists);}
  const testClick={from:'919000000003',id:'wamid.synthetic.testbutton',type:'interactive',interactive:{type:'button_reply',button_reply:{id:'ww_test_order',title:'Order Now'}}};
  assert.equal((await inbound(testClick)).status,200);assert.equal((await db.doc('whatsappAdInboundEvidence/'+hash(phone+':'+testClick.id)).get()).exists,false);
- for(const collection of ['whatsappAdOrderStates','whatsappAdOrderOutbox','whatsappPaymentLinkConfirmations','customerReorderOrders','customerStoreOrders','sales','paymentTransactions'])assert.equal((await db.collection(collection).get()).size,0);
+ for(const collection of ['whatsappAdOrderStates','whatsappPaymentLinkConfirmations','customerReorderOrders','customerStoreOrders','sales','paymentTransactions'])assert.equal((await db.collection(collection).get()).size,0);
+ // Actual registered signed transport and mock-only provider acceptance.
+ const neutral=db.doc('whatsappGenericWelcomeStates/'+hash(phone+':'+n.from));
+ for(let retry=0;retry<60;retry++){if((await neutral.get()).get('lastOutboundWamid'))break;await new Promise(r=>setTimeout(r,500));}
+ const greeting=(await neutral.get()).data();assert(greeting.lastOutboundWamid);assert.equal(greeting.stage,'welcome');assert.equal(greeting.pendingReplyHash,null);
+ const queue=await db.collection('whatsappAdOrderOutbox').where('messageId','==',id).get();assert.equal(queue.size,1);assert.equal(queue.docs[0].get('state'),'accepted');assert.equal(queue.docs[0].get('mode'),'business_welcome_v1');
+ assert.equal((await inbound(n)).status,200);assert.equal((await db.collection('whatsappAdOrderOutbox').where('messageId','==',id).get()).size,1);
  // Capture-only release: unmatched signed wwl_ event has no enrolled intent,
  // must never invoke provider or generic payment path; invalid signature denied.
  const raw=JSON.stringify({entity:'event',event:'payment_link.paid',account_id:'acc_fixture',created_at:Math.floor(Date.now()/1000),payload:{payment_link:{entity:{reference_id:'wwl_'+'a'.repeat(30)}},payment:{entity:{id:'pay_fixture',order_id:'order_fixture'}}}});
@@ -52,5 +58,5 @@ try{
  // Rules must protect private evidence/config/order state even from an authenticated owner.
  const url='http://127.0.0.1:18882/v1/projects/'+project+'/databases/(default)/documents/whatsappAdInboundEvidence/'+id;
  const denied=await fetch(url,{headers:{Authorization:'Bearer '+owner.idToken}});assert.equal(denied.status,403);
- console.log('Registered owner review fail-closed; signed ingress/default-off CRM trigger; ww_test_* excluded; rules denial; zero sends/orders PASS');
+ console.log('Registered owner review fail-closed; signed ingress/default-off CRM trigger; ww_test_* excluded; rules denial; mock-only greeting; zero real sends/orders PASS');
 }finally{await db.terminate();}
