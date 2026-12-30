@@ -1,0 +1,7 @@
+# Immutable visual workflow configuration (runtime OFF)
+
+Owner/Super Admin can review a saved revision then explicitly publish configuration. The existing callable verifies active role and exact WABA/line scope. Read-only review reports unsupported capabilities. Confirmation CAS binds exact source revision/digest/current publication number; immutable published-N and idempotent receipt are created transactionally. Published metadata does not enable or create an active runtime pointer. Existing draft snapshots/history remain intact; save/restore preserve publication metadata, duplicate begins an independent draft, archive is denied after publication. Archived/deletion-locked workflows cannot publish. No customer data, worker, transport, queue, activation, scheduler, dependency, rule or index changes.
+
+Permitted configuration: WhatsApp any/keyword/exact trigger, literal text, text-only 1–3 unique reply buttons, window/reply-choice comparison, End or terminal handoff (not assignment). No media, lists, variables, products, templates, CRM mutations, payments, orders, delays or first-inbound adapter yet. Every cycle must cross an external interactive reply; policy maximum 8 nodes and 1 outbound per signed event, 32 per session/24h. Actual signed worker must enforce these at runtime in a separate release. Synthetic preview stops at a repeated node rather than replaying sample choices.
+
+Deployment: existing `manageAutomationWorkflowDrafts` only; existing scoped index read-only readiness gate; no automatic activation or provider sends.
