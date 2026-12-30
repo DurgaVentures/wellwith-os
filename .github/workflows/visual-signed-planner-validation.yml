@@ -32,7 +32,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm --prefix functions install --no-audit --no-fund
       - run: npm --prefix functions run build
-      - run: node --test functions/test/visualSignedReplyAdapter.test.mjs functions/test/visualServiceReplyProvider.test.mjs
+      - run: node --test functions/test/visualSignedReplyAdapter.test.mjs functions/test/visualServiceReplyProvider.test.mjs functions/test/visualRuntimeControl.test.mjs
       - run: |
           printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18565},"ui":{"enabled":false},"singleProjectMode":true}}' > .visual-signed-ci.json
           trap 'rm -f .visual-signed-ci.json' EXIT
