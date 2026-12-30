@@ -1,6 +1,6 @@
 import {refreshReleasedPaymentLink,linkRefreshSecrets} from './paymentLinkReachability.js';
 import {paymentLinkCtwaQuote,paymentLinkCtwaReadiness} from './ctwaPaymentLinkBridge.js';
-import {prepareGenericWelcome,genericChoiceFallback} from './ctwaWelcomeRuntime.js';
+import {prepareGenericWelcome,routeGenericWelcomeChoice} from './ctwaWelcomeRuntime.js';
 import {processCtwaInbound} from './ctwaPrepaidRuntime.js';
 import {createHash} from 'node:crypto';
 import {FieldValue,getFirestore,Timestamp,type Firestore} from 'firebase-admin/firestore';
@@ -276,8 +276,7 @@ export const captureWhatsAppCrmLead=onDocumentCreated({document:'whatsappConvers
  await processIncomingCrmLead(db,conversationId,messageId,line);
  if(generic==='neutral'){
   // Greeting already queued; only exact contextual Order Now may transfer.
-  if(event.data?.data()?.type==='interactive'&&event.data?.data()?.content?.replyId==='ww_order_now'&&await refreshReleasedPaymentLink(db,{kind:'inbound',conversationId,messageId},line)!=='retry'&&await processCtwaInbound(db,conversationId,messageId,line,Date.now,(tx,state,gate)=>paymentLinkCtwaQuote(db,tx,state,gate),(tx,input)=>paymentLinkCtwaReadiness(db,tx,input),true)==='reply_plan')return;
-  await genericChoiceFallback(db,conversationId,messageId,line);return;
+  await routeGenericWelcomeChoice(db,conversationId,messageId,line,()=>refreshReleasedPaymentLink(db,{kind:'inbound',conversationId,messageId},line),()=>processCtwaInbound(db,conversationId,messageId,line,Date.now,(tx,state,gate)=>paymentLinkCtwaQuote(db,tx,state,gate),(tx,input)=>paymentLinkCtwaReadiness(db,tx,input),true));return;
  }
  // Explicit signed evidence + default-off server gate. Existing CRM capture is committed first.
  if(generic==='order'){if(await refreshReleasedPaymentLink(db,{kind:'inbound',conversationId,messageId},line)==='retry')throw Error('Scoped payment connection refresh pending');await processCtwaInbound(db,conversationId,messageId,line,Date.now,(tx,state,gate)=>paymentLinkCtwaQuote(db,tx,state,gate),(tx,input)=>paymentLinkCtwaReadiness(db,tx,input));}

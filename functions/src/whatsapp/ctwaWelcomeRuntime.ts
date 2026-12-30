@@ -14,8 +14,9 @@ const scopePath='whatsappWorkflowRuntime/adInquiryEvidence';
 const welcome='ನಮಸ್ಕಾರ! 🌿 Welcome to WELLWITH Store!\nHow can we help you? Choose an option below.';
 const info='Sea Buckthorn product information: our team can help with details. / ನಮ್ಮ ತಂಡ ಸಹಾಯ ಮಾಡುತ್ತದೆ.';
 const team='Our team will help you here. / ನಮ್ಮ ತಂಡ ಸಹಾಯ ಮಾಡುತ್ತದೆ.';
+const orderHeld='We received your Order Now request. Automatic ordering is temporarily unavailable. Our team can help you complete your order here. / ನಿಮ್ಮ ಆದೇಶವನ್ನು ಪೂರ್ಣಗೊಳಿಸಲು ನಮ್ಮ ತಂಡ ಸಹಾಯ ಮಾಡುತ್ತದೆ.';
 type Scope={accountId:string;phoneNumberId:string;version:number;enabledAtMs:number;enabledBy:string};
-type Neutral={mode:'business_welcome_v1';accountId:string;phoneNumberId:string;version:number;waId:string;conversationId:string;revision:number;stage:'welcome'|'team'|'stopped'|'transferred';lastInboundId:string;lastInboundMs:number;pendingReplyHash:string|null;lastOutboundWamid:string;lastOutboundAtMs:number|null;lastOutboundReplyHash:string|null};
+type Neutral={mode:'business_welcome_v1';accountId:string;phoneNumberId:string;version:number;waId:string;conversationId:string;revision:number;stage:'welcome'|'team'|'order_team'|'stopped'|'transferred';lastInboundId:string;lastInboundMs:number;pendingReplyHash:string|null;lastOutboundWamid:string;lastOutboundAtMs:number|null;lastOutboundReplyHash:string|null};
 export function readGreetingScope(x:any):Scope|null{
  const at=ms(x?.enabledAt);
  return x?.enabled===true&&x.accountId===WHATSAPP_BUSINESS_ACCOUNT_ID&&line(x.phoneNumberId)&&Number.isSafeInteger(x.version)&&x.version>0&&id(x.enabledBy)&&at!==null?{accountId:x.accountId,phoneNumberId:x.phoneNumberId,version:x.version,enabledAtMs:at,enabledBy:x.enabledBy}:null;
@@ -54,16 +55,37 @@ export async function readGenericChoice(db:Firestore,tx:Transaction,conversation
  if(!active((await tx.get(db.doc('users/'+g.enabledBy))).data()))return null;
  return {ref,state:n,button:ev.buttonId as 'ww_order_now'|'ww_product_info'|'ww_talk_team',eventAtMs:ev.eventAtMs};
 }
-export async function genericChoiceFallback(db:Firestore,conversationId:string,messageId:string,phone:string,now=Date.now()){
+type OrderHoldReason='provider_not_ready'|'crm_review_required'|'identity_review_required'|'order_review_required';
+function orderHoldReason(result:string):OrderHoldReason{
+ return result==='provider_not_ready'||result==='crm_review_required'||result==='identity_review_required'?result:'order_review_required';
+}
+export async function genericChoiceFallback(db:Firestore,conversationId:string,messageId:string,phone:string,now=Date.now(),hold:OrderHoldReason='order_review_required'){
  return db.runTransaction(async tx=>{
  const x=await readGenericChoice(db,tx,conversationId,messageId,phone,now);
  const run=db.doc('whatsappAdOrderRuns/'+messageId),prior=await tx.get(run);
  if(!x||prior.exists)return 'ignored';
- const infoOnly=x.button==='ww_product_info';
- enqueue(db,tx,{...x.state,lastInboundId:messageId,lastInboundMs:x.eventAtMs},infoOnly?info:team,infoOnly?['ww_order_now','ww_talk_team']:[],infoOnly?'welcome':'team');
- tx.create(run,{conversationId,messageId,result:infoOnly?'business_welcome_info':'business_welcome_team',createdAt:FieldValue.serverTimestamp()});
+ const infoOnly=x.button==='ww_product_info',orderOnly=x.button==='ww_order_now';
+ enqueue(db,tx,{...x.state,lastInboundId:messageId,lastInboundMs:x.eventAtMs},infoOnly?info:orderOnly?orderHeld:team,infoOnly?['ww_order_now','ww_talk_team']:[],infoOnly?'welcome':orderOnly?'order_team':'team');
+ tx.create(run,{conversationId,messageId,result:infoOnly?'business_welcome_info':orderOnly?'business_welcome_order_held_'+hold:'business_welcome_team',createdAt:FieldValue.serverTimestamp()});
  return 'queued';
  });
+}
+/** Only a currently valid, signed contextual Order Now may try protected ordering.
+ * A temporary provider refresh is retried on the same source event, never converted
+ * to a terminal handoff while it is still current. Later messages/STOP fail closed. */
+export async function routeGenericWelcomeChoice(db:Firestore,conversationId:string,messageId:string,phone:string,refresh:()=>Promise<'fresh'|'refreshed'|'retry'|'ignored'>,transfer:()=>Promise<string>,clock=Date.now){
+ const current=()=>db.runTransaction(tx=>readGenericChoice(db,tx,conversationId,messageId,phone,clock()));
+ const choice=await current();
+ if(!choice)return 'ignored';
+ if(choice.button!=='ww_order_now')return genericChoiceFallback(db,conversationId,messageId,phone,clock());
+ if(await refresh()==='retry'){
+  const latest=await current();
+  if(latest?.button==='ww_order_now')throw Error('Scoped payment connection refresh pending');
+  return 'ignored';
+ }
+ const result=await transfer();
+ if(result==='reply_plan')return result;
+ return genericChoiceFallback(db,conversationId,messageId,phone,clock(),orderHoldReason(result));
 }
 export async function dispatchGenericWelcome(db:Firestore,replyHash:string,transport:(p:unknown)=>Promise<string>,phone:string,clock=Date.now){
  if(!hex(replyHash)||!line(phone))return 'ignored';
@@ -75,7 +97,7 @@ export async function dispatchGenericWelcome(db:Firestore,replyHash:string,trans
  const [state,conv,stop,invoiceStop,actor]=await Promise.all([tx.get(s),tx.get(c),tx.get(db.doc('whatsappAdStops/'+q.conversationId)),tx.get(db.doc('whatsappInvoiceStops/'+q.conversationId)),tx.get(db.doc('users/'+g.enabledBy))]);
  const n=state.data() as Neutral|undefined,now=clock();
  if(!n||n.mode!=='business_welcome_v1'||n.version!==g.version||n.phoneNumberId!==phone||n.accountId!==g.accountId||!wa(n.waId)||!active(actor.data())||stop.exists||invoiceStop.exists||n.pendingReplyHash!==replyHash||n.revision!==q.revision||n.lastInboundId!==q.messageId||conv.get('ctwaLatestInboundId')!==q.messageId||conv.get('lastMessageDirection')!=='inbound'||ms(conv.get('lastMessageAt'))!==n.lastInboundMs||now<n.lastInboundMs||now-n.lastInboundMs>=86400000||hash(JSON.stringify(['business_welcome_v1',n.conversationId,n.revision,q.payload]))!==replyHash)return null;
- const expected=n.stage==='team'?servicePayload(n.waId,team,[]):n.stage==='welcome'?(n.revision===1?servicePayload(n.waId,welcome,['ww_order_now','ww_product_info','ww_talk_team']):servicePayload(n.waId,info,['ww_order_now','ww_talk_team'])):null;
+ const expected=n.stage==='team'?servicePayload(n.waId,team,[]):n.stage==='order_team'?servicePayload(n.waId,orderHeld,[]):n.stage==='welcome'?(n.revision===1?servicePayload(n.waId,welcome,['ww_order_now','ww_product_info','ww_talk_team']):servicePayload(n.waId,info,['ww_order_now','ww_talk_team'])):null;
  if(!expected||JSON.stringify(expected)!==JSON.stringify(q.payload))return null;
  tx.update(ref,{state:'claimed',claimedAt:FieldValue.serverTimestamp()});return {q,n};
  });
