@@ -107,7 +107,7 @@ try{
  }
  for(const width of [320,390,768,1280]){
   const p=await open(width);const launch=p.getByRole('button',{name:'＋ New visual workflow',exact:true});await launch.click();
-  const dialog=p.getByRole('dialog',{name:'Visual workflow studio'});await dialog.waitFor();const box=await dialog.boundingBox();assert.ok(box&&box.width>=width-1&&box.height>=843);
+  const dialog=p.getByRole('dialog',{name:'Visual workflow studio'});await dialog.waitFor();const box=await dialog.boundingBox();assert.ok(box&&box.width>=width-1&&box.height>=843&&Math.abs(box.x)<=1&&Math.abs(box.y)<=1,'Full-screen dialog bounds: '+JSON.stringify({width,box}));
   assert.equal(await dialog.getByRole('button',{name:'Publish',exact:true}).isDisabled(),true);
   await dialog.getByLabel('Flow name').fill('Synthetic visual draft');
   const tools=dialog.getByRole('complementary',{name:'Workflow toolbox'});await tools.getByRole('button',{name:/Incoming WhatsApp/}).click();await dialog.getByRole('complementary',{name:'Node inspector'}).waitFor();
