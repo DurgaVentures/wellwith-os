@@ -5,9 +5,9 @@ import {createHash} from 'node:crypto';
 import {classifyReviewedScope,deploymentBatches,deploySerial,verifyFunctionOutput} from '../scripts/deploy-functions-serial.mjs';
 const workflow=readFileSync(new URL('../.github/workflows/deploy-role-claim-functions.yml',import.meta.url),'utf8');
 const raw=workflow.match(/node scripts\/deploy-functions-serial[.]mjs deploy (functions:[^\n]+)/)?.[1].trim();
-const manifest={reviewedExports:['notifyWhatsAppOrderService','manageCustomerStoreCommunicationPreferences','manageWhatsAppOrderServiceMapping','manageCustomerStoreOrderServiceEnrollment','whatsappWebhook','manageWhatsAppOrderServiceActivation'],before:'40e269ccf27f67f168e7a937a37ebf23548e84cd',paths:['functions/src/whatsapp/one.ts','scripts/ci.mjs','scripts/functions-deploy-reviewed-scope.json'],blobs:{'functions/src/whatsapp/one.ts':'c'.repeat(40),'scripts/ci.mjs':'d'.repeat(40)}};
+const manifest={reviewedExports:['manageWhatsAppMedia'],before:'7d312b609ae8c64e1b847074ae92458d3ec660aa',paths:['functions/src/whatsapp/one.ts','scripts/ci.mjs','scripts/functions-deploy-reviewed-scope.json'],blobs:{'functions/src/whatsapp/one.ts':'c'.repeat(40),'scripts/ci.mjs':'d'.repeat(40)}};
 const evidence={event:{ref:'refs/heads/main',forced:false,deleted:false,before:manifest.before,after:'b'.repeat(40)},head:'b'.repeat(40),files:manifest.paths,blobs:manifest.blobs,manifest};
-const scoped=['functions:notifyWhatsAppOrderService','functions:manageCustomerStoreCommunicationPreferences','functions:manageWhatsAppOrderServiceMapping','functions:manageCustomerStoreOrderServiceEnrollment','functions:whatsappWebhook','functions:manageWhatsAppOrderServiceActivation'];
+const scoped=['functions:manageWhatsAppMedia'];
 const output=(targets)=>targets.filter(t=>t!=='storage').map(t=>'functions['+t.slice(10)+'(asia-south1)] Successful update operation.').join('\n');
 const mock=args=>({status:0,output:output(args[2].split(','))});
 test('full fallback retains complete allowlist once each, bounded batches, storage last and trigger first separately',()=>{
@@ -28,7 +28,7 @@ test('actual command runner receives exact ordered scopes, stops on failed/missi
  deploySerial(raw,'scoped',run,()=>{});assert.deepEqual(calls.map(c=>c[2]),scoped);assert.ok(calls.every(c=>c[4]==='wellwithosnew'&&c.includes('--non-interactive')&&c.includes('--force')));
  const fullCalls=[];deploySerial(raw,'full',args=>{fullCalls.push(args);return mock(args);},()=>{});assert.deepEqual(fullCalls.map(c=>c[2]).flatMap(x=>x.split(',')),raw.split(','));
  for(const fail of [{status:2,output:''},{status:0,output:''}]){let count=0;assert.throws(()=>deploySerial(raw,'full',args=>{count++;return count===2?fail:mock(args);},()=>{}));assert.equal(count,2);}
- assert.throws(()=>verifyFunctionOutput([scoped[0]],'functions[notifyWhatsAppOrderService(asia-south1)] Skipped (No changes detected)','scoped'));
- assert.doesNotThrow(()=>verifyFunctionOutput([scoped[0]],'functions[notifyWhatsAppOrderService(asia-south1)] Skipped (No changes detected)','full'));
- assert.throws(()=>verifyFunctionOutput([scoped[0]],'functions[notifyWhatsAppOrderService(us-central1)] Successful update operation.','full'));
+ assert.throws(()=>verifyFunctionOutput([scoped[0]],'functions[manageWhatsAppMedia(asia-south1)] Skipped (No changes detected)','scoped'));
+ assert.doesNotThrow(()=>verifyFunctionOutput([scoped[0]],'functions[manageWhatsAppMedia(asia-south1)] Skipped (No changes detected)','full'));
+ assert.throws(()=>verifyFunctionOutput([scoped[0]],'functions[manageWhatsAppMedia(us-central1)] Successful update operation.','full'));
 });
