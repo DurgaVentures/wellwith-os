@@ -53,7 +53,7 @@
     "src/modules/whatsapp/AutomationWorkflowStudio.svelte": "3c18e0fffc85be8ea1049e12f1215270396ae0dc",
     "src/modules/whatsapp/WhatsAppWorkflows.svelte": "fcfdebbf752e8e3f5f40e95b7b838d1a6cd41071",
     "tests/automation-workflow-index-readiness.test.mjs": "c4af6c1adbc36f6eb9143182df3b0fc91ebff2d3",
-    "tests/automation-workflow-phase1.browser.mjs": "42e3d277f6226fa51e34b46ddcd7f0a7bf839648",
+    "tests/automation-workflow-phase1.browser.mjs": "ddf253981a49cf96e8c8581ec499b4c7b1804065",
     "tests/firestore/automation-workflow-phase1.rules.test.js": "e17455f84ebb2289242ea3d75f97f281c2630632",
     "tests/functions-deploy-serial.test.mjs": "846ccff2a0760cc56362fbfa0d6872054e004351",
     "tests/whatsapp-template-graph.browser.mjs": "60d7ab3fcd1ac0f158e864cda60407edffee2184"
