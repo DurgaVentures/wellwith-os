@@ -71,13 +71,14 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
     }
 
     if(ctwa)writeSignedCtwa(db,transaction,ctwa);
+    const ctwaTracked=ctwa?.kind==='tracked'?ctwa:null;
     if(ownerPilot)writeOwnerPaymentPilotInbound(db,transaction,ownerPilot);
     transaction.create(messageRef, {
       wamid,
       direction: 'inbound',
       type: String(message.type ?? 'unknown'),
       content,
-      ...(ctwa?{adInquiryEvidenceId:messageId}:{}),
+      ...(ctwaTracked?{adInquiryEvidenceId:messageId}:{}),
       ...(ownerPilot?{ownerPaymentPilotEvidenceId:messageId}:{}),
       status: 'received',
       phoneNumberId,
@@ -97,7 +98,7 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
       ...(contactName ? { customerName: contactName.slice(0, 120) } : {}),
       unreadCount: FieldValue.increment(1),
       updatedAt: FieldValue.serverTimestamp(),
-      ...(ctwa?{ctwaTracked:true,...(ctwa.latest?{ctwaLatestInboundId:messageId}:{})}:{}),
+      ...(ctwaTracked?{ctwaTracked:true,...(ctwaTracked.latest?{ctwaLatestInboundId:messageId}:{})}:{}),
       ...(isLatestInbound ? { lastInboundAt: messageAt } : {}),
       ...(isLatest ? {
         lastMessageAt: messageAt,

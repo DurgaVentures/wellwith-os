@@ -62,3 +62,10 @@ test('payment-link address format is lossless and only exact contextual workflow
  assert.equal(advancePrepaid(gate,s,fast,ctx(s),s.lastOutboundAtMs+1).kind,'reply_plan');
  const wrong={...fast,contextWamid:'wamid.unrelated'};assert.equal(advancePrepaid(gate,s,wrong,ctx(s),s.lastOutboundAtMs+1).kind,'ignored');
 });
+
+test('customer-edited welcome requires exact signed ad referral and bounded first plain text',()=>{
+ const ref={source_type:'ad',source_id:'12345',ctwa_clid:'synthetic-click'};
+ const message=(text,extra={})=>event('text',{text,referral:ref,...extra});
+ assert.equal(start(existing,gate,message('I want to know about Sea Buckthorn')).kind,'reply_plan');
+ for(const e of [message('STOP'),message('unsubscribe'),message('  '),message('x'.repeat(1025)),message('hello',{referral:undefined}),message('hello',{referral:{...ref,source_id:'999'}}),message('hello',{referral:{...ref,ctwa_clid:'bad click'}}),message('hello',{contextWamid:'wamid.previous'}),message('hello',{signed:false})])assert.equal(start(existing,gate,e).kind,'ignored');
+});
