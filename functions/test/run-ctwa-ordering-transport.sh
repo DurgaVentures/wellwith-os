@@ -12,6 +12,10 @@ const original=globalThis.fetch;
 globalThis.fetch=async(input,options)=>{
  const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url);
  if(['127.0.0.1','localhost','::1'].includes(url.hostname))return original(input,options);
+ if(url.href==='https://graph.facebook.com/v27.0/999000111/messages'&&options?.method==='POST'){
+  const p=JSON.parse(options.body);if(!/^91900000000[2458]$/.test(p.to)||p.type!=='interactive'||p.interactive?.action?.buttons?.length!==3||p.interactive.action.buttons.some(b=>!['ww_order_now','ww_product_info','ww_talk_team'].includes(b.reply?.id)))throw Error('Unexpected mock greeting');
+  return new Response(JSON.stringify({contacts:[{wa_id:p.to}],messages:[{id:'wamid.mock.generic.'+p.to}]}),{status:200});
+ }
  throw Error('Nonfixture provider call denied');
 };
 const {manageWhatsAppCtwaOrdering,whatsappWebhook,captureWhatsAppCrmLead,dispatchQueuedCtwaReply,razorpayCustomerWebhook}=require('../lib/index.js');

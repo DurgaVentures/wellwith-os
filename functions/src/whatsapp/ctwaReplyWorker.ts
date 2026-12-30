@@ -2,6 +2,7 @@ import {refreshReleasedPaymentLink,linkRefreshSecrets} from './paymentLinkReacha
 import {getFirestore} from 'firebase-admin/firestore';
 import {defineSecret} from 'firebase-functions/params';
 import {onDocumentCreated} from 'firebase-functions/v2/firestore';
+import {dispatchGenericWelcome} from './ctwaWelcomeRuntime.js';
 import {dispatchCtwaReply} from './ctwaPrepaidRuntime.js';
 import {paymentLinkCtwaReadiness} from './ctwaPaymentLinkBridge.js';
 import {BUTTONS,servicePayload} from './ctwaPrepaidConversationPlan.js';
@@ -38,8 +39,9 @@ export async function sendCtwaServiceReply(line:string,payload:unknown,access:st
  * Razorpay payment-link readiness and exact CTWA owner gate both pass the atomic claim.
  * Provider uncertainty is never blindly retried; no raw provider response logged. */
 export const dispatchQueuedCtwaReply=onDocumentCreated({document:'whatsappAdOrderOutbox/{replyHash}',region:'asia-south1',serviceAccount:runtime,secrets:[token,phone,...linkRefreshSecrets],timeoutSeconds:60,retry:true,maxInstances:3},async event=>{
- const db=getFirestore(),line=phone.value();
+ const db=getFirestore(),line=phone.value().trim();
  if(!/^[1-9]\d{0,31}$/.test(line))return;
+ if(event.data?.data()?.mode==='business_welcome_v1'){await dispatchGenericWelcome(db,event.params.replyHash,payload=>sendCtwaServiceReply(line,payload,token.value()),line);return;}
  if(await refreshReleasedPaymentLink(db,{kind:'reply',replyHash:event.params.replyHash},line.trim())==='retry')throw Error('Scoped payment connection refresh pending');
  await dispatchCtwaReply(db,event.params.replyHash,payload=>sendCtwaServiceReply(line,payload,token.value()),Date.now,(tx,input)=>paymentLinkCtwaReadiness(db,tx,input),line);
 });

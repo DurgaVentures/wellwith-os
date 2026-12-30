@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto';
 import {initializeApp,deleteApp} from 'firebase-admin/app';
 import {getFirestore,Timestamp} from 'firebase-admin/firestore';
 import {inspectSignedCtwa,writeSignedCtwa,processCtwaInbound,dispatchCtwaReply} from '../lib/whatsapp/ctwaPrepaidRuntime.js';
+import {prepareGenericWelcome,dispatchGenericWelcome,genericChoiceFallback} from '../lib/whatsapp/ctwaWelcomeRuntime.js';
 import {PROPOSED_PREFILL} from '../lib/whatsapp/ctwaPrepaidConversationPlan.js';
 if(!process.env.FIRESTORE_EMULATOR_HOST)throw Error('Emulator required');
 const app=initializeApp({projectId:'demo-ctwa-runtime'}),db=getFirestore(app),hash=x=>createHash('sha256').update(x).digest('hex'),base=Date.parse('2026-12-29T08:00:00Z'),account='1024692244044681',phone='1234',owner='owner-synthetic';
@@ -21,7 +22,7 @@ async function fixture(enabled=true,adapter=async()=>null){
     const p=await inspectSignedCtwa(db,tx,{accountId:signed?account:'wrong',phoneNumberId:phone,waId,wamid,messageId:eventId,conversationId:c,message:payload,conversation:cOld.data(),now:ts+10});
     if(p)writeSignedCtwa(db,tx,p);const tracked=p?.evidence?p:null;
     tx.create(conv.collection('messages').doc(eventId),{wamid,direction:'inbound',type:message.type,content:message.type==='text'?{text:message.text.body}:message.type==='interactive'?{replyId:message.interactive.button_reply.id}:{type:message.type},status:'received',phoneNumberId:phone,waId,messageAt:Timestamp.fromMillis(ts),...(tracked?{adInquiryEvidenceId:eventId}:{})});
-    tx.set(conv,{waId,phoneNumberId:phone,lastInboundAt:Timestamp.fromMillis(ts),lastMessageDirection:'inbound',...(tracked?{ctwaTracked:true,ctwaLatestInboundId:eventId}:{})},{merge:true});
+    tx.set(conv,{waId,phoneNumberId:phone,lastInboundAt:Timestamp.fromMillis(ts),lastMessageAt:Timestamp.fromMillis(ts),lastMessageDirection:'inbound',...(tracked?{ctwaTracked:true,ctwaLatestInboundId:eventId}:{})},{merge:true});
     return p;
    });
    await db.doc('whatsappWorkflowRuns/'+hash(c+':'+eventId)).set({result:'existing_lead',leadId});
@@ -112,3 +113,21 @@ test('edited exact-ad text proceeds once; absent/other referral, STOP and invali
 });
 
 test('generic first welcome excludes known staff, prior conversations, duplicate and active non-button messages',async()=>{const staff=await fixture();await db.doc('users/staff-fixture').set({status:'active',role:'cashier',phone:staff.mobile});const own=await staff.inbound({type:'text',text:{body:'hello'}});assert.equal(own.evidence.diagnostic.reason,'incoming_staff_held');assert.equal((await staff.state.get()).exists,false);const old=await fixture();await old.conv.set({lastInboundAt:Timestamp.fromMillis(base-20000)});const prior=await old.inbound({type:'text',text:{body:'hello'}});assert.equal(prior.evidence.diagnostic.reason,'incoming_history_review');const returning=await fixture();await returning.conv.set({lastInboundAt:Timestamp.fromMillis(base-86410000),lastMessageAt:Timestamp.fromMillis(base-86410000)});await returning.conv.collection('messages').doc('old-inbound').set({direction:'inbound',messageAt:Timestamp.fromMillis(base-86410000),content:{text:'older ordinary inquiry'}});const re=await returning.inbound({type:'text',text:{body:'returning hello'}});assert.equal(re.evidence.evidence.firstEverInbound,false);assert.equal(re.evidence.evidence.genericWelcomeSession,true);assert.equal(await re.process(),'reply_plan');const stoppedOld=await fixture();await stoppedOld.conv.set({lastInboundAt:Timestamp.fromMillis(base-86410000),lastMessageAt:Timestamp.fromMillis(base-86410000)});await stoppedOld.conv.collection('messages').doc('old-stop').set({direction:'inbound',messageAt:Timestamp.fromMillis(base-86410000),content:{text:'STOP'}});const held=await stoppedOld.inbound({type:'text',text:{body:'hello'}});assert.equal(held.evidence.diagnostic.reason,'incoming_history_review');const manual=await fixture();await manual.conv.set({lastInboundAt:Timestamp.fromMillis(base-86410000),lastMessageAt:Timestamp.fromMillis(base-10000)});await manual.conv.collection('messages').doc('old-inbound').set({direction:'inbound',messageAt:Timestamp.fromMillis(base-86410000),content:{text:'old'}});await manual.conv.collection('messages').doc('manual-outbound').set({direction:'outbound',messageAt:Timestamp.fromMillis(base-10000),content:{text:'manual support'}});assert.equal((await manual.inbound({type:'text',text:{body:'manual recent'}})).evidence.diagnostic.reason,'incoming_history_review');const heldEarlier=await fixture();await heldEarlier.conv.set({lastInboundAt:Timestamp.fromMillis(base-10000),lastMessageAt:Timestamp.fromMillis(base-10000)});await heldEarlier.conv.collection('messages').doc('held-inbound').set({direction:'inbound',messageAt:Timestamp.fromMillis(base-10000),content:{text:'older held inquiry'}});const newInbound=await heldEarlier.inbound({type:'text',text:{body:'new message'}});assert.equal(newInbound.evidence.evidence.firstEverInbound,false);assert.equal(newInbound.evidence.evidence.genericWelcomeSession,true);assert.equal(await newInbound.process(),'reply_plan');const fresh=await fixture();const first=await fresh.inbound({type:'text',text:{body:'hello'}});assert.equal(await first.process(),'reply_plan');const second=await fresh.inbound({type:'text',text:{body:'hello again'}});assert.equal(second.evidence.evidence.genericWelcomeSession,false);assert.notEqual(await second.process(),'reply_plan');});
+
+test('independent generic welcome without CRM/payment readiness; contextual verified Order Now transfers, conflict hands off',async()=>{
+ for(const ready of [true,false]){
+ const f=await fixture(),e=await f.inbound({type:'text',text:{body:'Hi'}});
+ await db.doc('whatsappWorkflowRuns/'+hash(f.c+':'+e.eventId)).set({result:'identity_review_required'});
+ assert.equal(await prepareGenericWelcome(db,f.c,e.eventId,phone,f.now()),'neutral');
+ assert.equal(await prepareGenericWelcome(db,f.c,e.eventId,phone,f.now()),'neutral');
+ assert.equal((await f.state.get()).exists,false);
+ const ref=db.doc('whatsappGenericWelcomeStates/'+f.c),s=(await ref.get()).data();let calls=0;
+ const mock=async p=>{calls++;assert.deepEqual(p.interactive.action.buttons.map(x=>x.reply.id),['ww_order_now','ww_product_info','ww_talk_team']);return 'wamid.generic.'+f.c};
+ assert.equal(await dispatchGenericWelcome(db,s.pendingReplyHash,mock,phone,f.now),'accepted');
+ assert.equal(await dispatchGenericWelcome(db,s.pendingReplyHash,mock,phone,f.now),'ignored');assert.equal(calls,1);
+ const b=await f.button('ww_order_now',(await ref.get()).get('lastOutboundWamid'));
+ if(ready){assert.equal(await processCtwaInbound(db,f.c,b.eventId,phone,f.now,async()=>null,readiness,true),'reply_plan');assert.equal((await f.state.get()).get('stage'),'address_choice');assert.equal((await ref.get()).get('stage'),'transferred');}
+ else{await db.doc('whatsappWorkflowRuns/'+hash(f.c+':'+b.eventId)).set({result:'identity_review_required'});assert.equal(await genericChoiceFallback(db,f.c,b.eventId,phone,f.now()),'queued');assert.equal((await ref.get()).get('stage'),'team');assert.equal((await f.state.get()).exists,false);}
+ assert.equal((await db.collection('whatsappPaymentLinkConfirmations').where('conversationId','==',f.c).get()).size,0);
+ }
+});
