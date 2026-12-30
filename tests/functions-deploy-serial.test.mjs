@@ -5,9 +5,9 @@ import {createHash} from 'node:crypto';
 import {classifyReviewedScope,deploymentBatches,deploySerial,verifyFunctionOutput} from '../scripts/deploy-functions-serial.mjs';
 const workflow=readFileSync(new URL('../.github/workflows/deploy-role-claim-functions.yml',import.meta.url),'utf8');
 const raw=workflow.match(/node scripts\/deploy-functions-serial[.]mjs deploy (functions:[^\n]+)/)?.[1].trim();
-const manifest={reviewKind:'no_registered_runtime_change',reviewedExports:[],before:'599cabf5d6c6f930bb9fffd8f50d56376cdb5751',paths:['functions/src/whatsapp/one.ts','scripts/ci.mjs','scripts/functions-deploy-reviewed-scope.json'],blobs:{'functions/src/whatsapp/one.ts':'c'.repeat(40),'scripts/ci.mjs':'d'.repeat(40)}};
+const manifest={reviewKind:'reviewed_saved_template_image',reviewedExports:['manageWhatsAppMedia','manageWhatsAppTemplates','sendApprovedWhatsAppTemplate'],before:'1e6a784a93e8f5e8d3483625205ba090b1b2d666',paths:['functions/src/whatsapp/one.ts','scripts/ci.mjs','scripts/functions-deploy-reviewed-scope.json'],blobs:{'functions/src/whatsapp/one.ts':'c'.repeat(40),'scripts/ci.mjs':'d'.repeat(40)}};
 const evidence={event:{ref:'refs/heads/main',forced:false,deleted:false,before:manifest.before,after:'b'.repeat(40)},head:'b'.repeat(40),files:manifest.paths,blobs:manifest.blobs,manifest};
-const scoped=[];
+const scoped=['functions:manageWhatsAppMedia','functions:manageWhatsAppTemplates','functions:sendApprovedWhatsAppTemplate'];
 const output=(targets)=>targets.filter(t=>t!=='storage').map(t=>'functions['+t.slice(10)+'(asia-south1)] Successful update operation.').join('\n');
 const mock=args=>({status:0,output:output(args[2].split(','))});
 test('full fallback retains complete allowlist once each, bounded batches, storage last and trigger first separately',()=>{
@@ -23,9 +23,9 @@ test('only exact reviewed push/source blobs qualify, all unknown/force/mixed pat
  assert.equal(classifyReviewedScope(evidence),'scoped');
  for(const e of [{...evidence,event:{...evidence.event,forced:true}},{...evidence,event:{...evidence.event,before:'d'.repeat(40)}},{...evidence,event:{...evidence.event,ref:'refs/heads/other'}},{...evidence,files:[...evidence.files,'functions/src/index.ts']},{...evidence,files:evidence.files.slice(0,1)},{...evidence,blobs:{'functions/src/whatsapp/one.ts':'d'.repeat(40)}},{...evidence,manifest:{...manifest,reviewedExports:['reviewExhibitionDatedRoster']}},{...evidence,manifest:{...manifest,before:'8ddad93f9373c1bc56968f42d943ba8e06c3dfcf'}},{...evidence,manifest:{...manifest,reviewKind:'unknown'}},{...evidence,manifest:null}])assert.equal(classifyReviewedScope(e),'full');
 });
-test('exact no-runtime scope invokes no Firebase command, full mode still stops on failed/missing output',()=>{
+test('exact saved-image scopes run serially, all full-mode and failure invariants preserved',()=>{
  const calls=[],logs=[];const run=args=>{calls.push(args);return mock(args);};
- assert.deepEqual(deploySerial(raw,'scoped',run,line=>logs.push(line)),[]);assert.deepEqual(calls,[]);assert.equal(logs.length,1);assert.match(logs[0],/No Firebase Functions or Storage deployment performed/);
+ assert.deepEqual(deploySerial(raw,'scoped',run,line=>logs.push(line)),scoped.map(x=>[x]));assert.deepEqual(calls.map(c=>c[2]),scoped);assert.ok(calls.every(c=>c[4]==='wellwithosnew'&&c.includes('--non-interactive')&&c.includes('--force')));
  const fullCalls=[];deploySerial(raw,'full',args=>{fullCalls.push(args);return mock(args);},()=>{});assert.deepEqual(fullCalls.map(c=>c[2]).flatMap(x=>x.split(',')),raw.split(','));assert.ok(fullCalls.every(c=>c[4]==='wellwithosnew'&&c.includes('--non-interactive')&&c.includes('--force')));
  for(const fail of [{status:2,output:''},{status:0,output:''}]){let count=0;assert.throws(()=>deploySerial(raw,'full',args=>{count++;return count===2?fail:mock(args);},()=>{}));assert.equal(count,2);}
  assert.throws(()=>verifyFunctionOutput(['functions:manageWhatsAppMedia'],'functions[manageWhatsAppMedia(asia-south1)] Skipped (No changes detected)','scoped'));
