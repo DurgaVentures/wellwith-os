@@ -1,0 +1,5 @@
+# Reversible archive for private drafts
+- Owner-only archive/unarchive of never-published, inactive configuration drafts using exact expected revision/state and request receipt. Changes metadata only, never graph, version or runtime records. Existing historical snapshots and receipts are retained.
+- Archived drafts are excluded from editable draft selections and grouped under Archived workflows. History remains readable; server blocks save/restore while archived. Unarchive restores edit access, not activation.
+- Scoped list supports bounded cursor pages using the existing scopeKey + updatedAt composite; cursor document must belong to current scope. No extra index or rule. Isolated Firestore tests include 54 records in two pages with no duplicate IDs and exact archive retries/stale requests/non-owner denial.
+- Existing registered browser management tests verify archive/unarchive at mobile/desktop widths. No physical deletion, publication, activation, provider operations, or customer records. Exact one-callable scope with index readiness verified read-only; full allowlist fallback unchanged.

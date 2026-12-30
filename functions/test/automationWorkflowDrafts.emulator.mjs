@@ -1,7 +1,7 @@
 import {test,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {initializeApp,deleteApp} from 'firebase-admin/app';
-import {getFirestore} from 'firebase-admin/firestore';
+import {getFirestore,Timestamp} from 'firebase-admin/firestore';
 import {manageAutomationWorkflowDraft} from '../lib/whatsapp/automationWorkflowDrafts.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from '../lib/whatsapp/templateSync.js';
 if(!process.env.FIRESTORE_EMULATOR_HOST)throw Error('Emulator required');
@@ -39,6 +39,15 @@ test('owner draft snapshot, exact retry, stale denial, no activation or provider
  const rename={action:'save',workflowId:wid,requestId:'10000000-0000-4000-8000-000000000008',expectedRevision:3,graph:{...graph,name:'Renamed draft'}};assert.equal((await call(rename)).draftRevision,4);
  const dup={...rename,workflowId:'10000000-0000-4000-8000-000000000009',requestId:'10000000-0000-4000-8000-000000000010',expectedRevision:0,graph:{...graph,name:'Independent copy'}};assert.equal((await call(dup)).draftRevision,1);assert.equal((await call(dup)).replayed,true);assert.equal((await db.collection('automationWorkflows/'+wid+'/versions').get()).size,4);
  assert.deepEqual((await call({action:'get',workflowId:dup.workflowId})).graph,dup.graph);
+ const archive={action:'setArchived',workflowId:wid,requestId:'10000000-0000-4000-8000-000000000011',expectedRevision:4,expectedArchived:false,archived:true};assert.equal((await call(archive)).archived,true);assert.equal((await call(archive)).replayed,true);
+ assert.equal((await call({action:'get',workflowId:wid})).archived,true);assert.equal((await call({action:'history',workflowId:wid,beforeRevision:null})).versions.length,4);
+ await assert.rejects(call({...rename,requestId:'10000000-0000-4000-8000-000000000012',expectedRevision:4}),/Unarchive/);
+ await assert.rejects(call({...restore,requestId:'10000000-0000-4000-8000-000000000013',expectedRevision:4}),/Unarchive/);
+ await assert.rejects(call({...archive,requestId:'10000000-0000-4000-8000-000000000014'}),/Draft changed/);
+ await assert.rejects(manageAutomationWorkflowDraft(db,'synthetic-cashier','cashier',scope,archive),/Owner/);
+ const unarchive={...archive,requestId:'10000000-0000-4000-8000-000000000015',expectedArchived:true,archived:false};assert.equal((await call(unarchive)).archived,false);assert.equal((await call(unarchive)).replayed,true);assert.equal((await db.collection('automationWorkflows/'+wid+'/versions').get()).size,4);
+ const scopeKey=(await db.doc('automationWorkflows/'+wid).get()).get('scopeKey');const batch=db.batch();for(let n=0;n<52;n++){const id='20000000-0000-4000-8000-'+String(n+1).padStart(12,'0');batch.create(db.doc('automationWorkflows/'+id),{scopeKey,name:'Synthetic page '+n,draftRevision:1,activationState:'off',archived:n%2===0,updatedAt:Timestamp.fromMillis(Date.now()-100000-n*1000)});}await batch.commit();
+ const p1=await call({action:'list'});assert.equal(p1.workflows.length,50);assert.ok(p1.nextBeforeId);const p2=await call({action:'list',beforeId:p1.nextBeforeId});assert.equal(p2.workflows.length,4);assert.equal(new Set([...p1.workflows,...p2.workflows].map(r=>r.id)).size,54);assert.equal(p2.nextBeforeId,null);
  assert.equal((await db.doc('automationWorkflows/'+wid).get()).get('activeVersion'),null);
  assert.equal((await db.collection('whatsappLinearWorkflowOutbox').get()).size,0);assert.equal((await db.collection('whatsappAdOrderOutbox').get()).size,0);
 });

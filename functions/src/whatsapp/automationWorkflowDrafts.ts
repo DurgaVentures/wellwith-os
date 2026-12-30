@@ -21,18 +21,31 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
  const scopeKey=hash(['automation-authoring-v1',scope.accountId,scope.phoneNumberId]),i=input as any,actor=db.doc('users/'+uid),root=db.collection('automationWorkflows');
  if(!active((await actor.get()).data(),role))throw denied();
  if(i?.action==='list'){
-  if(!exact(i,['action']))throw invalid();
-  const rows=await root.where('scopeKey','==',scopeKey).orderBy('updatedAt','desc').limit(51).get();
+  if(!exact(i,['action'])&&!(exact(i,['action','beforeId'])&&uuid(i.beforeId)))throw invalid();
+  let q=root.where('scopeKey','==',scopeKey).orderBy('updatedAt','desc');
+  if(i.beforeId){const cursor=await root.doc(i.beforeId).get();if(!cursor.exists||cursor.get('scopeKey')!==scopeKey)throw held('Draft list cursor changed.');q=q.startAfter(cursor);}
+  const rows=await q.limit(51).get();
   if(!active((await actor.get()).data(),role))throw denied();
-  return {workflows:rows.docs.slice(0,50).map(d=>({id:d.id,name:d.get('name'),draftRevision:d.get('draftRevision'),activationState:'off'})),hasMore:rows.size>50,executionEnabled:false};
+  return {workflows:rows.docs.slice(0,50).map(d=>({id:d.id,name:d.get('name'),draftRevision:d.get('draftRevision'),activationState:'off',archived:d.get('archived')===true})),hasMore:rows.size>50,nextBeforeId:rows.size>50?rows.docs[49].id:null,executionEnabled:false};
  }
  if(i?.action==='validate'||i?.action==='simulate'){
   if(!exact(i,['action','graph']))throw invalid();const graph=parseGraph(i.graph);if(!graph)throw invalid();
   return i.action==='validate'?{issues:validateGraph(graph),executionEnabled:false}:simulateGraph(graph);
  }
- if(!['get','save','history','restore'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
+ if(!['get','save','history','restore','setArchived'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
  const ref=root.doc(i.workflowId);
  const off=(r:any)=>r.exists&&r.get('scopeKey')===scopeKey&&r.get('activationState')==='off'&&r.get('activeVersion')===null&&r.get('publicationVersion')===0;
+ if(i.action==='setArchived'){
+  if(!exact(i,['action','workflowId','requestId','expectedRevision','expectedArchived','archived'])||!uuid(i.requestId)||!Number.isSafeInteger(i.expectedRevision)||i.expectedRevision<1||typeof i.archived!=='boolean'||typeof i.expectedArchived!=='boolean'||i.archived===i.expectedArchived)throw invalid();
+  try{await root.where('scopeKey','==',scopeKey).orderBy('updatedAt','desc').limit(1).get();}catch{throw held('Workflow draft storage or index is not ready.');}
+  const receipt=ref.collection('receipts').doc(hash([uid,i.requestId])),fingerprint=hash([scopeKey,'archive',i.expectedRevision,i.expectedArchived,i.archived]);
+  return db.runTransaction(async tx=>{const [a,r,prior]=await Promise.all([tx.get(actor),tx.get(ref),tx.get(receipt)]);if(!active(a.data(),role))throw denied();if(!off(r))throw held('Draft unavailable.');
+   if(prior.exists){if(prior.get('fingerprint')!==fingerprint)throw held('Request ID already used.');return {id:ref.id,draftRevision:prior.get('revision'),archived:prior.get('archived'),executionEnabled:false,replayed:true};}
+   if(r.get('draftRevision')!==i.expectedRevision||(r.get('archived')===true)!==i.expectedArchived)throw held('Draft changed. Reopen it before archiving.');
+   const stamp=FieldValue.serverTimestamp();tx.update(ref,{archived:i.archived,archivedAt:i.archived?stamp:null,archivedBy:i.archived?uid:null,lastArchiveChangeAt:stamp,lastArchiveChangeBy:uid,updatedAt:stamp,updatedBy:uid});tx.create(receipt,{fingerprint,revision:i.expectedRevision,archived:i.archived,createdAt:stamp,actorUid:uid});
+   return {id:ref.id,draftRevision:i.expectedRevision,archived:i.archived,executionEnabled:false,replayed:false};
+  });
+ }
  if(i.action==='history'){
   if(!exact(i,['action','workflowId','beforeRevision'])||!(i.beforeRevision===null||Number.isSafeInteger(i.beforeRevision)&&i.beforeRevision>0&&i.beforeRevision<=999999))throw invalid();
   return db.runTransaction(async tx=>{const [a,r]=await Promise.all([tx.get(actor),tx.get(ref)]);if(!active(a.data(),role))throw denied();if(!off(r))throw held('Draft unavailable.');
@@ -43,7 +56,7 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
  }
  if(i.action==='get'){
   if(!exact(i,['action','workflowId']))throw invalid();
-  return db.runTransaction(async tx=>{const [a,r]=await Promise.all([tx.get(actor),tx.get(ref)]);if(!active(a.data(),role))throw denied();if(!r.exists||r.get('scopeKey')!==scopeKey||r.get('activationState')!=='off'||r.get('activeVersion')!==null)throw held('Draft unavailable.');const g=parseGraph(r.get('draftGraph'));if(!g||hash(g)!==r.get('draftDigest'))throw held('Draft integrity needs review.');return {id:ref.id,draftRevision:r.get('draftRevision'),graph:g,executionEnabled:false};});
+  return db.runTransaction(async tx=>{const [a,r]=await Promise.all([tx.get(actor),tx.get(ref)]);if(!active(a.data(),role))throw denied();if(!r.exists||r.get('scopeKey')!==scopeKey||r.get('activationState')!=='off'||r.get('activeVersion')!==null)throw held('Draft unavailable.');const g=parseGraph(r.get('draftGraph'));if(!g||hash(g)!==r.get('draftDigest'))throw held('Draft integrity needs review.');return {id:ref.id,draftRevision:r.get('draftRevision'),graph:g,archived:r.get('archived')===true,executionEnabled:false};});
  }
  const restoring=i.action==='restore';
  if(!(restoring?exact(i,['action','workflowId','requestId','expectedRevision','sourceRevision'])&&Number.isSafeInteger(i.sourceRevision)&&i.sourceRevision>0&&i.sourceRevision<i.expectedRevision:exact(i,['action','workflowId','requestId','expectedRevision','graph']))||!uuid(i.requestId)||!Number.isSafeInteger(i.expectedRevision)||i.expectedRevision<0||i.expectedRevision>=999999)throw invalid();
@@ -60,6 +73,7 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   }
   if(!graph)throw invalid();const digest=hash(graph),fingerprint=hash(restoring?[scopeKey,i.expectedRevision,digest,'restore',i.sourceRevision]:[scopeKey,i.expectedRevision,digest]);
   if(prior.exists){if(prior.get('fingerprint')!==fingerprint)throw held('Request ID already used.');return {id:ref.id,draftRevision:prior.get('revision'),executionEnabled:false,replayed:true};}
+  if(r.exists&&r.get('archived')===true)throw held('Unarchive this draft before editing or restoring.');
   if((r.exists?r.get('draftRevision'):0)!==i.expectedRevision)throw held('Draft changed. Reopen it before saving.');
   const revision=i.expectedRevision+1,version=ref.collection('versions').doc('draft-'+revision),stamp=FieldValue.serverTimestamp();
   tx.create(version,{schemaVersion:1,kind:'draft_snapshot',revision,scopeKey,graph,digest,createdAt:stamp,createdBy:uid,publicationEnabled:false,executionEnabled:false,...(restoring?{restoredFromRevision:i.sourceRevision}:{})});

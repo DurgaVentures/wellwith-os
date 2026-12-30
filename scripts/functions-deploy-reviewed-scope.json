@@ -1,14 +1,13 @@
 {
-  "before": "f9d78cdde315a739daf464c61a982b97e2087957",
-  "previousVerifiedProduction": "f9d78cdde315a739daf464c61a982b97e2087957",
-  "reviewKind": "reviewed_automation_workflow_draft_management",
+  "before": "735aa04f5d97b6202991f1456f43b38657a22abe",
+  "previousVerifiedProduction": "735aa04f5d97b6202991f1456f43b38657a22abe",
+  "reviewKind": "reviewed_automation_workflow_archive",
   "reviewedExports": [
     "manageAutomationWorkflowDrafts"
   ],
   "paths": [
-    ".github/workflows/automation-workflow-phase1-validation.yml",
     ".github/workflows/deploy-role-claim-functions.yml",
-    "functions/automation-workflow-draft-management.md",
+    "functions/automation-workflow-archive.md",
     "functions/src/whatsapp/automationWorkflowDrafts.ts",
     "functions/test/automationWorkflowDrafts.emulator.mjs",
     "scripts/deploy-functions-serial.mjs",
@@ -16,20 +15,17 @@
     "src/modules/whatsapp/AutomationWorkflowDraftManager.svelte",
     "src/modules/whatsapp/AutomationWorkflowStudio.svelte",
     "tests/automation-workflow-management.browser.mjs",
-    "tests/automation-workflow-phase1.browser.mjs",
     "tests/functions-deploy-serial.test.mjs"
   ],
   "blobs": {
-    ".github/workflows/automation-workflow-phase1-validation.yml": "15a75c6931085d6027584fa075044da96809d5b8",
-    ".github/workflows/deploy-role-claim-functions.yml": "cd92519f26695a725134a75b76f071e730265abc",
-    "functions/automation-workflow-draft-management.md": "b100b0c8ebaa6449432ab0ad7a4cf83b3a36bee8",
-    "functions/src/whatsapp/automationWorkflowDrafts.ts": "05eb4492197b45da3a489458e4d1a9503f45d740",
-    "functions/test/automationWorkflowDrafts.emulator.mjs": "508210a66e877e903e1284c6a2ee97f53d0c9d33",
-    "scripts/deploy-functions-serial.mjs": "420b85c54cb6095427f90fad2f1170459e3ffb1f",
-    "src/modules/whatsapp/AutomationWorkflowDraftManager.svelte": "1263c7a258c5e1cadea96f1ce97853844cb90cbc",
-    "src/modules/whatsapp/AutomationWorkflowStudio.svelte": "fd2b30480542c2f45a46f7cab77e89c724ccb212",
-    "tests/automation-workflow-management.browser.mjs": "49ff29289b13032f86a531fb4d1ad94fbabf8078",
-    "tests/automation-workflow-phase1.browser.mjs": "7cc27222efd4ad558e824624d8f5458eac620880",
-    "tests/functions-deploy-serial.test.mjs": "e62d6a3d19379e37508e6e400cbcb5b11826951a"
+    ".github/workflows/deploy-role-claim-functions.yml": "15b8590774489b93addbae7c409c61069f2b9ac2",
+    "functions/automation-workflow-archive.md": "66d55082395fd06c3f8ad41ae61544cf12ecf92e",
+    "functions/src/whatsapp/automationWorkflowDrafts.ts": "afe01b7f7470c86722d852a2dd9ac8094460faa8",
+    "functions/test/automationWorkflowDrafts.emulator.mjs": "2e5db3ce1eae6ce6317b2d36d154fede7e3be7b5",
+    "scripts/deploy-functions-serial.mjs": "33a907dd36b0c129aad6c2c6ca216f85bd081eca",
+    "src/modules/whatsapp/AutomationWorkflowDraftManager.svelte": "12799ccaf5f1e602c8b50189c59fc36d75289919",
+    "src/modules/whatsapp/AutomationWorkflowStudio.svelte": "f6332956a6e8d1dc93ceddc9b600a2927a650b4d",
+    "tests/automation-workflow-management.browser.mjs": "d2b75856d8380481468154eaace3ff2583494dd9",
+    "tests/functions-deploy-serial.test.mjs": "6e21463b27700e2b35d784626180c85f712d2d66"
   }
 }
