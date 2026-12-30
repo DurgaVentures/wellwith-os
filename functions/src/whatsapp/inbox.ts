@@ -5,6 +5,7 @@ import { claimReviewedTemplateSubmission, recordReviewedTemplateOutcome } from '
 import { reviewedTemplateProvider, runReviewedTemplateSubmission } from './reviewedOrderTemplateOrchestration.js';
 import { projectWorkflowTemplateButtons } from './workflowTemplateButtons.js';
 import { validateTemplateMedia } from './templateMediaValidation.js';
+import { resolveSavedTemplateImage,resolveSavedTemplateSample } from './savedTemplateImage.js';
 import { validateMediaTemplateBody } from './mediaTemplateBody.js';
 import { mediaTemplateProvider, runMediaTemplateSubmission } from './mediaTemplateProvider.js';
 import { claimMediaTemplate, authorizeMediaTemplatePost, recordMediaTemplateOutcome, assertNoMediaTemplateAttempt } from './mediaTemplateSubmission.js';
@@ -329,6 +330,7 @@ export const manageWhatsAppTemplates = onCall(
       })) };
     }
     if (action === 'create' || action === 'createMedia') {
+      if(request.data?.savedImage!==undefined||action==='create'&&request.data?.sample&&typeof request.data.sample==='object'&&Object.hasOwn(request.data.sample,'savedImage'))throw new HttpsError('invalid-argument','Use an explicit IMAGE media sample for a saved photo.');
       if (action === 'createMedia' && !['owner','super_admin'].includes(staff.role)) throw new HttpsError('permission-denied','Only an active Owner or Super Admin can submit media templates.');
       const name = clean(request.data?.name, 'a template name', 512).toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '');
       const category = clean(request.data?.category, 'a template category', 20).toUpperCase();
@@ -343,7 +345,7 @@ export const manageWhatsAppTemplates = onCall(
       try {
         if(action==='createMedia'){
           mediaDraft=validateMediaTemplateBody({name,category,language,body,examples:request.data?.bodyExamples,confirmed:request.data?.reviewedMedia});
-          sample=validateTemplateMedia(request.data?.sample);
+          sample=validateTemplateMedia(await resolveSavedTemplateSample(getFirestore(),request.data?.sample));
         }else payload=buildTemplatePayload({name,category,language,body,reviewedOrderTemplate:request.data?.reviewedOrderTemplate});
       }catch(e){throw new HttpsError('invalid-argument',e instanceof Error?e.message:'Check the template input.');}
       // Preflight the WABA object and token scopes before submitting a template.
@@ -440,7 +442,8 @@ async function readApprovedTemplateSnapshot(name: string, language: string, toke
     throw new HttpsError('failed-precondition', 'This template requires unsupported header or button variables. No message was sent.');
   }
   const rendered=templateBodyParameters(body,input.bodyValues);
-  const media=readManualMedia(headerFormat,input.attachment);
+  if(input.savedImage!==undefined&&(input.templateId!==String(template.id)||result.paging?.next||components.filter((part:any)=>part?.type==='HEADER').length!==1))throw new HttpsError('failed-precondition','Selected approved IMAGE template changed. Refresh before sending.');
+  const media=readManualMedia(headerFormat,await resolveSavedTemplateImage(getFirestore(),headerFormat,input.savedImage,input.attachment));
   return { templateId: String(template.id), header, body:rendered.body, footer, buttonLabels, media, bodyParameters:rendered.parameters,
     text: [header,rendered.body,footer].filter(Boolean).join('\n') };
 
@@ -460,6 +463,7 @@ export const sendApprovedWhatsAppTemplate = onCall(
     const token = ACCESS_TOKEN.value();
     const phoneNumberId = PHONE_NUMBER_ID.value();
     if (!token || !phoneNumberId) throw new HttpsError('failed-precondition', 'WhatsApp Cloud API credentials are not configured.');
+    if(request.data?.savedImage!==undefined&&request.data?.action!==undefined)throw new HttpsError('invalid-argument','Saved photos are only available for an ordinary approved IMAGE template send.');
     if (request.data?.action === 'listInvoiceAttachments' || request.data?.action === 'queueInvoiceAttachment' || request.data?.action === 'previewInvoiceAttachment' || request.data?.action === 'recordInvoiceChatPermission') {
       if (name !== INVOICE_TEMPLATE_NAME) throw new HttpsError('invalid-argument','Choose the invoice template.');
       return manualInvoiceAttachment(request.data,phoneNumberId,staff.uid);
@@ -468,6 +472,7 @@ export const sendApprovedWhatsAppTemplate = onCall(
     const deliveryGate = (await getFirestore().doc('whatsappInvoiceConfig/delivery').get()).data();
     if (name === INVOICE_TEMPLATE_NAME || name === deliveryGate?.templateName) throw new HttpsError('failed-precondition','Select the customer’s verified invoice instead of uploading a separate file.');
     const snapshot = await readApprovedTemplateSnapshot(name, language, token, request.data);
+    if(request.data?.savedImage!==undefined)await requireWhatsAppStaff(request); // Fresh role after the exact saved bytes read.
     const components:any[]=[];
     let uploadedPdf:{mediaId:string;mediaSha256:string}|undefined;
     if(snapshot.media){const uploaded=await uploadManualTemplateMedia(phoneNumberId,token,snapshot.media);components.push({type:'header',parameters:[uploaded]});if(snapshot.media.type==='document'){const mediaId=String((uploaded as Record<string,any>).document?.id??'');if(/^\d{1,40}$/.test(mediaId))uploadedPdf={mediaId,mediaSha256:createHash('sha256').update(snapshot.media.data).digest('hex')};}}

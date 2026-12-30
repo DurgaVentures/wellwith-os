@@ -5,6 +5,7 @@
   import WhatsAppInboundAttachment from './WhatsAppInboundAttachment.svelte';
   import WhatsAppMessageLinks from './WhatsAppMessageLinks.svelte';
   import WhatsAppMediaLibrary from './WhatsAppMediaLibrary.svelte';
+  import SavedTemplateImagePicker from './SavedTemplateImagePicker.svelte';
   import WhatsAppCrmContext from './WhatsAppCrmContext.svelte';
   import WhatsAppSalesDesk from './WhatsAppSalesDesk.svelte';
   import { watchTemplateSignal } from './templateSignal';
@@ -168,6 +169,8 @@
   let templateManagerOpen = $state(false);
   let selectedTemplate = $state<WaTemplate|null>(null);
   let templateFile = $state<File|null>(null);
+  let savedTemplateImage=$state<{mediaId:string;digest:string;name:string;mimeType:string}|null>(null);
+  let savedImageReset=$state(0),templateImageInput:HTMLInputElement|null=$state(null);
   let templateValues = $state<string[]>([]);
   let attachmentInvoices = $state<{id:string;invoiceNo:string;issuedAt:string;state:string;channel?:string;status?:string;paymentStatus?:string}[]>([]);
   let attachmentSearch=$state('');
@@ -188,7 +191,7 @@
     DOCUMENT:{accept:'application/pdf',label:'PDF document · up to 10 MB',max:10*1024*1024}
   };
   function resetTemplateDraft(){
-    templateDraftRevision++;selectedTemplate=null;templateFile=null;templateValues=[];attachmentInvoices=[];attachmentSearch='';attachmentInvoiceId='';attachmentLoading=false;invoiceReview=null;invoiceReviewLoading=false;invoiceReviewRevision++;chatConsentMethod='';chatConsentAttested=false;chatConsentBusy=false;chatConsentRequestId='';
+    templateDraftRevision++;selectedTemplate=null;templateFile=null;savedTemplateImage=null;savedImageReset++;templateValues=[];attachmentInvoices=[];attachmentSearch='';attachmentInvoiceId='';attachmentLoading=false;invoiceReview=null;invoiceReviewLoading=false;invoiceReviewRevision++;chatConsentMethod='';chatConsentAttested=false;chatConsentBusy=false;chatConsentRequestId='';
   }
   function closeTemplatePicker(){if(sending||chatConsentBusy)return;templateManagerOpen=false;resetTemplateDraft();}
   async function prepareTemplate(item:WaTemplate){
@@ -258,10 +261,14 @@
   }
   function selectTemplateFile(event:Event){
     const input=event.currentTarget as HTMLInputElement, file=input.files?.[0],rule=acceptedMedia[selectedTemplate?.headerFormat??''];
-    templateFile=null;templateSendError='';
+    templateFile=null;savedTemplateImage=null;savedImageReset++;templateSendError='';
     if(!file)return;
     if(!rule||file.size<=0||file.size>rule.max||!rule.accept.split(',').includes(file.type)){templateSendError='Select a supported file of the required type and size.';input.value='';return;}
     templateFile=file;
+  }
+  function selectSavedTemplateImage(value:{mediaId:string;digest:string;name:string;mimeType:string}|null){
+    if(sending||selectedTemplate?.headerFormat!=='IMAGE')return;
+    templateFile=null;if(templateImageInput)templateImageInput.value='';savedTemplateImage=value;templateSendError='';
   }
   async function readTemplateFile(file:File){
     const encoded=await new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('Unable to read the selected file.'));reader.onload=()=>resolve(String(reader.result).split(',')[1]??'');reader.readAsDataURL(file);});
@@ -269,7 +276,7 @@
   }
   const templateReady=$derived(!!selectedTemplate&&(selectedTemplate.name===invoiceTemplate
     ? !!attachmentInvoiceId&&!attachmentLoading&&!invoiceReviewLoading&&invoiceReview?.eligible===true&&!!invoiceReview.reviewVersion
-    : (selectedTemplate.bodyVariableCount??0)>=0&&templateValues.every(v=>v.trim())&&(!selectedTemplate.headerFormat||selectedTemplate.headerFormat==='TEXT'||!!templateFile&&!!acceptedMedia[selectedTemplate.headerFormat])));
+    : (selectedTemplate.bodyVariableCount??0)>=0&&templateValues.every(v=>v.trim())&&(!selectedTemplate.headerFormat||selectedTemplate.headerFormat==='TEXT'||!!templateFile&&!!acceptedMedia[selectedTemplate.headerFormat]||selectedTemplate.headerFormat==='IMAGE'&&!!savedTemplateImage)));
   let templateLoading = $state(false);
   let templateLoaded = $state(false);
   let templateError = $state('');
@@ -585,7 +592,8 @@
         Object.assign(payload,{action:'queueInvoiceAttachment',conversationId:conversation.id,templateId:item.id,saleId:attachmentInvoiceId,reviewVersion:invoiceReview?.reviewVersion});
       }else if(prepared){
         payload.bodyValues=[...templateValues];
-        if(templateFile)payload.attachment=await readTemplateFile(templateFile);
+        if(savedTemplateImage){payload.templateId=item.id;payload.savedImage={mediaId:savedTemplateImage.mediaId,digest:savedTemplateImage.digest};}
+        else if(templateFile)payload.attachment=await readTemplateFile(templateFile);
       }
       if(selected?.id!==conversation.id||currentUid!==uid||auth?.currentUser?.uid!==uid||revision!==templateDraftRevision)return;
       const result = await httpsCallable(functions, 'sendApprovedWhatsAppTemplate',{timeout:90_000})(payload);
@@ -963,9 +971,10 @@
                 {:else}
                   {#if acceptedMedia[selectedTemplate.headerFormat??'']}
                     <label for="template-media-file">Attach {selectedTemplate.headerFormat?.toLowerCase()}</label>
-                    <input id="template-media-file" type="file" accept={acceptedMedia[selectedTemplate.headerFormat??''].accept} onchange={selectTemplateFile} disabled={sending} />
+                    <input id="template-media-file" type="file" bind:this={templateImageInput} accept={acceptedMedia[selectedTemplate.headerFormat??''].accept} onchange={selectTemplateFile} disabled={sending} />
                     <small>{acceptedMedia[selectedTemplate.headerFormat??''].label}</small>
                     {#if templateFile}<small>Selected: {templateFile.name}</small>{/if}
+                    {#if selectedTemplate.headerFormat==='IMAGE'}<SavedTemplateImagePicker selection={savedTemplateImage} resetToken={savedImageReset} disabled={sending} onChange={selectSavedTemplateImage}/>{/if}
                   {:else if selectedTemplate.headerFormat && selectedTemplate.headerFormat!=='TEXT'}<p>This header format is not supported.</p>{/if}
                   {#if (selectedTemplate.bodyVariableCount??0)<0}<p>This variable format is not supported.</p>{/if}
                   {#each templateValues as _,i}<label for={'template-variable-'+i}>Variable {i+1}</label><input id={'template-variable-'+i} bind:value={templateValues[i]} maxlength="250" disabled={sending} placeholder={'Enter value '+(i+1)} />{/each}

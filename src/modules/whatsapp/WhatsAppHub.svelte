@@ -3,9 +3,10 @@
   import { REVIEWED_ORDER_TEMPLATES, getReviewedOrderTemplate } from '../../../functions/src/whatsapp/reviewedOrderTemplates';
   import WhatsAppWorkflows from './WhatsAppWorkflows.svelte';
   import WhatsAppInvoiceDeliveryConfig from './WhatsAppInvoiceDeliveryConfig.svelte';
+  import SavedTemplateImagePicker from './SavedTemplateImagePicker.svelte';
   import { httpsCallable } from 'firebase/functions';
   import { watchTemplateSignal } from './templateSignal';
-  import { db, functions } from '../../services/firebase/client';
+  import { db, functions, auth } from '../../services/firebase/client';
 
   type Template = { id: string; name: string; status: string; category: string; language: string; body: string; rejectedReason: string };
   let section = $state<'home' | 'config' | 'templates' | 'workflows' | 'broadcast'>('home');
@@ -34,11 +35,16 @@
   let canCreateMedia = $state(false);
   let mediaFormat = $state<''|'IMAGE'|'VIDEO'>('');
   let sampleFile = $state<File|null>(null);
+  let savedSample=$state<{mediaId:string;digest:string;name:string;mimeType:string}|null>(null);
+  let savedSampleReset=$state(0),sampleInput:HTMLInputElement|null=$state(null);
+  const sampleReady=$derived(!!sampleFile||mediaFormat==='IMAGE'&&!!savedSample);
   let samplePreview = $state('');
   let mediaExamples = $state('');
   let mediaConfirmed = $state(false);
   let mediaError = $state('');
-  function clearSample() { if(samplePreview)URL.revokeObjectURL(samplePreview);samplePreview='';sampleFile=null;mediaConfirmed=false; }
+  function clearSavedSample(){savedSample=null;savedSampleReset++;mediaConfirmed=false;}
+  function clearSample() { if(samplePreview)URL.revokeObjectURL(samplePreview);samplePreview='';sampleFile=null;clearSavedSample(); }
+  function chooseSavedSample(value:{mediaId:string;digest:string;name:string;mimeType:string}|null){if(saving||mediaFormat!=='IMAGE')return;if(samplePreview)URL.revokeObjectURL(samplePreview);samplePreview='';sampleFile=null;if(sampleInput)sampleInput.value='';savedSample=value;mediaConfirmed=false;mediaError='';}
   function chooseMediaFormat(value:string) { clearSample();mediaFormat=value==='IMAGE'||value==='VIDEO'?value:'';mediaError=''; }
   function chooseSample(file:File|null) {
     clearSample();mediaError='';
@@ -134,13 +140,18 @@
     const preset = selectedPreset;
     if (preset && (!reviewedConfirmed || presetExists || !templateLoaded || !!templateError || !templateOnline)) return;
     const media=!preset&&mediaFormat;
-    if(media&&(!canCreateMedia||!sampleFile||!mediaConfirmed||!templateLoaded||!!templateError||!templateOnline))return;
+    if(media&&(!canCreateMedia||!sampleReady||!mediaConfirmed||!templateLoaded||!!templateError||!templateOnline))return;
+    const saved=media==='IMAGE'?savedSample:null,actor=auth?.currentUser?.uid;
+    if(saved&&!actor){error='Sign in again before submitting the reviewed saved photo.';return;}
     saving = true; error = ''; notice = '';
     try {
+      const sample=media?(saved?{format:'IMAGE',savedImage:{mediaId:saved.mediaId,digest:saved.digest}}:sampleFile?{format:media,name:sampleFile.name,mimeType:sampleFile.type,base64:await readSample(sampleFile)}:null):null;
+      if(media&&!sample)throw Error('Choose an exact reviewed sample.');
+      if(saved&&auth?.currentUser?.uid!==actor)throw Error('Account changed. Preview the saved photo again.');
       const input = preset
         ? {action:'create', name:preset.name, category:'UTILITY', language:'en', body:preset.body, reviewedOrderTemplate:true}
-        : media&&sampleFile
-          ? {action:'createMedia',name,category,language,body,reviewedMedia:true,bodyExamples:mediaExamples.trim()?mediaExamples.split(/\r?\n/).map(s=>s.trim()):[],sample:{format:media,name:sampleFile.name,mimeType:sampleFile.type,base64:await readSample(sampleFile)}}
+        : media&&sample
+          ? {action:'createMedia',name,category,language,body,reviewedMedia:true,bodyExamples:mediaExamples.trim()?mediaExamples.split(/\r?\n/).map(s=>s.trim()):[],sample}
           : {action:'create', name, category, language, body};
       await httpsCallable(functions, 'manageWhatsAppTemplates')(input);
       if (preset) { presetName = ''; reviewedConfirmed = false; }
@@ -155,7 +166,7 @@
     finally { saving = false; }
   }
   function back() {
-    if (section !== 'home') { closeTemplateSignal(); section = 'home'; error = ''; notice = ''; return; }
+    if (section !== 'home') { closeTemplateSignal(); if(savedSample)clearSavedSample(); section = 'home'; error = ''; notice = ''; return; }
     window.dispatchEvent(new CustomEvent('wellwith:navigate-module', { detail: { key: 'dashboard', compact: true } }));
   }
   function openTemplates() { section = 'templates'; error = ''; notice = ''; syncTemplatesIfVisible(); }
@@ -254,7 +265,7 @@
           </div>{/if}
         </div>
         <div class="panel create-card">
-          <div class="card-heading"><div><h2>New template</h2><p>Submit to Meta for approval</p></div><button type="button" class="primary-button" aria-expanded={createOpen} onclick={() => createOpen = !createOpen}>{createOpen ? 'Close' : '＋ Create'}</button></div>
+          <div class="card-heading"><div><h2>New template</h2><p>Submit to Meta for approval</p></div><button type="button" class="primary-button" aria-expanded={createOpen} onclick={() => {if(createOpen&&savedSample)clearSavedSample();createOpen=!createOpen;}}>{createOpen ? 'Close' : '＋ Create'}</button></div>
           {#if createOpen}
             <form class="template-form" onsubmit={(event) => { event.preventDefault(); void createTemplate(); }}>
               <label>Template type
@@ -279,7 +290,7 @@
               {#if canCreateMedia}
                 <label>Media header<select value={mediaFormat} onchange={e=>chooseMediaFormat(e.currentTarget.value)} disabled={saving}><option value="">None (text only)</option><option value="IMAGE">Image</option><option value="VIDEO">Video</option></select></label>
                 {#if mediaFormat}
-                  <label>Choose sample file<input type="file" accept={mediaFormat==='IMAGE'?'image/jpeg,image/png':'video/mp4'} disabled={saving} onchange={e=>chooseSample(e.currentTarget.files?.[0]??null)} /></label>
+                  <label>Choose sample file<input type="file" bind:this={sampleInput} accept={mediaFormat==='IMAGE'?'image/jpeg,image/png':'video/mp4'} disabled={saving} onchange={e=>chooseSample(e.currentTarget.files?.[0]??null)} /></label>
                   <small>{mediaFormat==='IMAGE'?'JPEG/PNG, up to 5 MiB':'H.264 MP4, optional AAC-LC audio, up to 16 MiB'}</small>
                   {#if mediaError}<p class="error-banner" role="alert">{mediaError}</p>{/if}
                   {#if samplePreview}
@@ -287,17 +298,18 @@
                     {:else}<!-- svelte-ignore a11y_media_has_caption --><video class="sample-preview" src={samplePreview} controls preload="metadata"></video>{/if}
                     <small>{sampleFile?.name}</small>
                   {/if}
+                  {#if mediaFormat==='IMAGE'}<SavedTemplateImagePicker selection={savedSample} resetToken={savedSampleReset} disabled={saving} onChange={chooseSavedSample}/>{/if}
                   <label>Example values (one per numbered variable)<textarea bind:value={mediaExamples} rows="3" disabled={saving} oninput={()=>mediaConfirmed=false} placeholder="Example only; no customer details"></textarea></label>
                   {#if category==='AUTHENTICATION'}<p class="error-banner" role="status">Media headers are available for Utility and Marketing templates only.</p>{/if}
                   <p class="security-note">Choose a business sample with no customer information. Meta will review the media and text together. Nothing is sent to customers.</p>
-                  <label class="reviewed-confirm"><input type="checkbox" bind:checked={mediaConfirmed} disabled={saving||!sampleFile} /> I have reviewed the exact sample and text for Meta approval.</label>
+                  <label class="reviewed-confirm"><input type="checkbox" bind:checked={mediaConfirmed} disabled={saving||!sampleReady} /> I have reviewed the exact sample and text for Meta approval.</label>
                 {/if}
               {:else if mediaFormat}
                 <p class="error-banner" role="alert">Media template access is no longer verified. Your text draft is preserved, but the media sample has been cleared. Switch to text only explicitly if that is what you want.</p>
                 <button class="secondary-button" type="button" onclick={()=>chooseMediaFormat('')}>Switch to text only</button>
               {/if}
               {#if body.trim()}<div class="draft-preview"><small>Message preview</small><p>{body}</p></div>{/if}
-              <button class="primary-button full-width" type="submit" disabled={saving || !name.trim() || !body.trim() || (!!mediaFormat && (!canCreateMedia || !sampleFile || !mediaConfirmed || !templateLoaded || !!templateError || !templateOnline || category==='AUTHENTICATION'))}>{saving ? 'Submitting…' : 'Submit for Meta approval'}</button>
+              <button class="primary-button full-width" type="submit" disabled={saving || !name.trim() || !body.trim() || (!!mediaFormat && (!canCreateMedia || !sampleReady || !mediaConfirmed || !templateLoaded || !!templateError || !templateOnline || category==='AUTHENTICATION'))}>{saving ? 'Submitting…' : 'Submit for Meta approval'}</button>
               {/if}
             </form>
           {/if}
