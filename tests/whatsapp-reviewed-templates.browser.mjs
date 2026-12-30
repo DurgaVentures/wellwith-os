@@ -161,7 +161,12 @@ try{for(const width of [320,390,768,1280])for(const role of ['owner','cashier'])
  }else{
   await centre.getByRole('alert').filter({hasText:'authorized Owner or Super Admin'}).waitFor();
   assert.equal(await template.locator('option[value="fixture-template"]').count(),0);
+  assert.equal(await centre.getByRole('button',{name:'Count CRM exhibition customers'}).count(),0,'Advanced count control is hidden in initial compact view');
+  assert.equal(await centre.getByRole('button',{name:'Preview verified message'}).isDisabled(),true);
+  assert.equal(await centre.getByRole('button',{name:/Send to .* verified customers/}).count(),0);
+  await centre.getByRole('button',{name:'Advanced permission & audience review'}).click();
   assert.equal(await centre.getByRole('button',{name:'Count CRM exhibition customers'}).isDisabled(),true);
+  assert.equal(await centre.getByRole('button',{name:'Prepare verified campaign'}).isDisabled(),true);
   assert.deepEqual(await p.evaluate(()=>window.__calls.map(c=>[c.name,c.data.action])),[['manageWhatsAppBroadcastCentre','list']]);
  }
  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'Broadcast overflow '+width+' '+role);
