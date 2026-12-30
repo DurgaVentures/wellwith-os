@@ -1,0 +1,49 @@
+{
+  "before": "8ddad93f9373c1bc56968f42d943ba8e06c3dfcf",
+  "reviewedSourceHead": "2ffbe184f233f34d7a31c9a7ef20d76857bdbbfd",
+  "previousCompleteProduction": "ddfbfacc2268be525d769282476b5abd18a4083a",
+  "previousPartialProductionJob": 163125601928,
+  "reviewedExports": [
+    "manageWhatsAppBroadcastCentre",
+    "reviewExhibitionDatedRoster"
+  ],
+  "paths": [
+    ".github/workflows/deploy-role-claim-functions.yml",
+    ".github/workflows/exhibition-install-review-validation.yml",
+    "functions/src/whatsapp/exhibitionBroadcastCallable.ts",
+    "functions/src/whatsapp/exhibitionBroadcastDatedMembers.ts",
+    "functions/src/whatsapp/exhibitionBroadcastPhysicalPaperReader.ts",
+    "functions/src/whatsapp/exhibitionBroadcastProvider.ts",
+    "functions/src/whatsapp/exhibitionBroadcastQueue.ts",
+    "functions/src/whatsapp/exhibitionDatedRosterAudit.ts",
+    "functions/src/whatsapp/exhibitionInstallTemplateDraft.ts",
+    "functions/test/exhibitionBroadcastDatedMembers.emulator.mjs",
+    "functions/test/exhibitionBroadcastRosterReader.emulator.mjs",
+    "functions/test/exhibitionInstallTemplateDraft.test.mjs",
+    "scripts/deploy-functions-serial.mjs",
+    "scripts/functions-deploy-reviewed-scope.json",
+    "src/modules/whatsapp/WhatsAppBroadcastCentre.svelte",
+    "tests/functions-deploy-serial.test.mjs",
+    "tests/telecaller-activation-order.test.mjs",
+    "tests/whatsapp-reviewed-templates.browser.mjs"
+  ],
+  "blobs": {
+    ".github/workflows/exhibition-install-review-validation.yml": "d4edb33b09bde7e84c77fa94a7a3f9dbe05dcede",
+    "functions/src/whatsapp/exhibitionBroadcastCallable.ts": "59d0e49fde754fef48711307c688ea62bf4e0030",
+    "functions/src/whatsapp/exhibitionBroadcastDatedMembers.ts": "2d3a4905c1d0cc72f303a64e6a6e253e0bbda8d5",
+    "functions/src/whatsapp/exhibitionBroadcastPhysicalPaperReader.ts": "70d50ddd002be34436f161df034f2350a77dfb02",
+    "functions/src/whatsapp/exhibitionBroadcastProvider.ts": "6318f68097ee99ad084031f8f45c490d85412313",
+    "functions/src/whatsapp/exhibitionBroadcastQueue.ts": "a42dcf1137e4c46849c965e61a5b5ef0ea56a042",
+    "functions/src/whatsapp/exhibitionDatedRosterAudit.ts": "46fe2ccf66ad4771cb8e53379cb88b5a2818f882",
+    "functions/src/whatsapp/exhibitionInstallTemplateDraft.ts": "c97652572561b4b8ea7058d1fddc277cc2cc5efc",
+    "functions/test/exhibitionBroadcastDatedMembers.emulator.mjs": "f1d9673d16515b42f5ca68f0a263e53f0b884151",
+    "functions/test/exhibitionBroadcastRosterReader.emulator.mjs": "c039225767b385d2de985a3b92988d460871bba6",
+    "functions/test/exhibitionInstallTemplateDraft.test.mjs": "28081e2a7feaa664ef1b6df1f6cd8f7e6aaf685c",
+    "src/modules/whatsapp/WhatsAppBroadcastCentre.svelte": "61fc0f5cb5dccdc708b08a1a953bc5bfd8b0a173",
+    "tests/whatsapp-reviewed-templates.browser.mjs": "5c6fa594c37e17721122eb8e9e5bf48d31c595c3",
+    ".github/workflows/deploy-role-claim-functions.yml": "b5d30d70fcc035332b71e3e269f442a65bfd8f69",
+    "scripts/deploy-functions-serial.mjs": "e4b661621f627d5f1551edbe8709e8ea43f0ba91",
+    "tests/functions-deploy-serial.test.mjs": "968432c27cc0738ca843b8fd32c63fe950d45042",
+    "tests/telecaller-activation-order.test.mjs": "56f7b7565a9e524f56ab5e463a7531e297090be9"
+  }
+}

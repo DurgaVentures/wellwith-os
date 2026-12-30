@@ -1,0 +1,83 @@
+import {execFileSync,spawnSync} from 'node:child_process';
+import {readFileSync,appendFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+
+const PROJECT='wellwithosnew',REGION='asia-south1',MAX_BATCH=5;
+const REVIEWED_BEFORE='8ddad93f9373c1bc56968f42d943ba8e06c3dfcf';
+const MANIFEST_PATH='scripts/functions-deploy-reviewed-scope.json';
+const TRIGGER='functions:materializeTelecallerPosFollowUp';
+const SCOPED_TARGETS=['functions:manageWhatsAppBroadcastCentre','functions:reviewExhibitionDatedRoster'];
+const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
+const exact=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&new Set(a).size===a.length&&a.slice().sort().every((v,i)=>v===b.slice().sort()[i]);
+const reviewed=()=>JSON.parse(readFileSync(new URL('./functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
+
+/** One reviewed exception tied to exact previous main and exact changed blobs.
+ * The full allowlist is mandatory for all other changes, incomplete proof,
+ * non-push events or uncertain history. No caller-provided target list. */
+export function classifyReviewedScope({event,head,files,blobs,manifest}){
+ if(!manifest||manifest.before!==REVIEWED_BEFORE||event?.ref!=='refs/heads/main'||event.forced!==false||event.deleted!==false||event.before!==manifest.before||event.after!==head||!sha(head)||!exact(files,manifest.paths))return 'full';
+ if(!manifest.blobs||typeof manifest.blobs!=='object'||!exact(Object.keys(manifest.blobs),manifest.paths.filter(p=>p!==MANIFEST_PATH))||!Object.entries(manifest.blobs).every(([p,v])=>manifest.paths.includes(p)&&sha(v)&&blobs[p]===v))return 'full';
+ return 'scoped';
+}
+export function classifyGit(event,head,manifest,cwd=process.cwd()){
+ try{
+  if(!sha(head)||!sha(event?.before)||event.after!==head)return 'full';
+  execFileSync('git',['merge-base','--is-ancestor',event.before,head],{cwd,stdio:'ignore'});
+  const files=execFileSync('git',['diff','--name-only','--no-renames','-z',event.before,head,'--'],{cwd,encoding:'utf8',maxBuffer:1024*1024}).split('\0').filter(Boolean);
+  const blobs={};for(const p of Object.keys(manifest.blobs))blobs[p]=execFileSync('git',['rev-parse',head+':'+p],{cwd,encoding:'utf8'}).trim();
+  return classifyReviewedScope({event,head,files,blobs,manifest});
+ }catch{return 'full';}
+}
+export function deploymentBatches(raw,mode){
+ if(!['full','scoped'].includes(mode)||typeof raw!=='string')throw Error('Invalid reviewed deployment plan');
+ const all=raw.split(',');
+ if(all.length<2||all.at(-1)!=='storage'||new Set(all).size!==all.length||all.slice(0,-1).some(v=>!/^functions:[A-Za-z][A-Za-z0-9_]*$/.test(v)||v===TRIGGER)||!SCOPED_TARGETS.every(v=>all.includes(v)))throw Error('Invalid complete deployment allowlist');
+ if(mode==='scoped')return SCOPED_TARGETS.map(v=>[v]);
+ const batches=[];for(let i=0;i<all.length-1;i+=MAX_BATCH)batches.push(all.slice(i,Math.min(i+MAX_BATCH,all.length-1)));
+ batches.push(['storage']);return batches;
+}
+export function verifyFunctionOutput(targets,output,mode){
+ const plain=String(output).replace(/\x1b\[[0-9;]*m/g,'');
+ for(const target of targets){
+  if(target==='storage')continue;
+  const name=target.slice('functions:'.length),marker='functions['+name+'('+REGION+')]';
+  const lines=plain.split('\n').filter(line=>line.includes(marker));
+  if(!lines.some(line=>line.includes(marker+' Successful update operation.')||line.includes(marker+' Successful create operation.')||mode==='full'&&line.includes(marker+' Skipped (No changes detected)')))throw Error('No exact successful deployment evidence for '+name);
+ }
+}
+export function deploySerial(raw,mode,run,log=console.log){
+ const batches=deploymentBatches(raw,mode);
+ for(let i=0;i<batches.length;i++){
+  const targets=batches[i];log('Deployment '+(i+1)+'/'+batches.length+': '+targets.join(', '));
+  const result=run(['deploy','--only',targets.join(','),'--project',PROJECT,'--non-interactive','--force']);
+  if(result.status!==0)throw Error('Deployment batch failed; remaining targets not attempted.');
+  verifyFunctionOutput(targets,result.output,mode);
+ }
+ log('All required '+mode+' deployment batches completed successfully.');
+ return batches;
+}
+function determine(){
+ if(process.env.GITHUB_EVENT_NAME!=='push')return 'full';
+ try{
+  const event=JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH,'utf8'));
+  const head=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
+  if(head!==process.env.GITHUB_SHA)return 'full';
+  return classifyGit(event,head,reviewed());
+ }catch{return 'full';}
+}
+function main(){
+ const action=process.argv[2];
+ if(action==='plan'){
+  const mode=determine();appendFileSync(process.env.GITHUB_OUTPUT,'mode='+mode+'\n');
+  console.log(mode==='scoped'?'Exact reviewed source closure: two broadcast callables only.':'Complete existing allowlist: bounded serial batches.');
+ }else if(action==='deploy'){
+  if(process.env.GITHUB_EVENT_NAME!=='push'||process.env.GITHUB_REF!=='refs/heads/main')throw Error('Production deployment requires main push');
+  const mode=determine();if(mode!==process.env.DEPLOY_MODE)throw Error('Deployment plan changed after review');
+  deploySerial(process.argv[3],mode,args=>{
+   const r=spawnSync('firebase',args,{encoding:'utf8',maxBuffer:32*1024*1024});
+   process.stdout.write(r.stdout??'');process.stderr.write(r.stderr??'');
+   return {status:r.status,output:(r.stdout??'')+'\n'+(r.stderr??'')};
+  });
+ }else throw Error('Unknown deployment action');
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main();
