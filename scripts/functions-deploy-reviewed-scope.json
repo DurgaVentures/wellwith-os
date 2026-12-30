@@ -1,6 +1,6 @@
 {
   "before": "046f50e0e22b8949873841b5e8e6596f028d2e71",
-  "reviewedSourceHead": "169a0392ab5179934e5cf5b99ffea8d6df8d75f3",
+  "reviewedSourceHead": "d1076df55b2187a6551426de299eba97957aa393",
   "previousVerifiedProduction": "046f50e0e22b8949873841b5e8e6596f028d2e71",
   "reviewKind": "reviewed_recorded_broadcast_centre",
   "reviewedExports": [
@@ -27,6 +27,6 @@
     "scripts/deploy-functions-serial.mjs": "98aa1516e4519698613615497c7e1eecfd18369f",
     "src/modules/whatsapp/WhatsAppBroadcastCentre.svelte": "3e2ae558bb05d7189b6209c52b597fbaf7f7d38f",
     "tests/functions-deploy-serial.test.mjs": "dd2ef465a2177d68230ba5ebca6e9cdc793605e9",
-    "tests/whatsapp-reviewed-templates.browser.mjs": "ecc8c5ba9200159b0500715812af664984f5fd39"
+    "tests/whatsapp-reviewed-templates.browser.mjs": "7860ca9ec1e9cfec709494a8be5913cf8bf56a9c"
   }
 }
