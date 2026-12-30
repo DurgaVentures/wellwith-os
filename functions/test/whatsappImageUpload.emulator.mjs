@@ -1,0 +1,32 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {initializeApp,getApps} from 'firebase-admin/app';import {getFirestore} from 'firebase-admin/firestore';import {getStorage} from 'firebase-admin/storage';
+import {manageWhatsAppMedia} from '../lib/whatsapp/media.js';import {readBroadcastImagePreview} from '../lib/whatsapp/exhibitionBroadcastImage.js';
+import {parseWhatsAppImageUpload,uploadWhatsAppLibraryImage} from '../lib/whatsapp/whatsappImageUpload.js';
+const project='demo-whatsapp-image-upload';
+if(process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:18711'||!['127.0.0.1:18710','http://127.0.0.1:18710'].includes(process.env.FIREBASE_STORAGE_EMULATOR_HOST??'')||process.env.GCLOUD_PROJECT!==project)throw Error('Exact isolated storage and Firestore demo required');
+const app=getApps()[0]??initializeApp({projectId:project,storageBucket:project+'.appspot.com'});assert.equal(app.options.projectId,project);const db=getFirestore(app),bucket=getStorage(app).bucket();
+const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XnYQAAAAASUVORK5CYII=','base64');
+const jpg=Buffer.from([255,216,255,224,0,16,74,70,73,70,0,1,1,0,0,1,0,1,0,0,255,217]); // Signature fixture, no external image decoding.
+const input={action:'uploadImage',requestId:'fixture-image',name:'Phone.jpg',mimeType:'image/png',base64:png.toString('base64'),category:'Offers'};
+test('actual registered shared upload callable: exact isolated storage object and library preview, role, replays and no provider sends',async()=>{
+ for(const [uid,role,status] of [['owner-fixture','owner','active'],['manager-fixture','manager','active'],['cashier-fixture','cashier','active'],['hr-fixture','hr','active'],['inactive-fixture','owner','inactive']])await db.doc('users/'+uid).set({role,status,displayName:'Synthetic'});
+ const run=(uid,role,data)=>manageWhatsAppMedia.run({auth:{uid,token:{role}},data});
+ await assert.rejects(()=>manageWhatsAppMedia.run({data:input}),/Sign in/);
+ await assert.rejects(()=>run('cashier-fixture','cashier',input),/Authorized active/);
+ await assert.rejects(()=>run('owner-fixture','manager',input),/Authorized active/);
+ await assert.rejects(()=>run('owner-fixture','',input),/Authorized active/);
+ await assert.rejects(()=>run('inactive-fixture','owner',input),/role cannot access/);
+ await assert.rejects(()=>run('hr-fixture','hr',input),/role cannot access/);
+ await assert.rejects(()=>run('owner-fixture','owner',{...input,mimeType:'image/jpeg'}),/valid JPG or PNG/);
+ await assert.rejects(()=>run('owner-fixture','owner',{...input,uid:'manager-fixture',storagePath:'whatsappMedia/manager-fixture/fake.png'}),/valid JPG or PNG/);
+ assert.equal((await db.collection('whatsappMedia').get()).size,0);
+ const [a,b]=await Promise.all([run('owner-fixture','owner',input),run('owner-fixture','owner',input)]);assert.equal(a.id,b.id);assert.equal(Number(a.duplicate)+Number(b.duplicate),1);
+ const d=(await db.doc('whatsappMedia/'+a.id).get()).data();assert.equal(d.name,'Phone.png');assert.equal(d.uploadedBy,'owner-fixture');assert.equal(d.mimeType,'image/png');assert.equal(d.size,png.length);assert.equal(d.storagePath,'whatsappMedia/owner-fixture/'+a.id+'.png');
+ const [object]=await bucket.file(d.storagePath).download();assert.deepEqual(object,png);
+ const preview=await readBroadcastImagePreview(db,a.id);assert.equal(preview.base64,input.base64);assert.equal(preview.mimeType,'image/png');assert.match(preview.digest,/^[a-f0-9]{64}$/);
+ await assert.rejects(()=>run('owner-fixture','owner',{...input,base64:Buffer.concat([png,Buffer.from([0])]).toString('base64')}),/different image/);
+ const again=await run('owner-fixture','owner',input);assert.equal(again.duplicate,true);assert.equal(again.id,a.id);
+ const manager=await run('manager-fixture','manager',{...input,requestId:'fixture-jpeg',name:'Fake.HEIC',mimeType:'image/jpeg',base64:jpg.toString('base64')});assert.notEqual(manager.id,a.id);assert.equal((await db.doc('whatsappMedia/'+manager.id).get()).get('name'),'Fake.jpg');
+ const list=await run('owner-fixture','owner',{action:'list'});assert.equal(list.media.length,2);assert.ok(!JSON.stringify(list).includes('whatsappMedia/'));
+ assert.equal((await db.collection('whatsappBroadcastAttempts').get()).size,0);assert.equal((await db.collection('whatsappConversations').get()).size,0);
+});

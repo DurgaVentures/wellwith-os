@@ -2,8 +2,8 @@
  import {onMount} from 'svelte';
  import {onAuthStateChanged} from 'firebase/auth';
  import {httpsCallable} from 'firebase/functions';
- import {getStorage,ref,uploadBytesResumable} from 'firebase/storage';
- import {app,auth,functions} from '../../services/firebase/client';
+ import {inspectWhatsAppImage} from './whatsappImageFile';
+ import {auth,functions} from '../../services/firebase/client';
  import {inspectBroadcastTemplateVariables,mapVerifiedBroadcastVariables,type AudienceMode,type VariableSource} from '../../../functions/src/whatsapp/exhibitionBroadcastVariables';
  import ExhibitionDatedRosterAudit from './ExhibitionDatedRosterAudit.svelte';
  import ExhibitionInstallCrossEventReview from './ExhibitionInstallCrossEventReview.svelte';
@@ -13,7 +13,8 @@
  type Result={id:string;state:string;ownerCanResume?:boolean;sendUntil?:number|null;counts:Record<string,number>;failures:{recipientId:string;mobileSuffix:string;state:string;eventLabel:string;errorCode:number|null}[];failureListTruncated:boolean};
  type ImageItem={id:string;name:string;mimeType:string;size:number};
  type ImagePreview=ImageItem&{digest:string;base64:string};
- let imageItems=$state<ImageItem[]>([]),imagePreview=$state<ImagePreview|null>(null),imageSelected=$state(''),imageOpen=$state(false);
+ let imageItems=$state<ImageItem[]>([]),imagePreview=$state<ImagePreview|null>(null),imageSelected=$state(''),imageOpen=$state(false),imageError=$state(''),imageStatus=$state(''),imageProgress=$state<number|null>(null),imageFileName=$state('');
+ let pendingImageUpload:{actor:string;name:string;mimeType:string;base64:string;requestId:string}|null=null;
  let runtimeReady=$state(false),sendConfirmed=$state(false),sendProgress=$state('');
  let events=$state<EventChoice[]>([]),templates=$state<Template[]>([]),history=$state<History[]>([]),results=$state<Result|null>(null);
  let audience=$state<AudienceMode>('exhibitions_all'),templateId=$state(''),selectedIds=$state<string[]>([]),mapping=$state<VariableSource|' '>(' '),uid=$state(''),busy=$state(false),error=$state(''),notice=$state('');
@@ -78,24 +79,48 @@
  const inspect=$derived(chosen?inspectBroadcastTemplateVariables(chosen,audience):null);
  const sample=$derived(chosen&&mapping!==' '?mapVerifiedBroadcastVariables(chosen,audience,[{index:1,source:mapping}],chosenEvents.find(e=>!e.legacy)?.eventName??''):null);
  const statuses:Record<string,string>={queued:'Queued',held:'Held for review',sending:'Sending · not confirmed',accepted:'Accepted by provider',sent:'Sent',delivered:'Delivered',read:'Read',failed:'Failed',undeliverable:'Undeliverable (reason may vary)',invalid_number:'Invalid number',confirmed_no_account:'Confirmed no account',uncertain:'Uncertain · do not retry'};
- function clear(){imageItems=[];imagePreview=null;imageSelected='';imageOpen=false;promisedMode=false;promisedReferences='';runtimeReady=false;sendConfirmed=false;sendProgress='';queueRequest=null;queueReview=null;queueManifest='';queueConfirmed=false;queueSaved=null;aliasTarget='';aliasConfirmed=false;aliasResult=null;aliasManifest='';physicalInputs={};physicalPreview=null;physicalManifest='';physicalPage=null;physicalConfirmed=false;physicalPages=[];physicalPending=null;physicalResult=null;rosterCounts=null;rosterManifest='';paperDocuments='';paperReviewed=false;paperPreview=null;paperManifest='';events=[];templates=[];history=[];results=null;selectedIds=[];templateId='';mapping=' ';notice='';error='';busy=false;}
- async function loadImages(){if(busy||!functions||auth?.currentUser?.uid!==uid)return;const stamp=generation,actor=uid;busy=true;error='';imageOpen=true;
-  try{const result=await httpsCallable(functions,'manageWhatsAppMedia')({action:'list'});if(stamp===generation&&auth?.currentUser?.uid===actor){const data=result.data as {media?:ImageItem[]};imageItems=(data.media??[]).filter(x=>['image/jpeg','image/png'].includes(x.mimeType)&&x.size>0&&x.size<=5*1024*1024);}}
-  catch{if(stamp===generation)error='Image library unavailable. Refresh and try again.';}finally{if(stamp===generation)busy=false;}
+ function clear(){pendingImageUpload=null;imageItems=[];imagePreview=null;imageSelected='';imageOpen=false;imageError='';imageStatus='';imageProgress=null;imageFileName='';promisedMode=false;promisedReferences='';runtimeReady=false;sendConfirmed=false;sendProgress='';queueRequest=null;queueReview=null;queueManifest='';queueConfirmed=false;queueSaved=null;aliasTarget='';aliasConfirmed=false;aliasResult=null;aliasManifest='';physicalInputs={};physicalPreview=null;physicalManifest='';physicalPage=null;physicalConfirmed=false;physicalPages=[];physicalPending=null;physicalResult=null;rosterCounts=null;rosterManifest='';paperDocuments='';paperReviewed=false;paperPreview=null;paperManifest='';events=[];templates=[];history=[];results=null;selectedIds=[];templateId='';mapping=' ';notice='';error='';busy=false;}
+ function imageFailure(stage:'library'|'upload'|'register'|'preview',e:unknown){
+  const code=String((e as {code?:unknown})?.code??''),message=String((e as {message?:unknown})?.message??'');
+  if(code==='storage/unauthorized'||code==='functions/permission-denied')return stage==='upload'?'Storage denied the image upload. Your file was valid; an administrator needs to check media-storage access.':'Image '+stage+' was denied. Refresh your Owner or Super Admin sign-in.';
+  if(code==='storage/unauthenticated'||code==='functions/unauthenticated')return 'Your session expired during image '+stage+'. Sign in again.';
+  if(code==='storage/bucket-not-found'||code==='storage/project-not-found'||code==='storage/no-default-bucket')return 'Media storage is not configured correctly. No message was sent.';
+  if(code==='storage/quota-exceeded')return 'Media storage quota was exceeded. No message was sent.';
+  if(code==='storage/retry-limit-exceeded'||code==='functions/deadline-exceeded'||code==='functions/unavailable')return 'Image '+stage+' timed out or the connection was interrupted. Check saved images before retrying.';
+  if(stage==='preview'){
+   if(message.includes('Registered image object is unavailable.'))return 'The saved image record exists, but its storage object could not be read.';
+   if(message.includes('Registered image bytes or metadata changed.'))return 'The saved image bytes no longer match its registered type or size.';
+   if(message.includes('Registered image is unavailable.'))return 'The image is missing or its saved library record is invalid.';
+  }
+  if(stage==='register'&&message.includes('Private image storage access denied.'))return 'The secure media server lacks private storage access. An administrator must check its storage permissions.';
+  if(stage==='register'&&message.includes('Private image storage could not be verified.'))return 'The secure server could not verify private image storage. Select the same file to retry the exact upload.';
+  if(stage==='register'&&code==='functions/not-found')return 'The shared media-upload service was not found. Refresh the app.';
+  if(stage==='register'&&code==='functions/invalid-argument')return 'The secure media service rejected this file type or size.';
+  return stage==='upload'?'Storage upload could not be confirmed. Check the connection and refresh saved images.':stage==='register'?'Image saving was not confirmed. Select the same file to retry the exact upload.':stage==='preview'?'The image was selected, but exact server preview could not be verified. No message was sent.':'Image library unavailable. Refresh and try again.';
  }
- async function selectImage(id:string){if(busy||!id||auth?.currentUser?.uid!==uid)return;busy=true;error='';imageSelected=id;imagePreview=null;const stamp=generation,actor=uid,chosenTemplate=templateId;
-  try{const v=await call('previewCampaignImage',{imageId:id});if(stamp===generation&&auth?.currentUser?.uid===actor&&templateId===chosenTemplate&&imageSelected===id&&v.id===id&&['image/jpeg','image/png'].includes(v.mimeType)&&/^[a-f0-9]{64}$/.test(v.digest)&&typeof v.base64==='string'&&v.base64.length<=7000000)imagePreview=v;else if(stamp===generation)error='Image preview was not verified.';}
-  catch{if(stamp===generation)error='Selected image is unavailable or unsupported. Choose a current JPG or PNG.';}finally{if(stamp===generation)busy=false;}
+ async function loadImages(){if(busy||!functions||auth?.currentUser?.uid!==uid)return;const stamp=generation,actor=uid;busy=true;imageError='';imageStatus='Loading saved images…';imageOpen=true;
+  try{const result=await httpsCallable(functions,'manageWhatsAppMedia')({action:'list'});if(stamp===generation&&auth?.currentUser?.uid===actor){const data=result.data as {media?:ImageItem[]};imageItems=(data.media??[]).filter(x=>['image/jpeg','image/png'].includes(x.mimeType)&&x.size>0&&x.size<=5*1024*1024);imageStatus=imageItems.length?'Choose a saved image.':'No saved JPG/PNG images. Upload one below.';}}
+  catch(e){if(stamp===generation){imageError=imageFailure('library',e);imageStatus='';}}finally{if(stamp===generation)busy=false;}
  }
- async function uploadImage(event:Event){const input=event.currentTarget as HTMLInputElement,file=input.files?.[0];if(!file||busy||!app||!functions||auth?.currentUser?.uid!==uid)return;input.value='';
-  if(!['image/jpeg','image/png'].includes(file.type)||file.size<=0||file.size>5*1024*1024){error='Choose a JPG or PNG up to 5 MB.';return;}
-  const stamp=generation,actor=uid,chosenTemplate=templateId,safe=file.name.replace(/[^a-zA-Z0-9._ -]/g,'_').slice(0,180)||'broadcast-image';const storagePath='whatsappMedia/'+actor+'/'+crypto.randomUUID()+'-'+safe;busy=true;error='';imagePreview=null;imageSelected='';
-  try{const task=uploadBytesResumable(ref(getStorage(app),storagePath),file,{contentType:file.type,customMetadata:{originalName:safe}});await new Promise<void>((resolve,reject)=>task.on('state_changed',()=>{},reject,resolve));
+ async function selectImage(id:string){if(busy||!id||auth?.currentUser?.uid!==uid)return;busy=true;imageError='';imageStatus='Verifying image preview…';imageSelected=id;imagePreview=null;const stamp=generation,actor=uid,chosenTemplate=templateId;
+  try{const v=await call('previewCampaignImage',{imageId:id});if(stamp===generation&&auth?.currentUser?.uid===actor&&templateId===chosenTemplate&&imageSelected===id&&v.id===id&&['image/jpeg','image/png'].includes(v.mimeType)&&/^[a-f0-9]{64}$/.test(v.digest)&&typeof v.base64==='string'&&v.base64.length<=7000000){imagePreview=v;imageStatus='Image ready for campaign review.';}else if(stamp===generation){imageError='Image preview was not verified.';imageStatus='';}}
+  catch(e){if(stamp===generation){imageError=imageFailure('preview',e);imageStatus='';}}finally{if(stamp===generation)busy=false;}
+ }
+ async function uploadImage(event:Event){const input=event.currentTarget as HTMLInputElement,file=input.files?.[0];if(!file)return;
+  if(busy||!functions||auth?.currentUser?.uid!==uid){imageError='Refresh your authorized sign-in before uploading.';return;}
+  input.value='';imageFileName=file.name||'Selected image';imageError='';imageStatus='Checking selected file…';imageProgress=null;
+  const stamp=generation,actor=uid,chosenTemplate=templateId;busy=true;imagePreview=null;imageSelected='';
+  try{
+   if(file.size>5*1024*1024){imageError='This image exceeds 5 MB. Choose a smaller JPG or PNG.';imageStatus='';return;}
+   const image=await inspectWhatsAppImage(file);if(stamp!==generation||auth?.currentUser?.uid!==actor||templateId!==chosenTemplate)return;
+   if(!image){imageError='This file is not a supported JPG or PNG. If it is an iPhone HEIC photo, export it as JPEG first or select the JPG from Files.';imageStatus='';return;}
+   if(!pendingImageUpload||pendingImageUpload.actor!==actor||pendingImageUpload.name!==image.name||pendingImageUpload.mimeType!==image.mimeType||pendingImageUpload.base64!==image.base64)pendingImageUpload={actor,name:image.name,mimeType:image.mimeType,base64:image.base64,requestId:crypto.randomUUID()};
+   imageStatus='Saving image securely to the media library…';
+   const r=(await httpsCallable(functions,'manageWhatsAppMedia',{timeout:120000})({action:'uploadImage',requestId:pendingImageUpload.requestId,name:image.name,mimeType:image.mimeType,base64:image.base64,category:'Offers'})).data as {id?:string;saved?:boolean};
    if(stamp!==generation||auth?.currentUser?.uid!==actor||templateId!==chosenTemplate)return;
-   const r=(await httpsCallable(functions,'manageWhatsAppMedia')({action:'register',storagePath,name:safe,category:'Offers'})).data as {id?:string;saved?:boolean};
-   if(stamp!==generation||auth?.currentUser?.uid!==actor||templateId!==chosenTemplate||r.saved!==true||!r.id)return;
-   imageItems=[{id:r.id,name:safe,mimeType:file.type,size:file.size},...imageItems];busy=false;await selectImage(r.id);
-  }catch{if(stamp===generation)error='Image upload was not confirmed. No message was sent.';}finally{if(stamp===generation)busy=false;}
+   if(r.saved!==true||!r.id){imageError='Image saving was not confirmed. Select the same file to retry the exact upload.';imageStatus='';return;}
+   pendingImageUpload=null;imageItems=[{id:r.id,name:image.name,mimeType:image.mimeType,size:image.size},...imageItems.filter(x=>x.id!==r.id)];busy=false;await selectImage(r.id);
+  }catch(e){if(stamp===generation){imageError=imageFailure('register',e);imageStatus='';}}finally{if(stamp===generation){busy=false;imageProgress=null;}}
  }
  async function call(action:string,fields:Record<string,unknown>={}){if(!functions||!uid)throw Error('Sign in as Owner or Super Admin.');return (await httpsCallable(functions,'manageWhatsAppBroadcastCentre',action==='reviewCampaign'?{timeout:550000}:undefined)({action,...fields})).data as any;}
  async function refresh(){
@@ -135,7 +160,7 @@
 <section class="centre" aria-label="WhatsApp Broadcast Centre">
  <header><div><small>WELLWITH · WHATSAPP</small><h2>Broadcast Centre</h2><p>Review eligible customers, approved templates and campaign results.</p></div><button onclick={()=>void refresh()} disabled={busy}>Refresh</button></header>
  {#if error}<p role="alert" class="warning">{error}</p>{/if}
- <div class="panel"><h3>1 · Choose approved template</h3><label>Marketing template<select bind:value={templateId} onchange={()=>{mapping=' ';notice='';imageSelected='';imagePreview=null;imageOpen=false;}}><option value="">Select approved template</option>{#each templates as t(t.id)}<option value={t.id}>{t.name} · {t.language}</option>{/each}</select></label>{#if chosen}<p class="preview">{chosen.body}</p>{#if chosen.name==='wellwith_exhibition_app_install_v1'}<div class="image-choice"><b>Template header image</b><small>Select a registered image or upload your own JPG/PNG (up to 5 MB) when the approved template requires an image.</small><button disabled={busy} onclick={()=>void loadImages()}>{imageOpen?'Refresh saved images':'Choose saved image or upload'}</button>{#if imageOpen}<label>Saved image<select value={imageSelected} disabled={busy} onchange={e=>{if(e.currentTarget.value)void selectImage(e.currentTarget.value);else{imageSelected='';imagePreview=null;}}}><option value="">Select image</option>{#each imageItems as item(item.id)}<option value={item.id}>{item.name}</option>{/each}</select></label><label>Upload JPG or PNG<input type="file" accept="image/jpeg,image/png" disabled={busy} onchange={e=>void uploadImage(e)}/></label>{/if}{#if imagePreview}<img src={'data:'+imagePreview.mimeType+';base64,'+imagePreview.base64} alt={'Selected campaign image: '+imagePreview.name}/><small>{imagePreview.name} · exact verified image</small><button disabled={busy} onclick={()=>{imageSelected='';imagePreview=null;}}>Remove selected image</button>{/if}</div>{/if}{/if}</div>
+ <div class="panel"><h3>1 · Choose approved template</h3><label>Marketing template<select bind:value={templateId} onchange={()=>{mapping=' ';notice='';imageSelected='';imagePreview=null;imageOpen=false;imageError='';imageStatus='';imageProgress=null;imageFileName='';}}><option value="">Select approved template</option>{#each templates as t(t.id)}<option value={t.id}>{t.name} · {t.language}</option>{/each}</select></label>{#if chosen}<p class="preview">{chosen.body}</p>{#if chosen.name==='wellwith_exhibition_app_install_v1'}<div class="image-choice"><b>Template header image</b><small>Select a registered image or upload your own JPG/PNG (up to 5 MB) when the approved template requires an image.</small><button disabled={busy} onclick={()=>void loadImages()}>{imageOpen?'Refresh saved images':'Choose saved image or upload'}</button>{#if imageOpen}<label>Saved image<select value={imageSelected} disabled={busy} onchange={e=>{if(e.currentTarget.value)void selectImage(e.currentTarget.value);else{imageSelected='';imagePreview=null;}}}><option value="">Select image</option>{#each imageItems as item(item.id)}<option value={item.id}>{item.name}</option>{/each}</select></label><label>Upload JPG or PNG<input type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png" disabled={busy} onchange={e=>void uploadImage(e)}/></label>{#if imageFileName}<small>Selected file: {imageFileName}</small>{/if}{/if}{#if imageStatus}<p role="status" class="image-status">{imageStatus}{#if imageProgress!==null} · {imageProgress}%{/if}</p>{/if}{#if imageError}<p class="warning" role="alert">{imageError}</p>{/if}{#if imagePreview}<img src={'data:'+imagePreview.mimeType+';base64,'+imagePreview.base64} alt={'Selected campaign image: '+imagePreview.name}/><small>{imagePreview.name} · exact verified image</small><button disabled={busy} onclick={()=>{imageSelected='';imagePreview=null;}}>Remove selected image</button>{/if}</div>{/if}{/if}</div>
  <div class="panel"><h3>2 · Audience</h3><label>Customer group<select bind:value={audience} onchange={changeAudience}><option value="exhibitions_all">All exhibitions</option><option value="exhibitions_selected">Selected exhibitions</option><option value="customers_all" disabled>All eligible customers · not yet available</option><option value="store" disabled>Store customers · not yet available</option><option value="online" disabled>Online customers · not yet available</option><option value="custom_list" disabled>Custom list · not yet available</option></select></label>
  {#if audience==='exhibitions_selected'}<div class="event-list">{#each events as e(e.id)}<label class="tick"><input type="checkbox" value={e.id} bind:group={selectedIds}/><span>{e.eventName}<small>{e.startDate} – {e.endDate}{e.legacy?' · legacy review required':''}</small></span></label>{/each}</div>{/if}
  {#if audience==='exhibitions_all'}<ExhibitionInstallCrossEventReview events={chosenEvents}/>{/if}</div>
