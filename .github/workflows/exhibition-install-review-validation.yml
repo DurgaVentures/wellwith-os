@@ -13,6 +13,7 @@ on:
       - 'tests/whatsapp-reviewed-templates.browser.mjs'
       - 'functions/src/whatsapp/exhibitionBroadcast*.ts'
       - 'functions/src/whatsapp/reusableBroadcast*.ts'
+      - 'functions/src/whatsapp/marketingMessagesTransport.ts'
       - 'functions/test/reusableBroadcast.emulator.mjs'
       - 'src/modules/whatsapp/ReusableListCampaign.svelte'
       - 'functions/src/whatsapp/exhibitionDatedRosterAudit.ts'

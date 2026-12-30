@@ -14,3 +14,50 @@ test('registered owner capability requires actual scope and approval; private co
  const {initializeTestEnvironment,assertFails}=await import('@firebase/rules-unit-testing');const {doc,getDoc,setDoc}=await import('firebase/firestore');const {readFileSync}=await import('node:fs');const env=await initializeTestEnvironment({projectId:project,firestore:{host:'127.0.0.1',port:18496,rules:readFileSync(new URL('../../firestore.rules',import.meta.url),'utf8')}});
  try{for(const ctx of [env.authenticatedContext(uid,{role:'owner'}),env.authenticatedContext('fixture-super',{role:'super_admin'}),env.authenticatedContext('fixture-cashier',{role:'cashier'}),env.authenticatedContext('customer',{role:'customer'}),env.unauthenticatedContext()])for(const collection of ['whatsappReusableMarketingGrants','whatsappReusableMarketingScopeReceipts','whatsappReusableMarketingDeliveryGuards']){const client=doc(ctx.firestore(),collection,'fixture');await assertFails(getDoc(client));await assertFails(setDoc(client,{forged:true}));}}finally{await env.cleanup();}
 });
+
+test('MM API hard-OFF registered route and synthetic strict transport proof preserve legacy attempts and STOP',async t=>{
+ const {MM_MARKETING_RELEASE_ENABLED,readMarketingMessagesOnboarding}=await import('../lib/whatsapp/marketingMessagesTransport.js');
+ const {manageWhatsAppBroadcastCentre}=await import('../lib/whatsapp/exhibitionBroadcastCallable.js');
+ assert.equal(MM_MARKETING_RELEASE_ENABLED,false);process.env.WHATSAPP_PHONE_NUMBER_ID=line;process.env.WHATSAPP_ACCESS_TOKEN='fixture-mm-token';
+ let mmPosts=0,requests=[],state='PENDING_INTERNAL_SETUP',badLine=false,unknown=false;
+ const fake=async(url,opts)=>{const u=new URL(url);requests.push(u.pathname);assert.equal(u.origin,'https://graph.facebook.com');
+  if(opts?.method==='POST'){mmPosts++;assert.equal(u.pathname,'/v27.0/'+line+'/marketing_messages');assert.equal(opts.redirect,'error');const body=JSON.parse(opts.body);assert.equal(body.product_policy,'STRICT');assert.equal(body.type,'template');assert.equal(body.to,'916999999901');assert.equal(body.template.components[0].parameters[0].text,'Fixture Event');assert.match(body.biz_opaque_callback_data,/^ww-broadcast:[a-f0-9]{64}$/);assert.equal(Object.hasOwn(body,'bid_spec'),false);assert.equal(Object.hasOwn(body,'message_activity_sharing'),false);if(unknown)throw Error('synthetic unknown');return new Response(JSON.stringify({messages:[{id:'wamid.fixtureMM'+mmPosts}],contacts:[{wa_id:body.to}]}));}
+  if(u.pathname.endsWith('/phone_numbers'))return new Response(JSON.stringify({data:[{id:badLine?'789':line}]}));
+  if(u.pathname.endsWith('/message_templates'))return new Response(JSON.stringify({data:[actual]}));
+  assert.equal(u.pathname,'/v27.0/'+WHATSAPP_BUSINESS_ACCOUNT_ID);assert.equal(u.searchParams.get('fields'),'id,marketing_messages_onboarding_status');return new Response(JSON.stringify({id:WHATSAPP_BUSINESS_ACCOUNT_ID,marketing_messages_onboarding_status:state}));
+ };
+ const centre=(actor,role,action,fields={})=>manageWhatsAppBroadcastCentre.run({auth:{uid:actor,token:{role}},data:{action,...fields}});
+ t.mock.method(globalThis,'fetch',fake);
+ const status=await centre(uid,claim,'marketingTransportStatus');assert.deepEqual(status,{status:'PENDING_INTERNAL_SETUP',ready:false,lineVerified:false,releaseEnabled:false,sendEnabled:false});
+ await assert.rejects(()=>centre('fixture-cashier','cashier','marketingTransportStatus'));assert.equal(requests.length,1);
+ state='ONBOARDED';badLine=true;assert.equal((await readMarketingMessagesOnboarding('fixture-mm-token',line,fake)).ready,false);badLine=false;assert.equal((await centre(uid,claim,'marketingTransportStatus')).ready,true);
+ const q={list,requestId:'mm-fixture-campaign',templateId:template.id,mapping:'exhibition_name',transport:'marketing_messages'};
+ const before=requests.length,denied=await centre(uid,claim,'reviewReusableCampaign',{input:q});assert.equal(denied.reason,'marketing_messages_unavailable');assert.equal(requests.length,before);
+ // Existing previous synthetic STOP is preserved until explicitly removed for this fixture; same delivery guard remains.
+ assert.equal((await reviewReusableQueue(db,uid,claim,line,q,template)).count,0);
+ await db.doc('whatsappAdStops/'+hash(line+':916999999901')).delete();
+ const review=await reviewReusableQueue(db,uid,claim,line,q,template),cloud=await reviewReusableQueue(db,uid,claim,line,{...q,transport:undefined},template);
+ assert.equal(review.count,1);assert.equal(review.transport,'marketing_messages');assert.notEqual(review.digest,cloud.digest);
+ const c={digest:review.digest,count:review.count,confirmed:true,scopeConfirmed:true,templateDigest:template.digest};
+ await assert.rejects(()=>stageReusableQueueCore(db,uid,claim,line,q,template,c),/release is OFF/);
+ assert.equal((await stageReusableQueue(db,uid,claim,line,q,template,c)).state,'release_disabled');
+ await assert.rejects(()=>stageReusableQueueCore(db,uid,claim,line,{...q,transport:undefined},template,c,true),/changed/);
+ const staged=await stageReusableQueueCore(db,uid,claim,line,q,template,c,true);await assert.rejects(()=>approveReusableQueueCore(db,uid,claim,line,staged.id,template,c),/release is OFF/);
+ await assert.rejects(()=>stageReusableQueueCore(db,uid,claim,line,{...q,transport:undefined},template,c,true),/already used/);
+ await approveReusableQueueCore(db,uid,claim,line,staged.id,template,c,true);
+ await assert.rejects(()=>sendReusableQueueBatch(db,uid,claim,line,staged.id,'fixture-mm-token',fake),/No Cloud API fallback/);
+ state='PENDING_INTERNAL_SETUP';await assert.rejects(()=>sendReusableQueueBatchCore(db,uid,claim,line,staged.id,'fixture-mm-token',fake,true),/No Cloud API fallback/);assert.equal(mmPosts,0);
+ state='ONBOARDED';assert.equal((await sendReusableQueueBatchCore(db,uid,claim,line,staged.id,'fixture-mm-token',fake,true)).attempted,1);assert.equal(mmPosts,1);
+ const r=(await db.collection('whatsappBroadcastCampaigns/'+staged.id+'/recipients').get()).docs[0].data();
+ assert.equal((await db.doc('whatsappBroadcastAttempts/'+r.attemptId).get()).get('transport'),'marketing_messages');
+ assert.equal((await db.doc('whatsappBroadcastCampaigns/'+staged.id).get()).get('transport'),'marketing_messages');
+ const statusData={id:r.providerMessageId,recipient_id:'91'+r.mobile,status:'delivered',timestamp:String(Math.floor(Date.now()/1000))};
+ assert.equal(await db.runTransaction(tx=>captureBroadcastProviderStatus(db,tx,WHATSAPP_BUSINESS_ACCOUNT_ID,line,{...statusData,pricing:{category:'marketing'}})),false);
+ assert.equal(await db.runTransaction(tx=>captureBroadcastProviderStatus(db,tx,WHATSAPP_BUSINESS_ACCOUNT_ID,line,{...statusData,pricing:{category:'marketing_lite'}})),true);
+ const next={...q,requestId:'mm-unknown-fixture'},rev=await reviewReusableQueue(db,uid,claim,line,next,template),re={...c,digest:rev.digest,count:rev.count};
+ const r2=await stageReusableQueueCore(db,uid,claim,line,next,template,re,true);await approveReusableQueueCore(db,uid,claim,line,r2.id,template,re,true);unknown=true;
+ assert.equal((await sendReusableQueueBatchCore(db,uid,claim,line,r2.id,'fixture-mm-token',fake,true)).attempted,1);assert.equal(mmPosts,2);
+ assert.equal((await sendReusableQueueBatchCore(db,uid,claim,line,r2.id,'fixture-mm-token',fake,true)).attempted,0);assert.equal(mmPosts,2);
+ assert.equal((await reviewReusableQueue(db,uid,claim,line,{...q,requestId:'mm-next-after-unknown'},template)).count,0);
+ assert.equal(requests.some(x=>x.endsWith('/messages')),false);
+});

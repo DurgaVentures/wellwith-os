@@ -23,10 +23,13 @@ test('registered correction endpoints have one explicit production deploy target
   assert.equal(new Set(targets).size, targets.length, 'full deploy targets are unique');
   const scoped = deploymentBatches(production[0][1], 'scoped').flat();
   assert.deepEqual(scoped, ["functions:readCrmCallingQueuePage","functions:manageMyCrmAlerts","functions:manageCrmReorderFollowUps","functions:manageOnlineOrders","functions:syncCustomerOrderDispatchStatus","functions:correctCrmLeadRecords","functions:manageWhatsAppCrmLeadWorkflow","functions:captureWhatsAppCrmLead","functions:manageWhatsAppSalesDesk","functions:getWhatsAppCrmLeadContext","functions:scheduleCrmReorderFromDelivery","functions:syncCrmReorderLeadAssignment","functions:flagCrmOverdueFollowUps","functions:reassignStaleCrmLeads","functions:manageCrmAutomation"]);
+  const mmScoped = deploymentBatches(production[0][1], 'scoped', 'reviewed_marketing_messages_off_capability').flat();
+  assert.deepEqual(mmScoped, ['functions:whatsappWebhook','functions:manageCustomerLists','functions:manageWhatsAppBroadcastCentre']);
   const entry = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
   for (const name of ['correctInvoice', 'manageInvoicePeriod', 'returnCorrectedInvoice']) {
     assert.match(entry, new RegExp('export \\{[^}]*\\b' + name + '\\b[^}]*\\} from'));
     assert.equal(targets.filter((t) => t === 'functions:' + name).length, 1);
     assert.equal(scoped.includes('functions:' + name), false);
+    assert.equal(mmScoped.includes('functions:' + name), false);
   }
 });

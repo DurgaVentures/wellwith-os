@@ -10,7 +10,8 @@ const SCOPED_TARGETS=["functions:readCrmCallingQueuePage","functions:manageMyCrm
 const REVIEWED_SCOPE_KIND='reviewed_crm_telecalling_stage3';
 const CLEANUP_KIND='reviewed_crm_legacy_cleanup',CLEANUP_BEFORE='9c1ed8acfdf26efc8b5a6b99bcd695e0a5436630',CLEANUP_TARGETS=['functions:correctCrmLeadRecords'];
 const INTAKE_KIND='reviewed_whatsapp_only_intake',INTAKE_BEFORE='0ad8478bb5320970e74f1aa1e67c64c74c6fd9b7',INTAKE_TARGETS=[TRIGGER,'functions:storeCashCheckout','functions:replaceStoreInvoiceWithExhibition','functions:correctCrmLeadRecords','functions:manageWhatsAppSalesDesk'];
-function scopeDefinition(kind){return kind===REVIEWED_SCOPE_KIND?{before:REVIEWED_BEFORE,targets:SCOPED_TARGETS}:kind===CLEANUP_KIND?{before:CLEANUP_BEFORE,targets:CLEANUP_TARGETS}:kind===INTAKE_KIND?{before:INTAKE_BEFORE,targets:INTAKE_TARGETS}:null;}
+const MM_KIND='reviewed_marketing_messages_off_capability',MM_BEFORE='33eadce766a6b6021bc406a49e342ff8b20cf8ed',MM_TARGETS=['functions:whatsappWebhook','functions:manageCustomerLists','functions:manageWhatsAppBroadcastCentre'];
+function scopeDefinition(kind){return kind===REVIEWED_SCOPE_KIND?{before:REVIEWED_BEFORE,targets:SCOPED_TARGETS}:kind===CLEANUP_KIND?{before:CLEANUP_BEFORE,targets:CLEANUP_TARGETS}:kind===INTAKE_KIND?{before:INTAKE_BEFORE,targets:INTAKE_TARGETS}:kind===MM_KIND?{before:MM_BEFORE,targets:MM_TARGETS}:null;}
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const exact=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&new Set(a).size===a.length&&a.slice().sort().every((v,i)=>v===b.slice().sort()[i]);
 const reviewed=()=>JSON.parse(readFileSync(new URL('./functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
