@@ -1,0 +1,55 @@
+import {test,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {initializeApp,deleteApp} from 'firebase-admin/app';
+import {getFirestore} from 'firebase-admin/firestore';
+import {manageAutomationWorkflowDraft} from '../lib/whatsapp/automationWorkflowDrafts.js';
+import {publishVisualWorkflowReview} from '../lib/whatsapp/automationWorkflowPublication.js';
+if(!process.env.FIRESTORE_EMULATOR_HOST)throw Error('Emulator required');
+const app=initializeApp({projectId:'demo-visual-publication-review'}),db=getFirestore(app),scope={accountId:'1024692244044681',phoneNumberId:'1234'};
+after(async()=>{await db.terminate();await deleteApp(app)});
+const n=(id,type,kind,config={})=>({id,type,position:{x:0,y:0},data:{kind,config}});
+const graph={schemaVersion:1,name:'Synthetic immutable review',nodes:[n('start','trigger','whatsapp.inbound',{match:'any',value:''}),n('reply','action','whatsapp.interactive',{body:'Choose',productId:'',header:{kind:'none',mediaId:''},buttons:[{id:'again',title:'Again'},{id:'done',title:'Done'}]}),n('end','action','end')],edges:[
+{id:'e1',source:'start',sourceHandle:'next',target:'reply',targetHandle:'in'},
+{id:'e2',source:'reply',sourceHandle:'button:again',target:'reply',targetHandle:'in'},
+{id:'e3',source:'reply',sourceHandle:'button:done',target:'end',targetHandle:'in'}]};
+const id=(i)=>'10000000-0000-4000-8000-'+String(i).padStart(12,'0');
+test('private immutable review CAS, replay, conflict, role and scope gates; no queue or activation',async()=>{
+ await db.doc('users/synthetic-owner').set({status:'active',role:'owner'});await db.doc('users/synthetic-other').set({status:'inactive',role:'owner'});
+ const ref=db.doc('automationWorkflows/'+id(1)),save={action:'save',workflowId:id(1),requestId:id(2),expectedRevision:0,graph};
+ await manageAutomationWorkflowDraft(db,'synthetic-owner','owner',scope,save);
+ const original=(await ref.collection('versions').doc('draft-1').get()).data();
+ const p={workflowId:id(1),requestId:id(3),expectedRevision:1,expectedDigest:(await ref.get()).get('draftDigest'),expectedPublicationVersion:0};
+ const call=(input=p)=>publishVisualWorkflowReview(db,'synthetic-owner','owner',scope,input);
+ await assert.rejects(publishVisualWorkflowReview(db,'synthetic-other','owner',scope,p),/owner required/);
+ await assert.rejects(publishVisualWorkflowReview(db,'synthetic-owner','owner',{...scope,phoneNumberId:'9999'},p),/scope/);
+ await assert.rejects(call({...p,expectedDigest:'a'.repeat(64)}),/integrity/);
+ const owner=input=>manageAutomationWorkflowDraft(db,'synthetic-owner','owner',scope,input);
+ const review=await owner({action:'reviewPublication',workflowId:id(1),expectedRevision:1});assert.deepEqual(review.issues,[]);assert.equal(review.digest,p.expectedDigest);assert.equal(review.executionEnabled,false);
+ assert.equal((await ref.collection('versions').get()).size,1);
+ await assert.rejects(owner({action:'publish',...p,confirmed:false}),/Invalid/);
+ const publish={action:'publish',...p,confirmed:true};
+ const [a,b]=await Promise.all([owner(publish),owner(publish)]);assert.equal(a.publicationVersion,1);assert.equal(b.publicationVersion,1);assert.equal([a,b].filter(x=>x.replayed).length,1);
+ await assert.rejects(call({...p,requestId:id(4)}),/integrity/);
+ await assert.rejects(call({...p,expectedDigest:'a'.repeat(64)}),/receipt/);
+ assert.deepEqual((await ref.collection('versions').doc('draft-1').get()).data(),original);
+ const pub=await ref.collection('versions').doc('published-1').get();assert.equal(pub.get('kind'),'published_review');assert.equal(pub.get('executionEnabled'),false);assert.equal(pub.get('publicationEnabled'),false);assert.deepEqual(pub.get('graph'),graph);
+ const state=await ref.get();assert.equal(state.get('activationState'),'off');assert.equal(state.get('activeVersion'),null);assert.equal(state.get('activationEpoch'),0);
+ assert.equal((await ref.collection('versions').get()).size,2);
+ assert.deepEqual((await owner({action:'history',workflowId:id(1),beforeRevision:null})).versions.map(v=>v.revision),[1]);
+ assert.match((await owner({action:'reviewPublication',workflowId:id(1),expectedRevision:1})).issues.join(' '),/already published/);
+ await assert.rejects(owner({action:'setArchived',workflowId:id(1),requestId:id(5),expectedRevision:1,expectedArchived:false,archived:true}),/cannot be archived/);
+ const save2={...save,requestId:id(6),expectedRevision:1,graph:{...graph,name:'Second draft revision'}};assert.equal((await owner(save2)).draftRevision,2);
+ assert.equal((await ref.get()).get('publicationVersion'),1);assert.deepEqual((await ref.collection('versions').doc('published-1').get()).data(),pub.data());
+ const review2=await owner({action:'reviewPublication',workflowId:id(1),expectedRevision:2});assert.equal(review2.publicationVersion,1);
+ const restore={action:'restore',workflowId:id(1),requestId:id(7),expectedRevision:2,sourceRevision:1};await owner(restore);
+ await assert.rejects(owner({action:'publish',workflowId:id(1),requestId:id(8),expectedRevision:2,expectedDigest:review2.digest,expectedPublicationVersion:1,confirmed:true}),/Draft changed/);
+ const review3=await owner({action:'reviewPublication',workflowId:id(1),expectedRevision:3});assert.deepEqual(review3.issues,[]);
+ assert.equal((await owner({action:'publish',workflowId:id(1),requestId:id(9),expectedRevision:3,expectedDigest:review3.digest,expectedPublicationVersion:1,confirmed:true})).publicationVersion,2);
+ assert.deepEqual((await owner({action:'history',workflowId:id(1),beforeRevision:null})).versions.map(v=>v.revision),[3,2,1]);
+ assert.deepEqual((await ref.collection('versions').doc('published-1').get()).data(),pub.data());
+ const archiveId=id(10);await owner({...save,workflowId:archiveId,requestId:id(11)});await owner({action:'setArchived',workflowId:archiveId,requestId:id(12),expectedRevision:1,expectedArchived:false,archived:true});
+ await assert.rejects(owner({action:'reviewPublication',workflowId:archiveId,expectedRevision:1}),/scope/);
+ await db.doc('automationWorkflows/'+archiveId).update({archived:false,deletionLocked:true});
+ await assert.rejects(owner({action:'reviewPublication',workflowId:archiveId,expectedRevision:1}),/scope/);
+ assert.equal((await db.collection('whatsappLinearWorkflowOutbox').get()).size,0);assert.equal((await db.collection('automationWorkflowRuntime').get()).size,0);
+});

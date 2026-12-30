@@ -6,6 +6,7 @@ import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 import {parseGraph,validateGraph,simulateGraph} from './automationWorkflowModel.js';
+import {reviewVisualWorkflowPublication,publishVisualWorkflowReview} from './automationWorkflowPublication.js';
 const phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
 type Scope={accountId:string;phoneNumberId:string};
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -26,20 +27,29 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   if(i.beforeId){const cursor=await root.doc(i.beforeId).get();if(!cursor.exists||cursor.get('scopeKey')!==scopeKey)throw held('Draft list cursor changed.');q=q.startAfter(cursor);}
   const rows=await q.limit(51).get();
   if(!active((await actor.get()).data(),role))throw denied();
-  return {workflows:rows.docs.slice(0,50).map(d=>({id:d.id,name:d.get('name'),draftRevision:d.get('draftRevision'),activationState:'off',archived:d.get('archived')===true})),hasMore:rows.size>50,nextBeforeId:rows.size>50?rows.docs[49].id:null,executionEnabled:false};
+  return {workflows:rows.docs.slice(0,50).map(d=>({id:d.id,name:d.get('name'),draftRevision:d.get('draftRevision'),activationState:'off',archived:d.get('archived')===true,publicationVersion:d.get('publicationVersion')??0,publishedDraftRevision:d.get('publishedDraftRevision')??null})),hasMore:rows.size>50,nextBeforeId:rows.size>50?rows.docs[49].id:null,executionEnabled:false};
  }
  if(i?.action==='validate'||i?.action==='simulate'){
   if(!exact(i,['action','graph']))throw invalid();const graph=parseGraph(i.graph);if(!graph)throw invalid();
   return i.action==='validate'?{issues:validateGraph(graph),executionEnabled:false}:simulateGraph(graph);
  }
- if(!['get','save','history','restore','setArchived'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
+ if(!['get','save','history','restore','setArchived','reviewPublication','publish'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
  const ref=root.doc(i.workflowId);
- const off=(r:any)=>r.exists&&r.get('scopeKey')===scopeKey&&r.get('activationState')==='off'&&r.get('activeVersion')===null&&r.get('publicationVersion')===0;
+ const off=(r:any)=>r.exists&&r.get('scopeKey')===scopeKey&&r.get('activationState')==='off'&&r.get('activeVersion')===null&&r.get('activationEpoch')===0&&r.get('deletionLocked')!==true&&Number.isSafeInteger(r.get('publicationVersion'))&&r.get('publicationVersion')>=0&&r.get('publicationVersion')<1000000;
+ if(i.action==='reviewPublication'){
+  if(!exact(i,['action','workflowId','expectedRevision']))throw invalid();
+  return reviewVisualWorkflowPublication(db,uid,role,scope,i.workflowId,i.expectedRevision);
+ }
+ if(i.action==='publish'){
+  if(!exact(i,['action','workflowId','requestId','expectedRevision','expectedDigest','expectedPublicationVersion','confirmed'])||i.confirmed!==true)throw invalid();
+  try{await root.where('scopeKey','==',scopeKey).orderBy('updatedAt','desc').limit(1).get();}catch{throw held('Workflow draft storage or index is not ready.');}
+  return publishVisualWorkflowReview(db,uid,role,scope,{workflowId:i.workflowId,requestId:i.requestId,expectedRevision:i.expectedRevision,expectedDigest:i.expectedDigest,expectedPublicationVersion:i.expectedPublicationVersion});
+ }
  if(i.action==='setArchived'){
   if(!exact(i,['action','workflowId','requestId','expectedRevision','expectedArchived','archived'])||!uuid(i.requestId)||!Number.isSafeInteger(i.expectedRevision)||i.expectedRevision<1||typeof i.archived!=='boolean'||typeof i.expectedArchived!=='boolean'||i.archived===i.expectedArchived)throw invalid();
   try{await root.where('scopeKey','==',scopeKey).orderBy('updatedAt','desc').limit(1).get();}catch{throw held('Workflow draft storage or index is not ready.');}
   const receipt=ref.collection('receipts').doc(hash([uid,i.requestId])),fingerprint=hash([scopeKey,'archive',i.expectedRevision,i.expectedArchived,i.archived]);
-  return db.runTransaction(async tx=>{const [a,r,prior]=await Promise.all([tx.get(actor),tx.get(ref),tx.get(receipt)]);if(!active(a.data(),role))throw denied();if(!off(r))throw held('Draft unavailable.');
+  return db.runTransaction(async tx=>{const [a,r,prior]=await Promise.all([tx.get(actor),tx.get(ref),tx.get(receipt)]);if(!active(a.data(),role))throw denied();if(!off(r)||r.get('publicationVersion')!==0)throw held('Published configuration cannot be archived.');
    if(prior.exists){if(prior.get('fingerprint')!==fingerprint)throw held('Request ID already used.');return {id:ref.id,draftRevision:prior.get('revision'),archived:prior.get('archived'),executionEnabled:false,replayed:true};}
    if(r.get('draftRevision')!==i.expectedRevision||(r.get('archived')===true)!==i.expectedArchived)throw held('Draft changed. Reopen it before archiving.');
    const stamp=FieldValue.serverTimestamp();tx.update(ref,{archived:i.archived,archivedAt:i.archived?stamp:null,archivedBy:i.archived?uid:null,lastArchiveChangeAt:stamp,lastArchiveChangeBy:uid,updatedAt:stamp,updatedBy:uid});tx.create(receipt,{fingerprint,revision:i.expectedRevision,archived:i.archived,createdAt:stamp,actorUid:uid});
@@ -56,7 +66,7 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
  }
  if(i.action==='get'){
   if(!exact(i,['action','workflowId']))throw invalid();
-  return db.runTransaction(async tx=>{const [a,r]=await Promise.all([tx.get(actor),tx.get(ref)]);if(!active(a.data(),role))throw denied();if(!r.exists||r.get('scopeKey')!==scopeKey||r.get('activationState')!=='off'||r.get('activeVersion')!==null)throw held('Draft unavailable.');const g=parseGraph(r.get('draftGraph'));if(!g||hash(g)!==r.get('draftDigest'))throw held('Draft integrity needs review.');return {id:ref.id,draftRevision:r.get('draftRevision'),graph:g,archived:r.get('archived')===true,executionEnabled:false};});
+  return db.runTransaction(async tx=>{const [a,r]=await Promise.all([tx.get(actor),tx.get(ref)]);if(!active(a.data(),role))throw denied();if(!r.exists||r.get('scopeKey')!==scopeKey||r.get('activationState')!=='off'||r.get('activeVersion')!==null)throw held('Draft unavailable.');const g=parseGraph(r.get('draftGraph'));if(!g||hash(g)!==r.get('draftDigest'))throw held('Draft integrity needs review.');return {id:ref.id,draftRevision:r.get('draftRevision'),graph:g,archived:r.get('archived')===true,publicationVersion:r.get('publicationVersion'),publishedDraftRevision:r.get('publishedDraftRevision')??null,executionEnabled:false};});
  }
  const restoring=i.action==='restore';
  if(!(restoring?exact(i,['action','workflowId','requestId','expectedRevision','sourceRevision'])&&Number.isSafeInteger(i.sourceRevision)&&i.sourceRevision>0&&i.sourceRevision<i.expectedRevision:exact(i,['action','workflowId','requestId','expectedRevision','graph']))||!uuid(i.requestId)||!Number.isSafeInteger(i.expectedRevision)||i.expectedRevision<0||i.expectedRevision>=999999)throw invalid();
@@ -77,7 +87,7 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   if((r.exists?r.get('draftRevision'):0)!==i.expectedRevision)throw held('Draft changed. Reopen it before saving.');
   const revision=i.expectedRevision+1,version=ref.collection('versions').doc('draft-'+revision),stamp=FieldValue.serverTimestamp();
   tx.create(version,{schemaVersion:1,kind:'draft_snapshot',revision,scopeKey,graph,digest,createdAt:stamp,createdBy:uid,publicationEnabled:false,executionEnabled:false,...(restoring?{restoredFromRevision:i.sourceRevision}:{})});
-  const data={schemaVersion:1,scopeKey,scope,name:graph.name,draftRevision:revision,draftDigest:digest,draftGraph:graph,publicationVersion:0,activeVersion:null,activationState:'off',activationEpoch:0,updatedAt:stamp,updatedBy:uid};
+  const data={schemaVersion:1,scopeKey,scope,name:graph.name,draftRevision:revision,draftDigest:digest,draftGraph:graph,publicationVersion:r.exists?r.get('publicationVersion'):0,activeVersion:null,activationState:'off',activationEpoch:0,updatedAt:stamp,updatedBy:uid};
   if(r.exists)tx.update(ref,data);else tx.create(ref,{...data,createdAt:stamp,createdBy:uid});
   tx.create(receipt,{fingerprint,revision,createdAt:stamp,actorUid:uid});
   return {id:ref.id,draftRevision:revision,executionEnabled:false,replayed:false};
