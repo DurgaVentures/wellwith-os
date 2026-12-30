@@ -23,6 +23,10 @@ const windowMs=24*60*60*1000;
 const approvedAd=(v:unknown):v is string=>adId(v);
 const stop=(v:unknown)=>typeof v==='string'&&['stop','unsubscribe','stop messages','stop invoices','stop all'].includes(v.trim().toLowerCase());
 
+/** Signed exact-ad first message may contain customer-edited text. No arbitrary
+ * referral, reply context, control characters, or opt-out command is eligible. */
+export const validFirstAdText=(v:unknown):v is string=>typeof v==='string'&&v.trim().length>0&&v.length<=1024&&!/[\x00-\x1f\x7f]/.test(v)&&!stop(v);
+export const validAdClick=(v:unknown):v is string=>opaque(v,1024);
 export type ReviewedOffer={mrpPaise:number;prepaidPaise:number;revision:number};
 export function validReviewedOffer(o:unknown):o is ReviewedOffer{const x=o as ReviewedOffer|undefined;return !!x&&positive(x.mrpPaise)&&positive(x.prepaidPaise)&&positive(x.revision)&&x.mrpPaise-x.prepaidPaise===10000;}
 export const sameOffer=(a:unknown,b:unknown)=>validReviewedOffer(a)&&validReviewedOffer(b)&&a.mrpPaise===b.mrpPaise&&a.prepaidPaise===b.prepaidPaise&&a.revision===b.revision;
@@ -66,7 +70,7 @@ export function acceptReply(state:State,receipt:{revision:number;replyHash:strin
  return {...state,pendingReplyHash:null,lastOutboundWamid:receipt.wamid,lastOutboundAtMs:receipt.acceptedAtMs,lastOutboundReplyHash:receipt.replyHash};
 }
 export function firstWelcome(g:Gate,e:SignedInbound,proof:{firstEverInbound:boolean;alreadyClaimed:boolean;seenEvent:boolean;withdrawn:boolean;leadResult:string;binding:Binding},now:number){
- if(!fresh(g,e,now)||e.type!=='text'||e.text!==g.exactPrefill||e.referral?.source_type!=='ad'||!approvedAd(e.referral.source_id)||!g.adIds.includes(e.referral.source_id)||!opaque(e.referral.ctwa_clid,1024))return skip('unverified_ad_or_window');
+ if(!fresh(g,e,now)||e.type!=='text'||!validFirstAdText(e.text)||e.contextWamid!==undefined&&e.contextWamid!==''||e.referral?.source_type!=='ad'||!approvedAd(e.referral.source_id)||!g.adIds.includes(e.referral.source_id)||!validAdClick(e.referral.ctwa_clid))return skip('unverified_ad_or_window');
  if(!proof.firstEverInbound||proof.alreadyClaimed||proof.seenEvent||proof.withdrawn)return skip('not_new_or_suppressed');
  if(!['created_assigned','created_unassigned','existing_lead'].includes(proof.leadResult)||!bindingValid(proof.binding))return team('identity_or_crm_review');
  const state:State={paymentMode:g.paymentMode,providerBindingHash:g.providerBindingHash,offer:{...g.offer},stage:'welcome',revision:0,gateVersion:g.version,accountId:e.accountId,waId:e.waId,phoneNumberId:e.phoneNumberId,conversationId:e.conversationId,leadId:proof.binding.leadId,customerId:proof.binding.customerId,product:{...g.product},lastInboundMs:e.atMs,lastInboundId:e.messageId,lastOutboundWamid:'',lastOutboundAtMs:null,lastOutboundReplyHash:null,pendingReplyHash:null};
