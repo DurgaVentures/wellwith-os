@@ -1,36 +1,32 @@
 {
-  "before": "7d312b609ae8c64e1b847074ae92458d3ec660aa",
-  "reviewedSourceHead": "4ad1287a4a8acff992ff7001f461e05e7681b6de",
-  "previousProductionBase": "7d312b609ae8c64e1b847074ae92458d3ec660aa",
-  "previousProductionScopeJob": 163195956318,
-  "reviewedExports": [
-    "manageWhatsAppMedia"
-  ],
+  "before": "599cabf5d6c6f930bb9fffd8f50d56376cdb5751",
+  "reviewedSourceHead": "2d616b42851d01b8a75d719612074cde9fed93ea",
+  "previousVerifiedProduction": "599cabf5d6c6f930bb9fffd8f50d56376cdb5751",
+  "reviewKind": "no_registered_runtime_change",
+  "reviewedExports": [],
   "paths": [
-    ".github/workflows/exhibition-install-review-validation.yml",
-    "functions/src/whatsapp/media.ts",
-    "functions/src/whatsapp/whatsappImageUpload.ts",
+    ".github/workflows/whatsapp-template-graph-validation.yml",
+    "functions/src/whatsapp/workflowGraphReplyPlan.ts",
+    "functions/src/whatsapp/workflowGraphSignedRuntime.ts",
     "functions/test/invoiceDeployment.test.mjs",
-    "functions/test/whatsappImageUpload.emulator.mjs",
+    "functions/test/workflowGraphModel.test.mjs",
+    "functions/test/workflowGraphSignedRuntime.emulator.mjs",
     "scripts/deploy-functions-serial.mjs",
     "scripts/functions-deploy-reviewed-scope.json",
-    "src/modules/whatsapp/WhatsAppBroadcastCentre.svelte",
-    "src/modules/whatsapp/WhatsAppMediaLibrary.svelte",
-    "src/modules/whatsapp/whatsappImageFile.ts",
+    "src/modules/whatsapp/TemplateJourneyBuilder.svelte",
     "tests/functions-deploy-serial.test.mjs",
-    "tests/whatsapp-reviewed-templates.browser.mjs"
+    "tests/whatsapp-template-graph.browser.mjs"
   ],
   "blobs": {
-    ".github/workflows/exhibition-install-review-validation.yml": "e21c4b87f9d71de3510c5a656b3928504e9c1342",
-    "functions/src/whatsapp/media.ts": "63acb17309e318afda11735a807b6115d64fccb1",
-    "functions/src/whatsapp/whatsappImageUpload.ts": "78ca9c75d21c6e5dcd73e88c01c6bd04dd576b30",
-    "functions/test/invoiceDeployment.test.mjs": "b9375df380fceb472f2b799d05abdffa1c06c5b7",
-    "functions/test/whatsappImageUpload.emulator.mjs": "ec64e4e8f18b2399b9e854f2b9a2bfe2bc7a7d88",
-    "scripts/deploy-functions-serial.mjs": "09fc35fce949cae8862bae0197c1a5f609b066e6",
-    "src/modules/whatsapp/WhatsAppBroadcastCentre.svelte": "41152d375036109b08cb2e303ee5902adf7f88d9",
-    "src/modules/whatsapp/whatsappImageFile.ts": "3bfd7cd97e5a255b2dae6b542178f14b4409aa9b",
-    "src/modules/whatsapp/WhatsAppMediaLibrary.svelte": "60ff8867c973affa7871fba98494dea93c3088f8",
-    "tests/functions-deploy-serial.test.mjs": "ebb99dfb35b22d6155e5b89b9e4f1ab19992edbf",
-    "tests/whatsapp-reviewed-templates.browser.mjs": "db39b87993854281d111516a1408697d4dca309f"
+    ".github/workflows/whatsapp-template-graph-validation.yml": "6454da593ca9abb10f740eb532d87eb27c2a2d1d",
+    "functions/src/whatsapp/workflowGraphReplyPlan.ts": "2e1ab9befa2a0d25fa042018a7eaaa01378916a5",
+    "functions/src/whatsapp/workflowGraphSignedRuntime.ts": "f15395d98f71a2c5f35cb44aae1d71cd089489ff",
+    "functions/test/invoiceDeployment.test.mjs": "060b39fc166d1940f212dd0c5873a6a5ffb1612c",
+    "functions/test/workflowGraphModel.test.mjs": "fe3294bdce5d90eb6dfaf26be9e2f928cb9bac93",
+    "functions/test/workflowGraphSignedRuntime.emulator.mjs": "b2e2a84a1a3f8de13419e22bc98b0ed10262ad26",
+    "scripts/deploy-functions-serial.mjs": "574b517de3c0606c35e4d335b595e5d75143f408",
+    "src/modules/whatsapp/TemplateJourneyBuilder.svelte": "f38ae64c12338e13a94d76d1937f6760c903a0f1",
+    "tests/functions-deploy-serial.test.mjs": "7d0216676c5c181d2f410f12159a72b045562a6f",
+    "tests/whatsapp-template-graph.browser.mjs": "c51288e5f6ba22124ca1375a19d09ea3246c7003"
   }
 }

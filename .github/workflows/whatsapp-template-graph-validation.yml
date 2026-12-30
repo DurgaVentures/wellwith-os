@@ -6,6 +6,7 @@ on:
       - 'src/modules/whatsapp/TemplateJourneyBuilder.svelte'
       - 'src/modules/whatsapp/WhatsAppWorkflows.svelte'
       - 'functions/src/whatsapp/workflowGraphModel.ts'
+      - 'functions/src/whatsapp/workflowGraphReplyPlan.ts'
       - 'functions/src/whatsapp/workflowTemplateButtons.ts'
       - 'tests/whatsapp-template-graph.browser.mjs'
       - '.github/workflows/whatsapp-template-graph-validation.yml'

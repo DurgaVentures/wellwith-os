@@ -3,6 +3,7 @@
   import GraphConfigurationPanel from './GraphConfigurationPanel.svelte';
   import {auth} from '../../services/firebase/client';
   import {validateGraphDraft,simulateGraphDraft,type GraphSample} from '../../../functions/src/whatsapp/workflowGraphModel';
+  import {reviewGraphStaticReplyBranch} from '../../../functions/src/whatsapp/workflowGraphReplyPlan';
   type ButtonMeta={index:number;kind:'reply'|'external_url'|'phone'|'unsupported';label:string};
   type TemplateMeta={id?:string;name:string;language:string;status:string;bodyVariableCount?:number;buttonMetadataState?:string;workflowButtons?:ButtonMeta[]};
   type Source={id:string;name:string;language:string;buttons:ButtonMeta[]};
@@ -53,6 +54,8 @@
     switch(kind){case 'condition':return {field:'consent'};case 'reply_text':return {text:''};case 'send_template':return {templateId:'',templateName:'',language:'',bodyVariableCount:0,parameters:[]};case 'add_tag':return {tag:''};case 'assign_team':case 'handoff':return {team:'support'};case 'collect':return {field:'name'};case 'wait':return {minutes:5};case 'simulate_payment':return {method:'razorpay_link'};default:return {};}
   };
   let sample=$state<GraphSample>({replyIndex:-1,templateId:'',language:'',windowOpen:true as boolean|null,consent:true as boolean|null,existingLead:false as boolean|null,variables:{name:'Demo Customer',address:'10 Sample Road',city:'Sample City',state:'Karnataka',pincode:'560001',product:'pulp',quantity:1},resumeWait:true,stop:false,orderConfirmed:true as boolean|null,quote:{source:'synthetic-reviewed' as const,currency:'INR' as const,sku:'pulp',quantity:1,unitPricePaise:74900,floorPaise:70000,shippingPaise:0,totalPaise:74900}});
+  const replyCandidate=$derived(reviewGraphStaticReplyBranch(copy(graph),sample.replyIndex,role));
+  const branchReasons={invalid_graph:'Complete valid connections across the graph first.',unmatched_reply:'Choose an exact quick-reply button.',unsupported_branch:'This branch uses actions outside the first text-reply test scope.',dynamic_reply:'Replace customer variables with static reviewed text for the first test.'};
   onMount(()=>{
     mounted=true;const user=auth?.currentUser;
     if(user?.uid===actorUid)void(async()=>{try{const t=await user.getIdTokenResult();if(!mounted||auth?.currentUser?.uid!==actorUid||!['owner','super_admin'].includes(String(t.claims.role)))return;role=String(t.claims.role);const raw=sessionStorage.getItem(storageKey());if(raw&&raw.length<90000){const d=JSON.parse(raw);if(validateGraphDraft(d,role).ok){graph=d;saved=true;resetSample();}}}catch{/* no role or valid local draft */}})();
@@ -177,6 +180,13 @@
     <details class="simulation"><summary>Test with fake sample input</summary>
       <p>No customer information or real payment. The fixed sample order is synthetic.</p>
       <label>Sample reply button<select bind:value={sample.replyIndex} onchange={()=>testResult=null}><option value={-1}>Select reply</option>{#each sourceReplyPorts as b}<option value={b.index}>{b.label}</option>{/each}</select></label>
+      {#if activeSource&&sample.replyIndex>=0}
+        <div class="graph-note" aria-label="Reply branch planning">
+          <strong>{replyCandidate.status==='candidate'?'Static reply candidate':'Preview only'}</strong>
+          {#if replyCandidate.status==='candidate'}<div>One text reply{replyCandidate.plan.tag?' + one tag':''} → End. No live automation is enabled.</div>{:else}<div>{branchReasons[replyCandidate.reason]} No action executes.</div>{/if}
+          <small>Planning only. A future verified owner test and approved template send are still required.</small>
+        </div>
+      {/if}
       <div class="sample-grid">{#each conditions as c}<label>{c.label}<select value={String((sample as any)[c.id])} onchange={e=>{const v=(e.currentTarget as HTMLSelectElement).value;(sample as any)[c.id]=v==='true'?true:v==='false'?false:null;testResult=null;}}><option value="true">True</option><option value="false">False</option><option value="null">Unknown</option></select></label>{/each}</div>
       <label class="sample-check"><input type="checkbox" bind:checked={sample.resumeWait} onchange={()=>testResult=null}/> Continue after sample wait</label><label class="sample-check"><input type="checkbox" bind:checked={sample.stop} onchange={()=>testResult=null}/> Sample STOP received</label><label class="sample-check"><input type="checkbox" checked={sample.orderConfirmed===true} onchange={e=>{sample.orderConfirmed=(e.currentTarget as HTMLInputElement).checked;testResult=null;}}/> Sample order confirmed</label>
       <details><summary>Edit synthetic sample values</summary><p>Use fictional data only. These values are never saved or sent.</p><div class="sample-grid">{#each variables as v}<label>Sample {v}{#if v==='quantity'}<input type="number" min="1" max="10" value={sample.variables[v]??1} oninput={e=>{sample.variables[v]=Number((e.currentTarget as HTMLInputElement).value);testResult=null;}}/>{:else}<input maxlength={v==='address'?200:100} bind:value={sample.variables[v]} oninput={()=>testResult=null}/>{/if}</label>{/each}</div></details>

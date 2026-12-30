@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {reviewGraphStaticReplyBranch} from '../lib/whatsapp/workflowGraphReplyPlan.js';
 import {validateGraphDraft,simulateGraphDraft,graphNodePorts,matchPreviewTemplateReply} from '../lib/whatsapp/workflowGraphModel.js';
 const template={id:'1001',name:'fixture_welcome',language:'en',buttons:[{index:0,kind:'reply',label:'Order Now'},{index:1,kind:'reply',label:'Product Info'},{index:2,kind:'reply',label:'Talk to Us'},{index:3,kind:'external_url',label:'Website'},{index:4,kind:'phone',label:'Call'}]};
 const node=(id,kind,config={})=>({id,kind,config}),edge=(id,from,port,to)=>({id,from,port,to});
@@ -64,4 +65,17 @@ test('exact synthetic template quick-reply payload and outbound context, never i
  for(const e of [{...event,phoneNumberId:'2001'},{...event,accountId:'1001'},{...event,message:{...event.message,from:'919900000099'}},{...event,message:{...event.message,context:{id:'wamid.foreign'}}},{...event,message:{...event.message,button:{payload:'Order Now',text:'Order Now'}}},{...event,message:{...event.message,type:'interactive',interactive:{type:'button_reply',button_reply:{id:payload,title:'Order Now'}}}}])assert.equal(matchPreviewTemplateReply(template,binding,e),null);
  assert.equal(matchPreviewTemplateReply(template,{...binding,choices:[...binding.choices,{index:3,payload:'wg1_'+'d'.repeat(32)}]},event),null);
  assert.equal(matchPreviewTemplateReply(template,{...binding,choices:[binding.choices[0],{index:1,payload},binding.choices[2]]},event),null);
+});
+
+
+test('signed-reply candidate is deterministic, exact index and one static reply plus optional tag/end only',()=>{
+ const g=structuredClone(graph);g.nodes.find(n=>n.id==='info').config.text='Thanks for asking.';
+ const direct=reviewGraphStaticReplyBranch(g,1,'owner');assert.equal(direct.status,'candidate');assert.equal(direct.plan.text,'Thanks for asking.');assert.equal(direct.plan.tag,null);assert.equal(direct.plan.executionEnabled,false);assert.equal(direct.plan.endNodeId,'end');assert.deepEqual(reviewGraphStaticReplyBranch(g,1,'super_admin'),direct);
+ g.nodes.push(node('tag','add_tag',{tag:'Product enquiry'}));g.edges.find(e=>e.from==='info').to='tag';g.edges.push(edge('e8','tag','next','end'));
+ const expected=reviewGraphStaticReplyBranch(g,1,'owner');assert.equal(expected.status,'candidate');assert.equal(expected.plan.tag,'Product enquiry');assert.equal(expected.plan.tagNodeId,'tag');assert.deepEqual(reviewGraphStaticReplyBranch(structuredClone(g),1,'owner'),expected);
+ for(const index of [3,4,-1,9,'1',NaN])assert.deepEqual(reviewGraphStaticReplyBranch(g,index,'owner'),{status:'preview_only',reason:'unmatched_reply'});
+ assert.deepEqual(reviewGraphStaticReplyBranch(g,0,'owner'),{status:'preview_only',reason:'unsupported_branch'});assert.deepEqual(reviewGraphStaticReplyBranch(g,2,'owner'),{status:'preview_only',reason:'unsupported_branch'});
+ assert.deepEqual(reviewGraphStaticReplyBranch(graph,1,'owner'),{status:'preview_only',reason:'dynamic_reply'});assert.deepEqual(reviewGraphStaticReplyBranch(g,1,'cashier'),{status:'preview_only',reason:'invalid_graph'});
+ const invalid=structuredClone(g);invalid.edges.push(edge('duplicate','info','next','end'));assert.deepEqual(reviewGraphStaticReplyBranch(invalid,1,'owner'),{status:'preview_only',reason:'invalid_graph'});
+ const second=structuredClone(g);second.nodes.push(node('extra','reply_text',{text:'another reply'}));second.edges.find(e=>e.from==='tag').to='extra';second.edges.push(edge('e9','extra','next','end'));assert.deepEqual(reviewGraphStaticReplyBranch(second,1,'owner'),{status:'preview_only',reason:'unsupported_branch'});
 });
