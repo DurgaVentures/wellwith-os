@@ -144,8 +144,11 @@ async function reserveCore(db:Firestore,id:string,scope:Scope,now:number){
  * verified signed callback. A callback may settle an unknown but never retry it. */
 async function settleCore(db:Firestore,tx:Transaction,a:SealedVisualAttempt,j:Row,p:Row,outbound:unknown,now:number,source:'response'|'signed_callback',status:'sent'|'delivered'|'read'|'failed'='sent',providerAtMs=now){
  const ref=db.doc(jobPath(a.jobId)),ar=db.doc(attemptPath(a.attemptId));
+ if(!attemptMatches(a,j,p)||!reviewedVisualAttempt(a)||j.providerAttemptStarted!==true||!pos(j.providerAttemptAtMs)||j.providerAttemptAtMs!==p.providerAttemptAtMs||now<j.providerAttemptAtMs)return false;
  const currentSeal=makeSealed(j,a.attemptId);
- if(!currentSeal||seal(currentSeal)!==seal(a)||!attemptMatches(a,j,p)||!reviewedVisualAttempt(a)||!j.providerAttemptStarted||!pos(j.providerAttemptAtMs)||j.providerAttemptAtMs!==p.providerAttemptAtMs||now<j.providerAttemptAtMs)return false;
+ if(!currentSeal||seal(currentSeal)!==seal(a)){
+  if(['send_reserved','send_unknown'].includes(j.state)&&['sending','unknown'].includes(p.state)){const sr=db.doc(sessionPath(j.conversationId)),c=(await tx.get(sr)).data();tx.update(ref,{state:'send_unknown',holdReason:'attempt_payload_integrity_changed',updatedAt:stamp()});tx.update(ar,{state:'unknown',holdReason:'attempt_payload_integrity_changed',updatedAt:stamp()});if(c?.pendingJobId===a.jobId)tx.update(sr,{state:'send_unknown',waiting:null,updatedAt:stamp()});}return false;
+ }
  if(j.state==='accepted'){
   if(!wamid(outbound)||j.outboundWamid!==outbound||p.outboundWamid!==outbound||p.state!=='accepted')return false;
   if(source==='response')return true;
@@ -192,7 +195,9 @@ async function preflightCore(db:Firestore,a:SealedVisualAttempt,now:number){
  if(!a||!hex(a.jobId)||!hex(a.attemptId)||!scopeOk(a.scope)||!pos(now)||!reviewedVisualAttempt(a))return false;
  const id=a.jobId,scope=a.scope,ref=db.doc(jobPath(id)),ar=db.doc(attemptPath(a.attemptId));return db.runTransaction(async tx=>{
   const [job,attempt]=await Promise.all([tx.get(ref),tx.get(ar)]),j=job.data(),p=attempt.data();
-  if(!j||!p||j.schema!==2||j.mode!==VISUAL_ADAPTER_MODE||j.state!=='send_reserved'||p.state!=='reserved'||!same(j.scope,scope)||!pos(j.reservedAtMs)||now<j.reservedAtMs||j.providerAttemptStarted===true||!attemptMatches(a,j,p)||!makeSealed(j,a.attemptId)||seal(makeSealed(j,a.attemptId)!)!==seal(a))return false;
+  if(!j||!p||j.schema!==2||j.mode!==VISUAL_ADAPTER_MODE||j.state!=='send_reserved'||p.state!=='reserved'||!same(j.scope,scope)||!pos(j.reservedAtMs)||now<j.reservedAtMs||j.providerAttemptStarted===true||!attemptMatches(a,j,p))return false;
+  const exact=makeSealed(j,a.attemptId);
+  if(!exact||seal(exact)!==seal(a)){const sr=db.doc(sessionPath(j.conversationId)),c=(await tx.get(sr)).data();tx.update(ref,{state:'held',holdReason:'attempt_payload_integrity_changed',updatedAt:stamp()});tx.update(ar,{state:'held',holdReason:'attempt_payload_integrity_changed',updatedAt:stamp()});if(c?.pendingJobId===id)tx.update(sr,{state:'held',waiting:null,updatedAt:stamp()});return false;}
   const sr=db.doc(sessionPath(j.conversationId)),[sess,conv,...stopRows]=await Promise.all([tx.get(sr),tx.get(db.doc(conversationPath(j.conversationId))),...stops(j.conversationId).map(z=>tx.get(db.doc(z)))]);
   const c=sess.data(),cd=conv.data(),current=await activeGraph(db,tx,scope,now),control=await readAutomationControl(db,tx,j.conversationId);
   const allowed=!!current&&current.head.workflowId===j.workflowId&&current.head.version===j.version&&current.head.epoch===j.epoch&&current.head.digest===j.digest&&c?.pendingJobId===id&&c.state==='awaiting_send'&&c.lastInboundId===j.messageId&&cd?.lastInboundAt instanceof Timestamp&&cd.lastInboundAt.toMillis()===j.eventAtMs&&now-j.eventAtMs<DAY&&now<j.expiresAtMs&&automationRevisionAllowed(control,j.controlRevision,j.eventAtMs)&&!stopRows.some(x=>x.exists);
