@@ -1,7 +1,8 @@
 /** Owner-approved exhibition broadcast state machine. No provider access here. */
 import {createHash} from 'node:crypto';
 import type {PrivateRecipient} from './exhibitionInstallCrossEventReview.js';
-export const BROADCAST_RUNTIME_ENABLED=false;
+// Available only through exact owner campaign approval; every new queue starts in review (OFF).
+export const BROADCAST_RUNTIME_ENABLED=true;
 export const BROADCAST_CAMPAIGN_WRITES_ENABLED=false;
 export const BROADCAST_MAX_RECIPIENTS=5000;
 export const BROADCAST_PREVIEW_TTL_MS=15*60*1000;
@@ -37,8 +38,9 @@ export function beginBroadcastAttempt(c:Campaign,r:RecipientRecord,permissionSti
  if(permissionStillValid!==true||now>=c.expiresAt)return {...r,state:'held' as const};
  return {...r,state:'sending' as const,attemptId:hash(c.id+':'+r.recipientId+':one')};
 }
-export function applyBroadcastHttpOutcome(r:RecipientRecord,outcome:{kind:'accepted';wamid:string}|{kind:'rejected';code?:number}|{kind:'uncertain'}):RecipientRecord{
+export function applyBroadcastHttpOutcome(r:RecipientRecord,outcome:{kind:'accepted';wamid:string}|{kind:'rejected';code?:number}|{kind:'uncertain'}|{kind:'suppressed'}):RecipientRecord{
  if(r.state!=='sending'||!r.attemptId)return r;
+ if(outcome.kind==='suppressed')return {...r,state:'held'};
  if(outcome.kind==='accepted'&&wamid(outcome.wamid))return {...r,state:'accepted',providerMessageId:outcome.wamid};
  if(outcome.kind==='rejected')return {...r,state:outcome.code===131026?'undeliverable':'failed',...(Number.isSafeInteger(outcome.code)?{errorCode:outcome.code}:{})};
  return {...r,state:'uncertain'};

@@ -26,5 +26,14 @@ test('exact approved dynamic variable choice; unverified arbitrary body/source o
  const template={...EXHIBITION_INSTALL_TEMPLATE,status:'APPROVED'};assert.deepEqual(inspectBroadcastTemplateVariables(template,'exhibitions_all').variables,[{index:1,sources:['exhibition_name']}]);
  assert.equal(mapVerifiedBroadcastVariables(template,'exhibitions_all',[{index:1,source:'exhibition_name'}],'Bangalore Jathre').ready,true);
  assert.equal(mapVerifiedBroadcastVariables(template,'exhibitions_all',[{index:1,source:'owner_custom_text'}],'Bangalore Jathre').ready,false);assert.equal(inspectBroadcastTemplateVariables(template,'customers_all').supported,false);
- assert.equal(inspectBroadcastTemplateVariables({...template,body:'other {{1}} {{2}}'},'exhibitions_all').supported,false);assert.equal(BROADCAST_RUNTIME_ENABLED,false);assert.equal(BROADCAST_CAMPAIGN_WRITES_ENABLED,false);
+ assert.equal(inspectBroadcastTemplateVariables({...template,body:'other {{1}} {{2}}'},'exhibitions_all').supported,false);assert.equal(BROADCAST_RUNTIME_ENABLED,true);assert.equal(BROADCAST_CAMPAIGN_WRITES_ENABLED,false);
+});
+import {readExactBroadcastTemplate,sendExactBroadcastMessage} from '../lib/whatsapp/exhibitionBroadcastProvider.js';
+import {rehearseExhibitionInstallTemplate} from '../lib/whatsapp/exhibitionInstallTemplateDraft.js';
+test('last-second STOP after provider catalogue GET suppresses the claimed attempt without POST or retry',async()=>{
+ let gets=0,posts=0;const fetcher=async(_url,opts)=>{if(opts.method==='POST'){posts++;throw Error('Unexpected POST');}gets++;return new Response(JSON.stringify({data:[{...rehearseExhibitionInstallTemplate(),id:'99',status:'APPROVED'}]}),{status:200});};
+ const provider=await readExactBroadcastTemplate('synthetic',fetcher);
+ const snap=sealBroadcastSnapshot({...input,accountId:'1024692244044681',templateDigest:provider.templateDigest}),c={...snap.campaign,state:'approved'},claimed=beginBroadcastAttempt(c,snap.rows[0],true,now);
+ const result=await sendExactBroadcastMessage('synthetic',c,claimed,fetcher,async()=>false);assert.equal(result.kind,'suppressed');assert.equal(gets,2);assert.equal(posts,0);
+ const held=applyBroadcastHttpOutcome(claimed,result);assert.equal(held.state,'held');assert.equal(beginBroadcastAttempt(c,held,true,now),null);
 });

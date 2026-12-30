@@ -12,17 +12,12 @@ const hex=(s:unknown)=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 const id=(s:unknown)=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(s)&&!/^__.*__$/.test(s);
 const owner=(d:any)=>d?.status==='active'&&['owner','super_admin'].includes(d.role);
 function version(d:DocumentSnapshot){return d.updateTime?hash(d.id+':'+d.updateTime.seconds+':'+d.updateTime.nanoseconds):'';}
-type Input={manifest:RosterManifest;sources:PhysicalEventSource[]};
+import type {LegacyAliasReview} from './exhibitionBroadcastLegacyAlias.js';
+export type PhysicalInput={manifest:RosterManifest;sources:PhysicalEventSource[];aliasReview?:LegacyAliasReview};
+type Input=PhysicalInput;
 const held=(reason:string)=>({preview:{state:'review_required' as const,reason,importEligible:0,marketingEligible:0,sendEnabled:false,phonesExposed:false},proofs:[],members:[] as {customerId:string;name:string;mobile:string;eventId:string;eventRevision:string;active:boolean}[]});
 async function requireOwner(db:Firestore,uid:string){if(!owner((await db.doc('users/'+uid).get()).data()))throw new HttpsError('permission-denied','Active Owner or Super Admin only.');}
-async function readPhysical(db:Firestore,tx:Transaction,uid:string,input:Input,line:string,details=false){
- if(!input||!Array.isArray(input.sources)||input.sources.length<1||input.sources.length>50||!/^\d{1,64}$/.test(line))return held('exact_physical_source_required');
- const roster=await readCrmExhibitionRosterSnapshot(db,tx,uid,input.manifest,true);
- if(roster.counts.state!=='counts_only'||roster.counts.legacyMappingRequired)return held(roster.counts.state==='counts_only'?'legacy_mapping_review_required':'exact_roster_manifest_required');
- if(roster.members.length>400)return held('physical_review_cap');
- const unique=new Map<string,{customerId:string;mobile:string}>();for(const m of roster.members)if(m.active)unique.set(m.customerId+':'+m.mobile,{customerId:m.customerId,mobile:m.mobile});
- const checks=[];const candidates=[...unique.values()];
- for(let i=0;i<candidates.length;i+=20){checks.push(...await Promise.all(candidates.slice(i,i+20).map(async c=>{
+export async function readPhysicalSuppression(db:Firestore,tx:Transaction,c:{customerId:string;mobile:string},line:string){
   const conv=hash(line+':91'+c.mobile),[invoiceStop,adStop,pref,ledger,messages]=await Promise.all([tx.get(db.doc('whatsappInvoiceStops/'+conv)),tx.get(db.doc('whatsappAdStops/'+conv)),tx.get(db.doc(STORE_COMMUNICATION_COLLECTION+'/'+c.customerId)),tx.get(db.doc('whatsappBroadcastWithdrawalReviews/'+hash(c.customerId+':'+c.mobile))),tx.get(db.collection('whatsappConversations/'+conv+'/messages').where('direction','==','inbound').select('direction','phoneNumberId','waId','wamid','content').limit(101))]);
   const p=pref.data(),l=ledger.data(),validPref=!pref.exists||validStorePreference(p,c.customerId)&&p?.mobileHash===preferenceMobileHash(c.mobile);
   let knownStop=invoiceStop.exists||adStop.exists,malformed=false;
@@ -34,6 +29,16 @@ async function readPhysical(db:Firestore,tx:Transaction,uid:string,input:Input,l
   const validLedger=!ledger.exists||l?.customerId===c.customerId&&l?.mobileHash===hash(c.mobile)&&l?.line===line;
   const currentProfileEvidenceDigest=hash(JSON.stringify([version(invoiceStop),version(adStop),version(pref),version(ledger),messages.docs.map(version).sort()]));
   return {customerId:c.customerId,mobile:c.mobile,knownStop,currentOfferDecline:validPref&&pref.exists&&parseStoreChoices(p?.choices)?.whatsappOffers===false,storedHistoryComplete:validPref&&validLedger&&!malformed&&messages.size<=100,knownWithdrawal,currentProfileEvidenceDigest};
+}
+export async function readPhysical(db:Firestore,tx:Transaction,uid:string,input:Input,line:string,details=false){
+ if(!input||!Array.isArray(input.sources)||input.sources.length<1||input.sources.length>50||!/^\d{1,64}$/.test(line))return held('exact_physical_source_required');
+ const roster=await readCrmExhibitionRosterSnapshot(db,tx,uid,input.manifest,true,input.aliasReview,true);
+ if(roster.counts.state!=='counts_only'||roster.counts.legacyMappingRequired)return held(roster.counts.state==='counts_only'?'legacy_mapping_review_required':'exact_roster_manifest_required');
+ if(roster.members.length>400)return held('physical_review_cap');
+ const unique=new Map<string,{customerId:string;mobile:string}>();for(const m of roster.members)if(m.active)unique.set(m.customerId+':'+m.mobile,{customerId:m.customerId,mobile:m.mobile});
+ const checks=[];const candidates=[...unique.values()];
+ for(let i=0;i<candidates.length;i+=20){checks.push(...await Promise.all(candidates.slice(i,i+20).map(async c=>{
+  return readPhysicalSuppression(db,tx,c,line);
  }))); }
  const result=planPhysicalPaperReview(uid,roster.events,input.sources,roster.members,checks,true);
  return {...result,members:roster.members};

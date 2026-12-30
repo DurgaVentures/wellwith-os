@@ -39,7 +39,7 @@ export async function readBroadcastResults(db:Firestore,uid:string,id:string){
   const c=head.data() as Campaign,r=rows.docs.map(d=>d.data() as RecipientRecord);
   // Owner results show failure record IDs and masked phone suffix only; no raw
   // numbers or consent objects leaked into the browser.
-  return {...safeCampaign(c),counts:broadcastResultCounts(r),failures:r.filter(x=>['failed','undeliverable','invalid_number','confirmed_no_account','uncertain','held'].includes(x.state)).slice(0,100).map(x=>({recipientId:x.recipientId,mobileSuffix:x.mobile.slice(-4),state:x.state,eventLabel:x.eventLabel,errorCode:x.errorCode??null})),failureListTruncated:r.filter(x=>['failed','undeliverable','invalid_number','confirmed_no_account','uncertain','held'].includes(x.state)).length>100};
+  return {...safeCampaign(c),ownerCanResume:BROADCAST_RUNTIME_ENABLED&&c.createdBy===uid&&head.get('approvedBy')===uid&&c.state==='approved',counts:broadcastResultCounts(r),failures:r.filter(x=>['failed','undeliverable','invalid_number','confirmed_no_account','uncertain','held'].includes(x.state)).slice(0,100).map(x=>({recipientId:x.recipientId,mobileSuffix:x.mobile.slice(-4),state:x.state,eventLabel:x.eventLabel,errorCode:x.errorCode??null})),failureListTruncated:r.filter(x=>['failed','undeliverable','invalid_number','confirmed_no_account','uncertain','held'].includes(x.state)).length>100};
  },{readOnly:true});await assertOwner(db,uid);return result;
 }
 type PermissionCheck=(tx:Transaction,c:Campaign,r:RecipientRecord)=>Promise<boolean>;
@@ -48,10 +48,13 @@ type ProviderSend=(c:Campaign,r:RecipientRecord)=>Promise<Parameters<typeof appl
  * single provider POST; never retries sending/uncertain on process crash. */
 export async function runBroadcastBatch(db:Firestore,campaignId:string,reverify:PermissionCheck,send:ProviderSend,now=Date.now()){
  if(!BROADCAST_RUNTIME_ENABLED)return {state:'release_disabled',attempted:0};
+ return runBroadcastBatchCore(db,campaignId,reverify,send,now);
+}
+async function runBroadcastBatchCore(db:Firestore,campaignId:string,reverify:PermissionCheck,send:ProviderSend,now=Date.now()){
  if(!hex(campaignId))throw Error('Invalid campaign');const ref=db.doc(campaignPath(campaignId));
  const pending=await ref.collection('recipients').where('state','==','queued').limit(BROADCAST_SEND_BATCH).get();let attempted=0;
  for(const candidate of pending.docs){
-  const claim=await db.runTransaction(async tx=>{const [head,rec]=await Promise.all([tx.get(ref),tx.get(candidate.ref)]);if(!head.exists||!rec.exists)return null;const c=head.data() as Campaign,r=rec.data() as RecipientRecord;const actor=await tx.get(db.doc('users/'+c.createdBy));const valid=owner(actor.data())&&await reverify(tx,c,r);const next=beginBroadcastAttempt(c,r,valid,Date.now());if(!next)return null;if(next.state==='held'){tx.update(rec.ref,{state:'held'});return null;}if(!next.attemptId)throw Error('No attempt identity');tx.create(db.doc('whatsappBroadcastAttempts/'+next.attemptId),{campaignId,recipientId:r.recipientId,recipientHash:r.recipientHash,accountId:c.accountId,phoneNumberId:c.phoneNumberId,createdAt:FieldValue.serverTimestamp()});tx.update(rec.ref,{state:'sending',attemptId:next.attemptId});return {c,r:next};});
+  const claim=await db.runTransaction(async tx=>{const [head,rec]=await Promise.all([tx.get(ref),tx.get(candidate.ref)]);if(!head.exists||!rec.exists)return null;const c=head.data() as Campaign,r=rec.data() as RecipientRecord;const actor=await tx.get(db.doc('users/'+c.createdBy));const valid=owner(actor.data())&&await reverify(tx,c,r);const next=beginBroadcastAttempt(c,r,valid,Date.now());if(!next)return null;if(next.state==='held'){tx.update(rec.ref,{state:'held'});return null;}if(!next.attemptId)throw Error('No attempt identity');const invitation=db.doc('whatsappBroadcastInvitationAttempts/'+hash(c.phoneNumberId+':'+c.templateName+':'+c.language+':'+r.recipientHash));const once=await tx.get(invitation);if(once.exists){tx.update(rec.ref,{state:'held'});return null;}tx.create(invitation,{campaignId,recipientId:r.recipientId,attemptId:next.attemptId,createdAt:FieldValue.serverTimestamp()});tx.create(db.doc('whatsappBroadcastAttempts/'+next.attemptId),{campaignId,recipientId:r.recipientId,recipientHash:r.recipientHash,accountId:c.accountId,phoneNumberId:c.phoneNumberId,createdAt:FieldValue.serverTimestamp()});tx.update(rec.ref,{state:'sending',attemptId:next.attemptId});return {c,r:next};});
   if(!claim)continue;attempted++;let outcome:Parameters<typeof applyBroadcastHttpOutcome>[1];try{outcome=await send(claim.c,claim.r);}catch{outcome={kind:'uncertain'};}
   await db.runTransaction(async tx=>{const rec=await tx.get(candidate.ref);if(!rec.exists||rec.get('attemptId')!==claim.r.attemptId)return;const r=rec.data() as RecipientRecord,updated=applyBroadcastHttpOutcome(r,outcome);if(updated===r)return;if(updated.providerMessageId){const link=db.doc('whatsappBroadcastProviderMessages/'+hash(claim.c.phoneNumberId+':'+updated.providerMessageId));const existing=await tx.get(link);if(existing.exists&&existing.get('attemptId')!==r.attemptId)throw Error('Provider message already mapped');if(!existing.exists)tx.create(link,{attemptId:r.attemptId});}tx.update(rec.ref,updated);});
  }
@@ -61,6 +64,9 @@ export async function runBroadcastBatch(db:Firestore,campaignId:string,reverify:
  * only after protected release; no direct client endpoint. */
 export async function captureBroadcastProviderStatus(db:Firestore,tx:Transaction,account:string,line:string,status:Record<string,unknown>,now=Date.now()){
  if(!BROADCAST_RUNTIME_ENABLED)return false;
+ return captureBroadcastProviderStatusCore(db,tx,account,line,status,now);
+}
+async function captureBroadcastProviderStatusCore(db:Firestore,tx:Transaction,account:string,line:string,status:Record<string,unknown>,now=Date.now()){
  const msg=status.id,opaque=status.biz_opaque_callback_data;
  if(typeof msg!=='string'||!/^wamid\.[^\s/]{1,506}$/.test(msg))return false;
  const link=db.doc('whatsappBroadcastProviderMessages/'+hash(line+':'+msg)),map=await tx.get(link);let attemptId=map.get('attemptId');

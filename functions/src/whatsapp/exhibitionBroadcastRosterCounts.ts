@@ -22,8 +22,8 @@ const held=(reason:string)=>({state:'review_required' as const,reason,marketingE
 function contradiction(r:RosterRow,e:EventSnapshot){
  return (r.eventName!==undefined&&r.eventName!==''&&r.eventName!==e.eventName)||(r.startDate!==undefined&&r.startDate!==''&&r.startDate!==e.startDate)||(r.endDate!==undefined&&r.endDate!==''&&r.endDate!==e.endDate)||(r.venue!==undefined&&r.venue!==''&&r.venue!==e.venue)||(r.city!==undefined&&r.city!==''&&r.city!==e.city)||(r.location!==undefined&&r.location!==''&&r.location!==e.venue+', '+e.city);
 }
-type ExactMember={customerId:string;name:string;mobile:string;eventId:string;eventRevision:string;active:boolean};
-function planPrivate(onMember:((m:ExactMember)=>void)|null,customers:CrmRosterRow[],events:EventSnapshot[],sources:RosterRow[],complete:boolean){
+type ExactMember={customerId:string;name:string;mobile:string;eventId:string;eventRevision:string;active:boolean;membershipSource?:{path:string;revision:string}};
+function planPrivate(onMember:((m:ExactMember)=>void)|null,customers:CrmRosterRow[],events:EventSnapshot[],sources:(RosterRow&{sourcePath?:string;sourceRevision?:string})[],complete:boolean){
  if(complete!==true||!Array.isArray(customers)||!Array.isArray(events)||!Array.isArray(sources)||customers.length>MAX_CRM_ROSTER||events.length<1||events.length>51||sources.length>MAX_CRM_SOURCE_TOTAL||events.some(e=>!validEvent(e))||new Set(events.map(e=>e.id)).size!==events.length)return held('incomplete_or_invalid_manifest');
  const byId=new Map<string,CrmRosterRow>(),byPhone=new Map<string,Set<string>>();
  for(const c of customers){if(!c||!id(c.id)||byId.has(c.id))return held('ambiguous_customer_roster');byId.set(c.id,c);for(const n of [phone(c.mobile),phone(c.mobileNormalized),phone(c.alternateMobile)])if(n){const ids=byPhone.get(n)??new Set<string>();ids.add(c.id);byPhone.set(n,ids);}}
@@ -42,7 +42,7 @@ function planPrivate(onMember:((m:ExactMember)=>void)|null,customers:CrmRosterRo
   if(!c||!n){unlinkedRows++;continue;}
   if(phone(c.mobile)!==n||byPhone.get(n)?.size!==1||(c.mobileNormalized!==undefined&&c.mobileNormalized!==''&&phone(c.mobileNormalized)!==n)||(row.mobileNormalized!==undefined&&row.mobileNormalized!==''&&phone(row.mobileNormalized)!==n)){foreignIdentityRows++;continue;}
   if(!selectedIds.has(c.id)){notCrmSegmentRows++;continue;}
-  if(!eventMembers.get(e.id)!.has(c.id))onMember?.({customerId:c.id,name:s(c.name).slice(0,150),mobile:n,eventId:e.id,eventRevision:e.revision,active:c.status==='active'});
+  if(!eventMembers.get(e.id)!.has(c.id))onMember?.({customerId:c.id,name:s(c.name).slice(0,150),mobile:n,eventId:e.id,eventRevision:e.revision,active:c.status==='active',...(row.sourcePath&&row.sourceRevision?{membershipSource:{path:row.sourcePath,revision:row.sourceRevision}}:{})});
   eventMembers.get(e.id)!.add(c.id);const found=byCustomerEvent.get(c.id)??new Set<string>();found.add(e.id);byCustomerEvent.set(c.id,found);
  }
  const exactAssignedCustomers=byCustomerEvent.size;

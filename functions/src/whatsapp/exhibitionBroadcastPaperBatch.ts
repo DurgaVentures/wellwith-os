@@ -11,7 +11,7 @@ const id=(s:unknown):s is string=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,150}$/.
 const hex=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 export type PaperRow={rowReference:string;customerId:string;mobile:string;capturedDate:string;proofDigest:string;explicitMarketingWordingVerified:boolean;signatureOrRecordedExplicitYesVerified:boolean};
 export type PaperSource={documentRef:string;documentDigest:string;eventId:string;eventRevision:string;scope:string;sourceObjectRef:string;wordingDigest:string;reviewedBy:string;sourceReviewComplete:boolean;rowCount:number;rosterDigest:string;rows:PaperRow[]};
-export type PaperMember={customerId:string;name?:string;mobile:string;eventId:string;eventRevision:string;active:boolean};
+export type PaperMember={customerId:string;name?:string;mobile:string;eventId:string;eventRevision:string;active:boolean;rosterBinding?:string;rosterBindingSources?:{path:string;revision:string}[]};
 export type CurrentWithdrawal={customerId:string;mobile:string;historyComplete:boolean;paperWithdrawalReviewComplete:boolean;knownStop:boolean;currentOfferDecline:boolean;withdrawn:boolean;reviewDigest:string};
 export function digestPaperRows(rows:PaperRow[]){return hash(JSON.stringify(rows.map(r=>[r.rowReference,r.customerId,r.mobile,r.capturedDate,r.proofDigest,r.explicitMarketingWordingVerified===true,r.signatureOrRecordedExplicitYesVerified===true]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])))));}
 const held=(reason:string)=>({preview:{state:'review_required' as const,reason,importEligible:0,marketingEligible:0,sendEnabled:false,phonesExposed:false},evidence:[] as Evidence[]});

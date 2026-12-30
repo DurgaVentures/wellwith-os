@@ -2,6 +2,8 @@
  * held until the private verified paper/withdrawal source reader is released.
  * No client-supplied permission, phone, recipient list or template definition
  * is accepted. No provider calls here. */
+import {reviewBroadcastQueue,stageBroadcastQueue,approveBroadcastQueue,sendBroadcastQueueBatch} from './exhibitionBroadcastQueue.js';
+import {readExactBroadcastTemplate} from './exhibitionBroadcastProvider.js';
 import {getFirestore,type DocumentSnapshot} from 'firebase-admin/firestore';
 import {defineSecret} from 'firebase-functions/params';
 import {previewPhysicalPaper,readPhysicalPaperRosterPage,commitPhysicalPaper} from './exhibitionBroadcastPhysicalPaperReader.js';
@@ -15,8 +17,8 @@ const matchingOwner=(d:any,claim:string)=>d?.status==='active'&&['owner','super_
 const safe=(v:any)=>typeof v==='string'?v:'';
 const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
 const rev=(d:DocumentSnapshot)=>d.updateTime?hash(d.id+':'+d.updateTime.seconds+':'+d.updateTime.nanoseconds):'';
-const BROADCAST_LINE=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
-export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com',secrets:[BROADCAST_LINE]},async request=>{
+const BROADCAST_LINE=defineSecret('WHATSAPP_PHONE_NUMBER_ID'),BROADCAST_TOKEN=defineSecret('WHATSAPP_ACCESS_TOKEN');
+export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutSeconds:540,serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com',secrets:[BROADCAST_LINE,BROADCAST_TOKEN]},async request=>{
  const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in first.');
  const db=getFirestore(),role=db.doc('users/'+uid),claim=String(request.auth?.token?.role??'');
  const requireOwner=async()=>{if(!matchingOwner((await role.get()).data(),claim))throw new HttpsError('permission-denied','Refresh Owner or Super Admin sign-in.');};await requireOwner();
@@ -30,11 +32,21 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',serviceA
    return {events:rows,campaigns:campaigns.docs.map(d=>({id:d.id,templateName:safe(d.get('templateName')),state:safe(d.get('state')),count:Number(d.get('count')??0),createdAt:Number(d.get('createdAt')??0)})),runtimeEnabled:BROADCAST_RUNTIME_ENABLED,previewEnabled:true};
   },{readOnly:true});await requireOwner();return data;
  }
+ if(['reviewCampaign','stageCampaign','approveCampaign','sendCampaignBatch'].includes(i.action)){
+  if(['approveCampaign','sendCampaignBatch'].includes(i.action)&&!BROADCAST_RUNTIME_ENABLED)return {state:'release_disabled',sendEnabled:false};
+  const line=BROADCAST_LINE.value(),token=BROADCAST_TOKEN.value();
+  if(i.action==='sendCampaignBatch')return sendBroadcastQueueBatch(db,uid,claim,i.campaignId,line,token);
+  const provider=await readExactBroadcastTemplate(token);await requireOwner();
+  if(i.action==='approveCampaign')return approveBroadcastQueue(db,uid,claim,i.campaignId,i.review,line,provider);
+  const input={physical:{manifest:{audience:i.audience,events:i.events},sources:i.sources,...(i.aliasReview?{aliasReview:i.aliasReview}:{})},requestId:i.requestId,templateId:i.templateId,mapping:i.mapping};
+  if(i.action==='reviewCampaign')return checked(reviewBroadcastQueue(db,uid,claim,input,line,provider));
+  return stageBroadcastQueue(db,uid,claim,input,line,provider,i.review);
+ }
  if(i.action==='previewLegacyAlias')return checked(readCrmLegacyAliasReview(db,uid,{audience:i.audience,events:i.events},i.review));
  if(i.action==='preview')return checked(readCrmExhibitionRosterCounts(db,uid,{audience:i.audience,events:i.events}));
  if(['previewPhysicalPaper','physicalRosterPage','commitPhysicalPaper'].includes(i.action)){
   // All actions require matching current role claim and active server profile.
-  const input={manifest:{audience:i.audience,events:i.events},sources:i.sources},line=BROADCAST_LINE.value();
+  const input={manifest:{audience:i.audience,events:i.events},sources:i.sources,aliasReview:i.aliasReview},line=BROADCAST_LINE.value();
   if(i.action==='previewPhysicalPaper')return checked(previewPhysicalPaper(db,uid,input,line));
   if(i.action==='physicalRosterPage')return checked(readPhysicalPaperRosterPage(db,uid,input,line,i.digest,i.page));
   return commitPhysicalPaper(db,uid,claim,input,line,{digest:i.digest,count:i.count,requestId:i.requestId,scopeConfirmed:i.scopeConfirmed,everyListedRowMatched:i.everyListedRowMatched,allKnownOfflineWithdrawalsReviewed:i.allKnownOfflineWithdrawalsReviewed});
