@@ -1,0 +1,14 @@
+import {defaultConfig,ports,type WorkflowGraph,type WorkflowNode} from './automationWorkflowModel.js';
+export const cloneGraph=(g:WorkflowGraph):WorkflowGraph=>JSON.parse(JSON.stringify(g));
+export function arrangeGraph(input:WorkflowGraph){const g=cloneGraph(input),layers=new Map<string,number>(),queue=g.nodes.filter(n=>n.type==='trigger').map(n=>n.id);for(const id of queue)layers.set(id,0);for(let i=0;i<queue.length;i++){const id=queue[i],level=layers.get(id)!;for(const e of g.edges.filter(x=>x.source===id)){if(!layers.has(e.target)){layers.set(e.target,level+1);queue.push(e.target);}}}const fallback=Math.max(0,...layers.values())+1;let ys=new Map<number,number>();for(const n of g.nodes){const layer=layers.get(n.id)??fallback,y=ys.get(layer)??64;n.position={x:64+layer*272,y};ys.set(layer,y+Math.max(160,90+ports(n).length*24));}return g;}
+export function copySelection(g:WorkflowGraph,ids:string[]){const nodes=g.nodes.filter(n=>ids.includes(n.id)&&n.type!=='trigger'),allowed=new Set(nodes.map(n=>n.id));return {nodes:JSON.parse(JSON.stringify(nodes)) as WorkflowGraph['nodes'],edges:JSON.parse(JSON.stringify(g.edges.filter(e=>allowed.has(e.source)&&allowed.has(e.target)))) as WorkflowGraph['edges']};}
+export type SelectionClip=ReturnType<typeof copySelection>;
+export function pasteSelection(g:WorkflowGraph,clip:SelectionClip,newId:()=>string){
+ if(!clip.nodes.length||g.nodes.length+clip.nodes.length>32||g.edges.length+clip.edges.length>80)return null;const ids=new Map<string,string>();const nodes=clip.nodes.map(n=>{const id=newId();ids.set(n.id,id);return {...n,id,position:{x:Math.min(100000,n.position.x+32),y:Math.min(100000,n.position.y+48)}};});
+ const edges=clip.edges.map(e=>({...e,id:newId(),source:ids.get(e.source)!,target:ids.get(e.target)!}));return {graph:{...g,nodes:[...g.nodes,...nodes],edges:[...g.edges,...edges]},selected:nodes.map(n=>n.id)};
+}
+export const insertableKinds=['whatsapp.reply_text','wait','crm.assign','crm.create_follow_up','staff.alert'] as const;
+export function insertOnEdge(g:WorkflowGraph,edgeId:string,kind:string,newId:()=>string){
+ if(!insertableKinds.includes(kind as typeof insertableKinds[number])||g.nodes.length>=32||g.edges.length>=80)return null;const edge=g.edges.find(e=>e.id===edgeId),from=g.nodes.find(n=>n.id===edge?.source),to=g.nodes.find(n=>n.id===edge?.target);if(!edge||!from||!to)return null;
+ const node:WorkflowNode={id:newId(),type:kind==='wait'?'delay':'action',position:{x:Math.round((from.position.x+to.position.x)/2/16)*16,y:Math.round((from.position.y+to.position.y)/2/16)*16},data:{kind,config:defaultConfig(kind)}};
+ return {graph:{...g,nodes:[...g.nodes,node],edges:[...g.edges.filter(e=>e.id!==edgeId),{...edge,id:newId(),target:node.id},{id:newId(),source:node.id,sourceHandle:'next',target:to.id,targetHandle:'in' as const}]},selected:node.id};}

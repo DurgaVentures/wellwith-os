@@ -1,0 +1,10 @@
+# Automation Studio Phase 1.1 — rich authoring only
+
+This extends the existing Phase 1 model/immutable draft snapshots. No workflow is published or activated. The existing WhatsApp execution core, outbox, customer records, CRM capture, payments, prices, and provider transport are unchanged.
+
+- Interactive WhatsApp draft format is an additive exact union under schemaVersion 1. Old button-only drafts remain readable unchanged. Rich drafts support body/footer, text or saved metadata references for reply-button media headers, three buttons, and text-header lists with up to ten options. Stable internal identifiers are used for every named output. List and button restrictions are enforced in the shared model.
+- Existing media list callable is read-only from this editor. Preview shows synthetic data and a media reference, not a verified provider attachment. Variable selector is allowlisted; it does not resolve real customer/order/product fields.
+- Svelte Flow remains 2.1.0; no additional dependency. Graph copy/paste, arrangement, undo/redo, connection insertion, draft autosave and unsaved protection are local editing only, not live workflow mutations. All new configuration writes continue through the existing owner-scoped CAS save callable, with immutable prior draft snapshots.
+- Synthetic Test Run uses sample condition/branch inputs, lists skipped/held/invalid steps and local preview time. It cannot send messages, start timers, create leads/orders, issue payment links, or invoke real provider actions. Current workflow execution remains OFF.
+- Future registry items are clearly unavailable. Runtime capability, genuine event bindings, durable waits/retries, execution audit, cross-module entrypoints, publish/activate, and destructive workflow management require separate tested work.
+- Existing composite automationWorkflows(scopeKey ASC, updatedAt DESC) must be READY; verify live readiness read-only, no index creation or rule change in this release. Only transitive Functions deploy target is manageAutomationWorkflowDrafts. Full existing fallback remains unchanged.

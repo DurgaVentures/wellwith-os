@@ -1,0 +1,12 @@
+import {palette,defaultConfig,ports,type NodeType,type WorkflowNode} from './automationWorkflowModel.js';
+type RegistryEntry={category:NodeType;kind:string;label:string;icon:string;availability:'authoring'|'future';execution:'off';defaultConfig?:()=>Record<string,unknown>;outputHandles?:(node:WorkflowNode)=>string[]};
+const icon=(category:NodeType)=>category==='trigger'?'↯':category==='condition'?'◇':category==='delay'?'◷':'＋';
+export const authoringRegistry:RegistryEntry[]=palette.map(([category,kind,label])=>({category,kind,label:kind==='whatsapp.interactive'?'Interactive WhatsApp message':label,icon:icon(category),availability:'authoring',execution:'off',defaultConfig:()=>defaultConfig(kind),outputHandles:ports}));
+const future:Array<[NodeType,string,string]>=[
+ ['trigger','whatsapp.first_message','First customer message'],['trigger','whatsapp.button_clicked','Interactive button clicked'],['trigger','customer.created','Customer created'],['trigger','invoice.created','Invoice created'],['trigger','order.placed','Order placed'],['trigger','inventory.low_stock','Stock below threshold'],['trigger','manual','Manual trigger'],
+ ['action','whatsapp.image','Send image'],['action','whatsapp.video','Send video'],['action','whatsapp.document','Send document'],['action','whatsapp.url_cta','URL call-to-action'],['action','whatsapp.wait_reply','Wait for customer reply'],['action','whatsapp.assign_conversation','Assign conversation'],['action','whatsapp.store_link','Send store link'],['action','whatsapp.invoice','Send invoice'],
+ ['action','crm.create_lead','Create lead'],['action','crm.note','Add internal note'],['action','staff.task','Create staff task'],['action','customer.push','Customer push notification'],['action','order.update_status','Update order status'],['action','inventory.alert','Create stock alert'],['action','approval.request','Create approval request'],['action','manager.notify','Notify manager'],['action','report.generate','Generate report'],
+ ['condition','switch','Switch / multiple branches'],['condition','business_hours','Business hours'],['condition','customer_type','Customer type'],['action','variable.assign','Assign variable'],['delay','wait_until','Wait until time']
+];
+export const futureRegistry:RegistryEntry[]=future.map(([category,kind,label])=>({category,kind,label,icon:icon(category),availability:'future',execution:'off'}));
+export const nodeRegistry=[...authoringRegistry,...futureRegistry];

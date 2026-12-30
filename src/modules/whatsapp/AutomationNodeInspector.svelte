@@ -1,4 +1,5 @@
 <script lang="ts">
+ import AutomationInteractiveMessageEditor from './AutomationInteractiveMessageEditor.svelte';
  import {auth,functions} from '../../services/firebase/client';
  import {httpsCallable} from 'firebase/functions';
  import {palette,defaultConfig,type WorkflowNode} from '../../../functions/src/whatsapp/automationWorkflowModel';
@@ -16,6 +17,7 @@
 <aside class="inspector" aria-label="Node inspector">
  <div class="title"><span>{node.type}</span><strong>{selection}</strong><small>Configuration only; not a live action.</small></div>
  {#if error}<p role="alert">{error}</p>{/if}
+ {#if kind==='whatsapp.interactive'}<AutomationInteractiveMessageEditor config={c} {actorUid} {onChange}/>{:else}
  {#each Object.entries(c) as [key,value]}
   {#if key==='header'}
    {@const header=value as {kind:string;mediaId:string}}
@@ -38,6 +40,7 @@
   {:else if key==='value'&&kind==='whatsapp.inbound'&&c.match==='any'||key==='staffUid'&&c.policy==='existing_round_robin'}<!-- no selection required -->
   {:else}<label>{labels[key]??key}<input value={String(value??'')} maxlength="150" oninput={e=>set(key,e.currentTarget.value)}/></label>{/if}
  {/each}
+ {/if}
  <button onclick={()=>onChange(defaultConfig(kind))}>Reset node fields</button><button class="remove" onclick={onRemove}>Remove node from draft</button>
 </aside>
 <style>.inspector{display:grid;gap:10px;align-content:start;padding:12px;min-width:0;color:#292524}.title{display:grid;gap:4px}.title span{font-size:10px;text-transform:uppercase;color:#c2410c;font-weight:700}.title small,small{font-size:11px;color:#78716c}.inspector label{display:grid;gap:4px;font-size:12px;font-weight:650}.inspector input:not([type=checkbox]),.inspector textarea,.inspector select,.inspector button{box-sizing:border-box;width:100%;min-width:0;min-height:40px;border:1px solid #fed7aa;border-radius:8px;padding:8px;background:#fff;color:#292524;font:inherit;font-size:12px}.inspector button{text-align:left;cursor:pointer;background:#fff7ed}.inspector .remove{color:#9a3412}.inspector p{font-size:12px;color:#9a3412}</style>

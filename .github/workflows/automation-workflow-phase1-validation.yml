@@ -3,9 +3,9 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - 'functions/src/whatsapp/automationWorkflow*'
+      - 'functions/src/whatsapp/automation*'
       - 'src/modules/whatsapp/Automation*'
-      - 'tests/automation-workflow-phase1.browser.mjs'
+      - 'tests/automation-workflow-phase1*.browser.mjs'
       - 'functions/test/automationWorkflow*'
       - 'firestore.indexes.json'
       - 'package-lock.json'
@@ -28,9 +28,10 @@ jobs:
       - run: npm run check
       - run: npm --prefix functions install --no-audit --no-fund
       - run: npm --prefix functions run build
-      - run: node --test functions/test/automationWorkflowModel.test.mjs tests/automation-workflow-index-readiness.test.mjs
+      - run: node --test functions/test/automationWorkflowModel.test.mjs functions/test/automationWorkflowPhase11.test.mjs tests/automation-workflow-index-readiness.test.mjs
       - run: npx firebase emulators:exec --project demo-automation-workflow-phase1 --only firestore "node --test functions/test/automationWorkflowDrafts.emulator.mjs tests/firestore/automation-workflow-phase1.rules.test.js"
       - run: npm install --no-save --no-package-lock playwright-core@1.51.1
       - run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
           node tests/automation-workflow-phase1.browser.mjs
+          node tests/automation-workflow-phase11.browser.mjs
