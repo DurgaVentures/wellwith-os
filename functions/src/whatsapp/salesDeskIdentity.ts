@@ -103,7 +103,11 @@ export async function readWhatsAppCrmLeadContext(db:Firestore,uid:string,convers
 
 // A missing lead is a separate, actionable state, not an identity conflict.
 async function missingLead(db:Firestore,tx:Transaction,uid:string,conversationId:string){
- const {number,profile}=await readConversation(db,tx,uid,conversationId);
+ const {number,profile,conv}=await readConversation(db,tx,uid,conversationId);
+ // An outbound-only chat or an exhibition WhatsApp consent is not an enquiry.
+ // The stored inbound message and provider identity must match this conversation.
+ const inbound=await tx.get(db.collection('whatsappConversations/'+conversationId+'/messages').where('direction','==','inbound').limit(10));
+ if(!inbound.docs.some(doc=>{const m=doc.data();return m.direction==='inbound'&&m.waId===conv.waId&&m.phoneNumberId===conv.phoneNumberId&&typeof m.wamid==='string'&&m.wamid.length>0&&doc.id===hash(conv.phoneNumberId+':'+m.wamid);}))fail('A verified incoming WhatsApp message is required before creating a lead.');
  const matches=await lookup(db,tx,number);
  if(matches.customers.size>1)fail('Multiple customer records match this WhatsApp number. Review CRM before continuing.');
  if(matches.leads.size>1)fail('Multiple CRM leads match this WhatsApp number. Review CRM before continuing.');

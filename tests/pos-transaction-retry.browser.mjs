@@ -116,8 +116,8 @@ try {
   await review.getByRole('button',{name:/Confirm & complete sale/}).click();
   try{await p.waitForFunction(()=>window.__retryFixture.datasets.sales.length===1&&window.__retryFixture.calls.some(x=>x.payload.action==='recordInPersonInvoiceOnce'),{},{timeout:15000});}catch{throw Error((await p.locator('body').innerText()).slice(-3000)+' '+await p.evaluate(()=>window.__retryFixture.error));}
   const {attempts,commits,datasets,calls}=await p.evaluate(()=>window.__retryFixture),sale=datasets.sales[0];
-  assert.equal(attempts.length,2);assert.equal(sale.crmFollowUpMaterialization,'telecaller_server_v1');assert.equal(sale.paymentMode,method);assert.equal(sale.channel,channel.toLowerCase());assert.equal(sale.total,750);
-  assert.equal(calls.filter(x=>x.payload.action==='prepareTelecallerPosCrm').length,1);const prep=calls.find(x=>x.payload.action==='prepareTelecallerPosCrm').payload;assert.equal(prep.saleId,sale.id);assert.equal(prep.customerId,sale.customerId);
+  assert.equal(attempts.length,2);assert.equal(sale.crmFollowUpMaterialization,undefined);assert.equal(sale.paymentMode,method);assert.equal(sale.channel,channel.toLowerCase());assert.equal(sale.total,750);
+  assert.equal(calls.filter(x=>x.payload.action==='prepareTelecallerPosCrm').length,0);
   assert.equal(calls.filter(x=>x.payload.action==='recordInPersonInvoiceOnce').length,1);
   assert.equal(calls.find(x=>x.payload.action==='recordInPersonInvoiceOnce').payload.input.saleId,sale.id);
   assert.equal(commits.filter(w=>w.ref.table==='leads').length,0);assert.equal(datasets.leads[0].assignedToUid,'another-user');
@@ -127,7 +127,7 @@ try {
   console.log('PASS telecaller '+channel+' '+method+' '+(newCustomer?'new customer quick save':'repeat selected customer')+' consent and retry '+width);
   await p.close();
  }
- // If Hosting releases before the updated prepare route, no sequence, sale or inventory write may begin.
+ // A retired lead-preparation callable is no longer a blocking dependency.
  const blocked=await browser.newPage({viewport:{width:390,height:950},serviceWorkers:'block'});blocked.setDefaultTimeout(60000);
  await blocked.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
  await blocked.goto('http://127.0.0.1:'+port+'/?role=telecaller&prepareUnavailable=1');
@@ -136,9 +136,9 @@ try {
  await blocked.getByPlaceholder('Search name or mobile…').fill('First Fixture');await blocked.getByRole('button',{name:/First Fixture 9000000001/}).click();
  await blocked.getByRole('button',{name:'Add Synthetic retry bottle to current bill'}).click();await blocked.locator('.mobile-checkout-button').click();
  const blockedCart=blocked.locator('.mobile-cart-drawer');await blockedCart.getByRole('button',{name:'UPI',exact:true}).click();await blockedCart.locator('.payment-confirm-check input').check();await blockedCart.getByRole('button',{name:/Confirm & complete sale/}).click();
- await blocked.getByText(/Synthetic prepare unavailable/).first().waitFor();
- const noWrite=await blocked.evaluate(()=>window.__retryFixture);
- assert.ok(noWrite.calls.some(x=>x.payload.action==='prepareTelecallerPosCrm'));assert.equal(noWrite.attempts.length,0);assert.equal(noWrite.datasets.sales.length,0);assert.equal(noWrite.datasets.invoiceSequences.length,0);assert.equal(noWrite.datasets.inventoryMovements.length,0);assert.equal(noWrite.commits.filter(w=>['sales','invoiceSequences','inventoryMovements','inventoryBatches','posStockBatches','customers','leads'].includes(w.ref.table)).length,0);
- console.log('PASS marked telecaller prepare unavailable: no invoice sequence, sale, inventory or CRM write');
+ await blocked.waitForFunction(()=>window.__retryFixture.datasets.sales.length===1,{},{timeout:15000});
+ const saved=await blocked.evaluate(()=>window.__retryFixture);
+ assert.equal(saved.calls.filter(x=>x.payload.action==='prepareTelecallerPosCrm').length,0);assert.equal(saved.datasets.sales.length,1);assert.equal(saved.datasets.inventoryMovements.length,1);assert.equal(saved.commits.filter(w=>w.ref.table==='leads').length,0);
+ console.log('PASS telecaller can complete the invoice without retired CRM preparation');
  await blocked.close();
 }finally{await browser.close();await vite.close();}

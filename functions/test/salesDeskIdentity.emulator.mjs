@@ -50,9 +50,13 @@ test('verified canonical customer, ambiguous/inactive/generic identities, altern
 });
 
 
+async function inbound(conversationId,waId){const wamid='wamid.synthetic-'+conversationId;await db.doc('whatsappConversations/'+conversationId+'/messages/'+createHash('sha256').update(phoneNumberId+':'+wamid).digest('hex')).set({direction:'inbound',waId,phoneNumberId,wamid});}
 test('missing lead shows editable empty profile, explicit creation uses one canonical sequence and replay',async()=>{
  const n='9000012350',wa='91'+n,cid=createHash('sha256').update(phoneNumberId+':'+wa).digest('hex');
  await db.doc('whatsappConversations/'+cid).set({waId:wa,phoneNumberId});
+ const outboundOnly={conversationId:cid,requestId:randomUUID(),details:{...details,alternateMobile:''}};
+ await assert.rejects(createSalesDeskLead(db,'identity-caller',outboundOnly),/verified incoming WhatsApp message/);
+ await inbound(cid,wa);
  const before=await readSalesDeskIdentity(db,'identity-caller',cid);
  assert.equal(before.missingLead,true);assert.equal(before.primaryMobile,n);assert.equal(before.orderReady,false);assert.equal(before.details.name,'');
  const request={conversationId:cid,requestId:randomUUID(),details:{...details,alternateMobile:''}};
@@ -74,6 +78,7 @@ test('missing lead shows editable empty profile, explicit creation uses one cano
 test('distinct request IDs and normalized phone aliases race to exactly one CRM lead',async()=>{
  const n='9000012351',wa='91'+n,cid=createHash('sha256').update(phoneNumberId+':'+wa).digest('hex'),alias=createHash('sha256').update(phoneNumberId+':'+n).digest('hex');
  await Promise.all([db.doc('whatsappConversations/'+cid).set({waId:wa,phoneNumberId}),db.doc('whatsappConversations/'+alias).set({waId:n,phoneNumberId})]);
+ await Promise.all([inbound(cid,wa),inbound(alias,n)]);
  const requests=[{conversationId:cid,requestId:randomUUID(),details:empty},{conversationId:alias,requestId:randomUUID(),details:empty}];
  const results=await Promise.allSettled([createSalesDeskLead(db,'identity-caller',requests[0]),createSalesDeskLead(db,'identity-other',requests[1])]);
  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);assert.match(results.find(r=>r.status==='rejected').reason.message,/now exists|linked/);

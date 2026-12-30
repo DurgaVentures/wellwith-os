@@ -39,7 +39,7 @@ export const correctCrmLeadRecords=onCall({cors:callableCors,region:'asia-south1
  const d=request.data;
  if(!mapOk(d)||Object.keys(d).sort().join(',')!=='changes,reason,requestId,targets'||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||typeof d.reason!=='string'||d.reason.trim().length<3||d.reason.trim().length>500||!mapOk(d.changes)||!Array.isArray(d.targets)||d.targets.length!==1)throw new HttpsError('invalid-argument','Review one lead and provide a correction reason.');
  const keys=fields.filter(f=>Object.hasOwn(d.changes,f));
- if(!keys.length||Object.keys(d.changes).length!==keys.length||!keys.every(f=>valueOk(f,d.changes[f]))||d.changes.stage==='converted')throw new HttpsError('invalid-argument','Invalid correction fields. Converted requires a completed invoice.');
+ if(!keys.length||keys.includes('source')||Object.keys(d.changes).length!==keys.length||!keys.every(f=>valueOk(f,d.changes[f]))||d.changes.stage==='converted')throw new HttpsError('invalid-argument','Invalid correction fields. Converted requires a completed invoice.');
  const changes=Object.fromEntries(keys.map(f=>[f,d.changes[f]])) as Values;
  const targets:Target[]=d.targets.map((t:any)=>{
    if(!mapOk(t)||Object.keys(t).sort().join(',')!=='before,id,leadNo,stage'||!idOk(t.id)||typeof t.leadNo!=='string'||!t.leadNo.length||t.leadNo.length>100||!stages.has(t.stage)||!mapOk(t.before)||Object.keys(t.before).length!==keys.length||!keys.every(f=>Object.hasOwn(t.before,f)&&valueOk(f,t.before[f]))||(keys.includes('stage')&&t.before.stage!==t.stage))throw new HttpsError('invalid-argument','Invalid reviewed lead snapshot.');

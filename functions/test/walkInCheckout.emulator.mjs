@@ -305,9 +305,7 @@ test('credit fails for stale or duplicate identity, missing customer and past da
   assert.equal(master.totalOrders, 8);
   for (const key of Object.keys(buyer).filter((k) => k !== 'totalOrders'))
     assert.equal(master[key], buyer[key]);
-  const lead = await read('leads/pos_mobile_' + customer.mobile);
-  assert.equal(lead.assignedToUid, 'phone');
-  assert.equal(lead.customerId, customer.id);
+  assert.equal(await read('leads/pos_mobile_' + customer.mobile), undefined);
 });
 
 test('online COD uses shipping state and channel price, preserving customer master and existing lead', async () => {
@@ -370,32 +368,20 @@ test('assigned telecaller converts open lead atomically, competing request canno
   assert.equal((await read('leads/opportunity')).stage, 'converted');
 });
 
-test('post-commit conversion failure returns a warning, retry repairs once without rebilling', async (t) => {
+test('exhibition checkout and repeat purchase retain invoice care but create no leads', async () => {
   const data = exhibition();
   await assert.rejects(run({ ...data, saleDate: yesterday }), { code: 'failed-precondition' });
-  const original = db.runTransaction.bind(db);
-  let calls = 0;
-  const mock = t.mock.method(db, 'runTransaction', (cb) =>
-    ++calls === 2 ? Promise.reject(new Error('CRM unavailable')) : original(cb),
-  );
   const result = await run(data);
-  mock.mock.restore();
-  assert.match(result.warning, /Sale succeeded/);
+  assert.equal(result.warning, undefined);
   const sale = await read('sales/' + result.saleId);
   assert.equal(sale.stockFulfilmentStatus, 'shortage_pending');
   assert.equal(sale.crmFollowUp.assignedToUid, 'phone');
   const total = await count('sales');
-  assert.equal((await run(data)).warning, undefined);
-  await run(data);
-  assert.equal(await count('sales'), total);
+  await run(data);assert.equal(await count('sales'), total);
   const path = 'leads/exh_show_saved';
-  assert.equal((await read(path)).estimatedValue, 118);
-  const next = await run(exhibition());
-  const converted = await read(path);
-  assert.deepEqual(converted.convertedInvoiceNos, [result.invoiceNo, next.invoiceNo]);
-  assert.equal(converted.estimatedValue, 236);
-  await run(data);
-  assert.equal((await read(path)).latestSaleId, next.saleId);
+  assert.equal(await read(path), undefined);
+  await run(exhibition());assert.equal(await read(path), undefined);
+  assert.equal(await read('leads/pos_mobile_' + customer.mobile), undefined);
 });
 
 test('new offline attribution cannot impersonate another operator; verified replay keeps the writer', async () => {
@@ -458,7 +444,7 @@ test('concurrent new buyer sales create one canonical profile and preserve origi
   assert.equal(master.totalOrders, 2);
   assert.equal(master.mobileNormalized, customer.mobile);
   assert.equal(master.acquisitionChannel, 'store');
-  assert.equal((await read('leads/pos_mobile_' + customer.mobile)).customerId, customer.id);
+  assert.equal(await read('leads/pos_mobile_' + customer.mobile), undefined);
   await assert.rejects(run({ ...order(), customer: { ...customer, name: 'Impostor' } }), {
     code: 'failed-precondition',
   });
@@ -586,7 +572,7 @@ test('legacy exhibition fallback is disabled by a current event and supports nex
   assert.equal(sale.stockOverride.date, tomorrow);
   assert.equal(sale.stockFulfilmentStatus, 'shortage_pending');
   assert.equal(sale.gstSnapshot.igst, 18);
-  assert.equal((await read('leads/exh_legacy_' + today + '_' + customer.id)).estimatedValue, 118);
+  assert.equal(await read('leads/exh_legacy_' + today + '_' + customer.id), undefined);
   await db.doc('businessSettings/invoice').update({ 'activeExhibition.enabled': false });
   await assert.rejects(run({ ...data, requestId: randomUUID() }), { code: 'failed-precondition' });
 });

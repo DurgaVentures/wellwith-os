@@ -5,7 +5,7 @@
   import { onMount } from 'svelte';
   import { onAuthStateChanged } from 'firebase/auth';
   import {
-    addDoc, collection, deleteDoc, doc, getDoc, getDocFromServer, getDocs, getDocsFromServer, query, serverTimestamp, updateDoc, where, orderBy, limit, startAfter, writeBatch, increment, runTransaction,
+    collection, deleteDoc, doc, getDoc, getDocFromServer, getDocs, getDocsFromServer, query, serverTimestamp, updateDoc, where, orderBy, limit, startAfter,
     type DocumentData, type QueryDocumentSnapshot
   } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
@@ -185,12 +185,6 @@
   let uid = $state('');
   let userName = $state('');
   let userRole = $state('');
-  let exhibitionSyncBusy = $state(false);
-  let exhibitionSyncNotice = $state('');
-  let exhibitionSyncError = $state('');
-  let posSalesSyncBusy = $state(false);
-  let posSalesSyncNotice = $state('');
-  let posSalesSyncError = $state('');
   let activityHistory = $state<Record<string, {id:string; outcome:string; notes:string; createdByName:string; createdBy:string; createdAt:unknown; nextFollowUpDate:string; completedFollowUpDate:string}[]>>({});
   let historyLead = $state<Lead | null>(null);
   let historyLoading = $state(false);
@@ -780,175 +774,9 @@
       if(auth?.currentUser?.uid!==actorUid)return;
       readDefaultAssignment(current);
       defaultAssignmentPending=null;
-      success=defaultLeadAssignmentEnabled?`Default lead assignment saved. New CRM and POS leads will go to ${defaultLeadAssignmentName}.`:'Default lead assignment disabled. New leads will use the normal creator assignment.';
+      success=defaultLeadAssignmentEnabled?`Default lead assignment saved. New WhatsApp leads will go to ${defaultLeadAssignmentName}.`:'Default lead assignment disabled. New leads will use the normal creator assignment.';
     } catch(e){if(auth?.currentUser?.uid===actorUid){if(definitiveRecordError(e))defaultAssignmentPending=null;error=firebaseErrorMessage(e,'Unable to confirm the default lead assignment. Retry the same selection or refresh.');}}
     finally {savingDefaultLeadAssignment=false;}
-  }
-
-  async function syncHistoricalPosSalesToLeads() {
-    if (!db || !auth?.currentUser || !isManagerView || posSalesSyncBusy) return;
-    const confirmed = window.confirm('Create one CRM follow-up lead for each existing POS customer with a valid mobile number? Existing leads with the same mobile will be preserved. This does not change invoices, customers or stock.');
-    if (!confirmed) return;
-    posSalesSyncBusy = true; posSalesSyncError = ''; posSalesSyncNotice = '';
-    try {
-      const [salesSnap, customerSnap] = await Promise.all([
-        getDocs(query(collection(db, 'sales'), orderBy('createdAt', 'asc'))),
-        getDocs(collection(db, 'customers'))
-      ]);
-      const customerByMobile = new Map<string, string>();
-      for (const customerDoc of customerSnap.docs) {
-        const customer = customerDoc.data();
-        const mobile = normalizeIndianMobile(customer.mobileNormalized ?? customer.mobile);
-        if (mobile.length === 10 && !customerByMobile.has(mobile)) customerByMobile.set(mobile, customerDoc.id);
-      }
-      const grouped = new Map<string, { name:string; mobile:string; alternateMobile:string; customerId:string; channel:string; firstChannel:string; firstInvoice:string; firstAt:unknown; latestInvoice:string; latestAt:number; total:number; products:Set<string>; invoices:Set<string> }>();
-      for (const saleDoc of salesSnap.docs) {
-        const sale = saleDoc.data();
-        if (String(sale.status ?? '').toLowerCase() !== 'completed') continue;
-        const mobile = normalizeIndianMobile(sale.customerMobile);
-        const name = String(sale.customerName ?? '').trim();
-        if (mobile.length !== 10 || !name) continue;
-        const invoiceNo = String(sale.invoiceNo ?? saleDoc.id);
-        const at = sale.createdAt && typeof sale.createdAt === 'object' && 'seconds' in sale.createdAt ? Number((sale.createdAt as {seconds:number}).seconds) : 0;
-        const existing = grouped.get(mobile) ?? {
-          name, mobile, alternateMobile:String(sale.customerAlternateMobile ?? ''),
-          customerId:String(sale.customerId ?? '') || customerByMobile.get(mobile) || '',
-          channel:String(sale.channel ?? 'store'), firstChannel:String(sale.channel ?? 'store'), firstInvoice:invoiceNo, firstAt:sale.createdAt ?? null,
-          latestInvoice:invoiceNo, latestAt:at, total:0, products:new Set<string>(), invoices:new Set<string>()
-        };
-        if (!existing.invoices.has(invoiceNo)) {
-          existing.invoices.add(invoiceNo);
-          existing.total += Math.max(0, Number(sale.total ?? sale.subtotal ?? 0));
-        }
-        if (at >= existing.latestAt) {
-          existing.latestAt = at; existing.latestInvoice = invoiceNo;
-          existing.name = name; existing.channel = String(sale.channel ?? existing.channel);
-          existing.customerId = String(sale.customerId ?? '') || existing.customerId;
-        }
-        for (const item of Array.isArray(sale.items) ? sale.items : []) {
-          const productName = String((item as Record<string,unknown>).productName ?? '').trim();
-          if (productName) existing.products.add(productName);
-        }
-        grouped.set(mobile, existing);
-      }
-      const existingMobileLeads = new Set(leads.map(lead => normalizeIndianMobile(lead.mobile)).filter(mobile => mobile.length === 10));
-      let created = 0, prepared = 0, skipped = 0;
-      for (const [mobile, data] of grouped) {
-        const leadRef = doc(db, 'leads', `pos_mobile_${mobile}`);
-        const alreadyExists = await getDoc(leadRef);
-        if (alreadyExists.exists()) {
-          const current = alreadyExists.data();
-          if (data.firstChannel === 'exhibition' && String(current.source ?? '') === 'POS Exhibition' && String(current.stage ?? '') === 'new' && String(current.customerId ?? '') === data.customerId) {
-            await runTransaction(db, async tx => {
-              const latest = await tx.get(leadRef);
-              if (!latest.exists()) return;
-              const lead = latest.data();
-              if (String(lead.source ?? '') !== 'POS Exhibition' || String(lead.stage ?? '') !== 'new' || String(lead.customerId ?? '') !== data.customerId) return;
-              tx.update(leadRef, { stage:'follow_up', notes:`${String(lead.notes ?? '').trim()} Exhibition purchase already completed (${data.firstInvoice}). Telecaller task: thank the customer, check product experience and work toward a repeat order.`, updatedAt:serverTimestamp(), updatedBy:auth!.currentUser!.uid });
-            });
-            prepared++;
-          } else skipped++;
-          existingMobileLeads.add(mobile);
-          continue;
-        }
-        const assignmentRef = doc(db, 'businessSettings', 'crmAssignment');
-        await runTransaction(db, async tx => {
-          const current = await tx.get(leadRef);
-          if (current.exists()) return;
-          const uid = auth!.currentUser!.uid;
-          const source = data.channel === 'exhibition' ? 'POS Exhibition' : data.channel === 'online' ? 'POS Online' : data.channel === 'b2b' ? 'POS B2B' : 'POS Store';
-          const assignmentSnap = await tx.get(assignmentRef);
-          const assignment = assignmentSnap.exists() ? assignmentSnap.data() : {};
-          const assignedUid = assignment.enabled === true && typeof assignment.defaultAssigneeUid === 'string' && assignment.defaultAssigneeUid ? assignment.defaultAssigneeUid : uid;
-          const assignedName = assignedUid !== uid ? String(assignment.defaultAssigneeName ?? 'Telecaller') : (userName || 'CRM Manager');
-          tx.set(leadRef, {
-            leadNo: `POS-${data.firstInvoice}`, name:data.name, mobile, alternateMobile:data.alternateMobile,
-            email:'', address:'', city:'', state:'', pincode:'', postOffice:'',
-            customerType:data.channel === 'b2b' ? 'b2b' : data.channel === 'online' ? 'online' : 'retail',
-            interest:[...data.products].join(', ').slice(0,500), source, stage:data.firstChannel === 'exhibition' ? 'follow_up' : 'new', priority:'normal',
-            assignedTo:assignedName, assignedToUid:assignedUid, followUpDate:'',
-            estimatedValue:Math.round(data.total*100)/100,
-            notes:data.firstChannel === 'exhibition' ? `Exhibition purchase already completed (${data.firstInvoice}). Imported ${data.invoices.size} invoice(s); latest: ${data.latestInvoice}. Telecaller task: thank the customer, check product experience and work toward a repeat order.` : `Imported from historical POS sales. ${data.invoices.size} invoice(s); first: ${data.firstInvoice}; latest: ${data.latestInvoice}. Assign to a telecaller for repeat-purchase follow-up.`,
-            customerId:data.customerId, lostReason:'', campaignId:'', campaignCode:'', campaignName:'',
-            createdAt:serverTimestamp(), createdBy:uid, updatedAt:serverTimestamp(), updatedBy:uid
-          });
-        });
-        existingMobileLeads.add(mobile); created++;
-      }
-      posSalesSyncNotice = `Historical POS sync complete: ${created} follow-up lead(s) created; ${prepared} existing exhibition follow-up lead(s) corrected; ${skipped} customer(s) already had a CRM lead or needed no change.`;
-      await load();
-    } catch (e) {
-      posSalesSyncError = e instanceof Error ? e.message : 'Unable to sync historical POS sales into CRM leads.';
-    } finally { posSalesSyncBusy = false; }
-  }
-
-  async function syncExhibitionConversions() {
-    if (!db || !auth?.currentUser || userRole !== 'super_admin' || exhibitionSyncBusy) {
-      exhibitionSyncError = 'Only Super Admin can run exhibition conversion reconciliation.';
-      return;
-    }
-    const confirmed = window.confirm('Reconcile existing Exhibition CRM leads against completed Exhibition POS sales? This updates matching leads to Converted and recalculates Lead Value from unique invoice totals. No sales or customer records will be changed.');
-    if (!confirmed) return;
-    exhibitionSyncBusy = true;
-    exhibitionSyncError = '';
-    exhibitionSyncNotice = '';
-    try {
-      const salesSnap = await getDocs(query(collection(db, 'sales'), where('channel', '==', 'exhibition')));
-      const grouped = new Map<string, { customerId: string; invoiceTotals: Map<string, number>; latestInvoiceNo: string; convertedAt: unknown }>();
-      for (const saleDoc of salesSnap.docs) {
-        const sale = saleDoc.data();
-        if (String(sale.status ?? '').toLowerCase() !== 'completed') continue;
-        const customerId = String(sale.customerId ?? '');
-        if (!customerId) continue;
-        const eventName = String(sale.exhibitionName ?? '');
-        const startDate = String(sale.exhibitionStartDate ?? '');
-        const rawEventId = String(sale.exhibitionId ?? '') || `${eventName}_${startDate}`;
-        const eventKey = rawEventId.toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48);
-        if (!eventKey) continue;
-        const leadId = `exh_${eventKey}_${customerId}`.slice(0, 1400);
-        const invoiceNo = String(sale.invoiceNo ?? saleDoc.id);
-        const entry = grouped.get(leadId) ?? { customerId, invoiceTotals: new Map<string, number>(), latestInvoiceNo: invoiceNo, convertedAt: sale.createdAt ?? sale.saleDate ?? null };
-        if (!entry.invoiceTotals.has(invoiceNo)) entry.invoiceTotals.set(invoiceNo, Math.max(0, Number(sale.total ?? sale.subtotal ?? 0)));
-        grouped.set(leadId, entry);
-      }
-      let matched = 0;
-      let skipped = 0;
-      let batch = writeBatch(db);
-      let writes = 0;
-      for (const [leadId, data] of grouped) {
-        const leadRef = doc(db, 'leads', leadId);
-        const leadSnap = await getDoc(leadRef);
-        if (!leadSnap.exists()) { skipped++; continue; }
-        const lead = leadSnap.data();
-        if (String(lead.source ?? '').toLowerCase() !== 'exhibition' || String(lead.customerId ?? '') !== data.customerId) { skipped++; continue; }
-        const invoices = [...data.invoiceTotals.entries()];
-        const value = invoices.reduce((sum, [, total]) => sum + total, 0);
-        batch.update(leadRef, {
-          stage: 'converted',
-          estimatedValue: value,
-          convertedInvoiceNos: invoices.map(([invoiceNo]) => invoiceNo),
-          latestInvoiceNo: invoices[invoices.length - 1]?.[0] ?? data.latestInvoiceNo,
-          convertedAt: lead.convertedAt ?? data.convertedAt ?? serverTimestamp(),
-          convertedBy: lead.convertedBy ?? auth.currentUser.uid,
-          updatedAt: serverTimestamp(),
-          updatedBy: auth.currentUser.uid
-        });
-        writes++;
-        matched++;
-        if (writes >= 450) {
-          await batch.commit();
-          batch = writeBatch(db);
-          writes = 0;
-        }
-      }
-      if (writes) await batch.commit();
-      exhibitionSyncNotice = `Reconciliation complete: ${matched} exhibition leads updated; ${skipped} sales groups had no matching exhibition lead or customer link.`;
-      await load();
-    } catch (e) {
-      exhibitionSyncError = e instanceof Error ? e.message : 'Unable to reconcile exhibition conversions. Check Firestore permissions and try again.';
-    } finally {
-      exhibitionSyncBusy = false;
-    }
   }
 
   async function loadCrmPerformanceData(force = false) {
@@ -1003,25 +831,6 @@
     return ()=>{linkedCrmMounted=false;linkedCrmGeneration++;stop();};
   });
 
-  function readUtmParams() {
-    if (typeof window === 'undefined') return { utmSource:'', utmMedium:'', utmCampaign:'', utmContent:'', utmTerm:'', campaignId:'' };
-    const params = new URLSearchParams(window.location.search);
-    const utmSource = (params.get('utm_source') || '').slice(0,120);
-    const utmMedium = (params.get('utm_medium') || '').slice(0,120);
-    const utmCampaign = (params.get('utm_campaign') || '').slice(0,160);
-    const utmContent = (params.get('utm_content') || '').slice(0,160);
-    const utmTerm = (params.get('utm_term') || '').slice(0,160);
-    const campaignId = (params.get('utm_id') || params.get('campaign_id') || '').slice(0,128);
-    return { utmSource, utmMedium, utmCampaign, utmContent, utmTerm, campaignId };
-  }
-  function openNew() {
-    formReviewBaseline=null;editingLegacyMetadataVersion=null; editingId=''; form=blank(); form.assignedTo=userName; form.assignedToUid=uid;
-    const tracking = readUtmParams();
-    form.utmSource=tracking.utmSource; form.utmMedium=tracking.utmMedium; form.utmCampaign=tracking.utmCampaign; form.utmContent=tracking.utmContent; form.utmTerm=tracking.utmTerm;
-    const matched = campaignOptions.find(c => (tracking.campaignId && c.id===tracking.campaignId) || (tracking.utmCampaign && c.campaignCode.toLowerCase()===tracking.utmCampaign.toLowerCase()));
-    if (matched) { form.campaignId=matched.id; form.campaignCode=matched.campaignCode; form.campaignName=matched.name; }
-    formOpen=true; error=''; success='';
-  }
   function openEdit(l: Lead) {
     editingId=l.id;
     editingLegacyMetadataVersion=legacyMetadataVersions.get(l.id)??null;
@@ -1038,6 +847,7 @@
 
   async function saveLead() {
     if (!db || !uid || !authorized || saving) return;
+    if(!editingId){error='New leads must come from an incoming WhatsApp enquiry.';return;}
     if(metadataPending){saving=true;error='';try{await submitMetadataCorrection();}finally{saving=false;}return;}
     const name=form.name.trim(); const mobile=normalizeIndianMobile(form.mobile); const alternateMobile=form.alternateMobile.trim()?normalizeIndianMobile(form.alternateMobile):'';
     const existingLead = editingId ? leads.find(l=>l.id===editingId) : undefined;
@@ -1093,7 +903,7 @@
     if (!Number.isFinite(Number(form.estimatedValue)) || Number(form.estimatedValue)<0) { error='Lead value cannot be negative.'; return; }
     if (form.stage === 'lost' && !form.lostReason.trim()) { error='Select or enter a reason before marking this lead as lost.'; return; }
     if (form.stage === 'converted' && existingLead?.stage !== 'converted') { error='A lead can only be marked Converted after a successful POS invoice. Open the lead details and use Create POS / online bill.'; return; }
-    if (existingLead?.stage === 'converted' && form.stage !== 'converted') { error='A converted lead cannot be reopened. Create a new lead for a new sales opportunity.'; return; }
+    if (existingLead?.stage === 'converted' && form.stage !== 'converted') { error='A converted lead cannot be reopened. New enquiries must arrive through WhatsApp.'; return; }
     if (existingLead?.stage === 'converted' && normalizeIndianMobile(existingLead.mobile) !== mobile) { error='The mobile number on a converted lead is linked to its completed invoice and cannot be changed here.'; return; }
     if (form.followUpDate && form.followUpDate < today() && form.stage !== 'converted' && form.stage !== 'lost') { error='Follow-up date cannot be in the past. Update the date or close the lead.'; return; }
     saving=true; error=''; success='';
@@ -1172,32 +982,6 @@
         }
         await updateDoc(doc(db,'leads',editingId),payload);
         success = existingLead?.stage === 'converted' ? 'Converted lead details updated.' : 'Lead updated.';
-      } else {
-        // Permanent, transaction-safe lead sequence. This reuses the existing
-        // invoiceSequences collection; no new collection or lead document IDs
-        // are introduced. Gaps are possible if lead creation fails after
-        // allocation, but duplicate numbers are not.
-        const sequenceId = 'crm_leads_permanent';
-        const sequenceRef = doc(db, 'invoiceSequences', sequenceId);
-        await runTransaction(db, async tx => {
-          const snap = await tx.get(sequenceRef);
-          if (!snap.exists()) {
-            tx.set(sequenceRef, { series:'crm_leads', financialYear:'PERMANENT', lastNumber:0, lastLeadId:'', createdAt:serverTimestamp(), createdBy:uid, updatedAt:serverTimestamp(), updatedBy:uid });
-          }
-        });
-        const allocatedNumber = await runTransaction(db, async tx => {
-          const snap = await tx.get(sequenceRef);
-          if (!snap.exists()) throw new Error('Lead number sequence is not initialized. Refresh and retry.');
-          const previous = Number(snap.data().lastNumber ?? 0);
-          if (!Number.isSafeInteger(previous) || previous < 0 || previous >= 999999999) throw new Error('Lead number sequence is invalid or exhausted. Contact an administrator.');
-          const next = previous + 1;
-          tx.update(sequenceRef, { lastNumber:next, updatedAt:serverTimestamp(), updatedBy:uid });
-          return next;
-        });
-        const leadNo=`LD-${String(allocatedNumber).padStart(6,'0')}`;
-        const ref=await addDoc(collection(db,'leads'),{...payload,leadNo,createdAt:serverTimestamp(),createdBy:uid});
-        leads=[mapLead(ref.id,{...payload,leadNo}),...leads];
-        success=`Lead ${leadNo} created.`;
       }
       closeForm(); await load();
     } catch(e) { error=e instanceof Error ? e.message : 'Unable to save lead.'; }
@@ -1255,7 +1039,7 @@
   async function quickStage(l: Lead, stage: Stage) {
     if (!db || !uid || updatingLeadStage) return;
     if (pendingExhibitionFollowUp[l.id]) { error='Resolve the pending follow-up before another stage change.'; return; }
-    if (l.stage === 'converted' && stage !== 'converted') { error='A converted lead cannot be reopened. Create a new lead for a new sales opportunity.'; return; }
+    if (l.stage === 'converted' && stage !== 'converted') { error='A converted lead cannot be reopened. New enquiries must arrive through WhatsApp.'; return; }
     if (stage === l.stage) return;
     if (stage === 'lost') { openEdit(l); form.stage='lost'; error='Add a lost reason before saving this lead as lost.'; return; }
     if (stage === 'converted' && l.stage !== 'converted') {
@@ -1968,7 +1752,7 @@
     if (!bulkCorrectionFields.length) { error = 'Select at least one field to correct.'; return; }
     if (bulkCorrectionReason.trim().length < 3) { error = 'Enter a correction reason (at least 3 characters).'; return; }
     if (bulkCorrectionTargets.length > 200) { error = 'A maximum of 200 leads can be corrected per operation.'; return; }
-    if (bulkCorrectionStageEnabled && bulkCorrectionTargets.some(lead => lead.stage === 'converted' && bulkCorrectionStage !== 'converted')) { error = 'Converted leads cannot be reopened through bulk correction. Create a new lead for a new sales opportunity.'; return; }
+    if (bulkCorrectionStageEnabled && bulkCorrectionTargets.some(lead => lead.stage === 'converted' && bulkCorrectionStage !== 'converted')) { error = 'Converted leads cannot be reopened through bulk correction. New enquiries must arrive through WhatsApp.'; return; }
     if (bulkCorrectionStageEnabled && bulkCorrectionStage === 'converted' && bulkCorrectionTargets.some(lead => lead.stage !== 'converted')) { error = 'A lead can only become Converted after a successful POS invoice.'; return; }
     const reason=bulkCorrectionReason.trim();
     correctionPlan={uid,tasks:bulkCorrectionTargets.map(lead=>{
@@ -2069,7 +1853,7 @@
 
   function createImmediateBill(l: Lead) {
     if (l.stage === 'converted') { error=`${l.leadNo} is already converted${l.latestInvoiceNo ? ` (${l.latestInvoiceNo})` : ''}. Duplicate billing is blocked.`; return; }
-    if (l.stage === 'lost') { error='A Lost lead cannot be billed. Create a new lead for a new sales opportunity.'; return; }
+    if (l.stage === 'lost') { error='A Lost lead cannot be billed. New enquiries must arrive through WhatsApp.'; return; }
     window.dispatchEvent(new CustomEvent('wellwith:crm-immediate-bill', { detail: {
       leadId: l.id, leadNo: l.leadNo, assignedToUid: l.assignedToUid, assignedToName: l.assignedTo, campaignId:l.campaignId ?? '', campaignCode:l.campaignCode ?? '', campaignName:l.campaignName ?? '', customerId: l.customerId, name: l.name, mobile: l.mobile, alternateMobile:l.alternateMobile,
       email: l.email, customerType: l.customerType, source: l.source, interest: l.interest,
@@ -2094,7 +1878,7 @@
       {#if crmWorkspaceTab === 'call_now'}
         <h1>Call Now</h1><p class="muted">Overdue follow-ups, due today, then new leads.</p>
       {:else if crmWorkspaceTab === 'leads'}
-        <h1>All Leads</h1><p class="muted">Capture enquiries, manage your pipeline and convert prospects.</p>
+        <h1>All Leads</h1><p class="muted">Incoming WhatsApp enquiries only. Manage follow-ups and conversions.</p>
       {:else if crmWorkspaceTab === 'followups'}
         <h1>Follow-ups</h1><p class="muted">Prioritise callbacks and keep every customer conversation moving.</p>
       {:else if crmWorkspaceTab === 'post_sale'}
@@ -2111,13 +1895,10 @@
     </div>
     {#if crmWorkspaceTab === 'leads'}
       <div class="crm-heading-controls">
-        <button type="button" class="primary crm-add-lead" onclick={openNew} disabled={!authorized}>＋ Add lead</button>
         {#if userRole!=='cashier'}
           <details class="crm-heading-tools">
             <summary>Tools <span aria-hidden="true">⌄</span></summary>
             <div class="crm-heading-tool-list">
-              {#if isManagerView}<button type="button" class="secondary" onclick={syncHistoricalPosSalesToLeads} disabled={posSalesSyncBusy || loading}>{posSalesSyncBusy ? 'Syncing POS customers…' : 'Sync past POS customers'}</button>{/if}
-              {#if userRole === 'super_admin'}<button type="button" class="secondary" onclick={syncExhibitionConversions} disabled={exhibitionSyncBusy}>{exhibitionSyncBusy ? 'Syncing exhibition sales…' : 'Sync exhibition conversions'}</button>{/if}
               <button type="button" class="secondary" onclick={exportCsv} disabled={!filtered.length}>Export CSV</button>
             </div>
           </details>
@@ -2125,10 +1906,6 @@
       </div>
     {/if}
   </div>
-  {#if exhibitionSyncError}<div class="message error">{exhibitionSyncError}</div>{/if}
-  {#if exhibitionSyncNotice}<div class="message success">{exhibitionSyncNotice}</div>{/if}
-  {#if posSalesSyncError}<div class="message error">{posSalesSyncError}</div>{/if}
-  {#if posSalesSyncNotice}<div class="message success">{posSalesSyncNotice}</div>{/if}
   {#if authorized && !loading}
     <CrmWorkspaceNav
       activeTab={crmWorkspaceTab}
@@ -2402,7 +2179,7 @@
           <div class="crm-assignment-preview-actions"><button class="secondary" onclick={()=>showAutoAssignPreview=false} disabled={autoDistributing}>Cancel</button><button class="primary" onclick={autoDistributeUnassignedLeads} disabled={autoDistributing || !!pendingAutoAssignment || autoAssignmentBlocked}>{autoDistributing?'Assigning…':'Confirm distribution'}</button></div>
         </section>
       {/if}
-      <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Default lead assignment</h3><p class="muted">Route every newly created CRM or POS follow-up lead to one selected active telecaller. Existing leads are not changed.</p></div></div><div class="form-grid"><label>Default telecaller<select bind:value={defaultLeadAssignmentUid}><option value="">Disabled — use normal creator assignment</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid}>{staff.name}{staff.email ? ` · ${staff.email}` : ''}</option>{/each}</select></label><div class="form-actions"><span class="muted">{defaultLeadAssignmentEnabled ? `Currently routing new leads to ${defaultLeadAssignmentName || 'selected telecaller'}.` : 'Automatic assignment is currently disabled.'}</span><button class="primary" onclick={saveDefaultLeadAssignment} disabled={savingDefaultLeadAssignment||!['super_admin','owner','manager'].includes(userRole)}>{savingDefaultLeadAssignment ? 'Saving…' : 'Save default assignment'}</button></div></div></section>
+      <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Default lead assignment</h3><p class="muted">Route every newly created WhatsApp enquiry to one selected active telecaller. Existing leads are not changed.</p></div></div><div class="form-grid"><label>Default telecaller<select bind:value={defaultLeadAssignmentUid}><option value="">Disabled — use normal creator assignment</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid}>{staff.name}{staff.email ? ` · ${staff.email}` : ''}</option>{/each}</select></label><div class="form-actions"><span class="muted">{defaultLeadAssignmentEnabled ? `Currently routing new leads to ${defaultLeadAssignmentName || 'selected telecaller'}.` : 'Automatic assignment is currently disabled.'}</span><button class="primary" onclick={saveDefaultLeadAssignment} disabled={savingDefaultLeadAssignment||!['super_admin','owner','manager'].includes(userRole)}>{savingDefaultLeadAssignment ? 'Saving…' : 'Save default assignment'}</button></div></div></section>
       <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Telecaller workload</h3><p class="muted">Current workload from the CRM records visible to your manager account.</p></div></div>{#if telecallerPerformance.length}<div class="crm-team-list">{#each telecallerPerformance as staff (staff.staffUid)}<article><div><strong>{staff.name}</strong><small>{staff.leads} open / assigned leads · {staff.calls} calls</small></div><b>{staff.score}/100</b></article>{/each}</div>{:else}<div class="empty">No telecaller workload is available.</div>{/if}</section>
       <section class="panel crm-team-panel"><div class="crm-panel-heading"><div><h3>Neglected lead recovery</h3><p class="muted">Open leads with no contact for at least 7 days. Review the lead before transferring ownership; every transfer requires a reason and is written to assignment history.</p></div><span class="tab-count">{managerLeadAgeing.total}</span></div>
         {#if managerLeadAgeing.rows.length}
@@ -2559,7 +2336,6 @@
       <div class="modal-head"><div><p class="eyebrow">MANAGER-ONLY DATA CORRECTION</p><h2 id="bulk-correction-title">{formCorrectionReview?'Review lead status correction':'Bulk correct '+bulkCorrectionTargets.length+' selected leads'}</h2><p class="form-intro">Choose only the fields that need correction. Nothing is changed until you review the preview and confirm.</p></div><button class="icon-button" onclick={()=>closeBulkCorrectionReview()} aria-label="Close" disabled={savingBulkCorrection||correctionRetryLocked}>×</button></div>
       {#if !bulkCorrectionPreviewed}
         <div class="form-grid">
-          <label class="wide"><span><input type="checkbox" bind:checked={bulkCorrectionSourceEnabled} disabled={!!formCorrectionReview}/> Correct lead source</span><select bind:value={bulkCorrectionSource} disabled={!bulkCorrectionSourceEnabled||!!formCorrectionReview}>{#each sources as source}<option value={source}>{source}</option>{/each}</select></label>
           <label class="wide"><span><input type="checkbox" bind:checked={bulkCorrectionPriorityEnabled} disabled={!!formCorrectionReview}/> Correct priority</span><select bind:value={bulkCorrectionPriority} disabled={!bulkCorrectionPriorityEnabled||!!formCorrectionReview}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></label>
           <label class="wide"><span><input type="checkbox" bind:checked={bulkCorrectionFollowUpEnabled} disabled={!!formCorrectionReview}/> Correct follow-up date</span><input type="date" bind:value={bulkCorrectionFollowUpDate} disabled={!bulkCorrectionFollowUpEnabled||!!formCorrectionReview}/><small class="muted">Leave the date empty to clear the follow-up date.</small></label>
           <label class="wide"><span><input type="checkbox" bind:checked={bulkCorrectionStageEnabled} disabled={!!formCorrectionReview}/> Correct lead stage</span><select bind:value={bulkCorrectionStage} disabled={!bulkCorrectionStageEnabled||!!formCorrectionReview}><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option><option value="lost">Lost</option></select><small class="muted">Converted is recorded automatically after a successful POS invoice.</small></label>
@@ -2685,7 +2461,7 @@
 {#if formOpen}
   <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !saving)closeForm();}}>
     <div class="modal panel" role="dialog" aria-modal="true" aria-labelledby="lead-form-title">
-      <div class="modal-head"><div><p class="eyebrow">WELLWITH CRM · CUSTOMER PIPELINE</p><h2 id="lead-form-title">{editingId?'Update lead':'Add new lead'}</h2><p class="form-intro">Capture the conversation once. These details can be reused for online billing and dispatch.</p></div><button class="icon-button" onclick={closeForm} aria-label="Close" disabled={!!metadataPending || saving}>×</button></div>
+      <div class="modal-head"><div><p class="eyebrow">WELLWITH CRM · CUSTOMER PIPELINE</p><h2 id="lead-form-title">{'Update lead'}</h2><p class="form-intro">Capture the conversation once. These details can be reused for online billing and dispatch.</p></div><button class="icon-button" onclick={closeForm} aria-label="Close" disabled={!!metadataPending || saving}>×</button></div>
       {#if error}<p class="message error" role="alert">{error}</p>{:else if metadataPending}<p class="message" role="status">Previous correction is awaiting confirmation. Retry the exact saved details.</p>{/if}
       <div class="form-sections" inert={!!metadataPending || saving}>
         <section class="form-section"><div class="section-title"><span class="section-icon">01</span><div><h3>Customer details</h3><p>Who are you speaking with?</p></div></div><div class="form-grid">
@@ -2703,13 +2479,13 @@
           <label>Post office<input bind:value={form.postOffice} maxlength="120" placeholder="Enter post office manually"/></label>
         </div></section>
         <section class="form-section"><div class="section-title"><span class="section-icon">03</span><div><h3>Lead qualification</h3><p>Track the enquiry and next action.</p></div></div><div class="form-grid">
-          <label>Product / service interest<input bind:value={form.interest} maxlength="120" placeholder="e.g. Sea Buckthorn Pulp"/></label><label>Lead source<select bind:value={form.source} disabled={userRole==='cashier'&&!!editingId}>{#each sources as source}<option value={source}>{source}</option>{/each}</select></label>{#if userRole !== 'telecaller'&&userRole!=='cashier'}<label>Campaign attribution<select bind:value={form.campaignId}><option value=''>Not campaign-attributed</option>{#each campaignOptions as campaign}<option value={campaign.id}>{campaign.campaignCode} · {campaign.name} ({campaign.platform})</option>{/each}</select><small>{form.utmCampaign ? 'Matched from the incoming tracking link where possible. Verify before saving.' : 'Select the campaign that generated this enquiry. Leave blank for organic or unknown origin.'}</small></label>{/if}{#if form.utmSource || form.utmCampaign || form.utmMedium || form.utmContent || form.utmTerm}<div class="wide" style="border:1px solid #dce8dc;border-radius:9px;padding:10px;background:#f6faf5"><strong style="font-size:10px;color:#315d45">UTM tracking captured from link</strong><small style="display:block;margin-top:5px;color:#657469">{[form.utmSource && `Source: ${form.utmSource}`,form.utmMedium && `Medium: ${form.utmMedium}`,form.utmCampaign && `Campaign: ${form.utmCampaign}`,form.utmContent && `Content: ${form.utmContent}`,form.utmTerm && `Term: ${form.utmTerm}`].filter(Boolean).join(' · ')}</small></div>{/if}
+          <label>Product / service interest<input bind:value={form.interest} maxlength="120" placeholder="e.g. Sea Buckthorn Pulp"/></label><label>Lead source<input value={form.source} readonly /></label>{#if userRole !== 'telecaller'&&userRole!=='cashier'}<label>Campaign attribution<select bind:value={form.campaignId}><option value=''>Not campaign-attributed</option>{#each campaignOptions as campaign}<option value={campaign.id}>{campaign.campaignCode} · {campaign.name} ({campaign.platform})</option>{/each}</select><small>{form.utmCampaign ? 'Matched from the incoming tracking link where possible. Verify before saving.' : 'Select the campaign that generated this enquiry. Leave blank for organic or unknown origin.'}</small></label>{/if}{#if form.utmSource || form.utmCampaign || form.utmMedium || form.utmContent || form.utmTerm}<div class="wide" style="border:1px solid #dce8dc;border-radius:9px;padding:10px;background:#f6faf5"><strong style="font-size:10px;color:#315d45">UTM tracking captured from link</strong><small style="display:block;margin-top:5px;color:#657469">{[form.utmSource && `Source: ${form.utmSource}`,form.utmMedium && `Medium: ${form.utmMedium}`,form.utmCampaign && `Campaign: ${form.utmCampaign}`,form.utmContent && `Content: ${form.utmContent}`,form.utmTerm && `Term: ${form.utmTerm}`].filter(Boolean).join(' · ')}</small></div>{/if}
           <label>Pipeline stage<select bind:value={form.stage} disabled={userRole==='cashier'||(editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted')}><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option>{#if editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted'}<option value="converted" disabled>Converted · POS invoice linked</option>{/if}<option value="lost">Lost</option></select>{#if editingId !== '' && leads.find(l=>l.id===editingId)?.stage === 'converted'}<small>Conversion is locked to the completed POS invoice.</small>{/if}</label><label>Priority<select bind:value={form.priority} disabled={userRole==='cashier'&&!!editingId}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></label>
           {#if form.stage === 'lost'}<label>Reason for lost <em>Required</em><select bind:value={form.lostReason}><option value="">Select reason</option><option value="price">Price concern</option><option value="not_interested">Not interested</option><option value="competitor">Purchased competitor product</option><option value="no_response">Unable to reach</option><option value="invalid">Invalid enquiry</option><option value="other">Other</option></select></label>{/if}<label>Follow-up date<input type="date" bind:value={form.followUpDate} min={today()} disabled={userRole==='cashier'&&!!editingId}/></label><label>Estimated order value <span class="input-prefix"><b>₹</b><input type="number" min="0" step="1" bind:value={form.estimatedValue} disabled={userRole==='cashier'&&!!editingId} placeholder="0"/></span></label>
           <label>Assigned telecaller<input bind:value={form.assignedTo} disabled={userRole==='cashier'} maxlength="100" placeholder="Staff member responsible for this lead"/></label>{#if userRole !== 'telecaller'&&userRole!=='cashier'}<label>Assigned staff Firebase UID<input bind:value={form.assignedToUid} maxlength="128" placeholder="Firebase Auth UID"/><small>Internal assignment identifier. New leads default to the signed-in user's UID.</small></label>{/if}<label class="wide">Call notes / customer requirements<textarea bind:value={form.notes} rows="3" maxlength="1500" placeholder="Product questions, preferences, objections, promised callback…"></textarea></label>
         </div></section>
       </div>
-      <div class="modal-foot"><span class="muted">Saved securely in Wellwith OS Firestore.</span><button class="secondary" onclick={closeForm} disabled={saving || !!metadataPending}>Cancel</button><button class="primary" onclick={saveLead} disabled={saving}>{saving?'Saving…':metadataPending?'Retry saved correction':editingId?'Save changes':'Create lead'}</button></div>
+      <div class="modal-foot"><span class="muted">Saved securely in Wellwith OS Firestore.</span><button class="secondary" onclick={closeForm} disabled={saving || !!metadataPending}>Cancel</button><button class="primary" onclick={saveLead} disabled={saving}>{saving?'Saving…':metadataPending?'Retry saved correction':'Save changes'}</button></div>
     </div>
   </div>
 {/if}

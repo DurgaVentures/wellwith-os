@@ -107,7 +107,7 @@ describe('Exhibition stock reconciliation before closure', () => {
 });
 
 describe('POS Exhibition invoice-backed lead creation', () => {
-  it('allows POS to create a converted Exhibition lead only from a completed matching invoice', async () => {
+  it('denies any new Exhibition lead even from a completed matching invoice', async () => {
     const invoiceNo = 'EX-20261208-0001';
     await testEnv.withSecurityRulesDisabled(async ctx => {
       await setDoc(doc(ctx.firestore(), 'sales', 'exhibition_sale_1'), {
@@ -117,7 +117,7 @@ describe('POS Exhibition invoice-backed lead creation', () => {
       });
     });
     const db = testEnv.authenticatedContext('cashier_1').firestore();
-    await assertSucceeds(setDoc(doc(db, 'leads', 'exh_event_customer_new'), {
+    await assertFails(setDoc(doc(db, 'leads', 'exh_event_customer_new'), {
       leadNo: 'EXH-20261208-0001', name: 'Exhibition Customer', mobile: '9876543210',
       assignedToUid: 'cashier_1', assignedTo: 'Cashier One', stage: 'converted',
       priority: 'normal', source: 'Exhibition', customerType: 'retail', estimatedValue: 800,

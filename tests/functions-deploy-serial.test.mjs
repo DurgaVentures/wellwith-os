@@ -39,14 +39,14 @@ test('exact CRM Stage 3 scope runs serially, all full-mode and failure invariant
  assert.throws(()=>verifyFunctionOutput(['functions:manageWhatsAppMedia'],'functions[manageWhatsAppMedia(us-central1)] Successful update operation.','full'));
 });
 
-test('exact reviewed CRM cleanup manifest validates every blob and deploys one existing callable only',()=>{
+test('exact WhatsApp intake manifest validates every file and deploys only reviewed runtime closure',()=>{
  const actual=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
- assert.equal(actual.before,'9c1ed8acfdf26efc8b5a6b99bcd695e0a5436630');assert.equal(actual.reviewKind,'reviewed_crm_legacy_cleanup');assert.deepEqual(actual.reviewedExports,['correctCrmLeadRecords']);
+ const exports=['materializeTelecallerPosFollowUp','storeCashCheckout','replaceStoreInvoiceWithExhibition','correctCrmLeadRecords','manageWhatsAppSalesDesk'];assert.equal(actual.before,'0ad8478bb5320970e74f1aa1e67c64c74c6fd9b7');assert.equal(actual.reviewKind,'reviewed_whatsapp_only_intake');assert.deepEqual(actual.reviewedExports,exports);
  const blobs={};for(const p of Object.keys(actual.blobs)){const bytes=readFileSync(new URL('../'+p,import.meta.url));blobs[p]=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');assert.equal(blobs[p],actual.blobs[p],p);}
  const e={event:{ref:'refs/heads/main',forced:false,deleted:false,before:actual.before,after:'b'.repeat(40)},head:'b'.repeat(40),files:actual.paths,blobs,manifest:actual};assert.equal(classifyReviewedScope(e),'scoped');
  for(const p of Object.keys(blobs))assert.equal(classifyReviewedScope({...e,blobs:{...blobs,[p]:'0'.repeat(40)}}),'full',p);
- for(const p of ['firestore.rules','firestore.indexes.json','functions/src/whatsapp/reusableBroadcastQueue.ts','functions/src/customerLists/manageCustomerLists.ts'])assert.equal(classifyReviewedScope({...e,files:[...e.files,p]}),'full',p);
- assert.deepEqual(deploymentBatches(raw,'scoped',actual.reviewKind).flat(),['functions:correctCrmLeadRecords']);
- const calls=[];assert.deepEqual(deploySerial(raw,'scoped',args=>{calls.push(args);return mock(args);},()=>{},actual.reviewKind),[['functions:correctCrmLeadRecords']]);assert.equal(calls.length,1);
+ for(const p of ['firestore.indexes.json','functions/src/whatsapp/reusableBroadcastQueue.ts','functions/src/customerLists/manageCustomerLists.ts'])assert.equal(classifyReviewedScope({...e,files:[...e.files,p]}),'full',p);
+ assert.deepEqual(deploymentBatches(raw,'scoped',actual.reviewKind).flat(),exports.map(v=>'functions:'+v));
+ const calls=[];assert.deepEqual(deploySerial(raw,'scoped',args=>{calls.push(args);return mock(args);},()=>{},actual.reviewKind),exports.map(v=>['functions:'+v]));assert.equal(calls.length,exports.length);
  assert.throws(()=>deploymentBatches(raw,'scoped','unreviewed'));
 });

@@ -160,7 +160,6 @@ try{
  const phone='9999999999',cid='correction-customer',posLead='pos_mobile_'+phone;
  const validSale={...issuedSale,customerId:cid,customerMobile:phone,customerName:'Synthetic customer',customerAlternateMobile:'',customerType:'retail',subtotal:900,currency:'INR',dueDate:'',createdBy:'admin',customerAddress:'',customerGstin:'',items:[{...issuedSale.items[0],costSnapshot:{unitCost:722.86,lineCost:722.86,source:'product_master_at_sale'}}]};
  await db.doc('sales/a').set(validSale);await db.doc('customers/'+cid).set({status:'active',name:'Synthetic customer',mobile:phone,mobileNormalized:phone,totalOrders:1,lastInvoiceNo:invoice,lastPurchaseChannel:'store',acquisitionSource:'store',acquisitionChannel:'store',createdAt:issued});
- await db.doc('leads/'+posLead).set({customerId:cid,mobile:phone,leadNo:'POS-'+invoice,source:'POS Store',stage:'new',createdAt:issued,latestInvoiceNo:invoice,convertedInvoiceNos:[invoice]});
  const makeRequest=async()=>({eventId:'event',saleId:'a',invoiceNo:invoice,reviewDigest:pass(await call(req,admin)).reviewDigest,neverIssued:true,physicalBatchConfirmed:true,reason:'Incorrect point of sale channel'});
  const write=await makeRequest();
  deny(await call(write,undefined,true),'UNAUTHENTICATED');
@@ -257,8 +256,8 @@ try{
  await archiveRef.update({bytes:pdfBytes});
  const rev=(await db.doc('inventoryMovements/'+audit.reversalMovementIds[0]).get()).data(),out=(await db.doc('inventoryMovements/'+audit.replacementMovementIds[0]).get()).data();assert.equal(rev.reversalOfMovementId,'original');assert.equal(rev.type,'invoice_cancel_reversal');assert.equal(out.sourceId,r1.replacementSaleId);assert.equal(out.type,'sales_out');assert.equal(out.batchId,'x');
  const c=(await db.doc('customers/'+cid).get()).data();assert.equal(c.totalOrders,1);assert.equal(c.lastInvoiceNo,replace.invoiceNo);assert.equal(c.acquisitionChannel,'exhibition');
- const p=(await db.doc('leads/'+posLead).get()).data();assert.equal(p.leadNo,'POS-'+invoice);assert.equal(p.latestInvoiceNo,replace.invoiceNo);assert.deepEqual(p.convertedInvoiceNos,[replace.invoiceNo]);
- const lead=(await db.doc('leads/exh_event_'+cid).get()).data();assert.equal(lead.estimatedValue,900);assert.deepEqual(lead.convertedInvoiceNos,[replace.invoiceNo]);assert.equal(replace.crmFollowUp.status,'pending');
+ assert.equal((await db.doc('leads/'+posLead).get()).exists,false);
+ assert.equal((await db.doc('leads/exh_event_'+cid).get()).exists,false);assert.equal(replace.crmFollowUp.status,'pending');
  assert.equal((await db.collection('sales').where('status','==','completed').get()).size,1);
  assert.equal((await db.doc('whatsappInvoiceOutbox/'+r1.replacementSaleId).get()).exists,false);
  deny(await call({...refreshedFinal,reviewDigest:'0'.repeat(64)},admin,true),'FAILED_PRECONDITION');

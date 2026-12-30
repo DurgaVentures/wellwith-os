@@ -2427,16 +2427,6 @@ authorized = true;
         ? doc(db, 'customers', matchedCustomer?.id ?? `mobile_${normalizedMobile}`)
         : null;
       const resolvedCustomerId = customerRef?.id ?? null;
-      // Every identifiable POS customer gets one persistent CRM follow-up lead.
-      // The deterministic ID prevents repeat invoices from creating duplicate leads.
-      const telecallerServerCrm=isTelecaller&&!!resolvedCustomerId&&!!customerName.trim()&&normalizedMobile.length===10&&['store','exhibition','online'].includes(channel);
-      if(telecallerServerCrm){
-        requireBillingActor();billingStep='preparing customer follow-up';
-        if(!functions)throw new Error('Customer follow-up is unavailable. Refresh POS and retry.');
-        const result=(await httpsCallable(functions,'saveCustomerMaster')({action:'prepareTelecallerPosCrm',saleId:saleRef.id,customerId:resolvedCustomerId,mobile:normalizedMobile,channel})).data as {prepared?:boolean};
-        if(result?.prepared!==true)throw new Error('Customer follow-up was not confirmed. Retry before billing.');
-      }
-      const posLeadRef = !telecallerServerCrm&&normalizedMobile.length === 10 ? doc(db, 'leads', `pos_mobile_${normalizedMobile}`) : null;
       const crmAssignmentRef = doc(db, 'businessSettings', 'crmAssignment');
 
       billingStep = 'initializing the invoice sequence';
@@ -2511,8 +2501,6 @@ authorized = true;
         }
         billingStep = 'reading the customer record';
         const customerSnapshot = customerRef ? await tx.get(customerRef) : null;
-        billingStep = 'reading the customer follow-up';
-        const posLeadSnapshot = posLeadRef ? await tx.get(posLeadRef) : null;
         const appliedCrmLeadRef = appliedCrmLeadId ? doc(db!, 'leads', appliedCrmLeadId) : null;
         billingStep = 'reading the selected CRM opportunity';
         const appliedCrmLeadSnapshot = appliedCrmLeadRef ? await tx.get(appliedCrmLeadRef) : null;
@@ -2621,38 +2609,6 @@ authorized = true;
           }
         }
 
-        // Create the CRM follow-up lead in the same atomic transaction as the
-        // invoice, customer update and stock deductions. Existing leads are never
-        // overwritten; repeat POS purchases remain on the same customer identity.
-        if (posLeadRef && !posLeadSnapshot?.exists() && normalizedMobile.length === 10 && customerName.trim()) {
-          billingStep = 'creating the CRM customer follow-up';
-          const uid = auth!.currentUser!.uid;
-          tx.set(posLeadRef, {
-            leadNo: `POS-${invoiceNo}`,
-            name: customerName.trim(),
-            mobile: normalizedMobile,
-            alternateMobile: customerAlternateMobile.trim(),
-            email: '',
-            address: channel === 'online' ? shippingAddress.trim() : (matchedCustomer?.billingAddress ?? ''),
-            city: channel === 'online' ? shippingCity.trim() : (matchedCustomer?.city ?? ''),
-            state: channel === 'online' ? shippingState.trim() : (matchedCustomer?.state ?? 'Karnataka'),
-            pincode: channel === 'online' ? shippingPincode.trim() : (matchedCustomer?.pincode ?? ''),
-            postOffice: channel === 'online' ? shippingPostOffice.trim() : (matchedCustomer?.postOffice ?? ''),
-            customerType: channel === 'b2b' ? 'b2b' : channel === 'online' ? 'online' : 'retail',
-            interest: cart.map(row => row.product.name).join(', ').slice(0, 500),
-            source: channel === 'exhibition' ? 'POS Exhibition' : channel === 'online' ? 'POS Online' : channel === 'b2b' ? 'POS B2B' : 'POS Store',
-            stage: channel === 'exhibition' ? 'follow_up' : 'new', priority: 'normal',
-            assignedTo: defaultAssigneeUid ? defaultAssigneeName : (auth!.currentUser!.displayName || 'POS Team'),
-            assignedToUid: defaultAssigneeUid || uid,
-            followUpDate: '', estimatedValue: subtotal,
-            notes: channel === 'exhibition' ? `Exhibition purchase already completed. First invoice: ${invoiceNo}. Telecaller task: thank the customer, check product experience and work toward a repeat order.` : `Customer purchased through POS. First invoice: ${invoiceNo}. Assign to a telecaller for repeat-purchase follow-up.`,
-            customerId: resolvedCustomerId,
-            lostReason: '', campaignId: '', campaignCode: '', campaignName: '',
-            createdAt: serverTimestamp(), createdBy: uid,
-            updatedAt: serverTimestamp(), updatedBy: uid
-          });
-        }
-
         for (const allocation of allocations) {
           billingStep = `deducting stock for ${allocation.row.product.name}`;
           const current = Number(allocation.batch.data.remainingQty ?? 0);
@@ -2737,7 +2693,6 @@ authorized = true;
         tx.set(saleRef, {
           invoiceNo, invoiceSequenceId: sequenceId, invoiceSequenceNumber: nextSequenceNumber,
           channel, transactionChannel: channel, status: 'completed', paymentMode,
-          ...(telecallerServerCrm?{crmFollowUpMaterialization:'telecaller_server_v1'}:{}),
           ...(isExhibitionOverstockBilling() ? { stockOverride: { type: 'exhibition_overstock', date: selectedSaleDate, expiresOn: exhibitionOverstockEndDate, enabled: true, note: 'Temporary exhibition billing override through the end of the next business date; unallocated quantity requires fulfilment.' }, stockFulfilmentStatus: exhibitionStockShortages.size > 0 ? 'shortage_pending' : 'stock_fulfilled', stockShortageLines: [...exhibitionStockShortages.entries()].map(([productId, quantity]) => ({ productId, quantity })) } : {}),
           ...(offlineSyncQueueId ? { offlineQueueId: offlineSyncQueueId, offlineQueuedByUid, offlineQueuedByName } : {}),
           ...(paymentMode === 'Split' ? { paymentBreakdown: splitTenders.map(t => ({ method: t.method, amount: Math.round(Number(t.amount) * 100) / 100, ...(t.reference.trim() ? { reference: t.reference.trim() } : {}) })) } : {}),
@@ -2748,7 +2703,7 @@ authorized = true;
           dueDate: paymentMode === 'Credit' ? creditDueDate : '',
           customerId: resolvedCustomerId,
           customerType: channel === 'b2b' ? 'b2b' : channel === 'online' ? 'online' : (matchedCustomer?.type ?? 'retail'),
-          customerName: customerName.trim() || 'Walk-in Customer', customerMobile: telecallerServerCrm?normalizedMobile:customerMobile.trim(), customerAlternateMobile: customerAlternateMobile.trim(),
+          customerName: customerName.trim() || 'Walk-in Customer', customerMobile: customerMobile.trim(), customerAlternateMobile: customerAlternateMobile.trim(),
           customerGstin: matchedCustomer?.gstin ?? '',
           customerAddress: channel === 'online'
             ? [shippingAddress.trim(), shippingCity.trim(), shippingState.trim(), shippingPincode.trim()].filter(Boolean).join(', ')
@@ -2801,89 +2756,10 @@ authorized = true;
       cardTerminalTxnRef = ''; cardTerminalRrn = ''; cardTerminalApprovalCode = ''; cardTerminalLast4 = '';
       splitTenders = [{ method: 'Cash', amount: 0, reference: '' }, { method: 'UPI', amount: 0, reference: '' }];
 
-      // Exhibition sales are completed conversions, not open prospects.
-      // One lead per customer/event; repeat invoices update the same lead once per invoice.
-      let exhibitionLeadMessage = telecallerServerCrm?' CRM follow-up will be processed securely in the background.':'';
-if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telecallerServerCrm) {
-  const exhibition = activeExhibition;
-  try {
-          const uid = auth!.currentUser!.uid;
-          const eventKey = (exhibition.id || `${exhibition.name}_${exhibition.startDate}`)
-            .toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48);
-          const leadId = `exh_${eventKey}_${resolvedCustomerId}`.slice(0, 1400);
-          const exhibitionLeadRef = doc(db!, 'leads', leadId);
-          const normalizedLeadMobile = normalizeIndianMobile(customerMobile);
-          const leadNo = `EXH-${exhibition.startDate.replace(/-/g, '')}-${resolvedCustomerId.slice(-6).toUpperCase()}`;
-          await runTransaction(db!, async tx => {
-            const existing = await tx.get(exhibitionLeadRef);
-            const previous = existing.exists() ? existing.data() : {};
-            const invoiceNos = Array.isArray(previous.convertedInvoiceNos) ? previous.convertedInvoiceNos.map(String) : [];
-            const alreadyCounted = invoiceNos.includes(invoiceNo);
-            const previousValue = Number(previous.estimatedValue ?? 0);
-            if (existing.exists()) {
-              // Keep the original lead/customer identity intact. A repeat POS
-              // purchase only appends invoice evidence and reconciles value.
-              tx.update(exhibitionLeadRef, {
-                stage: 'converted',
-                estimatedValue: alreadyCounted ? previousValue : previousValue + subtotal,
-                latestInvoiceNo: invoiceNo,
-                latestSaleId: saleRef.id,
-                convertedInvoiceNos: alreadyCounted ? invoiceNos : [...invoiceNos, invoiceNo],
-                convertedAt: previous.convertedAt ?? serverTimestamp(),
-                convertedBy: previous.convertedBy ?? uid,
-                updatedAt: serverTimestamp(),
-                updatedBy: uid
-              });
-            } else {
-              tx.set(exhibitionLeadRef, {
-                leadNo,
-                name: customerName.trim(),
-                mobile: normalizedLeadMobile,
-                alternateMobile: customerAlternateMobile.trim(),
-                email: previous.email ?? '',
-                address: previous.address ?? '',
-                city: previous.city ?? '',
-                state: previous.state ?? '',
-                pincode: previous.pincode ?? '',
-                postOffice: previous.postOffice ?? '',
-                customerType: 'retail',
-                interest: cart.map(row => row.product.name).join(', ').slice(0, 500),
-                source: 'Exhibition',
-                stage: 'converted',
-                priority: previous.priority ?? 'normal',
-                assignedTo: previous.assignedTo ?? (auth!.currentUser!.displayName || 'Exhibition Team'),
-                assignedToUid: previous.assignedToUid ?? uid,
-                followUpDate: '',
-                estimatedValue: alreadyCounted ? previousValue : previousValue + subtotal,
-                notes: `Exhibition customer converted. Event: ${exhibition.name}; Venue: ${exhibition.venue}.`,
-                customerId: resolvedCustomerId,
-                exhibitionId: exhibition.id ?? '',
-                exhibitionName: exhibition.name,
-                exhibitionVenue: exhibition.venue,
-                exhibitionCity: exhibition.city,
-                latestInvoiceNo: invoiceNo,
-                latestSaleId: saleRef.id,
-                convertedInvoiceNos: alreadyCounted ? invoiceNos : [...invoiceNos, invoiceNo],
-                convertedAt: previous.convertedAt ?? serverTimestamp(),
-                convertedBy: uid,
-                createdAt: serverTimestamp(),
-                createdBy: uid,
-                updatedAt: serverTimestamp(),
-                updatedBy: uid
-              });
-            }
-          });
-          exhibitionLeadMessage = ' CRM lead marked Converted and lead value updated.';
-        } catch (leadError) {
-          const leadDetail = leadError instanceof Error ? leadError.message : 'Unknown CRM error';
-          exhibitionLeadMessage = ` WARNING: sale succeeded, but CRM conversion update failed (${leadDetail}). Update the CRM lead manually.`;
-        }
-      }
-
       if(!sameActor(billingUid,billingActorEpoch))return;
       if(invoiceAttestation)void recordInvoicePermission({saleId:saleRef.id,...invoiceAttestation}).then(message=>{invoicePermissionNotice=message;});
       invoiceConsentChoice=null;
-      notice = `Sale completed. Invoice ${invoiceNo} recorded and stock deducted using FEFO.${exhibitionLeadMessage}`;
+      notice = `Sale completed. Invoice ${invoiceNo} recorded and stock deducted using FEFO.`;
       cart = []; clearCustomer(); resetBillChoices();
       appliedCrmLeadId = ''; appliedCrmLeadNo = ''; appliedCrmAssignedToUid = ''; appliedCrmAssignedToName = ''; appliedCrmCampaignId=''; appliedCrmCampaignCode=''; appliedCrmCampaignName='';
       await loadData();
@@ -3059,7 +2935,7 @@ if (channel === 'exhibition' && activeExhibition && resolvedCustomerId && !telec
       {#each matchingCrmLeads as lead (lead.id)}
         <button type="button" class="crm-lead-result" onclick={() => chooseCrmLead(lead)}><strong>{lead.name}</strong><span>{lead.mobile} · CRM {lead.leadNo} · {lead.stage.toUpperCase()}</span></button>
       {/each}
-      {#if matchingCustomers.length===0 && matchingCrmLeads.length===0}<p>No matching customer or CRM lead found. Check the name/mobile or create the enquiry in CRM.</p>{/if}
+      {#if matchingCustomers.length===0 && matchingCrmLeads.length===0}<p>No matching customer or CRM lead found. Check the name/mobile, or save a customer profile. WhatsApp enquiries enter CRM from incoming messages.</p>{/if}
     </div>
   {/if}
   {/if}
