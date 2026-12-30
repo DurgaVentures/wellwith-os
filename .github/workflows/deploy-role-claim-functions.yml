@@ -14,6 +14,9 @@ on:
       - 'tests/functions-deploy-serial.test.mjs'
       - 'scripts/ensure-crm-telecalling-indexes.mjs'
       - 'tests/crm-telecalling-index-readiness.test.mjs'
+      - 'scripts/ensure-automation-workflow-index.mjs'
+      - 'tests/automation-workflow-index-readiness.test.mjs'
+      - 'firestore.indexes.json'
   push:
     branches:
       - main
@@ -26,6 +29,9 @@ on:
       - 'tests/functions-deploy-serial.test.mjs'
       - 'scripts/ensure-crm-telecalling-indexes.mjs'
       - 'tests/crm-telecalling-index-readiness.test.mjs'
+      - 'scripts/ensure-automation-workflow-index.mjs'
+      - 'tests/automation-workflow-index-readiness.test.mjs'
+      - 'firestore.indexes.json'
   workflow_dispatch:
 
 permissions:
@@ -83,7 +89,7 @@ jobs:
         run: firebase emulators:exec --config firebase.json --project demo-crm-cleanup --only firestore "node --test functions/test/cleanupCrmLegacyLeads.emulator.mjs"
 
       - name: Verify exact bounded deployment plan and fail-closed runner
-        run: node --test tests/functions-deploy-serial.test.mjs tests/telecaller-activation-order.test.mjs tests/crm-telecalling-index-readiness.test.mjs
+        run: node --test tests/functions-deploy-serial.test.mjs tests/telecaller-activation-order.test.mjs tests/crm-telecalling-index-readiness.test.mjs tests/automation-workflow-index-readiness.test.mjs
 
       - name: Verify exact CRM composite index declarations without production access
         run: node scripts/ensure-crm-telecalling-indexes.mjs verify
