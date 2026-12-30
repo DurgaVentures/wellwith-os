@@ -15,6 +15,7 @@ const staleTokens={};async function token(uid,role){await auth.createUser({uid,e
 async function call(action,input,token,fn='manageWhatsAppSalesDesk'){const headers={'Content-Type':'application/json'};if(token)headers.Authorization='Bearer '+token;const data=fn==='manageWhatsAppSalesDesk'?{action,input}:fn==='recordCrmLeadCall'?input:{action,...input};const r=await fetch('http://127.0.0.1:5001/'+projectId+'/asia-south1/'+fn,{method:'POST',headers,body:JSON.stringify({data})});return {ok:r.ok,body:await r.json()};}
 function deny(r,code){assert.equal(r.ok,false,JSON.stringify(r.body));assert.equal(r.body.error?.status,code);}
 function ok(r){assert.ok(r.ok,JSON.stringify(r.body));return r.body.result;}
+async function inbound(conversationId,waId){const wamid='wamid.synthetic-'+conversationId;await db.doc('whatsappConversations/'+conversationId+'/messages/'+createHash('sha256').update(phoneNumberId+':'+wamid).digest('hex')).set({direction:'inbound',waId,phoneNumberId,wamid});}
 try{
  const [t,o,m]=await Promise.all([token(uid,'telecaller'),token(other,'telecaller'),token(manager,'manager')]);
  await Promise.all([
@@ -46,6 +47,9 @@ try{
  deny(await call('list',{},t,'manageCustomerReorderQueue'),'PERMISSION_DENIED');
  const newNumber='9000071235',newWa='91'+newNumber,newConversation=createHash('sha256').update(phoneNumberId+':'+newWa).digest('hex');
  await db.doc('whatsappConversations/'+newConversation).set({waId:newWa,phoneNumberId});
+ deny(await call('createProfile',{conversationId:newConversation,requestId:randomUUID(),details},t),'FAILED_PRECONDITION');
+ deny(await call('profile',{conversationId:newConversation},t),'FAILED_PRECONDITION');
+ await inbound(newConversation,newWa);
  const blank=ok(await call('profile',{conversationId:newConversation},t));assert.equal(blank.missingLead,true);assert.equal(blank.primaryMobile,newNumber);assert.equal(blank.orderReady,false);
  const create={conversationId:newConversation,requestId:randomUUID(),details};
  const [c1,c2]=await Promise.all([call('createProfile',create,t),call('createProfile',create,t)]);assert.equal([ok(c1),ok(c2)].filter(x=>x.replayed).length,1);
@@ -54,6 +58,7 @@ try{
  assert.equal((await db.collection('leads').where('mobile','==',newNumber).get()).size,1);
  const raceNumber='9000071236',raceWa='91'+raceNumber,raceId=createHash('sha256').update(phoneNumberId+':'+raceWa).digest('hex'),raceAlias=createHash('sha256').update(phoneNumberId+':'+raceNumber).digest('hex');
  await Promise.all([db.doc('whatsappConversations/'+raceId).set({waId:raceWa,phoneNumberId}),db.doc('whatsappConversations/'+raceAlias).set({waId:raceNumber,phoneNumberId})]);
+ await Promise.all([inbound(raceId,raceWa),inbound(raceAlias,raceNumber)]);
  const race=await Promise.all([call('createProfile',{conversationId:raceId,requestId:randomUUID(),details},t),call('createProfile',{conversationId:raceAlias,requestId:randomUUID(),details},o)]);
  const createdRace=race.filter(r=>r.ok&&r.body.result?.saved===true);assert.equal(createdRace.length,1);deny(race.find(r=>!r.ok),'FAILED_PRECONDITION');
  const raceLeads=await db.collection('leads').where('mobile','==',raceNumber).get();assert.equal(raceLeads.size,1);assert.equal((await db.doc('whatsappWorkflowLeadLinks/'+createHash('sha256').update(raceNumber).digest('hex')).get()).get('leadId'),raceLeads.docs[0].id);

@@ -9,7 +9,7 @@ const digest=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{64}$/.test
 const uuid=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(s);
 const id=(s:unknown):s is string=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(s)&&!/^__.*__$/.test(s);
 const errors=new Set([
- 'Invalid Sales Desk request.','Sales Desk access denied.','Conversation unavailable.','Verify WhatsApp identity.',
+ 'Invalid Sales Desk request.','Sales Desk access denied.','Conversation unavailable.','Verify WhatsApp identity.','A verified incoming WhatsApp message is required before creating a lead.',
  'Customer or lead identity needs review.','Multiple customer records match this WhatsApp number. Review CRM before continuing.','Multiple CRM leads match this WhatsApp number. Review CRM before continuing.','No CRM lead is linked to this WhatsApp number.','Lead not in your assigned queue.','Primary mobile identity needs review.',
  'Customer link needs review.','Customer identity needs review.','Customer lead link needs review.','WhatsApp lead link needs review.',
  'Lead version unavailable.','Invalid customer details.','Enter a verified customer name.','Invalid PIN code.','Invalid alternate mobile.',
