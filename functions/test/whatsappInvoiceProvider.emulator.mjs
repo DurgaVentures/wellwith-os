@@ -8,7 +8,7 @@ async function prepare(number){const saleId='sale-'+number,customerId='customer-
  await db.doc('sales/'+saleId).set({...fixture('store'),invoiceNo:'INV-2026-27/'+String(number).padStart(6,'0'),invoiceSequenceId:'store_2026_27',invoiceSequenceNumber:number,transactionChannel:'store',customerId,customerMobile:mobile,createdBy:'cashier',paymentMode:'UPI',paymentStatus:'paid',paidAmount:105.21,balanceDue:0,dueDate:'',subtotal:105.21,createdAt:stamp(),invoiceIssuedAt:stamp()});
  await recordInPersonInvoicePermission(db,'cashier',{saleId,requestId:randomUUID(),priorRevision:0,attested:true});assert.equal((await enqueueOriginalInvoice(db,saleId)).queued,true);return {saleId,mobile};}
 const json=(o,status=200)=>new Response(JSON.stringify(o),{status,headers:{'Content-Type':'application/json'}});
-function synthetic(s,{stop=false,change=false,timeout=false,paginated=false}={}){
+function synthetic(s,{stop=false,change=false,timeout=false,paginated=false,pause=false}={}){
  const calls=[];let catalogues=0;
  const fetcher=async(url,opts)=>{
   const u=new URL(url);assert.equal(u.origin,'https://graph.facebook.com');assert.equal(opts.headers.Authorization,'Bearer synthetic-only-token');assert.equal(opts.redirect,'error');
@@ -21,6 +21,7 @@ function synthetic(s,{stop=false,change=false,timeout=false,paginated=false}={})
    assert.equal(u.pathname,'/v27.0/'+phone+'/media');const f=opts.body;
    assert.equal(f.get('messaging_product'),'whatsapp');assert.equal(f.get('type'),'application/pdf');const pdf=Buffer.from(await f.get('file').arrayBuffer());assert.equal(pdf.subarray(0,5).toString(),'%PDF-');
    if(stop)await db.doc('whatsappInvoiceStops/'+createHash('sha256').update(phone+':91'+s.mobile).digest('hex')).set({kind:'withdrawal'});
+   if(pause)await db.doc('whatsappConversationAutomationControls/'+createHash('sha256').update(phone+':91'+s.mobile).digest('hex')).set({schema:1,mode:'paused',revision:1,changedAt:Timestamp.now(),stoppedAt:null});
    return json({id:'12345'});
   }
   if(u.pathname.endsWith('/messages')){
@@ -46,5 +47,6 @@ test('strict fake Graph request path, PDF upload, final permission/template chec
  await storeMessageStatus(phone,{...callback,recipient_id:'919000000000',timestamp:String(Number(callback.timestamp)-1)},account);assert.equal((await db.doc('whatsappInvoiceOutbox/'+d.saleId).get()).data().state,'uncertain');
  await storeMessageStatus(phone,callback,account);assert.equal((await db.doc('whatsappInvoiceOutbox/'+d.saleId).get()).data().state,'read');
  await storeMessageStatus(phone,{...callback,status:'failed'},account);assert.equal((await db.doc('whatsappInvoiceOutbox/'+d.saleId).get()).data().state,'read');const dc=createHash('sha256').update(phone+':91'+d.mobile).digest('hex'),dm=createHash('sha256').update(phone+':'+callback.id).digest('hex');assert.equal((await db.doc('whatsappConversations/'+dc+'/messages/'+dm).get()).data().status,'read');
+ const z=await prepare(6),Z=synthetic(z,{pause:true});assert.equal((await deliverQueuedInvoice(db,z.saleId,Z.provider)).reason,'automation');assert.equal(Z.calls.filter(x=>x[0].endsWith('/messages')).length,0);
  const e=await prepare(5),E=synthetic(e,{paginated:true});assert.equal((await deliverQueuedInvoice(db,e.saleId,E.provider)).reason,'template');assert.equal(E.calls.length,1);
 });

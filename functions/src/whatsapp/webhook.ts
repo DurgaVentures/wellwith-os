@@ -1,3 +1,4 @@
+import {readAutomationControl,automationEventAllowed} from './conversationAutomationControl.js';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { FieldValue, Timestamp, getFirestore, type DocumentReference } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
@@ -59,15 +60,16 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
       transaction.get(conversationRef)
     ]);
     if (existingMessage.exists) return false;
+    const automation=await readAutomationControl(db,transaction,conversationId),automationAllowed=automationEventAllowed(automation,messageAt.toMillis());
     const ownerPilot=await inspectOwnerPaymentPilotInbound(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,conversationId,messageId,wamid,message,atMs:messageAt.toMillis(),now:Date.now()});
     const orderConsent=ownerPilot?null:await inspectReleasedOrderServiceInbound(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,messageId,conversationId,message,now:Date.now()},{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId});
     const orderControl=isOrderServicePermissionInbound(message)||isOrderServiceSpecificWithdrawal(message);
     // Existing order/CTWA evidence has priority over a private graph test.
     const ctwa=ownerPilot||orderConsent?.kind==='grant'||orderControl?null:await inspectSignedCtwa(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),now:Date.now()});
-    const graphPilot=linearSignedScope?await inspectSignedPrivateGraphInbound(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),now:Date.now(),claimedByOther:!!ownerPilot||!!orderConsent||orderControl||ctwa?.kind==='tracked'}):null;
+    const graphPilot=linearSignedScope?await inspectSignedPrivateGraphInbound(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),now:Date.now(),automationAllowed,claimedByOther:!!ownerPilot||!!orderConsent||orderControl||ctwa?.kind==='tracked'}):null;
     const graphPrivate=graphPilot?.kind==='private'||graphPilot?.kind==='private_held';
 
-    const linear=linearSignedScope?await inspectSignedLinearInbound(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),claimedByOther:graphPrivate||orderControl||!!orderConsent||linearInboundClaimedByOther(ownerPilot,ctwa),now:Date.now()}):null;
+    const linear=linearSignedScope?await inspectSignedLinearInbound(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),claimedByOther:!automationAllowed||graphPrivate||orderControl||!!orderConsent||linearInboundClaimedByOther(ownerPilot,ctwa),now:Date.now()}):null;
 
     // Only the explicit permission text or exact withdrawal command needs the
     // server-only config read. Missing config is disabled. This is evidence
@@ -85,7 +87,7 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
 
     if(ctwa)writeSignedCtwa(db,transaction,ctwa);
     const ctwaTracked=ctwa?.kind==='tracked'?ctwa:null;
-    if(ownerPilot)writeOwnerPaymentPilotInbound(db,transaction,ownerPilot);
+    if(ownerPilot&&automationAllowed)writeOwnerPaymentPilotInbound(db,transaction,ownerPilot);
     const orderConsentId=orderConsent?writeOrderServiceInbound(transaction,orderConsent):null;
     if(linear)writeSignedLinearInbound(db,transaction,linear);
     if(graphPilot)writeSignedPrivateGraphInbound(db,transaction,graphPilot);
@@ -93,7 +95,7 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
       wamid,
       direction: 'inbound',
       type: String(message.type ?? 'unknown'),
-      content,
+      content,automationControlRevision:automation.revision,...(!automationAllowed?{automationSuppressed:true}:{}),
       ...(ctwaTracked?{adInquiryEvidenceId:messageId}:{}),
       ...(ownerPilot?{ownerPaymentPilotEvidenceId:messageId}:{}),
       ...(orderConsentId?{orderServiceConsentEvidenceId:orderConsentId}:{}),

@@ -1,3 +1,5 @@
+import {manageAutomationControl} from '../lib/whatsapp/conversationAutomationControl.js';
+import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {test,after} from 'node:test';
 import {createHash} from 'node:crypto';
@@ -53,6 +55,15 @@ test('signed first runs once; concurrent claim sends mock only once; next contex
  const accepted=(await f.state.get()).data();assert.equal(accepted.lastOutboundWamid,'wamid.mock.welcome.'+f.c);
  const history=(await f.conv.collection('messages').doc(hash(phone+':'+accepted.lastOutboundWamid)).get()).data();assert.deepEqual(history.content.interactiveButtons,calls[0].interactive.action.buttons.map(x=>x.reply));
  const b=await f.button('ww_order_now',accepted.lastOutboundWamid);assert.equal(b.evidence.evidence.storedOutboundContext,true);assert.equal(await b.process(),'reply_plan');assert.equal((await f.state.get()).get('stage'),'address_choice');
+});
+test('pause after actual queue, resume never replays stale CTWA provider send',async()=>{
+ const f=await fixture(),e=await f.first();assert.equal(await e.process(),'reply_plan');
+ const q=(await f.state.get()).data().pendingReplyHash;let providerCalls=0;const mock=async()=>{providerCalls++;return 'wamid.never.'+f.c;};
+ await manageAutomationControl(db,owner,{action:'pause',conversationId:f.c,expectedRevision:0,requestId:randomUUID()},phone);
+ assert.equal(await dispatchCtwaReply(db,q,mock,f.now,readiness,phone),'ignored');
+ await manageAutomationControl(db,owner,{action:'resume',conversationId:f.c,expectedRevision:1,requestId:randomUUID()},phone);
+ assert.equal(await dispatchCtwaReply(db,q,mock,f.now,readiness,phone),'ignored');assert.equal(providerCalls,0);
+ const later=await f.inbound({type:'text',text:{body:'STOP'}});assert(later.evidence.stop);assert.equal((await db.doc('whatsappAdStops/'+f.c).get()).exists,true);
 });
 test('uncertain provider never retries; STOP blocks queued response',async()=>{
  const f=await fixture(),e=await f.first();assert.equal(await e.process(),'reply_plan');const s=(await f.state.get()).data();let calls=0;

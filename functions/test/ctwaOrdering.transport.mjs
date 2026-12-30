@@ -15,7 +15,7 @@ async function login(role,profileRole=role,status='active'){
  const r=await fetch('http://127.0.0.1:18883/identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=fake-api-key',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:tok,returnSecureToken:true})});
  const {idToken}=await r.json();assert(r.ok&&idToken);return {uid,idToken};
 }
-async function call(data,token){const r=await fetch(fn('manageWhatsAppCtwaOrdering'),{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify({data})});return {status:r.status,body:await r.json()};}
+async function call(data,token,functionName='manageWhatsAppCtwaOrdering'){const r=await fetch(fn(functionName),{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify({data})});return {status:r.status,body:await r.json()};}
 const deny=(r,code)=>{assert(r.status>=400,JSON.stringify(r.body));assert.equal(r.body.error?.status,code)};
 async function inbound(message,signed=true){
  const body=JSON.stringify({object:'whatsapp_business_account',entry:[{id:WHATSAPP_BUSINESS_ACCOUNT_ID,changes:[{field:'messages',value:{metadata:{phone_number_id:phone,display_phone_number:'synthetic'},messages:[{...message,timestamp:String(Math.floor(Date.now()/1000))}]}}]}]});
@@ -33,6 +33,20 @@ try{
  assert.equal((await inbound(m)).status,200);assert.equal((await db.doc('whatsappAdInboundEvidence/'+hash(phone+':'+m.id)).get()).exists,false);
  // Even a synthetic server-admin seeded gate cannot override compile-disabled native capability.
  await db.doc('whatsappWorkflowRuntime/adInquiryEvidence').set({paymentMode:'razorpay_link',enabled:true,prepaidEnabled:true,prepaidProviderReady:true,quoteRuntimeReviewed:true,dispatchReviewed:true,copyReviewed:true,productVerified:true,providerBindingHash:'b'.repeat(64),offer:{mrpPaise:84900,prepaidPaise:74900,revision:1},version:1,accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:phone,adIds:[proposal.adId],exactPrefill:PROPOSED_PREFILL,product:{productId:proposal.productId,sku:'pulp',label:'Synthetic Pulp',quantity:1},enabledBy:owner.uid,enabledAt:Timestamp.fromMillis(Date.now()-10000)});
+ const pausedWa='919000000009',pausedConversation=hash(phone+':'+pausedWa);
+ await db.doc('whatsappConversations/'+pausedConversation).set({waId:pausedWa,phoneNumberId:phone});
+ const control=(action,expectedRevision)=>({action,conversationId:pausedConversation,...(action==='status'?{}:{expectedRevision,requestId:randomUUID()})});
+ deny(await call(control('status'),cashier.idToken,'manageWhatsAppConversationAutomation'),'PERMISSION_DENIED');
+ const paused=await call(control('pause',0),owner.idToken,'manageWhatsAppConversationAutomation');assert.equal(paused.status,200,JSON.stringify(paused.body));assert.equal(paused.body.result.mode,'paused');
+ const directUrl='http://127.0.0.1:18882/v1/projects/'+project+'/databases/(default)/documents/whatsappConversationAutomationControls/'+pausedConversation;const headers={Authorization:'Bearer '+owner.idToken,'Content-Type':'application/json'};assert.equal((await fetch(directUrl,{headers})).status,403);assert.equal((await fetch(directUrl,{method:'PATCH',headers,body:JSON.stringify({fields:{mode:{stringValue:'running'}}})})).status,403);
+ const pausedInbound={...m,from:pausedWa,id:'wamid.synthetic.paused.inbound'},pausedMessage=hash(phone+':'+pausedInbound.id);
+ assert.equal((await inbound(pausedInbound)).status,200);
+ const pausedStored=(await db.doc('whatsappConversations/'+pausedConversation+'/messages/'+pausedMessage).get()).data();assert.equal(pausedStored.automationSuppressed,true);
+ const stoppedInbound={...pausedInbound,id:'wamid.synthetic.paused.stop',text:{body:'STOP'}};
+ assert.equal((await inbound(stoppedInbound)).status,200);assert.equal((await db.doc('whatsappAdStops/'+pausedConversation).get()).exists,true);
+ const resumed=await call(control('resume',1),owner.idToken,'manageWhatsAppConversationAutomation');assert.equal(resumed.body.result.mode,'running');
+ assert.equal((await inbound(pausedInbound)).status,200);
+ assert.equal((await db.collection('whatsappAdOrderOutbox').where('conversationId','==',pausedConversation).get()).size,0);
  const n={...m,from:'919000000002',id:'wamid.synthetic.ctwa.2',text:{body:'I want to know about Sea Buckthorn'}};
  assert.equal((await inbound(n)).status,200);const id=hash(phone+':'+n.id);
  for(let retry=0;retry<60;retry++){if((await db.doc('whatsappAdOrderRuns/'+id).get()).exists)break;await new Promise(r=>setTimeout(r,500));}

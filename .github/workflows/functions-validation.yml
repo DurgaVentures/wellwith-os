@@ -192,6 +192,7 @@ jobs:
           trap 'rm -f .ctwa-local-ci.json' EXIT
           firebase emulators:exec --config .ctwa-local-ci.json --project demo-ctwa-prepaid --only firestore "GCLOUD_PROJECT=demo-ctwa-prepaid node --test functions/test/ctwaCustomerAdoption.emulator.mjs"
           firebase emulators:exec --config .ctwa-local-ci.json --project demo-ctwa-runtime --only firestore "GCLOUD_PROJECT=demo-ctwa-runtime node --test functions/test/ctwaPrepaidRuntime.emulator.mjs"
+          firebase emulators:exec --config .ctwa-local-ci.json --project demo-inbox-automation-controls --only firestore "GCLOUD_PROJECT=demo-inbox-automation-controls node --test functions/test/conversationAutomationControl.emulator.mjs"
           firebase emulators:exec --config .ctwa-local-ci.json --project demo-ctwa-config --only firestore "GCLOUD_PROJECT=demo-ctwa-config node --test functions/test/ctwaConfiguration.emulator.mjs"
 
       - name: Test registered CTWA owner configuration and signed webhook fail-closed transport

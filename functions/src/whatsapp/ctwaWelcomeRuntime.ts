@@ -1,3 +1,4 @@
+import {readAutomationControl,automationEventAllowed,automationRevisionAllowed,recheckAutomationBeforeProvider} from './conversationAutomationControl.js';
 import {acceptedCtwaReplyButtons} from './ctwaReplyHistory.js';
 import {createHash} from 'node:crypto';
 import {FieldValue,Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
@@ -38,6 +39,7 @@ export async function prepareGenericWelcome(db:Firestore,conversationId:string,m
  const conv=db.doc('whatsappConversations/'+conversationId),state=db.doc('whatsappGenericWelcomeStates/'+conversationId),run=db.doc('whatsappAdOrderRuns/'+messageId);
  const [raw,c,m,e,s,order,prior,stop,invoiceStop]=await Promise.all([tx.get(db.doc(scopePath)),tx.get(conv),tx.get(conv.collection('messages').doc(messageId)),tx.get(db.doc('whatsappAdInboundEvidence/'+messageId)),tx.get(state),tx.get(db.doc('whatsappAdOrderStates/'+conversationId)),tx.get(run),tx.get(db.doc('whatsappAdStops/'+conversationId)),tx.get(db.doc('whatsappInvoiceStops/'+conversationId))]);
  const g=readGreetingScope(raw.data()),ev=e.data(),msg=m.data(),cd=c.data();
+ const automation=await readAutomationControl(db,tx,conversationId);if(msg?.automationSuppressed===true||!automationRevisionAllowed(automation,msg?.automationControlRevision,ev?.eventAtMs))return 'ignored';
  if(order.exists)return 'order';
  if(s.exists)return 'neutral';
  if(prior.exists||!g||g.phoneNumberId!==phone||ev?.genericWelcomeSession!==true||!['order_text','other'].includes(ev.kind)||!evidenceMatches(ev,msg,cd,g,conversationId,messageId,now)||stop.exists||invoiceStop.exists||cd?.lastMessageDirection!=='inbound'||ms(cd?.lastMessageAt)!==ev.eventAtMs)return 'ignored';
@@ -52,6 +54,8 @@ export async function readGenericChoice(db:Firestore,tx:Transaction,conversation
  const conv=db.doc('whatsappConversations/'+conversationId),ref=db.doc('whatsappGenericWelcomeStates/'+conversationId);
  const [raw,c,m,e,s,stop,invoiceStop]=await Promise.all([tx.get(db.doc(scopePath)),tx.get(conv),tx.get(conv.collection('messages').doc(messageId)),tx.get(db.doc('whatsappAdInboundEvidence/'+messageId)),tx.get(ref),tx.get(db.doc('whatsappAdStops/'+conversationId)),tx.get(db.doc('whatsappInvoiceStops/'+conversationId))]);
  const g=readGreetingScope(raw.data()),n=s.data() as Neutral|undefined,ev=e.data(),msg=m.data(),cd=c.data();
+ const automation=await readAutomationControl(db,tx,conversationId);if(msg?.automationSuppressed===true||!automationRevisionAllowed(automation,msg?.automationControlRevision,ev?.eventAtMs,n?.lastOutboundAtMs??0))return null;
+ if(automation.stoppedAtMs!==null&&n&&wamid(n.lastOutboundWamid)){const out=await tx.get(conv.collection('messages').doc(hash(phone+':'+n.lastOutboundWamid)));if(!automationEventAllowed(automation,ev?.eventAtMs,out.get('automationOriginAtMs')??0))return null;}
  if(!n||!ev||!msg||!cd||n.mode!=='business_welcome_v1'||n.stage!=='welcome'||!g||g.phoneNumberId!==phone||n.version!==g.version||n.accountId!==g.accountId||n.phoneNumberId!==phone||n.waId!==msg?.waId||!evidenceMatches(ev,msg,cd,g,conversationId,messageId,now)||n.lastInboundId===messageId||stop.exists||invoiceStop.exists||n.pendingReplyHash!==null||!wamid(n.lastOutboundWamid)||!hex(n.lastOutboundReplyHash)||typeof n.lastOutboundAtMs!=='number'||ev.kind!=='order_button'||ev.storedOutboundContext!==true||ev.contextWamid!==n.lastOutboundWamid||ev.eventAtMs<Math.floor(n.lastOutboundAtMs/1000)*1000||cd?.lastMessageDirection!=='inbound'||ms(cd?.lastMessageAt)!==ev.eventAtMs||!['ww_order_now','ww_product_info','ww_talk_team'].includes(ev.buttonId))return null;
  if(!active((await tx.get(db.doc('users/'+g.enabledBy))).data()))return null;
  return {ref,state:n,button:ev.buttonId as 'ww_order_now'|'ww_product_info'|'ww_talk_team',eventAtMs:ev.eventAtMs};
@@ -97,12 +101,14 @@ export async function dispatchGenericWelcome(db:Firestore,replyHash:string,trans
  const c=db.doc('whatsappConversations/'+q.conversationId),s=db.doc('whatsappGenericWelcomeStates/'+q.conversationId);
  const [state,conv,stop,invoiceStop,actor]=await Promise.all([tx.get(s),tx.get(c),tx.get(db.doc('whatsappAdStops/'+q.conversationId)),tx.get(db.doc('whatsappInvoiceStops/'+q.conversationId)),tx.get(db.doc('users/'+g.enabledBy))]);
  const n=state.data() as Neutral|undefined,now=clock();
+  const automation=await readAutomationControl(db,tx,q.conversationId);if(!automationEventAllowed(automation,n?.lastInboundMs)){tx.update(ref,{state:'held',holdReason:'conversation_automation_paused',finishedAt:FieldValue.serverTimestamp()});return null;}
  if(!n||n.mode!=='business_welcome_v1'||n.version!==g.version||n.phoneNumberId!==phone||n.accountId!==g.accountId||!wa(n.waId)||!active(actor.data())||stop.exists||invoiceStop.exists||n.pendingReplyHash!==replyHash||n.revision!==q.revision||n.lastInboundId!==q.messageId||conv.get('ctwaLatestInboundId')!==q.messageId||conv.get('lastMessageDirection')!=='inbound'||ms(conv.get('lastMessageAt'))!==n.lastInboundMs||now<n.lastInboundMs||now-n.lastInboundMs>=86400000||hash(JSON.stringify(['business_welcome_v1',n.conversationId,n.revision,q.payload]))!==replyHash)return null;
  const expected=n.stage==='team'?servicePayload(n.waId,team,[]):n.stage==='order_team'?servicePayload(n.waId,orderHeld,[]):n.stage==='welcome'?(n.revision===1?servicePayload(n.waId,welcome,['ww_order_now','ww_product_info','ww_talk_team']):servicePayload(n.waId,info,['ww_order_now','ww_talk_team'])):null;
  if(!expected||JSON.stringify(expected)!==JSON.stringify(q.payload))return null;
- tx.update(ref,{state:'claimed',claimedAt:FieldValue.serverTimestamp()});return {q,n};
+ tx.update(ref,{state:'claimed',automationClaimRevision:automation.revision,claimedAt:FieldValue.serverTimestamp()});return {q,n,automationRevision:automation.revision};
  });
  if(!claim)return 'ignored';
+ if(!await recheckAutomationBeforeProvider(db,claim.q.conversationId,claim.automationRevision,claim.n.lastInboundMs)){await db.runTransaction(async tx=>{const r=await tx.get(ref);if(r.get('state')==='claimed')tx.update(ref,{state:'held',holdReason:'conversation_automation_paused',finishedAt:FieldValue.serverTimestamp()});});return 'ignored';}
  let accepted:string;try{accepted=await transport(claim.q.payload);if(!wamid(accepted))throw Error('unverified');}catch{await ref.update({state:'uncertain',finishedAt:FieldValue.serverTimestamp()});return 'uncertain';}
  return db.runTransaction(async tx=>{
  const c=db.doc('whatsappConversations/'+claim.n.conversationId),s=db.doc('whatsappGenericWelcomeStates/'+claim.n.conversationId),msg=c.collection('messages').doc(hash(phone+':'+accepted));
@@ -110,7 +116,7 @@ export async function dispatchGenericWelcome(db:Firestore,replyHash:string,trans
  if(item.get('state')!=='claimed'||!n||n.revision!==claim.n.revision||n.pendingReplyHash!==replyHash||existing.exists){tx.update(ref,{state:'uncertain',finishedAt:FieldValue.serverTimestamp()});return 'uncertain';}
  const body=claim.q.payload.interactive?.body?.text??claim.q.payload.text?.body??'';
  const interactiveButtons=acceptedCtwaReplyButtons(claim.q.payload);
- tx.create(msg,{wamid:accepted,direction:'outbound',type:claim.q.payload.type,content:{type:claim.q.payload.type,text:body,...(interactiveButtons?{interactiveButtons}:{})},phoneNumberId:phone,waId:n.waId,status:'sent',messageAt:Timestamp.fromMillis(now),createdAt:FieldValue.serverTimestamp(),adOrderReplyHash:replyHash,adOrderStage:'welcome'});
+ tx.create(msg,{wamid:accepted,direction:'outbound',type:claim.q.payload.type,content:{type:claim.q.payload.type,text:body,...(interactiveButtons?{interactiveButtons}:{})},phoneNumberId:phone,waId:n.waId,status:'sent',messageAt:Timestamp.fromMillis(now),createdAt:FieldValue.serverTimestamp(),automationOriginAtMs:n.lastInboundMs,adOrderReplyHash:replyHash,adOrderStage:'welcome'});
  if(conv.get('ctwaLatestInboundId')===n.lastInboundId&&ms(conv.get('lastMessageAt'))===n.lastInboundMs)tx.set(c,{lastMessageAt:Timestamp.fromMillis(now),lastMessagePreview:body.slice(0,180),lastMessageDirection:'outbound',updatedAt:FieldValue.serverTimestamp()},{merge:true});
  tx.update(s,{pendingReplyHash:null,lastOutboundWamid:accepted,lastOutboundAtMs:now,lastOutboundReplyHash:replyHash});tx.update(ref,{state:'accepted',wamid:accepted,finishedAt:FieldValue.serverTimestamp()});return 'accepted';
  });

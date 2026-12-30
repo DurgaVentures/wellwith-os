@@ -1,3 +1,4 @@
+import {readAutomationControl,automationEventAllowed,automationTimestampMs} from './conversationAutomationControl.js';
 import {createHash} from 'node:crypto';
 import {FieldValue,Timestamp,type Firestore,type Transaction,type DocumentData} from 'firebase-admin/firestore';
 import {permissionForInvoiceSale} from './invoicePermissionForSale.js';
@@ -101,6 +102,7 @@ export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Time
   const permission=await permissionForInvoiceSale(db,tx,saleId,now);
   if(!permission.eligible)return no(permission.reason);
   if(expected&&(permission.waId!==expected.waId||permission.customerId!==expected.customerId))return no('recipient-or-template');
+  if(!manualReview&&!register&&!automationEventAllowed(await readAutomationControl(db,tx,hash(gate.phoneNumberId+':'+permission.waId)),automationTimestampMs(saleSnap.createTime)))return no('conversation-automation-paused');
   // Freeze only seller fields needed for PDF reconstruction, never a live settings pointer.
   const sellerSnapshot=Object.fromEntries(['legalName','gstin','address','phone','stateCode','invoiceFooter'].map(k=>[k,seller[k]??'']));
   let modelDigest:string;
@@ -144,7 +146,7 @@ export async function inspectPosInvoiceDelivery(db:Firestore,uid:string,input:un
   const record=(await tx.get(db.doc('whatsappInvoiceOutbox/'+sale.id))).data();
   if(record){
    const states=['ready_for_delivery','claimed','sending','sent','delivered','read','held','rejected','uncertain','failed'];
-   const reasons=['line','template','pdf','upload','permission'];
+   const reasons=['line','template','pdf','upload','permission','automation'];
    if(record.kind!=='original'||record.saleId!==sale.id||record.invoiceNo!==invoiceNo||!states.includes(record.state))return {result:{state:'not_available',reason:'job-review'}};
    return {result:{state:String(record.state),reason:reasons.includes(record.holdReason)?String(record.holdReason):null}};
   }

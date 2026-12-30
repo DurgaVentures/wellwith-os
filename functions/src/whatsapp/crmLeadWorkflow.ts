@@ -1,3 +1,4 @@
+import {readAutomationControl,automationRevisionAllowed} from './conversationAutomationControl.js';
 import {refreshReleasedPaymentLink,linkRefreshSecrets} from './paymentLinkReachability.js';
 import {paymentLinkCtwaQuote,paymentLinkCtwaReadiness} from './ctwaPaymentLinkBridge.js';
 import {prepareGenericWelcome,routeGenericWelcomeChoice} from './ctwaWelcomeRuntime.js';
@@ -272,8 +273,10 @@ export const captureWhatsAppCrmLead=onDocumentCreated({document:'whatsappConvers
  if(source?.ownerPaymentPilotEvidenceId===id)return;
  if(isExactPrivateGraphCrmExclusion(source,event.params.conversationId,id))return;
  const db=getFirestore(),conversationId=event.params.conversationId,messageId=event.params.messageId,line=phone.value().trim(),signed=event.data?.data()?.adInquiryEvidenceId===messageId;
- const generic=signed?await prepareGenericWelcome(db,conversationId,messageId,line):'ignored';
+ const allowed=!!source&&source.direction==='inbound'&&source.automationSuppressed!==true&&await db.runTransaction(async tx=>automationRevisionAllowed(await readAutomationControl(db,tx,conversationId),source.automationControlRevision,source.messageAt?.toMillis?.()));
+ const generic=signed&&allowed?await prepareGenericWelcome(db,conversationId,messageId,line):'ignored';
  await processIncomingCrmLead(db,conversationId,messageId,line);
+ if(!allowed)return;
  if(generic==='neutral'){
   // Greeting already queued; only exact contextual Order Now may transfer.
   await routeGenericWelcomeChoice(db,conversationId,messageId,line,()=>refreshReleasedPaymentLink(db,{kind:'inbound',conversationId,messageId},line),()=>processCtwaInbound(db,conversationId,messageId,line,Date.now,(tx,state,gate)=>paymentLinkCtwaQuote(db,tx,state,gate),(tx,input)=>paymentLinkCtwaReadiness(db,tx,input),true));return;

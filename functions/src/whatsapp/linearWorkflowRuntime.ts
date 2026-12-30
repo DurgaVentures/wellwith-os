@@ -1,3 +1,4 @@
+import {readAutomationControl,automationEventAllowed,recheckAutomationBeforeProvider} from './conversationAutomationControl.js';
 /** Protected linear keyword runtime. Configuration publication is available
  * only through exact owner review; private execution remains OFF by default
  * and requires independently verified version-bound owner activation.
@@ -129,7 +130,8 @@ async function inspectCore(db:Firestore,tx:Transaction,i:LinearInbound):Promise<
  const newer=!cursor||positive(cursor.atMs)&&epochMs>cursor.atMs,tied=!!cursor&&cursor.atMs===epochMs&&cursor.messageId!==messageId;
  const w:Plan['writes']=[];let queued=false;
  const add=(path:string,data:Row,create=true)=>w.push({path,data,create});
- if(!withdrawal&&!s1.exists&&!s2.exists&&!s3.exists&&!i.claimedByOther&&!conversation?.ctwaTracked&&message.referral===undefined&&message.context===undefined&&message.type==='text'&&!reserved(text)&&text&&newer&&(!prev||prev instanceof Timestamp&&prev.toMillis()<epochMs)&&now-epochMs<=FRESH&&head&&positive(head.version)){
+ const automation=await readAutomationControl(db,tx,conversationId);
+ if(automationEventAllowed(automation,epochMs)&&!withdrawal&&!s1.exists&&!s2.exists&&!s3.exists&&!i.claimedByOther&&!conversation?.ctwaTracked&&message.referral===undefined&&message.context===undefined&&message.type==='text'&&!reserved(text)&&text&&newer&&(!prev||prev instanceof Timestamp&&prev.toMillis()<epochMs)&&now-epochMs<=FRESH&&head&&positive(head.version)){
   const v=(await tx.get(db.doc(versions+'/'+vId(scope,head.version)))).data();
   if(activationValid(act,head,v,scope,waId,now)&&epochMs>=act!.enabledAtMs&&norm(text)===norm(v!.definition.trigger.match)){
    const claimId=hash([scopeKey(scope),head.version,conversationId]),jobId=hash(['linear-job-v1',scopeKey(scope),head.version,messageId]);
@@ -166,11 +168,12 @@ async function claimCore(db:Firestore,jobId:string,now:number,scope:LinearScope,
   const conv=db.doc('whatsappConversations/'+j.conversationId);
   const [head,a,v,c,m,e,p,s1,s2,s3]=await Promise.all([tx.get(db.doc(heads+'/'+scopeKey(scope))),tx.get(db.doc(activations+'/'+scopeKey(scope))),tx.get(db.doc(versions+'/'+j.versionId)),tx.get(conv),tx.get(conv.collection('messages').doc(j.messageId)),tx.get(db.doc(evidence+'/'+j.messageId)),tx.get(db.doc(cursors+'/'+j.conversationId)),tx.get(db.doc(stops+'/'+j.conversationId)),tx.get(db.doc('whatsappAdStops/'+j.conversationId)),tx.get(db.doc('whatsappInvoiceStops/'+j.conversationId))]);
   const h=head.data(),act=a.data(),version=v.data(),cd=c.data(),md=m.data(),ed=e.data(),cursor=p.data();
-  let good=activationValid(act,h,version,scope,j.waId,now)&&j.version===h?.version&&j.epoch===h?.epoch&&j.fingerprint===version?.fingerprint&&j.activationDigest===act?.providerProofDigest&&j.body===version?.definition.steps[0].value&&j.tag===(version?.definition.steps[1]?.value??null)&&ed?.source==='signed_whatsapp_webhook'&&ed.queued===true&&same(ed.scope,scope)&&ed.messageId===j.messageId&&ed.conversationId===j.conversationId&&ed.eventAtMs===j.eventAtMs&&ed.waIdHash===sha(j.waId)&&md?.linearWorkflowEvidenceId===j.messageId&&md.direction==='inbound'&&md.phoneNumberId===scope.phoneNumberId&&md.waId===j.waId&&wamid(md.wamid)&&mId(scope.phoneNumberId,md.wamid)===j.messageId&&md.type==='text'&&!md.adInquiryEvidenceId&&!md.ownerPaymentPilotEvidenceId&&typeof md.content?.text==='string'&&norm(md.content.text)===norm(version?.definition.trigger.match??'')&&md.messageAt instanceof Timestamp&&md.messageAt.toMillis()===j.eventAtMs&&same(cursor?.scope,scope)&&cursor?.messageId===j.messageId&&cursor?.atMs===j.eventAtMs&&cursor?.ambiguous===false&&cd?.phoneNumberId===scope.phoneNumberId&&cd?.waId===j.waId&&!cd.ctwaTracked&&cd.lastInboundAt instanceof Timestamp&&cd.lastInboundAt.toMillis()===j.eventAtMs&&now>=j.eventAtMs&&now-j.eventAtMs<DAY&&!s1.exists&&!s2.exists&&!s3.exists;
+  const automation=await readAutomationControl(db,tx,j.conversationId);
+  let good=automationEventAllowed(automation,j.eventAtMs)&&activationValid(act,h,version,scope,j.waId,now)&&j.version===h?.version&&j.epoch===h?.epoch&&j.fingerprint===version?.fingerprint&&j.activationDigest===act?.providerProofDigest&&j.body===version?.definition.steps[0].value&&j.tag===(version?.definition.steps[1]?.value??null)&&ed?.source==='signed_whatsapp_webhook'&&ed.queued===true&&same(ed.scope,scope)&&ed.messageId===j.messageId&&ed.conversationId===j.conversationId&&ed.eventAtMs===j.eventAtMs&&ed.waIdHash===sha(j.waId)&&md?.linearWorkflowEvidenceId===j.messageId&&md.direction==='inbound'&&md.phoneNumberId===scope.phoneNumberId&&md.waId===j.waId&&wamid(md.wamid)&&mId(scope.phoneNumberId,md.wamid)===j.messageId&&md.type==='text'&&!md.adInquiryEvidenceId&&!md.ownerPaymentPilotEvidenceId&&typeof md.content?.text==='string'&&norm(md.content.text)===norm(version?.definition.trigger.match??'')&&md.messageAt instanceof Timestamp&&md.messageAt.toMillis()===j.eventAtMs&&same(cursor?.scope,scope)&&cursor?.messageId===j.messageId&&cursor?.atMs===j.eventAtMs&&cursor?.ambiguous===false&&cd?.phoneNumberId===scope.phoneNumberId&&cd?.waId===j.waId&&!cd.ctwaTracked&&cd.lastInboundAt instanceof Timestamp&&cd.lastInboundAt.toMillis()===j.eventAtMs&&now>=j.eventAtMs&&now-j.eventAtMs<DAY&&!s1.exists&&!s2.exists&&!s3.exists;
   if(good){const [actor,draft]=await Promise.all([tx.get(db.doc('users/'+version!.actorUid)),tx.get(db.doc('whatsappWorkflowDrafts/'+version!.draftId))]);good=role(actor.data())&&!!validDraft(draft.data(),version!.draftRevision)&&draft.data()!.fingerprint===version!.fingerprint&&await linearOwnerProofCurrent(db,tx,act!,actor,scope,j.waId,auth);}
   if(!good){tx.update(ref,{state:'held',updatedAt:stamp()});return null;}
-  tx.update(ref,{state:'send_reserved',reservedAtMs:now,updatedAt:stamp()});
-  return {messaging_product:'whatsapp',recipient_type:'individual',to:j.waId,type:'text',text:{body:j.body,preview_url:false}};
+  tx.update(ref,{state:'send_reserved',automationClaimRevision:automation.revision,reservedAtMs:now,updatedAt:stamp()});
+  return {payload:{messaging_product:'whatsapp',recipient_type:'individual',to:j.waId,type:'text',text:{body:j.body,preview_url:false}},conversationId:j.conversationId,eventAtMs:j.eventAtMs,automationRevision:automation.revision};
  });
 }
 async function finishCore(db:Firestore,jobId:string,outbound:string|null,now:number,scope:LinearScope,auth:OwnerAuthReader){
@@ -182,7 +185,8 @@ async function finishCore(db:Firestore,jobId:string,outbound:string|null,now:num
   const [old,b,c,h,a,v,s1,s2,s3]=await Promise.all([tx.get(message),tx.get(binding),tx.get(conv),tx.get(db.doc(heads+'/'+scopeKey(scope))),tx.get(db.doc(activations+'/'+scopeKey(scope))),tx.get(db.doc(versions+'/'+j.versionId)),tx.get(db.doc(stops+'/'+j.conversationId)),tx.get(db.doc('whatsappAdStops/'+j.conversationId)),tx.get(db.doc('whatsappInvoiceStops/'+j.conversationId))]);
   if(old.exists||b.exists){tx.update(ref,{state:'send_unknown',updatedAt:stamp()});return;}
   const cd=c.data(),version=v.data(),head=h.data(),act=a.data();
-  let active=activationValid(act,head,version,scope,j.waId,now)&&head?.version===j.version&&head?.epoch===j.epoch&&act?.providerProofDigest===j.activationDigest&&!s1.exists&&!s2.exists&&!s3.exists&&cd?.phoneNumberId===scope.phoneNumberId&&cd?.waId===j.waId&&now-j.eventAtMs<DAY;
+  const automation=await readAutomationControl(db,tx,j.conversationId);
+  let active=automationEventAllowed(automation,j.eventAtMs)&&automation.revision===(j.automationClaimRevision??0)&&activationValid(act,head,version,scope,j.waId,now)&&head?.version===j.version&&head?.epoch===j.epoch&&act?.providerProofDigest===j.activationDigest&&!s1.exists&&!s2.exists&&!s3.exists&&cd?.phoneNumberId===scope.phoneNumberId&&cd?.waId===j.waId&&now-j.eventAtMs<DAY;
   if(active){const [actor,draft]=await Promise.all([tx.get(db.doc('users/'+version!.actorUid)),tx.get(db.doc('whatsappWorkflowDrafts/'+version!.draftId))]);active=role(actor.data())&&!!validDraft(draft.data(),version!.draftRevision)&&draft.data()!.fingerprint===version!.fingerprint&&await linearOwnerProofCurrent(db,tx,act!,actor,scope,j.waId,auth);}
   const tags=cd?.tags??[],tagApplied=active&&typeof j.tag==='string'&&Array.isArray(tags)&&tags.every(x=>typeof x==='string')&&tags.length<=20&&(tags.includes(j.tag)||tags.length<20);
   tx.create(binding,{schema:1,jobId,scope,conversationId:j.conversationId,createdAt:stamp()});
@@ -192,8 +196,9 @@ async function finishCore(db:Firestore,jobId:string,outbound:string|null,now:num
  });
 }
 async function dispatchCore(db:Firestore,jobId:string,scope:LinearScope,sender:Sender,clock:()=>number,auth:OwnerAuthReader){
- const payload=await claimCore(db,jobId,clock(),scope,auth);if(!payload)return false;
- let outbound:string|null=null;try{outbound=await sender(payload);}catch{/* ambiguous attempt; never retry */}
+ const claim=await claimCore(db,jobId,clock(),scope,auth);if(!claim)return false;
+ if(!await recheckAutomationBeforeProvider(db,claim.conversationId,claim.automationRevision,claim.eventAtMs)){await db.runTransaction(async tx=>{const ref=db.doc(jobs+'/'+jobId),r=await tx.get(ref);if(r.get('state')==='send_reserved')tx.update(ref,{state:'held',holdReason:'conversation_automation_paused',updatedAt:stamp()});});return false;}
+ let outbound:string|null=null;try{outbound=await sender(claim.payload);}catch{/* ambiguous attempt; never retry */}
  await finishCore(db,jobId,outbound,clock(),scope,auth);return true;
 }
 export async function dispatchLinearKeywordReply(db:Firestore,jobId:string,scope:LinearScope,sender:Sender,clock:()=>number=Date.now){
