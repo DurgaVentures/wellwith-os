@@ -1,3 +1,4 @@
+import {deploymentBatches} from '../../scripts/deploy-functions-serial.mjs';
 import {test, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -21,7 +22,8 @@ const count=async()=> (await db.collectionGroup('messages').get()).size;
 
 test('approved template callable is included in the production function target list',()=>{
  const workflow=fs.readFileSync(new URL('../../.github/workflows/deploy-role-claim-functions.yml',import.meta.url),'utf8');
- assert.match(workflow,/firebase deploy --only[^\n]*functions:sendApprovedWhatsAppTemplate(?:,|\s)/);
+ const raw=workflow.match(/node scripts\/deploy-functions-serial[.]mjs deploy (functions:[^\n]+)/)?.[1].trim();
+ assert.equal(deploymentBatches(raw,'full').flat().filter(target=>target==='functions:sendApprovedWhatsAppTemplate').length,1);
 });
 test('rejects unauthorized or invalid template sends without contacting Meta',async t=>{
  const mock=t.mock.method(globalThis,'fetch',async()=>{throw Error('Unexpected request');});

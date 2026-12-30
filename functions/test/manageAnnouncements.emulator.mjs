@@ -1,3 +1,4 @@
+import {deploymentBatches} from '../../scripts/deploy-functions-serial.mjs';
 import {test,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -46,7 +47,8 @@ test('missing, unpublished, expired and malformed receipts cannot acknowledge',a
 
 test('deploy target includes callable',()=>{
  const workflow=fs.readFileSync(new URL('../../.github/workflows/deploy-role-claim-functions.yml',import.meta.url),'utf8');
- assert.match(workflow,/firebase deploy --only[^\n]*functions:manageAnnouncements(?:,|\s)/);
+ const raw=workflow.match(/node scripts\/deploy-functions-serial[.]mjs deploy (functions:[^\n]+)/)?.[1].trim();
+ assert.equal(deploymentBatches(raw,'full').flat().filter(target=>target==='functions:manageAnnouncements').length,1);
 });
 
 const archive=(noticeId,expectedUpdatedAt,requestId=randomUUID(),reason='Superseded notice')=>({action:'archive',noticeId,expectedUpdatedAt,requestId,reason});

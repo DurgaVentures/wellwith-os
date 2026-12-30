@@ -5,7 +5,8 @@ import {createHash} from 'node:crypto';
 import {type Firestore,type Transaction,type DocumentSnapshot,FieldValue} from 'firebase-admin/firestore';
 import {HttpsError} from 'firebase-functions/v2/https';
 import {STORE_COMMUNICATION_COLLECTION,preferenceMobileHash,validStorePreference,parseStoreChoices} from '../customerStore/communicationPreferenceModel.js';
-import {readCrmExhibitionRosterSnapshot,type RosterManifest} from './exhibitionBroadcastRosterReader.js';
+import {type RosterManifest} from './exhibitionBroadcastRosterReader.js';
+import {readPromisedDatedRoster} from './exhibitionBroadcastDatedMembers.js';
 import {planPhysicalPaperReview,confirmPhysicalPaperReview,PHYSICAL_PAPER_WRITES_ENABLED,type PhysicalEventSource} from './exhibitionBroadcastPhysicalPaper.js';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const hex=(s:unknown)=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
@@ -14,7 +15,7 @@ const owner=(d:any)=>d?.status==='active'&&['owner','super_admin'].includes(d.ro
 function version(d:DocumentSnapshot){return d.updateTime?hash(d.id+':'+d.updateTime.seconds+':'+d.updateTime.nanoseconds):'';}
 import {planPromisedLink,validPromisedLink,PROMISED_LINK_STATEMENT,type PromisedLinkAttestation,type PromisedLinkProof} from './exhibitionBroadcastPromisedLink.js';
 import type {LegacyAliasReview} from './exhibitionBroadcastLegacyAlias.js';
-export type PhysicalInput={manifest:RosterManifest;sources:PhysicalEventSource[];aliasReview?:LegacyAliasReview;promisedLink?:PromisedLinkAttestation};
+export type PhysicalInput={manifest:RosterManifest;sources:PhysicalEventSource[];aliasReview?:LegacyAliasReview;promisedLink?:PromisedLinkAttestation;datedRoster?:boolean};
 type Input=PhysicalInput;
 const held=(reason:string)=>({preview:{state:'review_required' as const,reason,importEligible:0,marketingEligible:0,sendEnabled:false,phonesExposed:false},proofs:[],members:[] as {customerId:string;name:string;mobile:string;eventId:string;eventRevision:string;active:boolean}[]});
 async function requireOwner(db:Firestore,uid:string){if(!owner((await db.doc('users/'+uid).get()).data()))throw new HttpsError('permission-denied','Active Owner or Super Admin only.');}
@@ -33,7 +34,8 @@ export async function readPhysicalSuppression(db:Firestore,tx:Transaction,c:{cus
 }
 export async function readPhysical(db:Firestore,tx:Transaction,uid:string,input:Input,line:string,details=false){
  if(!input||!Array.isArray(input.sources)||(!input.promisedLink&&input.sources.length<1)||input.sources.length>50||input.promisedLink&&(!validPromisedLink(input.promisedLink)||input.sources.length!==0)||!/^\d{1,64}$/.test(line))return held('exact_physical_source_required');
- const roster=await readCrmExhibitionRosterSnapshot(db,tx,uid,input.manifest,true,input.aliasReview,true);
+ if(input.datedRoster===true&&!input.promisedLink)return held('dated_roster_requires_promised_link');
+ const roster=await readPromisedDatedRoster(db,tx,uid,input);
  if(roster.counts.state!=='counts_only'||roster.counts.legacyMappingRequired)return held(roster.counts.state==='counts_only'?'legacy_mapping_review_required':'exact_roster_manifest_required');
  if(roster.members.length>400)return held('physical_review_cap');
  const unique=new Map<string,{customerId:string;mobile:string}>();for(const m of roster.members)if(m.active)unique.set(m.customerId+':'+m.mobile,{customerId:m.customerId,mobile:m.mobile});
@@ -42,7 +44,7 @@ export async function readPhysical(db:Firestore,tx:Transaction,uid:string,input:
   return readPhysicalSuppression(db,tx,c,line);
  }))); }
  const result=input.promisedLink?planPromisedLink(uid,roster.events,input.promisedLink,roster.members,checks,true):planPhysicalPaperReview(uid,roster.events,input.sources,roster.members,checks,true);
- return {...result,members:roster.members};
+ return {...result,preview:{...result.preview,...(input.promisedLink&&input.datedRoster===true&&'derivedDateCandidates' in roster.counts?{derivedDateCandidates:roster.counts.derivedDateCandidates}:{})},members:roster.members};
 }
 export async function previewPhysicalPaper(db:Firestore,uid:string,input:Input,line:string){
  await requireOwner(db,uid);const result=await db.runTransaction(tx=>readPhysical(db,tx,uid,input,line),{readOnly:true});await requireOwner(db,uid);return result.preview;

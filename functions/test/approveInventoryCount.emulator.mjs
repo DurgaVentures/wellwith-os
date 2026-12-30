@@ -1,3 +1,4 @@
+import {deploymentBatches} from '../../scripts/deploy-functions-serial.mjs';
 import {test,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -65,7 +66,8 @@ test('zero variance preserves existing stock and emits no adjustment',async()=>{
 
 test('production deploy target contains callable',()=>{
  const workflow=fs.readFileSync(new URL('../../.github/workflows/deploy-role-claim-functions.yml',import.meta.url),'utf8');
- assert.match(workflow,/firebase deploy --only[^\n]*functions:approveInventoryCount(?:,|\s)/);
+ const raw=workflow.match(/node scripts\/deploy-functions-serial[.]mjs deploy (functions:[^\n]+)/)?.[1].trim();
+ assert.equal(deploymentBatches(raw,'full').flat().filter(target=>target==='functions:approveInventoryCount').length,1);
 });
 
 test('opening-stock closed batch blocks count surplus atomically, including one-sided marker',async()=>{

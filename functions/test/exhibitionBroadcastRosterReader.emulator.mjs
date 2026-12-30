@@ -109,6 +109,9 @@ test('registered owner callable and actual Firestore counts, exact identity and 
  // accept a template with different structure, body, or install CTA.
  const exactTemplate={...rehearseExhibitionInstallTemplate(),id:'1001',status:'APPROVED'};
  const providerCatalogMock=(data,status=200)=>async()=>new Response(JSON.stringify(data),{status});
+ const expandedTemplate={...exactTemplate,components:[{type:'HEADER',format:'TEXT',text:'Fixture static header'},exactTemplate.components[0],{type:'FOOTER',text:'Fixture static footer'},{type:'BUTTONS',buttons:[{type:'URL',text:'Install Now',url:'https://store.wellwithkarnataka.in/?install=1'}]}]};
+ const expandedProvider=await readExactBroadcastTemplate('synthetic-only',providerCatalogMock({data:[expandedTemplate]}));assert.notEqual(expandedProvider.templateDigest,provider.templateDigest);
+
  const expectProviderHold=async(mock,reason)=>assert.rejects(()=>readExactBroadcastTemplate('synthetic-only',mock),err=>err.reason===reason&&err.message===reason);
  await expectProviderHold(providerCatalogMock({error:{message:'fixture private provider error'}},400),'provider_catalog_request_rejected');
  await expectProviderHold(providerCatalogMock({error:{message:'fixture private provider error'}},403),'provider_catalog_access_denied');
@@ -118,6 +121,12 @@ test('registered owner callable and actual Firestore counts, exact identity and 
  await expectProviderHold(providerCatalogMock({data:[{...exactTemplate,components:[{...exactTemplate.components[0],text:'Different body'},exactTemplate.components[1]]}]}),'provider_template_body_mismatch');
  await expectProviderHold(providerCatalogMock({data:[{...exactTemplate,components:[exactTemplate.components[0],{type:'BUTTONS',buttons:[{type:'URL',text:'Install App',url:'https://example.invalid'}]}]}]}),'provider_template_install_button_mismatch');
  await expectProviderHold(async()=>{throw Error('fixture private transport error');},'provider_catalog_connection_failed');
+ await expectProviderHold(providerCatalogMock({data:[{...expandedTemplate,components:[{type:'HEADER',format:'IMAGE',example:{header_handle:['fixture']}},...expandedTemplate.components.slice(1)]}]}),'provider_static_text_header_required');
+ await expectProviderHold(providerCatalogMock({data:[{...expandedTemplate,components:[{...expandedTemplate.components[0],text:'Hello {{1}}'},...expandedTemplate.components.slice(1)]}]}),'provider_static_text_header_required');
+ await expectProviderHold(providerCatalogMock({data:[{...expandedTemplate,components:[...expandedTemplate.components.slice(0,2),{type:'FOOTER',text:'Call {{1}}'},expandedTemplate.components[3]]}]}),'provider_static_text_footer_required');
+ await expectProviderHold(providerCatalogMock({data:[{...expandedTemplate,components:[expandedTemplate.components[0],expandedTemplate.components[1],expandedTemplate.components[1],expandedTemplate.components[2],expandedTemplate.components[3]]}]}),'provider_template_structure_mismatch');
+ await expectProviderHold(providerCatalogMock({data:[{...expandedTemplate,components:[{...expandedTemplate.components[0],unexpected:'x'},...expandedTemplate.components.slice(1)]}]}),'provider_static_text_header_required');
+
  const diagnostic=await diagnoseBroadcastTemplate('synthetic-only',providerCatalogMock({data:[exactTemplate]}));assert.deepEqual(diagnostic.componentTypes,['BODY','BUTTONS']);assert.equal(diagnostic.buttonLabel,'Install App');assert.equal(diagnostic.installOriginMatches,true);assert.equal(diagnostic.installPathMatches,true);assert.equal(diagnostic.installQueryMatches,true);assert.equal(diagnostic.installFragmentEmpty,true);assert.ok(!JSON.stringify(diagnostic).includes('1001'));assert.ok(!JSON.stringify(diagnostic).includes('https://'));
  assert.equal(await diagnoseBroadcastTemplate('synthetic-only',providerCatalogMock({error:{message:'private'}},403)),undefined);
 
@@ -171,10 +180,12 @@ test('registered owner callable and actual Firestore counts, exact identity and 
  const [promise1,promise2]=await Promise.all([invoke('fixture-owner',{action:'commitPromisedLink',...promisedInput,...ownerReview}),invoke('fixture-owner',{action:'commitPromisedLink',...promisedInput,...ownerReview})]);assert.equal(promise1.imported,1);assert.equal(Number(promise1.duplicate)+Number(promise2.duplicate),1);
  const pe=(await db.collection('whatsappBroadcastPromisedLinkEvidence').get()).docs[0].data(),pr=(await db.collection('whatsappBroadcastPromisedLinkReceipts').get()).docs[0].data();
  assert.equal(pe.source,'owner-attested-promised-app-link');assert.equal(pe.scope,'one-time-whatsapp-app-install-link');assert.equal(pe.ownerAttestedEveryListedRowMatched,undefined);assert.equal(pr.independentPaperInspection,false);assert.equal(pr.offlineWithdrawalsIndependentlyReviewed,false);assert.deepEqual(pr.sourceReferences,promisedLink.sourceReferences);
- const pp=await reviewBroadcastQueue(db,'fixture-owner','owner',promisedQueueInput,line,provider);assert.equal(pp.state,'campaign_review');assert.equal(pp.count,1);
- const pqReview={digest:pp.digest,count:1,confirmed:true},pq=await stageBroadcastQueue(db,'fixture-owner','owner',promisedQueueInput,line,provider,pqReview);
- await approveBroadcastQueue(db,'fixture-owner','owner',pq.id,pqReview,line,provider);
- let promisedPosts=0;const promisedProvider=async(url,opts)=>{if(opts.method==='POST'){promisedPosts++;assert.equal(JSON.parse(opts.body).to,'919000000010');return new Response(JSON.stringify({messages:[{id:'wamid.promised-fixture'}]}),{status:200});}return fakeFetch(url,opts);};
+ const pp=await reviewBroadcastQueue(db,'fixture-owner','owner',promisedQueueInput,line,expandedProvider);assert.equal(pp.state,'campaign_review');assert.equal(pp.count,1);assert.equal(pp.templatePresentation.header,'Fixture static header');assert.equal(pp.templatePresentation.footer,'Fixture static footer');assert.equal(pp.templatePresentation.buttonLabel,'Install Now');assert.equal(pp.presentationDigest,expandedProvider.templateDigest);
+ const pqReview={digest:pp.digest,count:1,confirmed:true};await assert.rejects(()=>stageBroadcastQueue(db,'fixture-owner','owner',promisedQueueInput,line,expandedProvider,pqReview),/review changed/);
+ const approvedPresentation={...pqReview,presentationDigest:pp.presentationDigest},pq=await stageBroadcastQueue(db,'fixture-owner','owner',promisedQueueInput,line,expandedProvider,approvedPresentation);
+ await assert.rejects(()=>approveBroadcastQueue(db,'fixture-owner','owner',pq.id,pqReview,line,expandedProvider),/expired or changed/);
+ await approveBroadcastQueue(db,'fixture-owner','owner',pq.id,approvedPresentation,line,expandedProvider);
+ let promisedPosts=0;const promisedProvider=async(url,opts)=>{if(opts.method==='POST'){promisedPosts++;const body=JSON.parse(opts.body);assert.equal(body.to,'919000000010');assert.deepEqual(body.template.components,[{type:'body',parameters:[{type:'text',text:'Bangalore Jathre'}]}]);return new Response(JSON.stringify({messages:[{id:'wamid.promised-fixture'}]}),{status:200});}return providerCatalogMock({data:[expandedTemplate]})(url,opts);};
  await sendBroadcastQueueBatch(db,'fixture-owner','owner',pq.id,line,'synthetic-only',promisedProvider);assert.equal(promisedPosts,1);
  await sendBroadcastQueueBatch(db,'fixture-owner','owner',pq.id,line,'synthetic-only',promisedProvider);assert.equal(promisedPosts,1);
  assert.equal((await db.doc('customerStoreCommunicationPreferences/c10').get()).exists,false);

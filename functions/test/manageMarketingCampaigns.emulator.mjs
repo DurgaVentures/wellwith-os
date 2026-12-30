@@ -1,3 +1,4 @@
+import {deploymentBatches} from '../../scripts/deploy-functions-serial.mjs';
 import {test,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -15,7 +16,8 @@ const make=(campaign=valid,requestId=randomUUID())=>({action:'create',campaign,r
 const docs=()=>db.collection('marketingCampaigns').get();
 test('deploy target includes callable',()=>{
  const workflow=fs.readFileSync(new URL('../../.github/workflows/deploy-role-claim-functions.yml',import.meta.url),'utf8');
- assert.match(workflow,/firebase deploy --only[^\n]*functions:manageMarketingCampaigns(?:,|\s)/);
+ const raw=workflow.match(/node scripts\/deploy-functions-serial[.]mjs deploy (functions:[^\n]+)/)?.[1].trim();
+ assert.equal(deploymentBatches(raw,'full').flat().filter(target=>target==='functions:manageMarketingCampaigns').length,1);
 });
 test('unauthenticated/inactive/reader/wrong roles cannot write',async()=>{
  await assert.rejects(run(make(),''),{code:'unauthenticated'});
