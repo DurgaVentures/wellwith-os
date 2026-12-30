@@ -13,8 +13,10 @@ on:
 permissions:
   contents: read
 
+
 jobs:
-  functions-build-and-claims-tests:
+  # Balanced using completed #673 native step durations; each job gets its own runner.
+  functions-validation-shard-a:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -35,6 +37,9 @@ jobs:
         working-directory: functions
         run: npm run test:claims
 
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools@15.38.1
+
       - name: Test disconnected workflow graph and template button metadata
         run: node --test functions/test/workflowGraphModel.test.mjs functions/test/workflowTemplateButtons.test.mjs
 
@@ -42,34 +47,8 @@ jobs:
         working-directory: functions
         run: node --experimental-strip-types --test test/whatsappInboundContent.test.mjs test/reviewedOrderTemplates.test.mjs
 
-      - name: Install Firebase CLI
-        run: npm install --global firebase-tools@15.38.1
-
-      - name: Test paged customer reorder queue using isolated Firestore emulator
-        run: |
-          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18511},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/reorder-queue.json"
-          firebase emulators:exec --config "$RUNNER_TEMP/reorder-queue.json" --project demo-wa-queue --only firestore "node --test functions/test/customerReorderQueuePaged.emulator.mjs"
-
-      - name: Test isolated Sales Desk identity, quote, retry and recovery
-        run: |
-          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18511},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/salesdesk.json"
-          firebase emulators:exec --config "$RUNNER_TEMP/salesdesk.json" --project demo-wa-salesdesk --only firestore "cd functions && node --test --test-concurrency=1 test/assistedOrderDraft.emulator.mjs test/assistedOrderQuote.emulator.mjs test/salesDeskCallable.emulator.mjs test/salesDeskIdentity.emulator.mjs test/whatsappCrmLeadContext.emulator.mjs test/customerContextIdentity.emulator.mjs test/customerContextCallable.emulator.mjs"
-
-      - name: Test registered Sales Desk over authenticated Functions transport
-        run: firebase emulators:exec --config firebase.json --project demo-wa-salesdesk-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-wa-salesdesk-transport node functions/test/salesDesk.transport.mjs"
-
-      - name: Test registered read-only CRM link with authenticated Functions transport
-        run: bash functions/test/run-whatsapp-crm-context-transport.sh
-
       - name: Validate disconnected native WhatsApp payment payload and configuration parser
         run: node --test functions/test/nativePaymentPreparation.test.mjs
-
-      - name: Validate separate catalogue-free Razorpay link proof and synthetic transactions
-        run: |
-          node --test functions/test/paymentLinkProvider.test.mjs
-          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18497},"ui":{"enabled":false},"singleProjectMode":true}}' > .wa-link-ci.json
-          trap 'rm -f .wa-link-ci.json' EXIT
-          firebase emulators:exec --config .wa-link-ci.json --project demo-wa-payment-link --only firestore "GCLOUD_PROJECT=demo-wa-payment-link node --test functions/test/paymentLinkIntent.emulator.mjs"
 
       - name: Validate isolated owner INR 1 payment verification (no provider access)
         run: |
@@ -90,28 +69,9 @@ jobs:
 
       - name: Test registered read-only native WhatsApp payment readiness
         run: bash functions/test/run-whatsapp-native-payment-readiness-transport.sh
-      - name: Validate signed prepaid link CTWA conversation plans
-        run: node --test functions/test/ctwaPrepaidConversationPlan.test.mjs functions/test/ctwaReplyWorker.test.mjs
-      - name: Test prepaid CTWA transactional customer adoption, owner review and signed order rehearsal
-        run: |
-          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18882},"ui":{"enabled":false},"singleProjectMode":true}}' > .ctwa-local-ci.json
-          trap 'rm -f .ctwa-local-ci.json' EXIT
-          firebase emulators:exec --config .ctwa-local-ci.json --project demo-ctwa-prepaid --only firestore "GCLOUD_PROJECT=demo-ctwa-prepaid node --test functions/test/ctwaCustomerAdoption.emulator.mjs"
-          firebase emulators:exec --config .ctwa-local-ci.json --project demo-ctwa-runtime --only firestore "GCLOUD_PROJECT=demo-ctwa-runtime node --test functions/test/ctwaPrepaidRuntime.emulator.mjs"
-          firebase emulators:exec --config .ctwa-local-ci.json --project demo-ctwa-config --only firestore "GCLOUD_PROJECT=demo-ctwa-config node --test functions/test/ctwaConfiguration.emulator.mjs"
-      - name: Test registered CTWA owner configuration and signed webhook fail-closed transport
-        run: bash functions/test/run-ctwa-ordering-transport.sh
 
       - name: Test registered Owner attendance routing activation and exact retry
         run: bash functions/test/run-whatsapp-attendance-activation-transport.sh
-
-      - name: Verify automatic invoice PDF and template selection
-        run: |
-          if ! command -v pdftotext >/dev/null || ! command -v pdfinfo >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y poppler-utils
-          fi
-          node --test functions/test/whatsappInvoiceCloudPdf.test.mjs functions/test/whatsappInvoiceTemplateList.test.mjs
 
       - name: Test invoice consent, outbox, STOP, provider mocks and configuration in isolated emulator
         run: |
@@ -121,33 +81,8 @@ jobs:
       - name: Test reviewed order template submission locks in isolated Firestore
         run: firebase emulators:exec --config firebase.json --project demo-wa-reviewed-template --only firestore "GCLOUD_PROJECT=demo-wa-reviewed-template node functions/test/reviewedOrderTemplateSubmission.emulator.mjs"
 
-      - name: Verify real synthetic media sample codecs and mock provider creation
-        working-directory: functions
-        run: |
-          if ! command -v ffmpeg >/dev/null; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
-          node --experimental-strip-types --test test/mediaTemplateValidation.test.mjs
-
-      - name: Test owner-only media template receipt and fresh role gate
-        run: firebase emulators:exec --config firebase.json --project demo-wa-media-template --only firestore "GCLOUD_PROJECT=demo-wa-media-template node functions/test/mediaTemplateSubmission.emulator.mjs"
-
       - name: Test synthetic invoice document template upload and safe approval submission
         run: firebase emulators:exec --config firebase.json --project demo-wa-invoice-template-submission --only firestore "GCLOUD_PROJECT=demo-wa-invoice-template-submission node functions/test/whatsappInvoiceTemplateSubmission.emulator.mjs"
-
-      - name: Test invoice consent registered authenticated transport with delivery disabled
-        run: firebase emulators:exec --config firebase.json --project demo-wa-invoice-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-wa-invoice-transport node functions/test/whatsappInvoiceConsent.transport.mjs"
-
-      - name: Test registered WhatsApp identity review over authenticated loopback HTTP
-        run: |
-          printf '%s\n' '{"emulators":{"auth":{"host":"127.0.0.1","port":19494},"firestore":{"host":"127.0.0.1","port":18494},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/wa-review.json"
-          firebase emulators:exec --config "$RUNNER_TEMP/wa-review.json" --project demo-wa-review --only auth,firestore "GCLOUD_PROJECT=demo-wa-review WA_LOCAL_HTTP=1 node --test functions/test/whatsappIdentity.transport.mjs"
-
-      - name: Test authenticated assigned-telecaller invoice consent over loopback HTTP
-        run: |
-          printf '%s\n' '{"emulators":{"auth":{"host":"127.0.0.1","port":19495},"firestore":{"host":"127.0.0.1","port":18495},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/wa-chat-permission.json"
-          firebase emulators:exec --config "$RUNNER_TEMP/wa-chat-permission.json" --project demo-wa-chat-permission-http --only auth,firestore "GCLOUD_PROJECT=demo-wa-chat-permission-http node --test functions/test/whatsappChatInvoicePermission.transport.mjs"
-
-      - name: Test callable role synchronization in Firebase emulators
-        run: firebase emulators:exec --config firebase.json --project wellwithosnew --only auth,firestore,functions "npm --prefix functions run test:claims:emulator"
 
       - name: Test HR holiday and leave callables in Firebase emulators
         run: firebase emulators:exec --config firebase.json --project wellwithosnew --only auth,firestore,functions "npm --prefix functions run test:hr:emulator"
@@ -155,24 +90,105 @@ jobs:
       - name: Verify telecaller trigger-first deployment and fail-closed prepare ordering
         run: node --test tests/telecaller-activation-order.test.mjs
 
-      - name: Test atomic POS checkout against isolated Firestore emulator (Node 22)
-        run: |
-          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":8787},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/wellwith-pos-emulator.json
-          firebase emulators:exec --config /tmp/wellwith-pos-emulator.json --project demo-pos-ci --only firestore "cd functions && node --test --test-concurrency=1 test/walkInCheckout.emulator.mjs test/storeCashCheckout.emulator.mjs test/saveInventoryCount.emulator.mjs test/approveInventoryCount.emulator.mjs test/recordOpeningStock.emulator.mjs test/templateSync.emulator.mjs test/sendApprovedWhatsAppTemplate.emulator.mjs test/whatsappPaymentConfiguration.emulator.mjs test/whatsappWorkflowDrafts.emulator.mjs test/whatsappCrmLeadWorkflow.emulator.mjs test/whatsappAttendanceRouting.emulator.mjs test/manageMarketingCampaigns.emulator.mjs test/manageExpenseCategories.emulator.mjs test/manageAnnouncements.emulator.mjs test/recordDispatchCommunication.emulator.mjs test/saveCrmDailyTarget.emulator.mjs test/saveExhibitionDailyTarget.emulator.mjs test/recordPostSaleCall.emulator.mjs test/createExhibitionEvent.emulator.mjs test/appendCrmLeadRecord.emulator.mjs test/createProductCategory.emulator.mjs test/setProductStatus.emulator.mjs test/recordCrmLeadCall.emulator.mjs test/correctCrmLeadRecords.emulator.mjs test/prepareCrmExhibitionFollowUp.emulator.mjs test/manageStaffProfiles.emulator.mjs test/saveSupplierRecord.emulator.mjs test/recordSupplierInvoice.emulator.mjs test/recordSupplierPayment.emulator.mjs test/recordCustomerReceipt.emulator.mjs test/lookupFinancialWriteReceipt.emulator.mjs test/savePurchaseOrder.emulator.mjs test/issuePurchaseOrder.emulator.mjs test/recordPurchaseOrderDelivery.emulator.mjs test/convertPurchaseOrderInvoice.emulator.mjs test/manageWarehouseLocations.emulator.mjs test/createPurchaseReturn.emulator.mjs test/recordJournalEntry.emulator.mjs test/initializeCashHandoverBaseline.emulator.mjs test/saveDefaultCrmAssignment.emulator.mjs test/saveProductMaster.emulator.mjs test/recordManualPurchaseInvoice.emulator.mjs test/editPurchaseInvoiceMetadata.emulator.mjs test/recordPurchaseGoodsReceipt.emulator.mjs test/renameProductCategory.emulator.mjs test/deleteUnusedProductCategory.emulator.mjs test/saveInvoiceCustomerName.emulator.mjs test/saveInvoiceCompanyDetails.emulator.mjs test/saveBusinessInvoiceSettings.emulator.mjs test/saveHeldPosBill.emulator.mjs test/openCashierShift.emulator.mjs test/closeCashierShift.emulator.mjs test/manageCashierShiftIntervention.emulator.mjs test/recordCashierPettyCash.emulator.mjs test/warehouseTransferRecovery.emulator.mjs test/issueManualStock.emulator.mjs test/saveExpenseEntry.emulator.mjs test/saveExpenseMetadata.emulator.mjs test/reviewExpense.emulator.mjs test/saveCustomerMaster.emulator.mjs test/telecallerPosCrm.emulator.mjs test/managePreviousPurchases.emulator.mjs test/previousPurchasePricing.emulator.mjs"
-
-      - name: Test staff counter handover, historical receipt recovery and no cash writes in isolated emulator
-        run: |
-          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18517},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/staff-counter-protocol.json"
-          firebase emulators:exec --config "$RUNNER_TEMP/staff-counter-protocol.json" --project demo-staff-counter-protocol --only firestore "GCLOUD_PROJECT=demo-staff-counter-protocol node functions/test/staffCounterProtocol.emulator.mjs"
-
       - name: Test POS checkout client attempt and recovery adapter
         run: node --experimental-strip-types --test tests/pos-atomic-checkout-attempt.test.mjs
 
-      - name: Test registered store cash callable with Auth, Firestore and Functions emulators
-        run: firebase emulators:exec --config firebase.json --project demo-pos-transport --only auth,firestore,functions "node functions/test/storeCashCheckout.transport.mjs"
-
       - name: Test registered staff profile callable and role-claim convergence in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-staff-admin-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-staff-admin-transport node --test functions/test/manageStaffProfiles.auth.emulator.mjs"
+
+      - name: Install locked browser SDK and rules test dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Test registered supplier ledger callables in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-supplier-ledger-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-supplier-ledger-transport node functions/test/supplierLedger.transport.mjs"
+
+      - name: Test registered purchase order lifecycle callables in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-po-lifecycle-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-po-lifecycle-transport node functions/test/purchaseOrderLifecycle.transport.mjs"
+
+      - name: Test registered warehouse master callable in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-warehouse-master-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-warehouse-master-transport node functions/test/warehouseMaster.transport.mjs"
+
+      - name: Test registered product master callable in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-product-master-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-product-master-transport node functions/test/productMaster.transport.mjs"
+
+      - name: Test registered product category rename in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-category-rename-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-category-rename-transport node functions/test/categoryRename.transport.mjs"
+
+      - name: Test registered warehouse transfer exact-payload recovery
+        run: firebase emulators:exec --config firebase.json --project demo-warehouse-retry-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-warehouse-retry-transport node functions/test/manageInventoryTransactions.emulator.mjs"
+
+      - name: Test registered versioned CRM lead metadata in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-crm-metadata --only auth,firestore,functions "GCLOUD_PROJECT=demo-crm-metadata node functions/test/crmLeadMetadata.transport.mjs"
+
+      - name: Verify order status regression guard (synthetic only)
+        run: |
+          node --test functions/test/orderStatusRegressionGuard.test.mjs
+          firebase emulators:exec --config firebase.json --project demo-order-status-guard --only firestore "GCLOUD_PROJECT=demo-order-status-guard node functions/test/orderStatusRegression.emulator.mjs"
+
+      - name: Test registered default CRM assignment in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-crm-default-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-crm-default-transport node functions/test/crmDefaultAssignment.transport.mjs"
+
+      - name: Test registered Sales Register customer name correction in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-invoice-customer-name-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-invoice-customer-name-transport node functions/test/invoiceCustomerName.transport.mjs"
+
+      - name: Test registered unused-category deletion in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-category-delete-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-category-delete-transport node functions/test/categoryDelete.transport.mjs"
+
+      - name: Test registered owner duplicate cash record void in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-drawer-duplicate-void --only auth,firestore,functions "GCLOUD_PROJECT=demo-drawer-duplicate-void node functions/test/voidDuplicateCounterExpenses.transport.mjs"
+
+  # Balanced using completed #673 native step durations; each job gets its own runner.
+  functions-validation-shard-b:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: functions/package.json
+
+      - name: Install Functions dependencies
+        working-directory: functions
+        run: npm install --no-audit --no-fund
+
+      - name: Build Functions and test role claim policy
+        working-directory: functions
+        run: npm run test:claims
+
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools@15.38.1
+
+      - name: Test paged customer reorder queue using isolated Firestore emulator
+        run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18511},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/reorder-queue.json"
+          firebase emulators:exec --config "$RUNNER_TEMP/reorder-queue.json" --project demo-wa-queue --only firestore "node --test functions/test/customerReorderQueuePaged.emulator.mjs"
+
+      - name: Test registered Sales Desk over authenticated Functions transport
+        run: firebase emulators:exec --config firebase.json --project demo-wa-salesdesk-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-wa-salesdesk-transport node functions/test/salesDesk.transport.mjs"
+
+      - name: Test registered read-only CRM link with authenticated Functions transport
+        run: bash functions/test/run-whatsapp-crm-context-transport.sh
+
+      - name: Test prepaid CTWA transactional customer adoption, owner review and signed order rehearsal
+        run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18882},"ui":{"enabled":false},"singleProjectMode":true}}' > .ctwa-local-ci.json
+          trap 'rm -f .ctwa-local-ci.json' EXIT
+          firebase emulators:exec --config .ctwa-local-ci.json --project demo-ctwa-prepaid --only firestore "GCLOUD_PROJECT=demo-ctwa-prepaid node --test functions/test/ctwaCustomerAdoption.emulator.mjs"
+          firebase emulators:exec --config .ctwa-local-ci.json --project demo-ctwa-runtime --only firestore "GCLOUD_PROJECT=demo-ctwa-runtime node --test functions/test/ctwaPrepaidRuntime.emulator.mjs"
+          firebase emulators:exec --config .ctwa-local-ci.json --project demo-ctwa-config --only firestore "GCLOUD_PROJECT=demo-ctwa-config node --test functions/test/ctwaConfiguration.emulator.mjs"
+
+      - name: Test registered CTWA owner configuration and signed webhook fail-closed transport
+        run: bash functions/test/run-ctwa-ordering-transport.sh
+
+      - name: Verify real synthetic media sample codecs and mock provider creation
+        working-directory: functions
+        run: |
+          if ! command -v ffmpeg >/dev/null; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
+          node --experimental-strip-types --test test/mediaTemplateValidation.test.mjs
 
       - name: Test registered supplier callable in isolated Auth and Firestore emulators
         run: firebase emulators:exec --config firebase.json --project demo-supplier-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-supplier-transport node functions/test/saveSupplierRecord.transport.mjs"
@@ -185,24 +201,123 @@ jobs:
           printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18511},"ui":{"enabled":false},"singleProjectMode":false}}' > "$RUNNER_TEMP/invoice-rules.json"
           firebase emulators:exec --config "$RUNNER_TEMP/invoice-rules.json" --project demo-wa-invoice-rules --only firestore "node --test functions/test/whatsappInvoiceDefaultDeny.emulator.mjs"
 
-      - name: Test registered HR store GPS settings callable in isolated emulators
-        run: firebase emulators:exec --config firebase.json --project demo-hr-store --only auth,firestore,functions "GCLOUD_PROJECT=demo-hr-store node functions/test/geofence.emulator.mjs"
       - name: Test guarded Super Admin attendance correction on isolated Firestore
         run: firebase emulators:exec --config firebase.json --project demo-admin-attendance-correction --only firestore "GCLOUD_PROJECT=demo-admin-attendance-correction node --test functions/test/adminAttendanceCorrection.test.mjs"
+
       - name: Test registered Super Admin attendance correction transport
         run: firebase emulators:exec --config firebase.json --project demo-admin-attendance-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-admin-attendance-transport node functions/test/adminAttendanceCorrection.transport.mjs"
-
-      - name: Test registered supplier ledger callables in isolated emulators
-        run: firebase emulators:exec --config firebase.json --project demo-supplier-ledger-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-supplier-ledger-transport node functions/test/supplierLedger.transport.mjs"
 
       - name: Test registered customer receipt and narrow recovery callable in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-customer-receipt-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-customer-receipt-transport node functions/test/customerReceipt.transport.mjs"
 
-      - name: Test registered purchase order lifecycle callables in isolated emulators
-        run: firebase emulators:exec --config firebase.json --project demo-po-lifecycle-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-po-lifecycle-transport node functions/test/purchaseOrderLifecycle.transport.mjs"
+      - name: Test registered purchases invoice, edit and receipt callables in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-purchases-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-purchases-transport node functions/test/purchases.transport.mjs"
 
-      - name: Test registered warehouse master callable in isolated emulators
-        run: firebase emulators:exec --config firebase.json --project demo-warehouse-master-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-warehouse-master-transport node functions/test/warehouseMaster.transport.mjs"
+      - name: Test registered single CRM reassignment in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-crm-single-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-crm-single-transport node functions/test/crmSingleReassignment.transport.mjs"
+
+      - name: Test dynamic QR role, immutable revision, replay and public resolution
+        run: firebase emulators:exec --config firebase.json --project demo-dynamic-qr --only firestore "GCLOUD_PROJECT=demo-dynamic-qr node functions/test/dynamicQr.emulator.mjs"
+
+      - name: Test registered dynamic QR auth and anonymous resolver transport
+        run: firebase emulators:exec --config firebase.json --project demo-dynamic-qr-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-dynamic-qr-transport node functions/test/dynamicQr.transport.mjs"
+
+      - name: Test staff paid online-order alert (synthetic provider)
+        run: firebase emulators:exec --config firebase.json --project demo-staff-order-alert --only firestore "GCLOUD_PROJECT=demo-staff-order-alert node functions/test/staffOrderPush.emulator.mjs"
+
+      - name: Authenticated current exhibition activation transport
+        run: firebase emulators:exec --config firebase.json --project demo-current-exhibition --only auth,firestore,functions "GCLOUD_PROJECT=demo-current-exhibition node functions/test/currentExhibitionActivation.transport.mjs"
+
+      - name: Test registered sequential unassigned CRM lead item in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-crm-auto-sequential --only auth,firestore,functions "GCLOUD_PROJECT=demo-crm-auto-sequential node functions/test/crmAutoAssignment.transport.mjs"
+
+      - name: Test registered cash handover baseline in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-cash-handover-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-cash-handover-transport node functions/test/cashHandoverBaseline.transport.mjs"
+
+      - name: Test registered versioned business settings in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-business-settings-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-business-settings-transport node functions/test/businessInvoiceSettings.transport.mjs"
+
+      - name: Test registered Customer Master same-identity operations in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-customer-master-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-customer-master-transport node functions/test/customerMaster.transport.mjs"
+
+      - name: Test registered canonical invoice sequence advance and actual competing checkout
+        run: firebase emulators:exec --config firebase.json --project demo-sequence-advance --only auth,firestore,functions "GCLOUD_PROJECT=demo-sequence-advance node functions/test/invoiceSequenceAdvance.transport.mjs"
+
+  # Balanced using completed #673 native step durations; each job gets its own runner.
+  functions-validation-shard-c:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: functions/package.json
+
+      - name: Install Functions dependencies
+        working-directory: functions
+        run: npm install --no-audit --no-fund
+
+      - name: Build Functions and test role claim policy
+        working-directory: functions
+        run: npm run test:claims
+
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools@15.38.1
+
+      - name: Test isolated Sales Desk identity, quote, retry and recovery
+        run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18511},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/salesdesk.json"
+          firebase emulators:exec --config "$RUNNER_TEMP/salesdesk.json" --project demo-wa-salesdesk --only firestore "cd functions && node --test --test-concurrency=1 test/assistedOrderDraft.emulator.mjs test/assistedOrderQuote.emulator.mjs test/salesDeskCallable.emulator.mjs test/salesDeskIdentity.emulator.mjs test/whatsappCrmLeadContext.emulator.mjs test/customerContextIdentity.emulator.mjs test/customerContextCallable.emulator.mjs"
+
+      - name: Validate separate catalogue-free Razorpay link proof and synthetic transactions
+        run: |
+          node --test functions/test/paymentLinkProvider.test.mjs
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18497},"ui":{"enabled":false},"singleProjectMode":true}}' > .wa-link-ci.json
+          trap 'rm -f .wa-link-ci.json' EXIT
+          firebase emulators:exec --config .wa-link-ci.json --project demo-wa-payment-link --only firestore "GCLOUD_PROJECT=demo-wa-payment-link node --test functions/test/paymentLinkIntent.emulator.mjs"
+
+      - name: Validate signed prepaid link CTWA conversation plans
+        run: node --test functions/test/ctwaPrepaidConversationPlan.test.mjs functions/test/ctwaReplyWorker.test.mjs
+
+      - name: Verify automatic invoice PDF and template selection
+        run: |
+          if ! command -v pdftotext >/dev/null || ! command -v pdfinfo >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y poppler-utils
+          fi
+          node --test functions/test/whatsappInvoiceCloudPdf.test.mjs functions/test/whatsappInvoiceTemplateList.test.mjs
+
+      - name: Test owner-only media template receipt and fresh role gate
+        run: firebase emulators:exec --config firebase.json --project demo-wa-media-template --only firestore "GCLOUD_PROJECT=demo-wa-media-template node functions/test/mediaTemplateSubmission.emulator.mjs"
+
+      - name: Test invoice consent registered authenticated transport with delivery disabled
+        run: firebase emulators:exec --config firebase.json --project demo-wa-invoice-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-wa-invoice-transport node functions/test/whatsappInvoiceConsent.transport.mjs"
+
+      - name: Test registered WhatsApp identity review over authenticated loopback HTTP
+        run: |
+          printf '%s\n' '{"emulators":{"auth":{"host":"127.0.0.1","port":19494},"firestore":{"host":"127.0.0.1","port":18494},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/wa-review.json"
+          firebase emulators:exec --config "$RUNNER_TEMP/wa-review.json" --project demo-wa-review --only auth,firestore "GCLOUD_PROJECT=demo-wa-review WA_LOCAL_HTTP=1 node --test functions/test/whatsappIdentity.transport.mjs"
+
+      - name: Test callable role synchronization in Firebase emulators
+        run: firebase emulators:exec --config firebase.json --project wellwithosnew --only auth,firestore,functions "npm --prefix functions run test:claims:emulator"
+
+      - name: Test staff counter handover, historical receipt recovery and no cash writes in isolated emulator
+        run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18517},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/staff-counter-protocol.json"
+          firebase emulators:exec --config "$RUNNER_TEMP/staff-counter-protocol.json" --project demo-staff-counter-protocol --only firestore "GCLOUD_PROJECT=demo-staff-counter-protocol node functions/test/staffCounterProtocol.emulator.mjs"
+
+      - name: Test registered store cash callable with Auth, Firestore and Functions emulators
+        run: firebase emulators:exec --config firebase.json --project demo-pos-transport --only auth,firestore,functions "node functions/test/storeCashCheckout.transport.mjs"
+
+      - name: Install locked browser SDK and rules test dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Test registered HR store GPS settings callable in isolated emulators
+        run: firebase emulators:exec --config firebase.json --project demo-hr-store --only auth,firestore,functions "GCLOUD_PROJECT=demo-hr-store node functions/test/geofence.emulator.mjs"
 
       - name: Test registered opening stock callable in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-opening-stock-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-opening-stock-transport node functions/test/recordOpeningStock.transport.mjs"
@@ -213,29 +328,11 @@ jobs:
       - name: Test registered manual journal callable in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-manual-journal-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-manual-journal-transport node functions/test/manualJournal.transport.mjs"
 
-      - name: Test registered product master callable in isolated emulators
-        run: firebase emulators:exec --config firebase.json --project demo-product-master-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-product-master-transport node functions/test/productMaster.transport.mjs"
-
-      - name: Test registered purchases invoice, edit and receipt callables in isolated emulators
-        run: firebase emulators:exec --config firebase.json --project demo-purchases-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-purchases-transport node functions/test/purchases.transport.mjs"
-
-      - name: Test registered product category rename in isolated emulators
-        run: firebase emulators:exec --config firebase.json --project demo-category-rename-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-category-rename-transport node functions/test/categoryRename.transport.mjs"
-
       - name: Test registered GST company settings in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-invoice-company-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-invoice-company-transport node functions/test/invoiceCompanyDetails.transport.mjs"
 
       - name: Test registered manual FEFO stock issue in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-manual-issue-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-manual-issue-transport node functions/test/manualStockIssue.transport.mjs"
-
-      - name: Test registered warehouse transfer exact-payload recovery
-        run: firebase emulators:exec --config firebase.json --project demo-warehouse-retry-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-warehouse-retry-transport node functions/test/manageInventoryTransactions.emulator.mjs"
-
-      - name: Test registered single CRM reassignment in isolated emulators
-        run: firebase emulators:exec --config firebase.json --project demo-crm-single-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-crm-single-transport node functions/test/crmSingleReassignment.transport.mjs"
-
-      - name: Test registered versioned CRM lead metadata in isolated emulators
-        run: firebase emulators:exec --config firebase.json --project demo-crm-metadata --only auth,firestore,functions "GCLOUD_PROJECT=demo-crm-metadata node functions/test/crmLeadMetadata.transport.mjs"
 
       - name: Verify read-only Exhibition stock correction preview over authenticated callable transport
         run: |
@@ -250,55 +347,14 @@ jobs:
       - name: Test registered exhibition predictor in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-expo-predictor --only auth,firestore,functions "GCLOUD_PROJECT=demo-expo-predictor node functions/test/exhibitionPredictor.transport.mjs"
 
-      - name: Verify server-only exhibition predictor plans and audit deny direct access
-        run: |
-          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18511},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/expo-predictor-rules.json"
-          firebase emulators:exec --config "$RUNNER_TEMP/expo-predictor-rules.json" --project demo-expo-predictor-rules --only firestore "node --test functions/test/exhibitionPredictorDefaultDeny.emulator.mjs"
-
       - name: Test registered upcoming exhibition enable in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-upcoming-exhibition --only auth,firestore,functions "GCLOUD_PROJECT=demo-upcoming-exhibition node functions/test/upcomingExhibitionEnable.transport.mjs"
-
-      - name: Test dynamic QR role, immutable revision, replay and public resolution
-        run: firebase emulators:exec --config firebase.json --project demo-dynamic-qr --only firestore "GCLOUD_PROJECT=demo-dynamic-qr node functions/test/dynamicQr.emulator.mjs"
-
-      - name: Test registered dynamic QR auth and anonymous resolver transport
-        run: firebase emulators:exec --config firebase.json --project demo-dynamic-qr-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-dynamic-qr-transport node functions/test/dynamicQr.transport.mjs"
-
-      - name: Test staff paid online-order alert (synthetic provider)
-        run: firebase emulators:exec --config firebase.json --project demo-staff-order-alert --only firestore "GCLOUD_PROJECT=demo-staff-order-alert node functions/test/staffOrderPush.emulator.mjs"
-      - name: Verify order status regression guard (synthetic only)
-        run: |
-          node --test functions/test/orderStatusRegressionGuard.test.mjs
-          firebase emulators:exec --config firebase.json --project demo-order-status-guard --only firestore "GCLOUD_PROJECT=demo-order-status-guard node functions/test/orderStatusRegression.emulator.mjs"
-
-      - name: Authenticated current exhibition activation transport
-        run: firebase emulators:exec --config firebase.json --project demo-current-exhibition --only auth,firestore,functions "GCLOUD_PROJECT=demo-current-exhibition node functions/test/currentExhibitionActivation.transport.mjs"
-
-      - name: Test registered sequential unassigned CRM lead item in isolated emulators
-        run: firebase emulators:exec --config firebase.json --project demo-crm-auto-sequential --only auth,firestore,functions "GCLOUD_PROJECT=demo-crm-auto-sequential node functions/test/crmAutoAssignment.transport.mjs"
-
-      - name: Test registered default CRM assignment in isolated emulators
-        run: firebase emulators:exec --config firebase.json --project demo-crm-default-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-crm-default-transport node functions/test/crmDefaultAssignment.transport.mjs"
-
-      - name: Test registered cash handover baseline in isolated emulators
-        run: firebase emulators:exec --config firebase.json --project demo-cash-handover-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-cash-handover-transport node functions/test/cashHandoverBaseline.transport.mjs"
-
-      - name: Test registered Sales Register customer name correction in isolated emulators
-        run: firebase emulators:exec --config firebase.json --project demo-invoice-customer-name-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-invoice-customer-name-transport node functions/test/invoiceCustomerName.transport.mjs"
-
-      - name: Test registered unused-category deletion in isolated emulators
-        run: firebase emulators:exec --config firebase.json --project demo-category-delete-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-category-delete-transport node functions/test/categoryDelete.transport.mjs"
-
-      - name: Test registered versioned business settings in isolated emulators
-        run: firebase emulators:exec --config firebase.json --project demo-business-settings-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-business-settings-transport node functions/test/businessInvoiceSettings.transport.mjs"
 
       - name: Test registered held POS bill draft recovery in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-held-bill-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-held-bill-transport node functions/test/heldBillSave.transport.mjs"
 
       - name: Test registered own cashier drawer callables in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-cashier-own-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-cashier-own-transport node functions/test/cashierOwnDrawer.transport.mjs"
-      - name: Test registered owner duplicate cash record void in isolated emulators
-        run: firebase emulators:exec --config firebase.json --project demo-drawer-duplicate-void --only auth,firestore,functions "GCLOUD_PROJECT=demo-drawer-duplicate-void node functions/test/voidDuplicateCounterExpenses.transport.mjs"
 
       - name: Test registered expense metadata correction in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-expense-metadata-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-expense-metadata-transport node functions/test/expenseMetadata.transport.mjs"
@@ -306,8 +362,67 @@ jobs:
       - name: Test registered expense recording and review in isolated emulators
         run: firebase emulators:exec --config firebase.json --project demo-expense-create-review --only auth,firestore,functions "GCLOUD_PROJECT=demo-expense-create-review node functions/test/expenseCreateReview.transport.mjs"
 
-      - name: Test registered Customer Master same-identity operations in isolated emulators
-        run: firebase emulators:exec --config firebase.json --project demo-customer-master-transport --only auth,firestore,functions "GCLOUD_PROJECT=demo-customer-master-transport node functions/test/customerMaster.transport.mjs"
+  # Balanced using completed #673 native step durations; each job gets its own runner.
+  functions-validation-shard-d:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Test registered canonical invoice sequence advance and actual competing checkout
-        run: firebase emulators:exec --config firebase.json --project demo-sequence-advance --only auth,firestore,functions "GCLOUD_PROJECT=demo-sequence-advance node functions/test/invoiceSequenceAdvance.transport.mjs"
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: functions/package.json
+
+      - name: Install Functions dependencies
+        working-directory: functions
+        run: npm install --no-audit --no-fund
+
+      - name: Build Functions and test role claim policy
+        working-directory: functions
+        run: npm run test:claims
+
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools@15.38.1
+
+      - name: Test authenticated assigned-telecaller invoice consent over loopback HTTP
+        run: |
+          printf '%s\n' '{"emulators":{"auth":{"host":"127.0.0.1","port":19495},"firestore":{"host":"127.0.0.1","port":18495},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/wa-chat-permission.json"
+          firebase emulators:exec --config "$RUNNER_TEMP/wa-chat-permission.json" --project demo-wa-chat-permission-http --only auth,firestore "GCLOUD_PROJECT=demo-wa-chat-permission-http node --test functions/test/whatsappChatInvoicePermission.transport.mjs"
+
+      - name: Test atomic POS checkout against isolated Firestore emulator (Node 22)
+        run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":8787},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/wellwith-pos-emulator.json
+          firebase emulators:exec --config /tmp/wellwith-pos-emulator.json --project demo-pos-ci --only firestore "cd functions && node --test --test-concurrency=1 test/walkInCheckout.emulator.mjs test/storeCashCheckout.emulator.mjs test/saveInventoryCount.emulator.mjs test/approveInventoryCount.emulator.mjs test/recordOpeningStock.emulator.mjs test/templateSync.emulator.mjs test/sendApprovedWhatsAppTemplate.emulator.mjs test/whatsappPaymentConfiguration.emulator.mjs test/whatsappWorkflowDrafts.emulator.mjs test/whatsappCrmLeadWorkflow.emulator.mjs test/whatsappAttendanceRouting.emulator.mjs test/manageMarketingCampaigns.emulator.mjs test/manageExpenseCategories.emulator.mjs test/manageAnnouncements.emulator.mjs test/recordDispatchCommunication.emulator.mjs test/saveCrmDailyTarget.emulator.mjs test/saveExhibitionDailyTarget.emulator.mjs test/recordPostSaleCall.emulator.mjs test/createExhibitionEvent.emulator.mjs test/appendCrmLeadRecord.emulator.mjs test/createProductCategory.emulator.mjs test/setProductStatus.emulator.mjs test/recordCrmLeadCall.emulator.mjs test/correctCrmLeadRecords.emulator.mjs test/prepareCrmExhibitionFollowUp.emulator.mjs test/manageStaffProfiles.emulator.mjs test/saveSupplierRecord.emulator.mjs test/recordSupplierInvoice.emulator.mjs test/recordSupplierPayment.emulator.mjs test/recordCustomerReceipt.emulator.mjs test/lookupFinancialWriteReceipt.emulator.mjs test/savePurchaseOrder.emulator.mjs test/issuePurchaseOrder.emulator.mjs test/recordPurchaseOrderDelivery.emulator.mjs test/convertPurchaseOrderInvoice.emulator.mjs test/manageWarehouseLocations.emulator.mjs test/createPurchaseReturn.emulator.mjs test/recordJournalEntry.emulator.mjs test/initializeCashHandoverBaseline.emulator.mjs test/saveDefaultCrmAssignment.emulator.mjs test/saveProductMaster.emulator.mjs test/recordManualPurchaseInvoice.emulator.mjs test/editPurchaseInvoiceMetadata.emulator.mjs test/recordPurchaseGoodsReceipt.emulator.mjs test/renameProductCategory.emulator.mjs test/deleteUnusedProductCategory.emulator.mjs test/saveInvoiceCustomerName.emulator.mjs test/saveInvoiceCompanyDetails.emulator.mjs test/saveBusinessInvoiceSettings.emulator.mjs test/saveHeldPosBill.emulator.mjs test/openCashierShift.emulator.mjs test/closeCashierShift.emulator.mjs test/manageCashierShiftIntervention.emulator.mjs test/recordCashierPettyCash.emulator.mjs test/warehouseTransferRecovery.emulator.mjs test/issueManualStock.emulator.mjs test/saveExpenseEntry.emulator.mjs test/saveExpenseMetadata.emulator.mjs test/reviewExpense.emulator.mjs test/saveCustomerMaster.emulator.mjs test/telecallerPosCrm.emulator.mjs test/managePreviousPurchases.emulator.mjs test/previousPurchasePricing.emulator.mjs"
+
+      - name: Install locked browser SDK and rules test dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Verify server-only exhibition predictor plans and audit deny direct access
+        run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18511},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/expo-predictor-rules.json"
+          firebase emulators:exec --config "$RUNNER_TEMP/expo-predictor-rules.json" --project demo-expo-predictor-rules --only firestore "node --test functions/test/exhibitionPredictorDefaultDeny.emulator.mjs"
+
+  # Keep the previous required status name. All independent shards must succeed.
+  functions-build-and-claims-tests:
+    runs-on: ubuntu-latest
+    needs: [functions-validation-shard-a, functions-validation-shard-b, functions-validation-shard-c, functions-validation-shard-d]
+    if: ${{ always() }}
+    steps:
+      - name: Require every Functions validation shard to succeed
+        env:
+          SHARD_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          node - <<'NODE'
+          const results = JSON.parse(process.env.SHARD_RESULTS);
+          const expected = ["functions-validation-shard-a","functions-validation-shard-b","functions-validation-shard-c","functions-validation-shard-d"];
+          if (Object.keys(results).length !== expected.length ||
+              expected.some(id => results[id]?.result !== 'success')) {
+            console.error('One or more required validation shards did not succeed.');
+            process.exit(1);
+          }
+          console.log('All four Functions validation shards succeeded.');
+          NODE
+
