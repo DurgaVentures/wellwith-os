@@ -6,6 +6,7 @@ import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 import {firstWelcome,advancePrepaid,acceptReply,continueAfterAdoption,completeQuoteReview,validReviewedOffer,sameOffer,PROPOSED_PREFILL,validFirstAdText,validAdClick,type Gate,type State,type SignedInbound,type VerifiedQuote} from './ctwaPrepaidConversationPlan.js';
 import type {PrepaidReadinessCheck} from './ctwaConfiguration.js';
 import {readGreetingScope,readGenericChoice} from './ctwaWelcomeRuntime.js';
+import {pinGreetingAtInbound} from './greetingConfiguration.js';
 import {adoptConfirmedCtwaCustomer} from './ctwaCustomerAdoption.js';
 const hash=(x:string)=>createHash('sha256').update(x).digest('hex');
 const hex=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
@@ -76,7 +77,8 @@ export async function inspectSignedCtwa(db:Firestore,tx:Transaction,input:{accou
  const outbound=contextId?(await tx.get(db.doc('whatsappConversations/'+conversationId+'/messages/'+contextId))).data():undefined;
  const contextProof=!!outbound&&outbound.direction==='outbound'&&outbound.waId===waId&&outbound.phoneNumberId===phoneNumberId&&outbound.wamid===ctx&&['sent','delivered','read'].includes(outbound.status)&&hex(outbound.adOrderReplyHash);
  const kind=stop(message.text?.body)&&message.type==='text'?'stop':b?'order_button':message.type==='text'?'order_text':'other';
- const evidence={schemaVersion:1,source:'signed_whatsapp_webhook',paymentMode:g?.paymentMode??'',providerBindingHash:g?.providerBindingHash??'',gateVersion:scope.version,accountId,phoneNumberId,waIdHash:hash(waId),messageId,conversationId,kind,eventAtMs:atMs,firstEverInbound:first,genericWelcomeSession:welcomeSession,adId:adMatched?ref.source_id:'',clickHash:adMatched?hash(ref.ctwa_clid):'',adReferralMatched:adMatched,prefillMatched:adMatched&&prefill,buttonId:typeof b==='string'&&b.length<=80?b:'',contextWamid:ctx,contextMessageId:contextId,storedOutboundContext:contextProof};
+ const genericGreetingPin=welcomeSession?await pinGreetingAtInbound(db,tx,{accountId:scope.accountId,phoneNumberId},atMs):undefined;
+ const evidence={...(genericGreetingPin===undefined?{}:{genericGreetingPin}),schemaVersion:1,source:'signed_whatsapp_webhook',paymentMode:g?.paymentMode??'',providerBindingHash:g?.providerBindingHash??'',gateVersion:scope.version,accountId,phoneNumberId,waIdHash:hash(waId),messageId,conversationId,kind,eventAtMs:atMs,firstEverInbound:first,genericWelcomeSession:welcomeSession,adId:adMatched?ref.source_id:'',clickHash:adMatched?hash(ref.ctwa_clid):'',adReferralMatched:adMatched,prefillMatched:adMatched&&prefill,buttonId:typeof b==='string'&&b.length<=80?b:'',contextWamid:ctx,contextMessageId:contextId,storedOutboundContext:contextProof};
  return {kind:'tracked' as const,evidence,latest:!conversation?.lastInboundAt||conversation.lastInboundAt instanceof Timestamp&&conversation.lastInboundAt.toMillis()<=atMs,stop:kind==='stop'};
 }
 export function writeSignedCtwa(db:Firestore,tx:Transaction,proof:NonNullable<Awaited<ReturnType<typeof inspectSignedCtwa>>>){

@@ -203,3 +203,47 @@ test('rapid stale Order Now cannot create payment; current unsupported order rec
  assert.equal((await f.state.get()).exists,false);
  assert.equal((await db.collection('whatsappPaymentLinkConfirmations').where('conversationId','==',f.c).get()).size,0);
 });
+
+test('owner welcome draft/publish: exact scoped immutable versions, no retrospective enrollment or unshown action',async()=>{
+ const {manageGreeting,greetingHeadPath}=await import('../lib/whatsapp/greetingConfiguration.js');
+ const {LEGACY_GREETING}=await import('../lib/whatsapp/greetingModel.js');
+ const scope={accountId:account,phoneNumberId:phone},invoke=(input,now=base-1000,uid=owner,role='owner')=>manageGreeting(db,uid,role,scope,input,()=>now);
+ const f=await fixture(),defaultStatus=await invoke({action:'status'});assert.deepEqual(defaultStatus.active,LEGACY_GREETING);assert.equal(defaultStatus.publishedVersion,0);
+ await db.doc('users/greeting-staff').set({role:'telecaller',status:'active'});
+ await assert.rejects(invoke({action:'status'},base, 'greeting-staff','owner'),/Owner or Super Admin/);
+ await assert.rejects(invoke({action:'save',requestId:randomUUID(),expectedRevision:0,draft:{body:'Welcome',buttons:[{id:'arbitrary_payment',title:'Pay now'}]}}),/Check the welcome/);
+ const draft={body:'ನಮಸ್ಕಾರ! Synthetic menu A',buttons:[{id:'ww_talk_team',title:'Chat with us'},{id:'ww_order_now',title:'Buy online'}]};
+ const save={action:'save',requestId:randomUUID(),expectedRevision:0,draft};
+ const saved=await invoke(save);assert.equal(saved.revision,1);assert.equal(saved.publishedVersion,0);assert.deepEqual(saved.active,LEGACY_GREETING);assert.equal((await invoke(save)).replayed,true);
+ await assert.rejects(invoke({...save,requestId:randomUUID()}),/Draft changed/);
+ const legacyEvent=await f.inbound({type:'text',text:{body:'Hi before publish'}});assert.equal(legacyEvent.evidence.evidence.genericGreetingPin.version,0);
+ const publish={action:'publish',requestId:randomUUID(),expectedRevision:1,confirmed:true};
+ const published=await invoke(publish);assert.equal(published.publishedVersion,1);assert.deepEqual(published.active,draft);
+ assert.equal((await invoke(publish)).replayed,true);
+ assert.equal((await db.doc(greetingHeadPath(scope)+'/versions/1').get()).get('definition').body,draft.body);
+ assert.equal(await prepareGenericWelcome(db,f.c,legacyEvent.eventId,phone,f.now()),'neutral');
+ const legacyRef=db.doc('whatsappGenericWelcomeStates/'+f.c),legacyQ=(await legacyRef.get()).get('pendingReplyHash');
+ await dispatchGenericWelcome(db,legacyQ,async p=>{assert.equal(p.interactive.body.text,LEGACY_GREETING.body);return 'wamid.synthetic.legacy.'+f.c},phone,f.now);
+ const g=await fixture(),first=await g.inbound({type:'text',text:{body:'new enquiry'}});
+ assert.equal(first.evidence.evidence.genericGreetingPin.version,1);
+ const draft2={body:'Synthetic menu B',buttons:[{id:'ww_product_info',title:'Learn more'}]};
+ assert.equal((await invoke({action:'save',requestId:randomUUID(),expectedRevision:2,draft:draft2})).publishedVersion,1);
+ assert.equal((await invoke({action:'publish',requestId:randomUUID(),expectedRevision:3,confirmed:true},base+6000)).publishedVersion,2);
+ // Old signed event pinned A, even capture and dispatch occur after publication B.
+ assert.equal(await prepareGenericWelcome(db,g.c,first.eventId,phone,g.now()),'neutral');
+ const state=db.doc('whatsappGenericWelcomeStates/'+g.c),reply=(await state.get()).get('pendingReplyHash');let sends=0;
+ assert.equal(await dispatchGenericWelcome(db,reply,async p=>{sends++;assert.equal(p.interactive.body.text,draft.body);assert.deepEqual(p.interactive.action.buttons.map(b=>b.reply),draft.buttons);return 'wamid.synthetic.menuA.'+g.c;},phone,g.now),'accepted');
+ assert.equal(await dispatchGenericWelcome(db,reply,async()=>{sends++;return 'wamid.fail'},phone,g.now),'ignored');assert.equal(sends,1);
+ const context=(await state.get()).get('lastOutboundWamid');
+ const history=(await g.conv.collection('messages').doc(hash(phone+':'+context)).get()).data();assert.deepEqual(history.content.interactiveButtons,draft.buttons);
+ const forged=await g.button('ww_product_info',context);assert.equal(await genericChoiceFallback(db,g.c,forged.eventId,phone,g.now()),'ignored');
+ const order=await g.button('ww_order_now',context);assert.equal(await processCtwaInbound(db,g.c,order.eventId,phone,g.now,async()=>null,readiness,true),'reply_plan');
+ assert.equal((await g.state.get()).get('stage'),'address_choice');
+ const later=await fixture(),tooEarly=await later.inbound({type:'text',text:{body:'Delayed prepublication message'}});
+ assert.equal(tooEarly.evidence.evidence.genericGreetingPin,'held');assert.equal(await prepareGenericWelcome(db,later.c,tooEarly.eventId,phone,later.now()),'ignored');
+ const newEvent=await later.inbound({type:'text',text:{body:'New inbound after publication'}});
+ assert.equal(newEvent.evidence.evidence.genericGreetingPin.version,2);assert.equal(await prepareGenericWelcome(db,later.c,newEvent.eventId,phone,later.now()),'neutral');
+ const laterState=db.doc('whatsappGenericWelcomeStates/'+later.c),q=(await laterState.get()).get('pendingReplyHash');
+ await manageAutomationControl(db,owner,{action:'pause',conversationId:later.c,expectedRevision:0,requestId:randomUUID()},phone);
+ assert.equal(await dispatchGenericWelcome(db,q,async()=>{sends++;return 'wamid.fail'},phone,later.now),'ignored');assert.equal(sends,1);
+});
