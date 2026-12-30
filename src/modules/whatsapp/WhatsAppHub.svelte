@@ -2,7 +2,6 @@
   import { onMount } from 'svelte';
   import { REVIEWED_ORDER_TEMPLATES, getReviewedOrderTemplate } from '../../../functions/src/whatsapp/reviewedOrderTemplates';
   import WhatsAppWorkflows from './WhatsAppWorkflows.svelte';
-  import WhatsAppBroadcastCentre from './WhatsAppBroadcastCentre.svelte';
   import WhatsAppInvoiceDeliveryConfig from './WhatsAppInvoiceDeliveryConfig.svelte';
   import { httpsCallable } from 'firebase/functions';
   import { watchTemplateSignal } from './templateSignal';
@@ -188,7 +187,13 @@
       <button type="button" class="hub-card" onclick={() => section = 'broadcast'}><span class="hub-icon" aria-hidden="true">◉</span><span class="hub-copy"><strong>Broadcast Centre</strong><span>Approved templates, audiences and campaign results</span></span><b aria-hidden="true">›</b></button>
     </div>
   {:else if section === 'broadcast'}
-    <WhatsAppBroadcastCentre />
+    {#await import('./WhatsAppBroadcastCentre.svelte')}
+      <p role="status">Loading Broadcast Centre…</p>
+    {:then { default: BroadcastCentre }}
+      <BroadcastCentre />
+    {:catch}
+      <p role="alert">Broadcast Centre could not be opened. Go back and try again.</p>
+    {/await}
   {:else if section === 'workflows'}
     <WhatsAppWorkflows />
   {:else}
