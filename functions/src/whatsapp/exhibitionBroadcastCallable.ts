@@ -20,6 +20,7 @@ import {BROADCAST_RUNTIME_ENABLED} from './exhibitionBroadcastModel.js';
 import {REUSABLE_MARKETING_ENABLED} from './reusableBroadcastModel.js';
 import {reusablePaperRosterPage,reviewReusablePaper,recordReusablePaper} from './reusableBroadcastReader.js';
 import {reviewReusableQueue,stageReusableQueue,approveReusableQueue,sendReusableQueueBatch} from './reusableBroadcastQueue.js';
+import {MM_MARKETING_RELEASE_ENABLED,MARKETING_MESSAGES_TRANSPORT,validCampaignTransport,readMarketingMessagesOnboarding} from './marketingMessagesTransport.js';
 import {readReusableApprovedTemplate} from './reusableBroadcastProvider.js';
 const matchingOwner=(d:any,claim:string)=>d?.status==='active'&&['owner','super_admin'].includes(claim)&&d.role===claim;
 const safe=(v:any)=>typeof v==='string'?v:'';
@@ -32,6 +33,10 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
  const requireOwner=async()=>{if(!matchingOwner((await role.get()).data(),claim))throw new HttpsError('permission-denied','Refresh Owner or Super Admin sign-in.');};await requireOwner();
  const checked=async <T>(read:Promise<T>)=>{const response=await read;await requireOwner();return response;};
  const i=request.data??{};
+ if(i.action==='marketingTransportStatus'){
+  const status=await checked(readMarketingMessagesOnboarding(BROADCAST_TOKEN.value(),BROADCAST_LINE.value()));
+  return {...status,releaseEnabled:MM_MARKETING_RELEASE_ENABLED,sendEnabled:false};
+ }
  if(i.action==='reusableStatus')return {enabled:REUSABLE_MARKETING_ENABLED,scope:'wellwith_reorder_offers_whatsapp_v1',sendEnabled:false};
  if(i.action==='reusablePaperRoster')return checked(reusablePaperRosterPage(db,uid,claim,BROADCAST_LINE.value(),i.list,i.page));
  if(i.action==='reviewReusablePaper')return checked(reviewReusablePaper(db,uid,claim,BROADCAST_LINE.value(),i.input));
@@ -39,7 +44,9 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
  if(['reviewReusableCampaign','stageReusableCampaign','approveReusableCampaign','sendReusableCampaignBatch'].includes(i.action)){
   const line=BROADCAST_LINE.value(),token=BROADCAST_TOKEN.value();if(i.action!=='reviewReusableCampaign'&&!REUSABLE_MARKETING_ENABLED)return {state:'release_disabled',sendEnabled:false};
   if(i.action==='sendReusableCampaignBatch')return sendReusableQueueBatch(db,uid,claim,line,i.campaignId,token);
-  if(i.action==='approveReusableCampaign'){if(typeof i.campaignId!=='string'||!/^[a-f0-9]{64}$/.test(i.campaignId))throw new HttpsError('invalid-argument','Select exact campaign.');const head=await db.doc('whatsappBroadcastCampaigns/'+i.campaignId).get();if(head.get('audienceKind')!=='list_marketing_v1'||head.get('createdBy')!==uid)throw new HttpsError('permission-denied','Exact owner campaign required.');const t=await readReusableApprovedTemplate(token,head.get('templateId'),head.get('reusableTemplate')?.mapping);await requireOwner();return approveReusableQueue(db,uid,claim,line,i.campaignId,t,i.review);}
+  const verifyTransport=async(transport:unknown)=>{if(!validCampaignTransport(transport))throw new HttpsError('invalid-argument','Unknown campaign transport.');if(transport===MARKETING_MESSAGES_TRANSPORT){if(!MM_MARKETING_RELEASE_ENABLED)return false;return (await checked(readMarketingMessagesOnboarding(token,line))).ready;}return true;};
+  if(i.action==='approveReusableCampaign'){if(typeof i.campaignId!=='string'||!/^[a-f0-9]{64}$/.test(i.campaignId))throw new HttpsError('invalid-argument','Select exact campaign.');const head=await db.doc('whatsappBroadcastCampaigns/'+i.campaignId).get();if(head.get('audienceKind')!=='list_marketing_v1'||head.get('createdBy')!==uid)throw new HttpsError('permission-denied','Exact owner campaign required.');if(!await verifyTransport(head.get('transport')))return {state:'review_required',reason:'marketing_messages_unavailable',sendEnabled:false};const t=await readReusableApprovedTemplate(token,head.get('templateId'),head.get('reusableTemplate')?.mapping);await requireOwner();return approveReusableQueue(db,uid,claim,line,i.campaignId,t,i.review);}
+  if(!await verifyTransport(i.input?.transport))return {state:'review_required',reason:'marketing_messages_unavailable',sendEnabled:false};
   let t;try{t=await readReusableApprovedTemplate(token,i.input?.templateId,i.input?.mapping);}catch{return {state:'review_required',reason:'exact_approved_template_missing_or_unsupported',sendEnabled:false};}await requireOwner();
   if(i.action==='reviewReusableCampaign')return checked(reviewReusableQueue(db,uid,claim,line,i.input,t));return stageReusableQueue(db,uid,claim,line,i.input,t,i.review);
  }
@@ -50,7 +57,7 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
   const data=await db.runTransaction(async tx=>{const [actor,events,legacy,campaigns]=await Promise.all([tx.get(role),tx.get(db.collection('exhibitionEvents').limit(51)),tx.get(db.doc('businessSettings/invoice')),tx.get(db.collection('whatsappBroadcastCampaigns').orderBy('createdAt','desc').limit(25))]);if(!matchingOwner(actor.data(),claim))throw new HttpsError('permission-denied','Owner authorization changed.');
    if(events.size>50)throw new HttpsError('resource-exhausted','Exhibition manifest requires bounded review.');
    const rows=events.docs.map(d=>({id:d.id,eventName:safe(d.get('eventName')),startDate:safe(d.get('startDate')),endDate:safe(d.get('endDate')),revision:rev(d),legacy:false}));const l=legacy.get('activeExhibition');if(l?.enabled===true)rows.push({id:'__legacy_pos_exhibition__',eventName:safe(l.name),startDate:safe(l.startDate),endDate:safe(l.endDate),revision:rev(legacy),legacy:true});
-   return {events:rows,campaigns:campaigns.docs.map(d=>({id:d.id,templateName:safe(d.get('templateName')),state:safe(d.get('state')),count:Number(d.get('count')??0),createdAt:Number(d.get('createdAt')??0)})),runtimeEnabled:BROADCAST_RUNTIME_ENABLED,previewEnabled:true};
+   return {events:rows,campaigns:campaigns.docs.map(d=>({id:d.id,templateName:safe(d.get('templateName')),state:safe(d.get('state')),...(d.get('transport')===MARKETING_MESSAGES_TRANSPORT?{transport:MARKETING_MESSAGES_TRANSPORT}:{}),count:Number(d.get('count')??0),createdAt:Number(d.get('createdAt')??0)})),runtimeEnabled:BROADCAST_RUNTIME_ENABLED,previewEnabled:true};
   },{readOnly:true});await requireOwner();return data;
  }
  if(['reviewCampaign','stageCampaign','approveCampaign','sendCampaignBatch'].includes(i.action)){

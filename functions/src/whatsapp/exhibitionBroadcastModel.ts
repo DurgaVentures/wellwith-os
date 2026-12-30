@@ -16,7 +16,7 @@ const wamid=(s:unknown):s is string=>typeof s==='string'&&/^wamid\.[^\s/]{1,506}
 export type DeliveryState='queued'|'held'|'sending'|'accepted'|'sent'|'delivered'|'read'|'failed'|'undeliverable'|'invalid_number'|'confirmed_no_account'|'uncertain';
 export type ReusableListBinding={kind:'list_marketing_v1';customerRevision:string;grantDigest:string;receiptId:string;scopeDigest:string;suppressionDigest:string;event?:ExhibitionBinding;parameters:string[]};
 export type RecipientRecord=PrivateRecipient&{listBinding?:ReusableListBinding;recipientId:string;recipientHash:string;state:DeliveryState;attemptId?:string;providerMessageId?:string;providerStatusAt?:number;errorCode?:number};
-export type Campaign={audienceKind?:'list_marketing_v1';id:string;createdBy:string;templateId:string;templateName:string;language:string;templateDigest:string;manifestDigest:string;rosterDigest:string;accountId:string;phoneNumberId:string;createdAt:number;expiresAt:number;count:number;approvedAtMs?:number;sendUntil?:number;state:'staging'|'review'|'approved'|'stopped'};
+export type Campaign={transport?:'marketing_messages';audienceKind?:'list_marketing_v1';id:string;createdBy:string;templateId:string;templateName:string;language:string;templateDigest:string;manifestDigest:string;rosterDigest:string;accountId:string;phoneNumberId:string;createdAt:number;expiresAt:number;count:number;approvedAtMs?:number;sendUntil?:number;state:'staging'|'review'|'approved'|'stopped'};
 export function sealBroadcastSnapshot(input:{uid:string;requestId:string;templateId:string;templateName:string;language:string;templateDigest:string;manifestDigest:string;accountId:string;phoneNumberId:string;now:number;recipients:PrivateRecipient[]}){
  const {uid,requestId,templateId,templateName,language,templateDigest,manifestDigest,accountId,phoneNumberId,now,recipients}=input;
  if(!id(uid)||!id(requestId)||!/^\d{1,64}$/.test(templateId)||!id(templateName)||!id(language)||!hex(templateDigest)||!hex(manifestDigest)||!/^\d{1,64}$/.test(accountId)||!/^\d{1,64}$/.test(phoneNumberId)||!Number.isSafeInteger(now)||now<=0||!Array.isArray(recipients)||recipients.length<1||recipients.length>BROADCAST_MAX_RECIPIENTS)throw Error('Invalid verified broadcast snapshot');
@@ -56,6 +56,10 @@ export function applyBroadcastHttpOutcome(r:RecipientRecord,outcome:{kind:'accep
  * confirmed_no_account is reserved, never emitted from generic status errors. */
 export function applySignedBroadcastStatus(c:Campaign,r:RecipientRecord,line:string,account:string,status:Record<string,unknown>,now:number):RecipientRecord{
  const state=String(status.status),msg=status.id,recipient=status.recipient_id,opaque=status.biz_opaque_callback_data,ts=status.timestamp;
+ // Pricing metadata is optional. A positively identified Cloud marketing
+ // delivery contradicts a sealed strict MM transport and remains unresolved.
+ const pricing=status.pricing as {category?:unknown}|undefined;
+ if(c.transport==='marketing_messages'&&(c.audienceKind!=='list_marketing_v1'||pricing?.category!==undefined&&pricing.category!=='marketing_lite'))return r;
  if(c.accountId!==account||c.phoneNumberId!==line||!r.attemptId||!wamid(msg)||recipient!=='91'+r.mobile||opaque!==undefined&&opaque!==null&&opaque!==''&&opaque!=='ww-broadcast:'+r.attemptId||!r.providerMessageId&&opaque!=='ww-broadcast:'+r.attemptId||r.providerMessageId&&r.providerMessageId!==msg||typeof ts!=='string'||!/^\d{10}$/.test(ts)||!['sent','delivered','read','failed'].includes(state)||!['sending','accepted','sent','delivered','read','failed','undeliverable','uncertain'].includes(r.state))return r;
  const at=Number(ts)*1000;if(at<c.createdAt-300000||at>now+300000||r.providerStatusAt!==undefined&&at<r.providerStatusAt)return r;
  if(r.state==='read'||r.state==='delivered'&&state!=='read'||['failed','undeliverable'].includes(r.state)&&!['delivered','read'].includes(state))return r;
