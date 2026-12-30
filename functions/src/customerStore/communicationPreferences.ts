@@ -1,5 +1,6 @@
 import {FieldValue,getFirestore,type Firestore} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
+import {revokeEnrollmentFence} from '../whatsapp/orderEnrollmentFence.js';
 import {callableCors} from '../config/cors.js';
 import {COMMUNICATION_WORDING,STORE_COMMUNICATION_COLLECTION,STORE_COMMUNICATION_SOURCE,STORE_COMMUNICATION_VERSION,noStoreCommunication,parseStoreChoices,preferenceMobile,preferenceMobileHash,validStorePreference,type StoreCommunicationChoices} from './communicationPreferenceModel.js';
 const REGION='asia-south1',SERVICE_ACCOUNT='wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -36,10 +37,15 @@ export async function customerCommunicationPreferences(db:Firestore,request:{aut
   if(action==='read')return response(revision,recorded,before);
   if(recorded&&same(before,choices!))return response(revision,true,before);
   if(payload.expectedRevision!==revision)throw new HttpsError('aborted','Preferences changed. Refresh and confirm your choices.');
+  const withdrawing=recorded&&before.whatsappService&&!choices!.whatsappService;
+  const fenceSnap=withdrawing?await tx.get(db.doc('whatsappOrderIdentityEpochs/'+id)):null;
+  const f=fenceSnap?.data(),fence=fenceSnap?.exists&&f?.schema===1&&f.customerId===id&&Number.isSafeInteger(f.epoch)&&f.epoch>=1&&f.epoch<Number.MAX_SAFE_INTEGER&&['active','revoked'].includes(f.status)?{ref:fenceSnap.ref,epoch:Number(f.epoch)}:null;
   const next=revision+1;
   const entry={customerId:id,actorUid:uid,source:STORE_COMMUNICATION_SOURCE,version:STORE_COMMUNICATION_VERSION,revision:next,mobileHash,
     choices:choices!,wording:COMMUNICATION_WORDING,whatsappVerification:'separate_verification_required',
     recordedAt:FieldValue.serverTimestamp()};
+  if(fence)revokeEnrollmentFence(tx,fence,'service_preference_withdrawal',String(uid));
+  else if(fenceSnap?.exists)tx.update(fenceSnap.ref,{status:'revoked',revokedAt:FieldValue.serverTimestamp(),revokedBy:String(uid),revocationReason:'service_preference_withdrawal'}); // Malformed proof cannot block an explicit withdrawal.
   tx.set(ref,entry);
   tx.create(ref.collection('history').doc(String(next)),{...entry,priorRevision:revision,previousChoices:recorded?before:null});
   return response(next,true,choices!);

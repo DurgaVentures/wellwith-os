@@ -3,7 +3,7 @@
  * adapter must supply its authenticated sender/line/event timestamp; never trust client data.
  */
 import {createHash} from 'node:crypto';
-export const ORDER_ENROLLMENT_RUNTIME_ENABLED=false;
+export const ORDER_ENROLLMENT_RUNTIME_ENABLED=true;
 export const ORDER_ONLY_PERMISSION_TEXT='Yes, send my WELLWITH order confirmations, packing, dispatch and delivery updates on WhatsApp.';
 const hash=(value:string)=>createHash('sha256').update(value).digest('hex');
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v);

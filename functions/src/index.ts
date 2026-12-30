@@ -143,3 +143,8 @@ export {manageWhatsAppGraphConfigurations} from './whatsapp/workflowGraphConfigu
 export {manageWhatsAppLinearWorkflow} from './whatsapp/linearWorkflowRuntime.js';
 export {dispatchQueuedLinearKeywordReply} from './whatsapp/linearKeywordReplyWorker.js';
 export {manageWhatsAppLinearOwnerPilot} from './whatsapp/linearOwnerPilotActivation.js';
+
+export {manageWhatsAppOrderServiceMapping} from './whatsapp/orderServiceMapping.js';
+export {manageCustomerStoreOrderServiceEnrollment} from './whatsapp/orderServiceEnrollment.js';
+export {manageWhatsAppOrderServiceActivation} from './whatsapp/orderServiceActivation.js';
+export {notifyWhatsAppOrderService} from './whatsapp/orderServiceDelivery.js';

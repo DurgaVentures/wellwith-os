@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict';
+import {test,after} from 'node:test';
+import {createHash} from 'node:crypto';
+import {initializeApp,deleteApp} from 'firebase-admin/app';
+import {getFirestore,Timestamp} from 'firebase-admin/firestore';
+import {manageOrderServiceActivation} from '../lib/whatsapp/orderServiceActivation.js';
+import {dispatchFutureOrderService} from '../lib/whatsapp/orderServiceDelivery.js';
+import {postReviewedOrderServiceDelivery} from '../lib/whatsapp/orderServiceDeliveryProvider.js';
+import {reviewPrivateOrderStage,preparePrivateOrderStage} from '../lib/whatsapp/orderStatusOutboxPrivate.js';
+import {ORDER_ONLY_PERMISSION_TEXT,challengeHash} from '../lib/whatsapp/orderEnrollmentChallengePlan.js';
+import {STORE_COMMUNICATION_VERSION,preferenceMobileHash} from '../lib/customerStore/communicationPreferenceModel.js';
+import {orderLifecycleComponentDigest} from '../lib/whatsapp/orderStageCatalogue.js';
+import {ORDER_SERVICE_TEMPLATE_SPECS} from '../lib/whatsapp/orderStageCatalogue.js';
+import {WHATSAPP_BUSINESS_ACCOUNT_ID} from '../lib/whatsapp/templateSync.js';
+if(!/^(127\.0\.0\.1|localhost):[0-9]+$/.test(process.env.FIRESTORE_EMULATOR_HOST??''))throw Error('Loopback emulator only');
+const app=initializeApp({projectId:'demo-wa-order-service'}),db=getFirestore(app);
+after(async()=>{await db.terminate();await deleteApp(app)});
+const hash=x=>createHash('sha256').update(x).digest('hex'),now=Date.parse('2026-12-29T12:00:00Z'),paidAt=now-2000,grantAt=now-3000,phone='12345',account=WHATSAPP_BUSINESS_ACCOUNT_ID,number='9000009876',recipient='91'+number,customerId='synthetic-service-customer',orderId='synthetic-service-order',conversationId=hash(phone+':'+recipient),messageId=hash(phone+':wamid.synthetic-consent'),code='a'.repeat(22),codeHash=challengeHash(code),consentId=hash(JSON.stringify(['wa-order-service-consent-v1',account,phone,customerId,2,messageId,codeHash])),scope={nowMs:now,accountId:account,phoneNumberId:phone},base={orderId,customerId,customerMobile:number,source:'customer_store',total:749,currency:'INR',status:'paid_pending_stock_check',items:[{productId:'synthetic-pulp',name:'Synthetic Pulp',quantity:1}],payment:{provider:'razorpay',orderId:'order_synthetic1',paymentId:'pay_synthetic1',status:'captured',verifiedAt:Timestamp.fromMillis(paidAt)},paidAt:Timestamp.fromMillis(paidAt)},configRef=db.doc('whatsappOrderServiceRuntime/config'),orderRef=db.doc('customerStoreOrders/'+orderId),grantRef=db.doc('whatsappOrderServiceEnrollments/'+customerId),epochRef=db.doc('whatsappOrderIdentityEpochs/'+customerId),receiptRef=db.doc('whatsappOrderServiceConsentEvidence/'+consentId);
+const stages=['confirmation','packing','packed','dispatched','delivered'];
+const templates=ORDER_SERVICE_TEMPLATE_SPECS.map((spec,i)=>({stage:stages[i],name:spec.name,templateId:String(12345+i),language:'en',category:'UTILITY',status:'APPROVED',componentDigest:orderLifecycleComponentDigest(String(12345+i),spec.name,'en','UTILITY',spec.body),reviewedDigest:orderLifecycleComponentDigest(String(12345+i),spec.name,'en','UTILITY',spec.body),bodySlots:spec.examples.length,exactBody:spec.body,bodyOnlyPositional:true,source:'verified_meta_catalogue',accountId:account,phoneNumberId:phone,mappingVersion:1,verifiedAtMs:now-100}));
+const cfg={schema:1,enabled:true,stopIntakeReviewed:true,version:1,enabledAtMs:now-4000,accountId:account,phoneNumberId:phone,stages:Object.fromEntries(templates.map(t=>[t.stage,t]))};
+const grant={schema:1,scope:'whatsapp_order_service',state:'granted',customerId,recipientHash:hash(recipient),accountId:account,phoneNumberId:phone,revision:1,epoch:2,consentEvidenceDigest:consentId,grantedAtMs:grantAt};
+const proof={source:'signed_whatsapp_exact_text',scope:grant.scope,wording:ORDER_ONLY_PERMISSION_TEXT,customerId,recipientHash:grant.recipientHash,epoch:grant.epoch,accountId:account,phoneNumberId:phone,grantedAtMs:grantAt,messageId,challengeHash:codeHash};
+const pref={customerId,actorUid:'customer_'+customerId,source:'customer-store-in-app',version:STORE_COMMUNICATION_VERSION,revision:1,mobileHash:preferenceMobileHash(number),choices:{appOrder:false,appOffers:false,whatsappService:true,whatsappOffers:false}};
+const eventFor=(from,to)=>({orderId,before:from==='payment_pending'?{...base,status:from,payment:{provider:'razorpay',orderId:base.payment.orderId,status:'created'}}:{...base,status:from},after:{...base,status:to},eventAtMs:now-1000});
+const read=(event=eventFor('payment_pending','paid_pending_stock_check'))=>db.runTransaction(tx=>reviewPrivateOrderStage(db,tx,event,scope));
+async function seed(){
+ const batch=db.batch();
+ const rows=[[configRef,cfg],[orderRef,base],[grantRef,grant],[epochRef,{schema:1,customerId,status:'active',epoch:2}],[receiptRef,proof],[db.doc('customers/'+customerId),{status:'active',mobile:number,mobileNormalized:number}],[db.doc('customerStoreCredentials/'+customerId),{customerId,mobile:number,enabled:true,mustChangePin:false}],[db.doc('customerStoreCommunicationPreferences/'+customerId),pref],[db.doc('whatsappConversations/'+conversationId+'/messages/'+messageId),{direction:'inbound',type:'text',phoneNumberId:phone,waId:recipient,wamid:'wamid.synthetic-consent',messageAt:Timestamp.fromMillis(grantAt),content:{text:ORDER_ONLY_PERMISSION_TEXT+' Code: '+code},orderServiceConsentEvidenceId:consentId}]];
+ for(const t of templates)rows.push([db.doc('whatsappOrderServiceTemplateProof/'+t.stage),t]);
+ for(const [r,v] of rows)batch.set(r,v);
+ await batch.commit();
+}
+test('exact current signed consent / stage proof rehearsal; actual OFF path opens no transaction',async()=>{
+ await seed();const event=eventFor('payment_pending','paid_pending_stock_check');
+ const x=await read(event);assert.equal(x.eligible,true);assert.equal(x.record.stage,'confirmation');assert.deepEqual(x.values,[orderId,'749.00','Synthetic Pulp × 1']);
+ assert.deepEqual(await preparePrivateOrderStage({runTransaction(){throw Error('OFF must not open storage')}},event,scope),{queued:false,reason:'release_disabled'});
+ assert.equal((await db.collection('whatsappOrderServiceOutbox').get()).size,0);
+});
+test('consent missing/revoked/late, STOP, duplicate identity, stale template or no exact marker held',async()=>{
+ for(const [ref,update] of [[grantRef,{grantedAtMs:paidAt}],[epochRef,{epoch:3,status:'revoked'}],[receiptRef,{wording:'Other consent'}],[configRef,{enabledAtMs:paidAt}],[db.doc('whatsappOrderServiceTemplateProof/confirmation'),{verifiedAtMs:now-999999}]]){
+  await seed();await ref.update(update);assert.equal((await read()).eligible,false);
+ }
+ await seed();const stop=db.doc('whatsappOrderServiceStops/'+conversationId);await stop.set({stopped:true});assert.equal((await read()).eligible,false);await stop.delete();
+ const duplicate=db.doc('customers/synthetic-other');await duplicate.set({mobile:'8000009999',alternateMobile:number});assert.equal((await read()).eligible,false);await duplicate.delete();
+ await db.doc('whatsappConversations/'+conversationId+'/messages/'+messageId).update({orderServiceConsentEvidenceId:'different'});assert.equal((await read()).eligible,false);
+});
+test('real stage links, dispatch values, no inferred stage / obsolete event, CTWA receipt required',async()=>{
+ await seed();const saleRef=db.doc('sales/online_'+orderId),dispatchRef=db.doc('dispatchOrders/online_'+orderId);
+ await saleRef.set({source:'customer_store_order',sourceOrderId:orderId,customerId});
+ for(const [from,to] of [['accepted','ready_to_pack'],['ready_to_pack','packed'],['packed','dispatched'],['dispatched','delivered']]){
+  const event=eventFor(from,to),courier='India Post',trackingNumber='AB123456789IN';
+  event.after={...event.after,saleId:saleRef.id,courier,trackingNumber};
+  await orderRef.set(event.after);await dispatchRef.set({saleId:saleRef.id,status:to,courier,trackingNumber});
+  assert.equal((await read(event)).eligible,true);
+ }
+ const obsolete=eventFor('ready_to_pack','packed');assert.equal((await read(obsolete)).eligible,false);
+ await seed();const event=eventFor('payment_pending','paid_pending_stock_check');event.before.source=event.after.source='whatsapp_razorpay_link';await orderRef.set({...event.after,whatsappPaymentLink:{reference:'wwl_synthetic',captureReceiptId:'synthetic_captured'}});assert.equal((await read(event)).reason,'link_capture_unverified');
+ await db.doc('whatsappPaymentLinkCaptureReceipts/synthetic_captured').set({source:'verified_razorpay_payment_link',outcome:'capture_applied',reference:'wwl_synthetic',orderId,paymentId:base.payment.paymentId,gatewayOrderId:base.payment.orderId,verifiedTotalPaise:74900});assert.equal((await read(event)).eligible,true);
+ assert.equal((await db.collection('whatsappOrderServiceOutbox').get()).size,0);
+});
+
+test('private proposed config, consent proof, grant and outbox denied to unauthenticated REST clients',async()=>{
+ const host=process.env.FIRESTORE_EMULATOR_HOST,base='http://'+host+'/v1/projects/demo-wa-order-service/databases/(default)/documents/';
+ for(const path of ['whatsappOrderServiceRuntime/config','whatsappOrderServiceEnrollments/'+customerId,'whatsappOrderServiceConsentEvidence/'+consentId,'whatsappOrderServiceTemplateProof/confirmation','whatsappOrderServiceOutbox/not-existing']){
+  const response=await fetch(base+path);assert.equal(response.status,403,path);
+ }
+ const response=await fetch(base+'whatsappOrderServiceOutbox/unauthorized',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({fields:{state:{stringValue:'sent'}}})});assert.equal(response.status,403);
+ assert.equal((await db.doc('whatsappOrderServiceOutbox/unauthorized').get()).exists,false);
+});
+
+test('default OFF, explicit current owner activation and exact future transition only; fresh provider and single reserved POST, pause prevents sends',async()=>{
+ await seed();
+ const act=db.doc('whatsappOrderServiceRuntime/activation'),intake=db.doc('whatsappOrderServiceRuntime/enrollment'),actor='synthetic-order-owner';
+ await db.doc('users/'+actor).set({role:'owner',status:'active'});
+ await configRef.set({...cfg,enabled:false});await act.delete();await intake.delete();
+ const live={rows:templates.map(t=>({stage:t.stage,name:t.name,templateId:t.templateId,language:t.language,componentDigest:t.componentDigest,state:'matched'})),contactMobile:'919000001234'};
+ let reads=0,posts=0;
+ const provider={read:async()=>{reads++;return live;},post:async(x,guard)=>postReviewedOrderServiceDelivery('fixture-token',x,guard,async(url,options)=>{posts++;assert.equal(String(url),'https://graph.facebook.com/v27.0/'+phone+'/messages');assert.equal(options.redirect,'error');const body=JSON.parse(options.body);assert.equal(body.to,recipient);assert.equal(body.template.name,templates[stages.indexOf(x.stage)].name);return Response.json({contacts:[{wa_id:recipient}],messages:[{id:'wamid.synthetic-stage'}]});})};
+ const event=eventFor('payment_pending','paid_pending_stock_check'),dispatch=e=>dispatchFutureOrderService(db,e,scope,provider,()=>now);
+ assert.equal((await dispatch(event)).reason,'off');assert.equal(reads,0);assert.equal(posts,0);
+ const call=(data,role='owner',owner=actor)=>manageOrderServiceActivation(db,owner,role,data,scope,async()=>live,()=>now-4000);
+ await assert.rejects(()=>call({action:'status'},'cashier'));
+ const review=await call({action:'review'});assert.equal(review.automationEnabled,false);assert.equal((await act.get()).exists,false);
+ const enable={action:'enable',confirmed:true,expectedVersion:review.version,expectedGeneration:review.generation,reviewToken:review.reviewToken,reviewedAtMs:review.reviewedAtMs};
+ const enabled=await call(enable);assert.equal(enabled.automationEnabled,true);assert.equal((await call(enable)).replayed,true);assert.equal((await intake.get()).get('intakeEnabled'),true);
+ // Fresh provider projection, not a five-minute-old saved mapping timestamp.
+ const stale=now-900000;
+ await configRef.update({'stages.confirmation.verifiedAtMs':stale});await db.doc('whatsappOrderServiceTemplateProof/confirmation').update({verifiedAtMs:stale});
+ const oldEvent={...event,eventAtMs:now-5000};assert.equal((await dispatch(oldEvent)).reason,'off');
+ const outcomes=await Promise.all([dispatch(event),dispatch(event)]);assert.equal(outcomes.filter(r=>r.state==='accepted').length,1);assert.equal(posts,1);assert.equal((await dispatch(event)).reason,'duplicate');assert.equal(posts,1);
+ const receipt=(await db.collection('whatsappOrderServiceOutbox').get()).docs[0];assert.equal(receipt.get('state'),'accepted');assert.equal(receipt.get('wamid'),'wamid.synthetic-stage');assert.equal(receipt.get('recipientHash'),hash(recipient));assert.equal(receipt.get('recipient'),undefined);
+ const paused=await call({action:'pause',confirmed:true,expectedGeneration:enabled.generation});assert.equal(paused.automationEnabled,false);assert.equal((await intake.get()).get('intakeEnabled'),true);
+ const reread=reads;const later=eventFor('accepted','ready_to_pack');assert.equal((await dispatch(later)).reason,'off');assert.equal(reads,reread);assert.equal(posts,1);
+});
+test('a withdrawal after reservation and unknown provider response never produce automatic replay',async()=>{
+ await seed();const act=db.doc('whatsappOrderServiceRuntime/activation'),generation=3;
+ const actor='synthetic-order-owner';await db.doc('users/'+actor).set({role:'owner',status:'active'});await configRef.update({enabledBy:actor});await act.set({schema:1,enabled:true,generation,mappingVersion:1,enabledAtMs:cfg.enabledAtMs,accountId:account,phoneNumberId:phone,contactMobile:'919000001234',enabledBy:actor});
+ const event=eventFor('ready_to_pack','packed'),saleId='online_'+orderId;event.after={...event.after,saleId};
+ await db.doc('sales/'+saleId).set({source:'customer_store_order',sourceOrderId:orderId,customerId});await db.doc('dispatchOrders/'+saleId).set({saleId,status:'packed'});await orderRef.set(event.after);
+ const live={rows:templates.map(t=>({stage:t.stage,name:t.name,templateId:t.templateId,language:t.language,componentDigest:t.componentDigest,state:'matched'})),contactMobile:'919000001234'};
+ let postCount=0;const stop=db.doc('whatsappOrderServiceStops/'+conversationId);
+ const provider={read:async()=>live,post:async(x,guard)=>{await stop.set({stopped:true});return postReviewedOrderServiceDelivery('fixture-token',x,guard,async()=>{postCount++;throw Error('unexpected POST');});}};
+ const dispatch=()=>dispatchFutureOrderService(db,event,scope,provider,()=>now);
+ assert.equal((await dispatch()).state,'held');assert.equal(postCount,0);await stop.delete();assert.equal((await dispatch()).reason,'duplicate');
+ const later=eventFor('packed','dispatched');later.after={...later.after,saleId,courier:'India Post',trackingNumber:'AB123456789IN'};await orderRef.set(later.after);await db.doc('dispatchOrders/'+saleId).set({saleId,status:'dispatched',courier:'India Post',trackingNumber:'AB123456789IN'});
+ const unknownProvider={read:async()=>live,post:async(x,guard)=>postReviewedOrderServiceDelivery('fixture-token',x,guard,async()=>{postCount++;throw Error('timeout');})};
+ const run=()=>dispatchFutureOrderService(db,later,scope,unknownProvider,()=>now);assert.equal((await run()).state,'unknown');assert.equal(postCount,1);assert.equal((await run()).reason,'duplicate');assert.equal(postCount,1);
+});

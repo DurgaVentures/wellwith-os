@@ -4,7 +4,7 @@
  */
 import {FieldValue,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {HttpsError} from 'firebase-functions/v2/https';
-export type EnrollmentMutation='issue_pin'|'reset_pin'|'disable'|'mobile_change'|'pin_change'|'recreate_pin';
+export type EnrollmentMutation='issue_pin'|'reset_pin'|'disable'|'mobile_change'|'pin_change'|'recreate_pin'|'service_preference_withdrawal';
 export async function readEnrollmentFence(db:Firestore,tx:Transaction,customerId:string){
  const ref=db.doc('whatsappOrderIdentityEpochs/'+customerId),snap=await tx.get(ref);
  if(!snap.exists)return null;

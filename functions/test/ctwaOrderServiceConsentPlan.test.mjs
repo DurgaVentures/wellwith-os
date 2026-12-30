@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {createHash} from 'node:crypto';
+import {CTWA_ORDER_SERVICE_CONSENT_RELEASE_ENABLED,CTWA_ORDER_CONSENT_COPY,CTWA_ORDER_CONSENT_BUTTONS,rehearseOptionalCtwaConsentPrompt,planReleasedCtwaConsentPrompt,rehearseAcceptedCtwaConsentPrompt,rehearseCtwaConsentChoice} from '../lib/whatsapp/ctwaOrderServiceConsentPlan.js';
+import {PROPOSED_PREFILL,completeQuoteReview} from '../lib/whatsapp/ctwaPrepaidConversationPlan.js';
+const hash=x=>createHash('sha256').update(x).digest('hex'),digest=x=>hash(JSON.stringify(x)),now=Date.parse('2026-12-29T12:00:00Z'),phone='12345',account='10001',wa='919000001234',conversationId=hash(phone+':'+wa),identityId=hash(phone+':wamid.identity'),customerId='online_'+wa.slice(2),leadId='synthetic-lead',product={productId:'synthetic-pulp',sku:'pulp',label:'Synthetic Pulp',quantity:1},offer={mrpPaise:84900,prepaidPaise:74900,revision:1},address={name:'Synthetic Recipient',address:'123 Synthetic Street',city:'Mangalore',state:'Karnataka',pincode:'575001'};
+const gate={paymentMode:'razorpay_link',providerBindingHash:'a'.repeat(64),offer,enabled:true,version:1,accountId:account,phoneNumberId:phone,enabledAtMs:now-10000,adIds:['12345'],exactPrefill:PROPOSED_PREFILL,product,copyReviewed:true,productVerified:true,prepaidProviderReady:true};
+const state={paymentMode:'razorpay_link',providerBindingHash:gate.providerBindingHash,offer,stage:'quote_pending',revision:6,gateVersion:1,accountId:account,phoneNumberId:phone,waId:wa,conversationId,leadId,customerId,product,lastInboundMs:now-1000,lastInboundId:identityId,lastOutboundWamid:'',lastOutboundAtMs:null,lastOutboundReplyHash:null,pendingReplyHash:null,address,identityConfirmedMessageId:identityId,identityConfirmedAtMs:now-1000};
+const identity={customerId,leadId,adoptionReceiptId:identityId,adoptionFingerprint:digest([conversationId,identityId,5,leadId,wa.slice(2),address.name]),createdNew:true,uniqueIdentity:true,noCredential:true,noExistingGrant:true,noStop:true,customerRevision:'1:1',leadRevision:'2:2',epochRevision:'none'};
+const proof={gate,enrollmentVersion:1,identity,currentInboundId:identityId,currentInboundMs:now-1000};
+const prompt=rehearseOptionalCtwaConsentPrompt(state,proof,now),out='wamid.synthetic-optional',accepted=rehearseAcceptedCtwaConsentPrompt(prompt.prompt,{promptId:prompt.prompt.promptId,promptDigest:prompt.prompt.promptDigest,wamid:out,acceptedAtMs:now+500},now+600);
+const event=button=>({signed:true,accountId:account,phoneNumberId:phone,waId:wa,wamid:'wamid.choice-'+button,messageId:hash(phone+':wamid.choice-'+button),conversationId,atMs:now,type:'button',buttonId:button,contextWamid:out});
+const choiceProof=e=>({latestInboundId:e.messageId,latestInboundMs:e.atMs,outbound:{wamid:out,promptId:accepted.promptId,promptDigest:accepted.promptDigest,accepted:true,recipientHash:hash(wa),phoneNumberId:phone,messageAtMs:now+500},seenDecision:false,orderStopped:false,serviceStopped:false,identityStillExact:true});
+const quote={paymentMode:'razorpay_link',providerBindingHash:gate.providerBindingHash,offerRevision:1,source:'trusted-server-quote',gateVersion:1,productId:product.productId,sku:'pulp',quantity:1,currency:'INR',unitPricePaise:74900,shippingPaise:0,totalPaise:74900,floorPaise:65000,quoteHash:'b'.repeat(64),verifiedAtMs:now+1000,conversationId,waId:wa,phoneNumberId:phone,leadId,customerId,address,deliveryValidated:true,productAvailable:true};
+test('new optional signed prompt exact wording / two choices and hard OFF',()=>{
+ assert.equal(CTWA_ORDER_SERVICE_CONSENT_RELEASE_ENABLED,false);assert.equal(planReleasedCtwaConsentPrompt(state,proof,now).reason,'release_disabled');assert.equal(prompt.kind,'optional_consent_prompt');assert.equal(prompt.payload.interactive.body.text,CTWA_ORDER_CONSENT_COPY);assert.deepEqual(prompt.payload.interactive.action.buttons.map(x=>x.reply.id),[CTWA_ORDER_CONSENT_BUTTONS.yes,CTWA_ORDER_CONSENT_BUTTONS.no]);assert.equal(accepted.state,'accepted');
+ for(const i of [{...identity,noCredential:false},{...identity,noExistingGrant:false},{...identity,noStop:false},{...identity,adoptionFingerprint:'c'.repeat(64)}])assert.equal(rehearseOptionalCtwaConsentPrompt(state,{...proof,identity:i},now).kind,'skip_optional_consent');
+ assert.equal(rehearseOptionalCtwaConsentPrompt({...state,stage:'review'},proof,now).kind,'skip_optional_consent');
+});
+test('both exact signed contextual Yes and No continue existing authoritative prepaid quote review, no payment attempt',()=>{
+ const y=event(CTWA_ORDER_CONSENT_BUTTONS.yes),n=event(CTWA_ORDER_CONSENT_BUTTONS.no);
+ const yes=rehearseCtwaConsentChoice(state,accepted,y,choiceProof(y),now+1000),no=rehearseCtwaConsentChoice(state,accepted,n,choiceProof(n),now+1000);
+ assert.equal(yes.consent,'grant_candidate');assert.equal(no.consent,'declined');
+ for(const p of [yes,no]){assert.equal(p.kind,'continue_checkout');assert.deepEqual(p.nextState.address,address);assert.deepEqual(p.nextState.offer,offer);assert.deepEqual(p.nextState.product,product);const reviewed=completeQuoteReview(gate,p.nextState,{expectedRevision:p.nextState.revision,seenEvent:false,withdrawn:false,binding:{leadId,customerId,linkedExact:true,customerVerified:true},verifiedAddressIdentity:false,paymentReady:true,quote},now+1000);assert.equal(reviewed.kind,'reply_plan');assert.equal(reviewed.state.reviewedTotalPaise,74900);assert.ok(reviewed.buttons.includes('ww_confirm_order'));}
+});
+test('wrong context, unsigned, stale state, unknown button, STOP or replay never grants; service suppression keeps checkout possible',()=>{
+ const y=event(CTWA_ORDER_CONSENT_BUTTONS.yes),p=choiceProof(y);
+ for(const e of [{...y,signed:false},{...y,contextWamid:'wamid.foreign'},{...y,buttonId:'ww_confirm_order'},{...y,phoneNumberId:'99999'}])assert.equal(rehearseCtwaConsentChoice(state,accepted,e,p,now+1000).kind,'held');
+ for(const override of [{seenDecision:true},{orderStopped:true},{latestInboundId:'c'.repeat(64)},{outbound:{...p.outbound,promptDigest:'c'.repeat(64)}}])assert.equal(rehearseCtwaConsentChoice(state,accepted,y,{...p,...override},now+1000).kind,'held');
+ assert.equal(rehearseCtwaConsentChoice({...state,address:{...address,city:'Bengaluru'}},accepted,y,p,now+1000).kind,'held');
+ for(const override of [{serviceStopped:true},{identityStillExact:false}]){const r=rehearseCtwaConsentChoice(state,accepted,y,{...p,...override},now+1000);assert.equal(r.kind,'continue_checkout');assert.equal(r.consent,'not_granted_review');}
+});

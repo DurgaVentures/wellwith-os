@@ -1,0 +1,34 @@
+name: WhatsApp order lifecycle review UI
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/whatsapp/OrderLifecycleReview.svelte'
+      - 'src/modules/whatsapp/orderLifecycleReviewModel.ts'
+      - 'src/modules/whatsapp/WhatsAppWorkflows.svelte'
+      - 'tests/whatsapp-order-lifecycle.browser.mjs'
+      - 'src/modules/customerStore/OrderServicePermission.svelte'
+      - 'src/modules/whatsapp/OrderServiceActivationControl.svelte'
+      - 'tests/order-service-permission.browser.mjs'
+      - '.github/workflows/whatsapp-order-lifecycle-ui-validation.yml'
+permissions:
+  contents: read
+jobs:
+  responsive-review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Actual four-width, account switch and read-only catalogue status
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node tests/whatsapp-order-lifecycle.browser.mjs
+          node tests/order-service-permission.browser.mjs

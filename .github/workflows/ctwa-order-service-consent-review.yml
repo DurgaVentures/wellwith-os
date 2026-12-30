@@ -1,0 +1,32 @@
+name: Optional CTWA order service consent review
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'functions/src/whatsapp/ctwaOrderService*.ts'
+      - 'functions/src/whatsapp/orderStatusOutbox*.ts'
+      - 'functions/test/ctwaOrderService*.mjs'
+      - '.github/workflows/ctwa-order-service-consent-review.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{github.event.pull_request.head.sha}}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm --prefix functions install --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: node --test functions/test/ctwaOrderServiceConsentPlan.test.mjs functions/test/orderStatusOutboxPlan.test.mjs
+      - run: npm install --global firebase-tools@15.38.1
+      - name: Actual isolated CRM-only consent proof, both choices, no real order or payment
+        run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18521},"ui":{"enabled":false},"singleProjectMode":true}}' > .ctwa-order-service-ci.json
+          trap 'rm -f .ctwa-order-service-ci.json' EXIT
+          firebase emulators:exec --config .ctwa-order-service-ci.json --project demo-ctwa-order-consent --only firestore "GCLOUD_PROJECT=demo-ctwa-order-consent node --test functions/test/ctwaOrderServiceConsentEvidence.emulator.mjs"
+          firebase emulators:exec --config .ctwa-order-service-ci.json --project demo-wa-order-service --only firestore "GCLOUD_PROJECT=demo-wa-order-service node --test functions/test/orderStatusOutboxPrivate.emulator.mjs"

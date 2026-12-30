@@ -3,10 +3,10 @@ import {readFileSync,appendFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 
 const PROJECT='wellwithosnew',REGION='asia-south1',MAX_BATCH=5;
-const REVIEWED_BEFORE='3365b96803d7985025f5fbdd904d03570ce4beaa';
+const REVIEWED_BEFORE='40e269ccf27f67f168e7a937a37ebf23548e84cd';
 const MANIFEST_PATH='scripts/functions-deploy-reviewed-scope.json';
 const TRIGGER='functions:materializeTelecallerPosFollowUp';
-const SCOPED_TARGETS=['functions:dispatchQueuedLinearKeywordReply','functions:manageWhatsAppGraphConfigurations','functions:manageWhatsAppLinearWorkflow','functions:manageWhatsAppLinearOwnerPilot','functions:whatsappWebhook'];
+const SCOPED_TARGETS=['functions:notifyWhatsAppOrderService','functions:manageCustomerStoreCommunicationPreferences','functions:manageWhatsAppOrderServiceMapping','functions:manageCustomerStoreOrderServiceEnrollment','functions:whatsappWebhook','functions:manageWhatsAppOrderServiceActivation'];
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const exact=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&new Set(a).size===a.length&&a.slice().sort().every((v,i)=>v===b.slice().sort()[i]);
 const reviewed=()=>JSON.parse(readFileSync(new URL('./functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
