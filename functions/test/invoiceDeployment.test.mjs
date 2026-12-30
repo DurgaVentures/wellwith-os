@@ -8,7 +8,7 @@ test('registered correction endpoints have one explicit production deploy target
     'utf8',
   );
   // The direct marked-sale trigger and the serial full allowlist are the only
-  // production deployment entry points. The one reviewed contextual Order Now-only
+  // production deployment entry points. The one reviewed customer Lists-only
   // exception cannot deploy or replace any invoice correction endpoint.
   const direct = [...workflow.matchAll(/firebase deploy --only (\S+) --project wellwithosnew/g)];
   assert.equal(direct.length, 1);
@@ -22,7 +22,7 @@ test('registered correction endpoints have one explicit production deploy target
   const targets = [direct[0][1], ...deploymentBatches(production[0][1], 'full').flat()];
   assert.equal(new Set(targets).size, targets.length, 'full deploy targets are unique');
   const scoped = deploymentBatches(production[0][1], 'scoped').flat();
-  assert.deepEqual(scoped, ['functions:dispatchQueuedCtwaReply','functions:captureWhatsAppCrmLead']);
+  assert.deepEqual(scoped, ['functions:manageWhatsAppBroadcastCentre','functions:manageCustomerLists']);
   const entry = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
   for (const name of ['correctInvoice', 'manageInvoicePeriod', 'returnCorrectedInvoice']) {
     assert.match(entry, new RegExp('export \\{[^}]*\\b' + name + '\\b[^}]*\\} from'));

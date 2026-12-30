@@ -1,31 +1,43 @@
 {
-  "before": "752e862a5c550a29697c4232ce4553d3372a9695",
-  "reviewedSourceHead": "c0cb9e6cf632e5cc8942f99c510d0af406999cae",
-  "previousVerifiedProduction": "752e862a5c550a29697c4232ce4553d3372a9695",
-  "reviewKind": "reviewed_contextual_order_now",
+  "before": "5b9a6e95d72dd3fef1d20c0204f9c984cbd000fd",
+  "reviewedSourceHead": "582f04e97bac94d91167617d0ebe91e1e6a68c0e",
+  "previousVerifiedProduction": "5b9a6e95d72dd3fef1d20c0204f9c984cbd000fd",
+  "reviewKind": "reviewed_customer_lists",
   "reviewedExports": [
-    "dispatchQueuedCtwaReply",
-    "captureWhatsAppCrmLead"
+    "manageWhatsAppBroadcastCentre",
+    "manageCustomerLists"
   ],
   "paths": [
-    "functions/src/whatsapp/crmLeadWorkflow.ts",
-    "functions/src/whatsapp/ctwaWelcomeRuntime.ts",
-    "functions/test/ctwaOrdering.transport.mjs",
-    "functions/test/ctwaPrepaidRuntime.emulator.mjs",
+    ".github/workflows/deploy-role-claim-functions.yml",
+    "functions/src/customerLists/manageCustomerLists.ts",
+    "functions/src/index.ts",
+    "functions/src/whatsapp/exhibitionBroadcastResultRows.ts",
+    "functions/test/exhibitionBroadcastRosterReader.emulator.mjs",
     "functions/test/invoiceDeployment.test.mjs",
-    "functions/test/run-ctwa-ordering-transport.sh",
     "scripts/deploy-functions-serial.mjs",
     "scripts/functions-deploy-reviewed-scope.json",
-    "tests/functions-deploy-serial.test.mjs"
+    "src/app/AppShell.svelte",
+    "src/modules/administration/SuperAdmin.svelte",
+    "src/modules/customers/CustomerLists.svelte",
+    "src/permissions/rbac.ts",
+    "tests/firestore/customer-lists.rules.test.js",
+    "tests/functions-deploy-serial.test.mjs",
+    "tests/whatsapp-reviewed-templates.browser.mjs"
   ],
   "blobs": {
-    "functions/src/whatsapp/crmLeadWorkflow.ts": "a26040a5dddc4744f5fc88d2ec03358d5a10a109",
-    "functions/src/whatsapp/ctwaWelcomeRuntime.ts": "0fce36d187fb2b372d0d443c3238678d375bccaf",
-    "functions/test/ctwaOrdering.transport.mjs": "9731b3af1b1fee4fda7b1cb65ab6c81e9db1c132",
-    "functions/test/ctwaPrepaidRuntime.emulator.mjs": "39dc7193d109f033562d750485459d6164f1dd73",
-    "functions/test/invoiceDeployment.test.mjs": "ef55afad407fe772e3d1cd609ab5c3a3a592bae0",
-    "functions/test/run-ctwa-ordering-transport.sh": "ca932d3fd8799d6036bbd196f71482d9b544b6a7",
-    "scripts/deploy-functions-serial.mjs": "5a3d39337114df77ecb76861b0b8d4de126d61ac",
-    "tests/functions-deploy-serial.test.mjs": "9d3c875cb7d02068199abf8727f0833697241a05"
+    ".github/workflows/deploy-role-claim-functions.yml": "932d067547c263aa6a4c5cf92b457d73003c6833",
+    "functions/src/customerLists/manageCustomerLists.ts": "6e8d0c48a196e3846ad6c043be87c235a29178d5",
+    "functions/src/index.ts": "90fafe81e23b8fecb737bf2dd21e584ef185de87",
+    "functions/src/whatsapp/exhibitionBroadcastResultRows.ts": "546338ebd29065ff3c6d2172bd34d93a69a0d9e5",
+    "functions/test/exhibitionBroadcastRosterReader.emulator.mjs": "ccad34b44d97a114201dd48550ae9b6781cd8a77",
+    "functions/test/invoiceDeployment.test.mjs": "8ae244527f3449f7aa31cfbd9eca240ac0fb83c7",
+    "scripts/deploy-functions-serial.mjs": "31ddddc655f42e6f11013da3babb2175344ebcfd",
+    "src/app/AppShell.svelte": "e4d8fc1478915dce583adfd28b227e67e30f62d1",
+    "src/modules/administration/SuperAdmin.svelte": "dfcd48cbf354925b833e9221157ca594d13d1b60",
+    "src/modules/customers/CustomerLists.svelte": "4b61502489d1fa6de1b2ae90fcd809e694a757e8",
+    "src/permissions/rbac.ts": "5f4a10fb74af24ff8a4d8e81943333963e933972",
+    "tests/firestore/customer-lists.rules.test.js": "bb18373c9d54c96b616432133db3c89209b06d9c",
+    "tests/functions-deploy-serial.test.mjs": "3a41952688e2a5e162635f2dac80d91a246b5b58",
+    "tests/whatsapp-reviewed-templates.browser.mjs": "72cda4a62be9313f63d4ec5ea0797d3fc1cb1857"
   }
 }
