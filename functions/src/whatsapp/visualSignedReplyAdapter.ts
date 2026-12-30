@@ -21,9 +21,9 @@ type WaitIdentity=Identity&{jobId:string;outboundWamid:string;acceptedAtMs:numbe
 type Cursor=Identity&{waiting:WaitIdentity;lastInboundId:string;lastInboundAtMs:number;startedAtMs:number;expiresAtMs:number;hops:number};
 type SignedIngress={scope:Scope;accountId:unknown;phoneNumberId:string;waId:string;wamid:string;messageId:string;conversationId:string;message:{from?:unknown;id?:unknown;timestamp?:unknown;type?:unknown;context?:{id?:unknown};interactive?:{type?:unknown;button_reply?:{id?:unknown;title?:unknown}}};now:number};
 const DAY=86400000,FRESH=300000;
-const same=(a:Scope,b:Scope)=>a.accountId===b.accountId&&a.phoneNumberId===b.phoneNumberId;
+const same=(a:Scope,b:Scope)=>!!a&&!!b&&a.accountId===b.accountId&&a.phoneNumberId===b.phoneNumberId;
 const scopeOk=(v:Scope)=>v?.accountId==='1024692244044681'&&numericId(v.phoneNumberId);
-const sameIdentity=(a:Identity,b:Identity)=>same(a.scope,b.scope)&&a.workflowId===b.workflowId&&a.version===b.version&&a.epoch===b.epoch&&a.runId===b.runId&&a.nodeId===b.nodeId&&a.conversationId===b.conversationId&&a.waIdHash===b.waIdHash;
+const sameIdentity=(a:Identity,b:Identity)=>!!a&&!!b&&same(a.scope,b.scope)&&a.workflowId===b.workflowId&&a.version===b.version&&a.epoch===b.epoch&&a.runId===b.runId&&a.nodeId===b.nodeId&&a.conversationId===b.conversationId&&a.waIdHash===b.waIdHash;
 /** Job key receives only reviewed private immutable IDs and a signed event digest. */
 export function visualJobId(identity:Identity,eventId:string,ordinal:number){
  if(!scopeOk(identity.scope)||!id(identity.workflowId)||!safe(identity.version)||!safe(identity.epoch)||!hex(identity.runId)||!id(identity.nodeId)||!hex(identity.conversationId)||!hex(identity.waIdHash)||!hex(eventId)||!Number.isInteger(ordinal)||ordinal<1||ordinal>32)throw Error('Invalid visual job identity.');
@@ -51,7 +51,7 @@ const validChoices=(choices:ChoiceProof[])=>Array.isArray(choices)&&choices.leng
 export function resolveVisualReply(i:SignedIngress,cursor:Cursor,binding:WaitIdentity,expected:Identity){
  if(!i||!cursor||!binding||!expected||!scopeOk(i.scope)||!scopeOk(expected.scope)||!same(i.scope,expected.scope)||i.accountId!==i.scope.accountId||i.phoneNumberId!==i.scope.phoneNumberId||
  !wa(i.waId)||!wamid(i.wamid)||i.message?.id!==i.wamid||i.message?.from!==i.waId||i.conversationId!==hash(i.phoneNumberId+':'+i.waId)||i.messageId!==hash(i.phoneNumberId+':'+i.wamid)||i.messageId===cursor.lastInboundId||
- !sameIdentity(cursor,expected)||!sameIdentity(binding,expected)||!sameIdentity(cursor.waiting,expected)||expected.waIdHash!==hash(i.waId)||expected.conversationId!==i.conversationId||
+ !id(expected.workflowId)||!safe(expected.version)||!safe(expected.epoch)||!hex(expected.runId)||!id(expected.nodeId)||!hex(expected.conversationId)||!hex(expected.waIdHash)||!sameIdentity(cursor,expected)||!sameIdentity(binding,expected)||!sameIdentity(cursor.waiting,expected)||expected.waIdHash!==hash(i.waId)||expected.conversationId!==i.conversationId||
  !hex(binding.jobId)||binding.jobId!==cursor.waiting.jobId||!wamid(binding.outboundWamid)||binding.outboundWamid!==cursor.waiting.outboundWamid||binding.acceptedAtMs!==cursor.waiting.acceptedAtMs||
  !validChoices(binding.choices)||!validChoices(cursor.waiting.choices)||JSON.stringify(binding.choices)!==JSON.stringify(cursor.waiting.choices)||
  !safe(i.now)||!safe(cursor.startedAtMs)||!safe(cursor.expiresAtMs)||cursor.expiresAtMs>cursor.startedAtMs+DAY||i.now>=cursor.expiresAtMs||
