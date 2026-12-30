@@ -114,6 +114,24 @@ jobs:
           REVIEWED_DEPLOY_KIND: ${{ steps.deploy-plan.outputs.review_kind }}
         run: node scripts/ensure-crm-telecalling-indexes.mjs ensure
 
+      - name: Verify exact workflow authoring index declaration
+        run: node scripts/ensure-automation-workflow-index.mjs verify
+
+      - name: Set up Google Cloud CLI for workflow authoring readiness
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.deploy-plan.outputs.mode != 'scoped' || steps.deploy-plan.outputs.review_kind == 'reviewed_automation_workflow_phase1')
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Ensure exact reviewed workflow authoring index READY before callable release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.deploy-plan.outputs.mode == 'scoped' && steps.deploy-plan.outputs.review_kind == 'reviewed_automation_workflow_phase1'
+        env:
+          DEPLOY_MODE: ${{ steps.deploy-plan.outputs.mode }}
+          REVIEWED_DEPLOY_KIND: ${{ steps.deploy-plan.outputs.review_kind }}
+        run: node scripts/ensure-automation-workflow-index.mjs ensure
+
+      - name: Verify workflow authoring index READY on full fallback without creating indexes
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.deploy-plan.outputs.mode != 'scoped'
+        run: node scripts/ensure-automation-workflow-index.mjs verify-live
+
       # The marked-sale CRM trigger must exist before the updated prepare action
       # can authorize any marked telecaller sale. A failure stops this deployment.
       - name: Deploy telecaller CRM materialization trigger first
