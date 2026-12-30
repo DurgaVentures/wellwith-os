@@ -19,9 +19,9 @@ async function fixture(enabled=true,adapter=async()=>null){
    const evidence=await db.runTransaction(async tx=>{
     const cOld=await tx.get(conv);
     const p=await inspectSignedCtwa(db,tx,{accountId:signed?account:'wrong',phoneNumberId:phone,waId,wamid,messageId:eventId,conversationId:c,message:payload,conversation:cOld.data(),now:ts+10});
-    if(p)writeSignedCtwa(db,tx,p);
-    tx.create(conv.collection('messages').doc(eventId),{wamid,direction:'inbound',type:message.type,content:message.type==='text'?{text:message.text.body}:{replyId:message.interactive.button_reply.id},status:'received',phoneNumberId:phone,waId,messageAt:Timestamp.fromMillis(ts),...(p?{adInquiryEvidenceId:eventId}:{})});
-    tx.set(conv,{waId,phoneNumberId:phone,lastInboundAt:Timestamp.fromMillis(ts),lastMessageDirection:'inbound',...(p?{ctwaTracked:true,ctwaLatestInboundId:eventId}:{})},{merge:true});
+    if(p)writeSignedCtwa(db,tx,p);const tracked=p?.evidence?p:null;
+    tx.create(conv.collection('messages').doc(eventId),{wamid,direction:'inbound',type:message.type,content:message.type==='text'?{text:message.text.body}:{replyId:message.interactive.button_reply.id},status:'received',phoneNumberId:phone,waId,messageAt:Timestamp.fromMillis(ts),...(tracked?{adInquiryEvidenceId:eventId}:{})});
+    tx.set(conv,{waId,phoneNumberId:phone,lastInboundAt:Timestamp.fromMillis(ts),lastMessageDirection:'inbound',...(tracked?{ctwaTracked:true,ctwaLatestInboundId:eventId}:{})},{merge:true});
     return p;
    });
    await db.doc('whatsappWorkflowRuns/'+hash(c+':'+eventId)).set({result:'existing_lead',leadId});
@@ -86,5 +86,19 @@ test('provider binding drift before claim is held; native or other mode cannot d
 });
 test('legacy prior inbound with absent lastInboundAt is not a first-contact ad welcome',async()=>{
  const f=await fixture();await f.conv.collection('messages').doc('prior-synthetic').set({direction:'inbound',type:'text',content:{text:'Earlier enquiry'}});
- const e=await f.first();assert.equal(e.evidence,null);assert.equal(await e.process(),'ignored');assert.equal((await f.state.get()).exists,false);
+ const e=await f.first();assert.equal(e.evidence.diagnostic.reason,'exact_ad_prior_inbound_held');assert.equal(await e.process(),'replayed');assert.equal((await f.state.get()).exists,false);
+});
+test('edited exact-ad text proceeds once; absent/other referral, STOP and invalid context remain held without order',async()=>{
+ const ref={source_type:'ad',source_id:'12345',ctwa_clid:'synthetic-click'};
+ const f=await fixture(),ev=await f.inbound({type:'text',text:{body:'I want to know about Sea Buckthorn'},referral:ref});
+ assert.equal(ev.evidence.evidence.adReferralMatched,true);assert.equal(ev.evidence.evidence.prefillMatched,false);assert.equal(await ev.process(),'reply_plan');assert.equal(await ev.process(),'replayed');assert.equal((await f.state.get()).get('stage'),'welcome');
+ for(const [message,reason] of [
+ [{type:'text',text:{body:'hello'}},null],
+ [{type:'text',text:{body:'hello'},referral:{...ref,source_id:'999'}},null],
+ [{type:'text',text:{body:'STOP'},referral:ref},'exact_ad_opt_out'],
+ [{type:'text',text:{body:'  '},referral:ref},'exact_ad_text_held'],
+ [{type:'text',text:{body:'hello'},referral:{...ref,ctwa_clid:'bad click'}},'exact_ad_click_held'],
+ [{type:'text',text:{body:'hello'},referral:ref,context:{id:'wamid.previous'}},'exact_ad_context_held']
+ ]){const g=await fixture(),x=await g.inbound(message);assert.equal(x.evidence?.diagnostic?.reason??null,reason);assert.equal((await db.doc('whatsappAdInboundEvidence/'+x.eventId).get()).exists,false);assert.equal((await g.state.get()).exists,false);assert.equal((await g.conv.get()).get('ctwaTracked'),undefined);if(reason){const d=(await db.doc('whatsappAdOrderRuns/'+x.eventId).get()).data();assert.equal(d.result,reason);assert.deepEqual(Object.keys(d).sort(),['createdAt','result']);}if(reason==='exact_ad_opt_out')assert((await db.doc('whatsappAdStops/'+g.c).get()).exists);}
+ const prior=await fixture();await prior.inbound({type:'text',text:{body:'hello'}});const x=await prior.inbound({type:'text',text:{body:'I want to know more'},referral:ref});assert.equal(x.evidence.diagnostic.reason,'exact_ad_prior_inbound_held');assert.equal((await prior.state.get()).exists,false);
 });

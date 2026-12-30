@@ -197,7 +197,7 @@
   <button type="button" class="ctwa-head" aria-expanded={open} onclick={toggle}><span><strong>Prepaid ad orders</strong><small>Click-to-WhatsApp · Razorpay Pay Now · prepaid only</small></span><span class="ctwa-pill" class:configured={status?.enabled===true}>{status?.enabled?'Configured':status?'Off':'Not verified'}</span><span aria-hidden="true">{open?'▴':'▾'}</span></button>
   {#if open}
     <div class="ctwa-body">
-      <p class="ctwa-note">Only an exact approved ad enquiry can start ordering. Secure Razorpay payment-link capability must be verified before any automatic message. No store redirect or COD.</p>
+      <p class="ctwa-note">Only a first enquiry with a signed referral from the exact approved ad can start ordering, even if the customer edits the prefilled text. Secure Razorpay payment-link capability must be verified before any automatic message. No store redirect or COD.</p>
       <div class="ctwa-status"><span>{checking?'Checking configuration…':status?.enabled?'Configured · readiness checked before each action':status?'Ordering is off':'Status not verified'}</span><button type="button" disabled={locked||checking||productChecking} onclick={refresh} aria-label="Refresh prepaid ordering">↻ Refresh</button></div>
       {#if statusError}<p role="alert" class="ctwa-error">{statusError}</p>{/if}
       {#if pending}<div class="ctwa-warning" role="status"><strong>Previous request needs confirmation</strong><p>Do not start another activation. Retry the exact saved request.</p><button type="button" disabled={busy||storageBlocked} onclick={()=>void retry()}>{busy?'Checking…':'Retry exact request'}</button></div>{/if}
@@ -228,7 +228,7 @@
         <label>Verified product<select bind:value={selectedId} onchange={changed}><option value="">Choose product</option>{#if product}<option value={product.id}>{product.name} · 1 bottle</option>{/if}</select></label>
         {#if productError}<p role="alert" class="ctwa-error">{productError}</p>{/if}
       </fieldset>
-      <details><summary>Review greeting and exact ad prefill</summary><div class="ctwa-copy"><small>Ad prefilled message</small><p>{prefill}</p><small>Welcome message</small><p>{welcome}</p><div class="ctwa-buttons">{#each buttons as label}<span>{label}</span>{/each}</div></div></details>
+      <details><summary>Review greeting and suggested ad prefill</summary><div class="ctwa-copy"><small>Ad prefilled message</small><p>{prefill}</p><small>Welcome message</small><p>{welcome}</p><div class="ctwa-buttons">{#each buttons as label}<span>{label}</span>{/each}</div></div></details>
       <div class="ctwa-offer">
         <div class="ctwa-status"><strong>Exact ad activation</strong><button type="button" disabled={locked} onclick={()=>void activationAction('status')}>Check activation status</button></div>
         <small>Uses the specific Meta ad ID above. This enables the payment connection only; prepaid ordering is a separate final step.</small>
@@ -248,7 +248,7 @@
       </div>
       <div class="ctwa-actions"><button type="button" class="ctwa-primary" disabled={!canReview} onclick={()=>void reviewChoice()}>{busy&&!pending?'Checking…':'Review readiness'}</button>{#if status?.enabled}<button type="button" disabled={locked||checking} onclick={()=>begin('disable')}>Disable ordering</button>{/if}</div>
       {#if review}<div class="ctwa-review" class:ready={review.ready} role="status"><strong>{review.ready?'Exact configuration verified':'Not ready to activate'}</strong><p>{review.ready?'Enabling applies only to new signed enquiries for this ad and verified product. Each confirmed order receives its own Razorpay link.':' '+(labels[review.blocker]??'The protected readiness check did not pass.')}</p>{#if review.ready&&review.offer}<p>Verified offer: MRP {money(review.offer.mrpPaise)} · prepaid {money(review.offer.prepaidPaise)}</p>{/if}{#if review.ready&&!status?.enabled}<button type="button" class="ctwa-primary" disabled={!canEnable} onclick={()=>begin('enable')}>Enable prepaid orders</button>{/if}</div>{/if}
-      {#if (status?.recentRuns?.length??0)>0}<details class="ctwa-runs"><summary>Recent workflow results</summary>{#each status?.recentRuns??[] as run}<div><span>{run.result.replaceAll('_',' ')}</span><small>{run.createdAt?new Date(run.createdAt).toLocaleString():''}</small></div>{/each}</details>{/if}
+      {#if (status?.recentRuns?.length??0)>0}<details class="ctwa-runs"><summary>Recent workflow results (last 20)</summary>{#if status?.recentRuns?.some(run=>run.result.startsWith('exact_ad_'))}<p class="ctwa-note">Signed ad enquiries held in this recent list: {status?.recentRuns?.filter(run=>run.result.startsWith('exact_ad_')).length??0}. No welcome sent for these held enquiries.</p>{/if}{#each status?.recentRuns??[] as run}<div><span>{run.result.replaceAll('_',' ')}</span><small>{run.createdAt?new Date(run.createdAt).toLocaleString():''}</small></div>{/each}</details>{/if}
     </div>
   {/if}
 </section>
