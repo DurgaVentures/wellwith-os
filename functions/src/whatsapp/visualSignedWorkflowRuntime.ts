@@ -120,7 +120,7 @@ async function reserveCore(db:Firestore,id:string,scope:Scope,now:number){
 async function finishCore(db:Firestore,id:string,scope:Scope,outbound:unknown,now:number){
  if(!hex(id)||!scopeOk(scope)||!pos(now))return false;
  const ref=db.doc(jobPath(id));return db.runTransaction(async tx=>{
-  const j=(await tx.get(ref)).data();if(!j||j.schema!==2||j.mode!==VISUAL_ADAPTER_MODE||j.state!=='send_reserved'||!same(j.scope,scope)||!pos(j.reservedAtMs)||now<j.reservedAtMs)return false;
+  const j=(await tx.get(ref)).data();if(!j||j.schema!==2||j.mode!==VISUAL_ADAPTER_MODE||j.state!=='send_reserved'||j.providerAttemptStarted!==true||!same(j.scope,scope)||!pos(j.reservedAtMs)||now<j.reservedAtMs)return false;
   const sr=db.doc(sessionPath(j.conversationId)),c=(await tx.get(sr)).data();
   if(!wamid(outbound)){tx.update(ref,{state:'send_unknown',updatedAt:stamp()});if(c?.pendingJobId===id)tx.update(sr,{state:'send_unknown',waiting:null,updatedAt:stamp()});return false;}
   const path=conversationPath(j.conversationId),mr=db.doc(path+'/messages/'+hash(scope.phoneNumberId+':'+outbound)),br=db.doc(bindingPath(scope.phoneNumberId,outbound));
@@ -129,11 +129,25 @@ async function finishCore(db:Firestore,id:string,scope:Scope,outbound:unknown,no
   const cd=conv.data(),canWait=!!current&&current.head.workflowId===j.workflowId&&current.head.version===j.version&&current.head.epoch===j.epoch&&current.head.digest===j.digest&&automationRevisionAllowed(control,j.controlRevision,j.eventAtMs)&&!stopRows.some(x=>x.exists)&&cd?.lastInboundAt instanceof Timestamp&&cd.lastInboundAt.toMillis()===j.eventAtMs&&now<j.expiresAtMs&&c?.pendingJobId===id&&c.state==='awaiting_send';
   const binding:WaitIdentity={scope,workflowId:j.workflowId,version:j.version,epoch:j.epoch,runId:j.runId,nodeId:j.nodeId,conversationId:j.conversationId,waIdHash:j.waIdHash,jobId:id,outboundWamid:outbound,acceptedAtMs:now,choices:j.choices};
   tx.create(br,{...binding,schema:2,mode:VISUAL_ADAPTER_MODE,createdAt:stamp()});
-  const isButtons=j.step.outbound.action==='buttons',content=isButtons?{type:'interactive',text:j.step.outbound.body,buttons:j.step.outbound.buttons.map((b:Row)=>b.title)}:{type:'text',text:j.step.outbound.body};
+  const isButtons=j.step.outbound.action==='buttons',content=isButtons?{type:'interactive',text:j.step.outbound.body,interactiveButtons:j.payload.interactive.action.buttons.map((b:Row)=>({id:b.reply.id,title:b.reply.title}))}:{type:'text',text:j.step.outbound.body};
   tx.create(mr,{wamid:outbound,direction:'outbound',type:isButtons?'interactive':'text',content,status:'sent',phoneNumberId:scope.phoneNumberId,waId:j.waId,messageAt:Timestamp.fromMillis(now),visualWorkflowJobId:id,createdAt:stamp()});
   if(!(cd?.lastMessageAt instanceof Timestamp)||cd.lastMessageAt.toMillis()<=now)tx.update(db.doc(path),{lastMessageAt:Timestamp.fromMillis(now),lastMessagePreview:j.step.outbound.body.slice(0,180),lastMessageDirection:'outbound',updatedAt:stamp()});
   if(c?.pendingJobId===id)tx.update(sr,{state:canWait?(isButtons?'waiting_reply':'ended'):'held',waiting:canWait&&isButtons?binding:null,pendingJobId:null,updatedAt:stamp()});
   tx.update(ref,{state:'accepted',outboundWamid:outbound,updatedAt:stamp()});return true;
+ });
+}
+/** Last transaction immediately before a future single provider attempt.
+ * It is distinct from reservation because staff may pause/stop in between.
+ * No send follows in this release. */
+async function preflightCore(db:Firestore,id:string,scope:Scope,now:number){
+ if(!hex(id)||!scopeOk(scope)||!pos(now))return false;
+ const ref=db.doc(jobPath(id));return db.runTransaction(async tx=>{
+  const j=(await tx.get(ref)).data();if(!j||j.schema!==2||j.mode!==VISUAL_ADAPTER_MODE||j.state!=='send_reserved'||!same(j.scope,scope)||!pos(j.reservedAtMs)||now<j.reservedAtMs||j.providerAttemptStarted===true)return false;
+  const sr=db.doc(sessionPath(j.conversationId)),[sess,conv,...stopRows]=await Promise.all([tx.get(sr),tx.get(db.doc(conversationPath(j.conversationId))),...stops(j.conversationId).map(p=>tx.get(db.doc(p)))]);
+  const c=sess.data(),cd=conv.data(),current=await activeGraph(db,tx,scope,now),control=await readAutomationControl(db,tx,j.conversationId);
+  const allowed=!!current&&current.head.workflowId===j.workflowId&&current.head.version===j.version&&current.head.epoch===j.epoch&&current.head.digest===j.digest&&c?.pendingJobId===id&&c.state==='awaiting_send'&&c.lastInboundId===j.messageId&&cd?.lastInboundAt instanceof Timestamp&&cd.lastInboundAt.toMillis()===j.eventAtMs&&now-j.eventAtMs<DAY&&now<j.expiresAtMs&&automationRevisionAllowed(control,j.controlRevision,j.eventAtMs)&&!stopRows.some(x=>x.exists);
+  if(!allowed){tx.update(ref,{state:'held',holdReason:'send_time_control_changed',updatedAt:stamp()});if(c?.pendingJobId===id)tx.update(sr,{state:'held',holdReason:'send_time_control_changed',waiting:null,updatedAt:stamp()});return false;}
+  tx.update(ref,{providerAttemptStarted:true,providerAttemptAtMs:now,updatedAt:stamp()});return true;
  });
 }
 /** Exact isolated emulator entry; no dependency injection into production.
@@ -148,5 +162,5 @@ export function visualRuntimeEmulatorHarness(db:Firestore){
   const entry=p?.entry?.[0],change=entry?.changes?.[0],v=change?.value,m=v?.messages?.[0];if(p?.object!=='whatsapp_business_account'||p.entry.length!==1||entry.changes.length!==1||change.field!=='messages'||v.messaging_product!=='whatsapp'||v.messages.length!==1||!m)return null;
   const cid=hash(scope.phoneNumberId+':'+m.from),messageId=hash(scope.phoneNumberId+':'+m.id),conversation=(await tx.get(db.doc(conversationPath(cid)))).data(),existing=await tx.get(db.doc(conversationPath(cid)+'/messages/'+messageId));if(existing.exists)return null;
   return inspectCore(db,tx,{scope,accountId:entry.id,phoneNumberId:v.metadata?.phone_number_id,waId:m.from,wamid:m.id,messageId,conversationId:cid,message:m,conversation,claimedByOther,now});
- },reserve:(id:string,s:Scope,now:number)=>reserveCore(db,id,s,now),finish:(id:string,s:Scope,w:unknown,now:number)=>finishCore(db,id,s,w,now)};
+ },reserve:(id:string,s:Scope,now:number)=>reserveCore(db,id,s,now),preflight:(id:string,s:Scope,now:number)=>preflightCore(db,id,s,now),finish:(id:string,s:Scope,w:unknown,now:number)=>finishCore(db,id,s,w,now)};
 }
