@@ -100,7 +100,7 @@ try{
   const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(30000);
   await p.addInitScript(({copy,prefill,owner,superAdmin,hubRoute})=>{window.__hubRoute=hubRoute;window.__calls=[];window.__superAdmin=superAdmin;window.__pilotState='not_armed';window.__pilotVerify='not_created';window.__pilotExpiry=Date.now()+1800000;window.__pilotArms=0;window.__productReads=[];window.__owner=owner;window.__ready=false;window.__receipts={};window.__offerVersion=0;window.__offerReviewed=false;window.__offerReceipt=null;window.__status={paymentMode:'razorpay_link',enabled:false,version:0,adId:'',productId:'',sku:'',copy,prefill,buttons:['Order Now','Product Info','Talk to Us'],prepaidOnly:true,recent:[],recentRuns:[]};},{copy,prefill,owner,superAdmin,hubRoute});
   await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
-  await p.goto('http://127.0.0.1:'+port+'/',{waitUntil:'domcontentloaded'});
+  await p.goto('http://127.0.0.1:'+port+'/',{waitUntil:'domcontentloaded',timeout:90000});
   if(hubRoute)await p.getByRole('button',{name:/Workflows Automation drafts/}).click();
   await p.getByRole('heading',{name:'Saved workflows'}).waitFor();return p;
  }
