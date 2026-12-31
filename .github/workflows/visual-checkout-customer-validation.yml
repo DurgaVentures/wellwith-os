@@ -1,0 +1,61 @@
+name: Visual customer checkout signed runtime validation
+on:
+  pull_request:
+    paths:
+      - 'functions/src/whatsapp/visualCheckout*'
+      - 'functions/src/whatsapp/visualFullCodConfirmation.ts'
+      - 'functions/src/whatsapp/visualSignedWorkflowRuntime.ts'
+      - 'functions/src/whatsapp/automationWorkflowDrafts.ts'
+      - 'functions/src/whatsapp/automationWorkflowPublication.ts'
+      - 'functions/src/whatsapp/visualRuntimeControl.ts'
+      - 'functions/src/whatsapp/linearKeywordReplyWorker.ts'
+      - 'functions/src/whatsapp/webhook.ts'
+      - 'functions/src/customerStore/razorpay.ts'
+      - 'functions/test/visualCheckoutCustomer*'
+      - 'tests/visual-checkout-customer*'
+      - 'src/modules/whatsapp/AutomationWorkflowDraftManager.svelte'
+      - '.github/workflows/visual-checkout-customer-validation.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'functions/src/whatsapp/visualCheckout*'
+      - 'functions/src/whatsapp/visualFullCodConfirmation.ts'
+      - 'functions/src/whatsapp/visualSignedWorkflowRuntime.ts'
+      - 'functions/src/whatsapp/automationWorkflowDrafts.ts'
+      - 'functions/src/whatsapp/automationWorkflowPublication.ts'
+      - 'functions/src/whatsapp/visualRuntimeControl.ts'
+      - 'functions/src/whatsapp/linearKeywordReplyWorker.ts'
+      - 'functions/src/whatsapp/webhook.ts'
+      - 'functions/src/customerStore/razorpay.ts'
+      - 'functions/test/visualCheckoutCustomer*'
+      - 'tests/visual-checkout-customer*'
+      - 'src/modules/whatsapp/AutomationWorkflowDraftManager.svelte'
+      - '.github/workflows/visual-checkout-customer-validation.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm run build --prefix functions
+      - run: npm run check
+      - run: node --test tests/visual-checkout-customer-scope.test.mjs functions/test/visualRuntimeControl.test.mjs functions/test/visualServiceReplyProvider.test.mjs tests/visual-address-mmg-recovery-scope.test.mjs tests/visual-address-runtime-scope.test.mjs tests/visual-checkout-config-review-scope.test.mjs tests/visual-checkout-runtime-closure-audit.test.mjs tests/visual-crm-internal-scope.test.mjs tests/visual-checkout-authoring-scope.test.mjs tests/visual-checkout-merchant-scope.test.mjs tests/visual-checkout-capture-scope.test.mjs
+      - run: node --test functions/test/visualCheckoutProductPrice.test.mjs functions/test/visualCheckoutIntakePrefix.test.mjs
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/visual-checkout-customer.browser.mjs
+      - name: Actual signed inbound + CRM intake + native form + confirmed customer order
+        run: |
+          printf '%s\n' '127.0.0.1 graph.facebook.com' '127.0.0.1 lookaside.fbsbx.com' '::1 graph.facebook.com' '::1 lookaside.fbsbx.com' '127.0.0.1 api.razorpay.com' '::1 api.razorpay.com' | sudo tee -a /etc/hosts >/dev/null
+          for host in graph.facebook.com lookaside.fbsbx.com api.razorpay.com; do getent ahosts "$host" | awk 'BEGIN{n=0} {n++;if($1!="127.0.0.1"&&$1!="::1") exit 1} END{if(n==0) exit 1}'; done
+          printf '%s\n' 'WHATSAPP_PHONE_NUMBER_ID=999' 'WHATSAPP_ACCESS_TOKEN=synthetic-fixture' 'WHATSAPP_APP_SECRET=synthetic-webhook-secret' 'WHATSAPP_VERIFY_TOKEN=synthetic-verify-token' 'RAZORPAY_WEBHOOK_SECRET=synthetic-razorpay-secret' 'RAZORPAY_KEY_ID=rzp_live_syntheticFixture' 'RAZORPAY_KEY_SECRET=synthetic-fixture' > functions/.secret.local
+          export GCLOUD_PROJECT=demo-visual-checkout-customer-transport VISUAL_OWNER_GRAPH_MOCK=1 VISUAL_OWNER_TRACE="$RUNNER_TEMP/visual-customer-checkout-trace.jsonl"
+          export NODE_OPTIONS="--import=file://$PWD/functions/test/visualCheckoutCustomerMock.mjs"
+          trap 'rm -f functions/.secret.local "$VISUAL_OWNER_TRACE"' EXIT
+          for mode in prepaid_new cod_new prepaid_new_existing_lead cod_new_existing_lead; do rm -f "$VISUAL_OWNER_TRACE"; export CHECKOUT_TEST_MODE="$mode"; npx firebase emulators:exec --config firebase.json --project demo-visual-checkout-customer-transport --only auth,firestore,functions,storage "node functions/test/visualCheckoutCustomer.transport.mjs"; done
