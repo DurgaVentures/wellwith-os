@@ -1,25 +1,49 @@
 {
-  "before": "d91734e2e02589a127ca1421515da7e91e67a67c",
-  "previousVerifiedProduction": "a549c58b2a73f83eb325f113b1c7da961e92e31b",
-  "reviewKind": "reviewed_crm_verified_status_deploy_repair",
+  "reviewKind": "reviewed_owner_mm_pilot",
+  "before": "23e9ef8d5b42c00b956eb1d5399589cb6670a43f",
   "reviewedExports": [
-    "readCrmReporting",
-    "setCrmLeadDisposition"
+    "whatsappWebhook",
+    "manageWhatsAppBroadcastCentre"
   ],
   "paths": [
-    ".github/workflows/deploy-role-claim-functions.yml",
+    ".github/workflows/marketing-messages-owner-pilot-validation.yml",
+    "functions/src/whatsapp/exhibitionBroadcastCallable.ts",
+    "functions/src/whatsapp/marketingMessagesOwnerPilot.ts",
+    "functions/src/whatsapp/marketingMessagesOwnerPilotRepository.ts",
+    "functions/src/whatsapp/ownerSignedChallenge.ts",
+    "functions/src/whatsapp/webhook.ts",
+    "functions/test/marketingMessagesOwnerPilot.emulator.mjs",
+    "functions/test/marketingMessagesOwnerPilot.test.mjs",
+    "functions/test/marketingMessagesOwnerPilot.transport.mjs",
+    "functions/test/mmOwnerPilotGraphMock.mjs",
+    "functions/test/ownerSignedChallenge.emulator.mjs",
     "scripts/deploy-functions-serial.mjs",
     "scripts/functions-deploy-reviewed-scope.json",
-    "tests/functions-deploy-serial.test.mjs"
+    "src/modules/whatsapp/MarketingMessagesOwnerPilot.svelte",
+    "src/modules/whatsapp/MarketingMessagesReadiness.svelte",
+    "src/modules/whatsapp/WhatsAppBroadcastCentre.svelte",
+    "tests/functions-deploy-serial.test.mjs",
+    "tests/marketing-messages-owner-pilot.browser.mjs",
+    "tests/mm-owner-pilot-scope.test.mjs"
   ],
   "blobs": {
-    ".github/workflows/deploy-role-claim-functions.yml": "75421db0090d0c8b2e1f5a4f121ff7fd96a4d580",
-    "scripts/deploy-functions-serial.mjs": "72b821517038b80bd0bfcb2a03de0c6929c64b9e",
-    "tests/functions-deploy-serial.test.mjs": "0e70014e37aae333ecc6653a53e4471bca7d5f0d"
-  },
-  "unchangedBlobs": {
-    "functions/src/crm/crmReportingCallable.ts": "a895d5fbedb969bbb2cdbf5d0bc253011f615e50",
-    "functions/src/crm/crmStatusEvidence.ts": "3d7ef2093654cf8f2e270e61057ca887d02a5705",
-    "functions/src/whatsapp/crmLeadContextCallable.ts": "fb0f2ed340b3b41349bd706afbf51bc71155b61d"
+    ".github/workflows/marketing-messages-owner-pilot-validation.yml": "29da46b728cf9ab4faa0ba0b2b14afaba081af2a",
+    "functions/src/whatsapp/exhibitionBroadcastCallable.ts": "5e68a459005c7cd87aa6a4d01739ff4663e2ecc7",
+    "functions/src/whatsapp/marketingMessagesOwnerPilot.ts": "384f6e57ea21306c88c534fc27b734612778da1b",
+    "functions/src/whatsapp/marketingMessagesOwnerPilotRepository.ts": "5a64e963350801096b9cf1f54e044be7ac3e7a58",
+    "functions/src/whatsapp/ownerSignedChallenge.ts": "2a87d29956ebf5be989635540331a11b1553a46e",
+    "functions/src/whatsapp/webhook.ts": "9b543961ba60e24ef2a02dbc691b0216ed4f228f",
+    "functions/test/marketingMessagesOwnerPilot.emulator.mjs": "e9e04ed659bebb38b3f734ea30886c52101e2e99",
+    "functions/test/marketingMessagesOwnerPilot.test.mjs": "c7dc119371a5528bf584433fc7bb3ec21c79215e",
+    "functions/test/marketingMessagesOwnerPilot.transport.mjs": "54d51740cef6a7ecbea08c25289111efc904212d",
+    "functions/test/mmOwnerPilotGraphMock.mjs": "83c485ff4ac828cfba2729f0d6cf77719eb2d829",
+    "functions/test/ownerSignedChallenge.emulator.mjs": "01efa02f31904c1912f35ce728e1ae348f5b4cc1",
+    "scripts/deploy-functions-serial.mjs": "cccbe90374fd4e410e8e871baed7349d093a64f4",
+    "src/modules/whatsapp/MarketingMessagesOwnerPilot.svelte": "480e14768acfee3b0995007e25fe74419cea400e",
+    "src/modules/whatsapp/MarketingMessagesReadiness.svelte": "2feb38e559c1eda5ff15830acdaa51af19fbea04",
+    "src/modules/whatsapp/WhatsAppBroadcastCentre.svelte": "8481b190bcad15e10c6b3dcd9c5a40260bf7e9d3",
+    "tests/functions-deploy-serial.test.mjs": "f98962ac1457dc3cc892b5520a72ac155b7ba06c",
+    "tests/marketing-messages-owner-pilot.browser.mjs": "72d68b7b7ada5c39afd75ab884fbc95dad563085",
+    "tests/mm-owner-pilot-scope.test.mjs": "abaa6527594b661594d76ea1dbc10dd18e0f7621"
   }
 }

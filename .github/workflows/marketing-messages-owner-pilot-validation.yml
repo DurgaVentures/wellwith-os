@@ -1,0 +1,80 @@
+name: Owner-only Marketing Messages pilot
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'functions/src/whatsapp/marketingMessagesOwnerPilot*'
+      - 'functions/src/whatsapp/ownerSignedChallenge.ts'
+      - 'functions/src/whatsapp/webhook.ts'
+      - 'functions/src/whatsapp/exhibitionBroadcastCallable.ts'
+      - 'functions/test/marketingMessagesOwnerPilot*'
+      - 'functions/test/ownerSignedChallenge.emulator.mjs'
+      - 'functions/test/mmOwnerPilotGraphMock.mjs'
+      - 'src/modules/whatsapp/MarketingMessages*'
+      - 'tests/marketing-messages-owner-pilot.browser.mjs'
+      - 'tests/mm-owner-pilot-scope.test.mjs'
+      - '.github/workflows/marketing-messages-owner-pilot-validation.yml'
+permissions:
+  contents: read
+jobs:
+  functions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm --prefix functions install --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: node --test functions/test/marketingMessagesOwnerPilot.test.mjs tests/mm-owner-pilot-scope.test.mjs tests/functions-deploy-serial.test.mjs
+      - run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18592},"auth":{"host":"127.0.0.1","port":18593},"ui":{"enabled":false},"singleProjectMode":true}}' > .mm-pilot-ci.json
+          trap 'rm -f .mm-pilot-ci.json' EXIT
+          npx firebase emulators:exec --config .mm-pilot-ci.json --project demo-mm-owner-pilot --only firestore,auth "GCLOUD_PROJECT=demo-mm-owner-pilot node --test functions/test/marketingMessagesOwnerPilot.emulator.mjs"
+      - run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18594},"ui":{"enabled":false},"singleProjectMode":true}}' > .owner-challenge-ci.json
+          trap 'rm -f .owner-challenge-ci.json' EXIT
+          npx firebase emulators:exec --config .owner-challenge-ci.json --project demo-owner-signed-challenge --only firestore "GCLOUD_PROJECT=demo-owner-signed-challenge node --test functions/test/ownerSignedChallenge.emulator.mjs"
+  registered-transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm --prefix functions install --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - name: Native registered owner callable and HMAC ingress/status (synthetic HTTP mock only)
+        run: |
+          echo '127.0.0.1 graph.facebook.com' | sudo tee -a /etc/hosts >/dev/null
+          getent hosts graph.facebook.com | grep -q '^127.0.0.1 '
+          printf '%s\n' 'WHATSAPP_PHONE_NUMBER_ID=999' 'WHATSAPP_ACCESS_TOKEN=synthetic-fixture' 'WHATSAPP_APP_SECRET=synthetic-webhook-secret' 'WHATSAPP_VERIFY_TOKEN=synthetic-verify-token' > functions/.secret.local
+          export GCLOUD_PROJECT=demo-mm-pilot-transport MM_PILOT_GRAPH_MOCK=1 MM_MOCK_TRACE="$RUNNER_TEMP/mm-pilot-trace.jsonl"
+          export NODE_OPTIONS="--import=file://$PWD/functions/test/mmOwnerPilotGraphMock.mjs"
+          trap 'rm -f functions/.secret.local "$MM_MOCK_TRACE"' EXIT
+          npx firebase emulators:exec --config firebase.json --project demo-mm-pilot-transport --only auth,firestore,functions "node functions/test/marketingMessagesOwnerPilot.transport.mjs"
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/marketing-messages-owner-pilot.browser.mjs
