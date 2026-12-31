@@ -49,6 +49,15 @@ async function selected(db:Firestore,tx:Transaction,uid:string,role:string,s:Sco
  if(!consistent)throw held('Runtime state changed or needs review.');
  return {ref,headRef,root,head,pub,review,isSelected};
 }
+/** Exact read-only active visual graph. Reuses the same immutable manifest
+ * and line-head consistency proof as runtime status. No credentials, private
+ * owner challenge, media bytes or mutable runtime records are returned. */
+export async function inspectActiveVisualCanvasTx(db:Firestore,tx:Transaction,uid:string,role:string,s:Scope,w:string){
+ check(uid,role,s,w);const {root,head,pub,review,isSelected}=await selected(db,tx,uid,role,s,w);
+ if(!isSelected||head?.enabled!==true||root.activationState!=='active'||!integer(head.epoch)||head.epoch<1)throw held('No exact active workflow version. Refresh the list.');
+ return {workflowId:w,publicationVersion:root.activeVersion as number,sourceDraftRevision:root.publishedDraftRevision as number,graphDigest:pub.digest as string,activationEpoch:head.epoch as number,graph:review.graph,readOnly:true as const};
+}
+export async function readActiveVisualCanvas(db:Firestore,uid:string,role:string,s:Scope,w:string){return db.runTransaction(tx=>inspectActiveVisualCanvasTx(db,tx,uid,role,s,w),{readOnly:true});}
 const releaseAvailable=()=>VISUAL_OWNER_PILOT_RELEASE_ENABLED;
 export async function readVisualRuntimeStatus(db:Firestore,uid:string,role:string,s:Scope,w:string,expectedVersion?:number,expectedDigest?:string,merchantKeyAccess?:()=>string){
  check(uid,role,s,w);if(expectedVersion!==undefined&&(!integer(expectedVersion)||expectedVersion<1||!hex(expectedDigest)))throw invalid();
