@@ -60,9 +60,10 @@ try{
  const stop=await call(owner,{action:'stopOwnerTest',requestId:randomUUID(),confirmed:true,...cmd,expectedEpoch:3});assert.equal(stop.status,200,JSON.stringify(stop.body));assert.equal(stop.body.result.ownerTestState,'off');
  await setTimeout(1400);await send(msg(recipient,'After stop'));assert.equal(messages().length,4);assert.equal((await head.get()).get('enabled'),false);
 
- const legacyId=randomUUID(),legacyAt=Timestamp.fromMillis(Date.now()-10000);
+ assert.equal((await db.collection('leads').where('mobile','==','9000000001').get()).empty,true,'No owner lead before deliberate legacy fixture');
+ const legacyId=randomUUID();
  await db.doc('whatsappWorkflowDrafts/'+legacyId).set({status:'draft',revision:1,definition:{trigger:{kind:'message_received',match:'',template:''},requireConsent:false,steps:[{kind:'create_crm_lead',value:'default',language:''}]}});
- await gate.set({enabled:true,version:2,draftId:legacyId,draftRevision:1,enabledBy:'fixture-owner',enabledAt:legacyAt});
+ const legacyAt=Timestamp.now();await gate.set({enabled:true,version:2,draftId:legacyId,draftRevision:1,enabledBy:'fixture-owner',enabledAt:legacyAt});
  // Deterministic delivery-race fixture: signed webhook evidence already stored
  // when the independent legacy trigger runs after a legacy gate re-enable.
  const fixtureMarked=async (body,marker)=>{
@@ -74,7 +75,7 @@ try{
  await setTimeout(1100);const ordinary=await send(msg('919000000005','WW OWNER VERIFY '+'f'.repeat(32)));
  await waitFor(async()=>{const d=await db.doc('whatsappWorkflowRuns/'+sha(cid(ordinary.from)+':'+mid(ordinary.id))).get();return d.exists?d:null;},'ordinary signed customer unaffected');
  assert.equal((await db.collection('leads').where('mobile','==','9000000005').get()).size,1);
- await setTimeout(2500);assert.equal((await db.collection('leads').where('mobile','==','9000000001').get()).empty,true);
- assert.equal((await db.doc('whatsappWorkflowRuns/'+sha(cid(recipient)+':'+raceNonce)).get()).exists,false);assert.equal((await db.doc('whatsappWorkflowRuns/'+sha(cid(recipient)+':'+raceVisual)).get()).exists,false);assert.equal(messages().length,4);
+ await setTimeout(2500);assert.equal((await db.doc('whatsappWorkflowRuns/'+sha(cid(recipient)+':'+raceNonce)).get()).exists,false,'Exact owner nonce exclusion');assert.equal((await db.doc('whatsappWorkflowRuns/'+sha(cid(recipient)+':'+raceVisual)).get()).exists,false,'Exact owner visual marker exclusion');
+ assert.equal((await db.collection('leads').where('mobile','==','9000000001').get()).empty,true,'No owner lead after legacy fixture');assert.equal(messages().length,4);
  console.log('Actual registered owner Auth, signed nonce, exact MP4 upload and button navigation loop, other recipients/replay/STOP excluded, no real provider calls passed.');
 }finally{await db.terminate();await deleteApp(app)}
