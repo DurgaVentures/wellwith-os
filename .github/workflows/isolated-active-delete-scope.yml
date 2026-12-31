@@ -1,0 +1,23 @@
+name: Detached exact active/delete function closure
+on:
+  push:
+    branches: ['dot/validation-active-delete-reverse-scope']
+permissions:
+  contents: read
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          node --input-type=module <<'NODE'
+          import {readFileSync,readdirSync} from 'node:fs';import {resolve,dirname,relative} from 'node:path';
+          const root=resolve('functions/src'),files=[];const walk=dir=>{for(const e of readdirSync(dir,{withFileTypes:true})){const p=resolve(dir,e.name);if(e.isDirectory())walk(p);else if(e.name.endsWith('.ts'))files.push(p);}};walk(root);
+          const src=new Map(files.map(p=>[p,readFileSync(p,'utf8')]));
+          for(const [label,names] of [['active',['whatsapp/automationWorkflowDrafts.ts','whatsapp/visualRuntimeControl.ts']],['delete',['whatsapp/automationWorkflowDrafts.ts','whatsapp/automationWorkflowPublication.ts','whatsapp/automationWorkflowPermanentDelete.ts']]]){
+            const changed=new Set(names.map(p=>resolve(root,p)));let grew=true;while(grew){grew=false;for(const [p,s] of src){if(changed.has(p)||relative(root,p)==='index.ts')continue;for(const m of s.matchAll(/(?:from\s+|import\s*\(\s*)['"](\.[^'"]+)['"]/g)){if(changed.has(resolve(dirname(p),m[1].replace(/\.js$/,'.ts')))){changed.add(p);grew=true;break;}}}}
+            const fn=[...changed].flatMap(p=>[...(src.get(p)??'').matchAll(/export\s+const\s+(\w+)\s*=\s*on(?:Call|Request|DocumentCreated|DocumentUpdated|DocumentWritten|Schedule)\s*\(/g)].map(m=>m[1])).sort();console.log(label+' closure '+JSON.stringify(fn));
+          }
+          NODE
