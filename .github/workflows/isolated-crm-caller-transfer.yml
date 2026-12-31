@@ -24,7 +24,7 @@ jobs:
       - run: npm --prefix functions run build
       - run: npm run check
       - run: npm install --no-save --no-package-lock playwright-core@1.51.1
-      - run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/crm-caller-roster-b.browser.mjs
+      - run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/crm-caller-transfer.browser.mjs
       - run: node --test tests/crm-caller-transfer.isolated-scope.test.mjs
       - run: npm install -g firebase-tools@15.38.1
       - run: |
