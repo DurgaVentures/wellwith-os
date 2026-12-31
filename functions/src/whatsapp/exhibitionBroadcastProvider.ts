@@ -6,22 +6,22 @@ import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 import {createHash} from 'node:crypto';
 import {broadcastImageDigest,type BroadcastImageBinding} from './exhibitionBroadcastImage.js';
 const graph='https://graph.facebook.com/v27.0/';
-export type BroadcastTemplateDiagnostic={catalogueMatches:number;componentTypes:string[];headerFormat:string;parameterFormat:string;buttonCount:number;buttonType:string;buttonLabel:string;installOriginMatches:boolean;installPathMatches:boolean;installQueryMatches:boolean;installFragmentEmpty:boolean};
+export type BroadcastTemplateDiagnostic={catalogueMatches:number;templateName:string;componentTypes:string[];headerFormat:string;parameterFormat:string;buttonCount:number;buttonType:string;buttonLabel:string;installOriginMatches:boolean;installPathMatches:boolean;installQueryMatches:boolean;installFragmentEmpty:boolean};
 const known=(v:unknown,options:string[])=>typeof v==='string'&&options.includes(v)?v:'unknown';
-function describeBroadcastTemplate(catalog:any):BroadcastTemplateDiagnostic{
- const matches=Array.isArray(catalog?.data)?catalog.data.filter((x:any)=>x?.name===EXHIBITION_INSTALL_TEMPLATE.name&&x.language===EXHIBITION_INSTALL_TEMPLATE.language):[];
+function describeBroadcastTemplate(catalog:any,selectedId?:string):BroadcastTemplateDiagnostic{
+ const matches=Array.isArray(catalog?.data)?catalog.data.filter((x:any)=>selectedId===undefined?x?.name===EXHIBITION_INSTALL_TEMPLATE.name&&x.language===EXHIBITION_INSTALL_TEMPLATE.language:x?.id===selectedId):[];
  const x=matches.length===1?matches[0]:null,parts=Array.isArray(x?.components)?x.components:[],buttons=parts.find((v:any)=>v?.type==='BUTTONS')?.buttons,b=Array.isArray(buttons)&&buttons.length===1?buttons[0]:null;
  let u:URL|null=null;try{if(typeof b?.url==='string'&&b.url.length<=2048)u=new URL(b.url);}catch{}
  const expected=new URL(EXHIBITION_INSTALL_TEMPLATE.url);
- return {catalogueMatches:matches.length,componentTypes:parts.slice(0,10).map((v:any)=>known(v?.type,['BODY','HEADER','FOOTER','BUTTONS'])),headerFormat:known(parts.find((v:any)=>v?.type==='HEADER')?.format,['TEXT','IMAGE','VIDEO','DOCUMENT','LOCATION']),parameterFormat:x?.parameter_format==null?'omitted':known(x.parameter_format,['POSITIONAL','NAMED']),buttonCount:Array.isArray(buttons)?buttons.length:0,buttonType:known(b?.type,['URL','QUICK_REPLY','PHONE_NUMBER','COPY_CODE','FLOW']),buttonLabel:typeof b?.text==='string'&&b.text.length<=40&&!/[\x00-\x1F\x7F]/.test(b.text)?b.text:'',installOriginMatches:u?.origin===expected.origin,installPathMatches:u?.pathname===expected.pathname,installQueryMatches:u?.search===expected.search,installFragmentEmpty:u?.hash===''};
+ return {catalogueMatches:matches.length,templateName:exhibitionTemplateDefinition(x?.name)?.name??'',componentTypes:parts.slice(0,10).map((v:any)=>known(v?.type,['BODY','HEADER','FOOTER','BUTTONS'])),headerFormat:known(parts.find((v:any)=>v?.type==='HEADER')?.format,['TEXT','IMAGE','VIDEO','DOCUMENT','LOCATION']),parameterFormat:x?.parameter_format==null?'omitted':known(x.parameter_format,['POSITIONAL','NAMED']),buttonCount:Array.isArray(buttons)?buttons.length:0,buttonType:known(b?.type,['URL','QUICK_REPLY','PHONE_NUMBER','COPY_CODE','FLOW']),buttonLabel:typeof b?.text==='string'&&b.text.length<=40&&!/[\x00-\x1F\x7F]/.test(b.text)?b.text:'',installOriginMatches:u?.origin===expected.origin,installPathMatches:u?.pathname===expected.pathname,installQueryMatches:u?.search===expected.search,installFragmentEmpty:u?.hash===''};
 }
 export class BroadcastTemplateReadError extends Error{constructor(readonly reason:string,readonly diagnostic?:BroadcastTemplateDiagnostic){super(reason);}}
 /** Owner review only. If strict provider query was rejected, project the
  * ordinary known catalogue shape. This read never qualifies a template. */
-export async function diagnoseBroadcastTemplate(token:string,fetcher=fetch){
+export async function diagnoseBroadcastTemplate(token:string,fetcher=fetch,selectedId?:string){
  if(!token)return undefined;
  try{const u=new URL(graph+WHATSAPP_BUSINESS_ACCOUNT_ID+'/message_templates');u.searchParams.set('fields','id,name,status,category,language,components,rejected_reason');u.searchParams.set('limit','100');
- const r=await fetcher(u,{headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(20000)});if(!r.ok)return undefined;return describeBroadcastTemplate(await r.json());}catch{return undefined;}
+ const r=await fetcher(u,{headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(20000)});if(!r.ok)return undefined;return describeBroadcastTemplate(await r.json(),selectedId);}catch{return undefined;}
 }
 export async function readExactBroadcastTemplate(token:string,fetcher=fetch,selectedId?:string){
  if(!token)throw new BroadcastTemplateReadError('provider_not_configured');
@@ -31,7 +31,7 @@ export async function readExactBroadcastTemplate(token:string,fetcher=fetch,sele
  let catalog:any;try{catalog=await r.json();}catch{throw new BroadcastTemplateReadError('provider_catalog_invalid');}
  const selected=selectedId===undefined?EXHIBITION_INSTALL_TEMPLATE.name:Array.isArray(catalog?.data)&&!catalog?.paging?.next?catalog.data.find((x:any)=>x?.id===selectedId)?.name:null;
  if(!exhibitionTemplateDefinition(selected))throw new BroadcastTemplateReadError('provider_exact_template_not_unique');
- const mismatch=exhibitionInstallTemplateCatalogReason(catalog,selected);if(mismatch)throw new BroadcastTemplateReadError(mismatch,describeBroadcastTemplate(catalog));
+ const mismatch=exhibitionInstallTemplateCatalogReason(catalog,selected);if(mismatch)throw new BroadcastTemplateReadError(mismatch,describeBroadcastTemplate(catalog,selectedId));
  const t=catalog.data.find((x:any)=>x.name===selected&&x.language===exhibitionTemplateDefinition(selected)!.language);if(selectedId!==undefined&&t.id!==selectedId)throw new BroadcastTemplateReadError('provider_exact_template_not_unique');
  const templateDigest=createHash('sha256').update(JSON.stringify([t.id,t.name,t.language,t.category,t.status,t.parameter_format??'POSITIONAL',t.components])).digest('hex');
  // Provider approval/example shape is checked above. The selected image is

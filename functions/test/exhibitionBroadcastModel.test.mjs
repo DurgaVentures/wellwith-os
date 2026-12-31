@@ -28,7 +28,7 @@ test('exact approved dynamic variable choice; unverified arbitrary body/source o
  assert.equal(mapVerifiedBroadcastVariables(template,'exhibitions_all',[{index:1,source:'owner_custom_text'}],'Bangalore Jathre').ready,false);assert.equal(inspectBroadcastTemplateVariables(template,'customers_all').supported,false);
  assert.equal(inspectBroadcastTemplateVariables({...template,body:'other {{1}} {{2}}'},'exhibitions_all').supported,false);assert.equal(BROADCAST_RUNTIME_ENABLED,true);assert.equal(BROADCAST_CAMPAIGN_WRITES_ENABLED,false);
 });
-import {readExactBroadcastTemplate,sendExactBroadcastMessage} from '../lib/whatsapp/exhibitionBroadcastProvider.js';
+import {readExactBroadcastTemplate,sendExactBroadcastMessage,diagnoseBroadcastTemplate} from '../lib/whatsapp/exhibitionBroadcastProvider.js';
 import {rehearseExhibitionInstallTemplate} from '../lib/whatsapp/exhibitionInstallTemplateDraft.js';
 test('last-second STOP after provider catalogue GET suppresses the claimed attempt without POST or retry',async()=>{
  let gets=0,posts=0;const fetcher=async(_url,opts)=>{if(opts.method==='POST'){posts++;throw Error('Unexpected POST');}gets++;return new Response(JSON.stringify({data:[{...rehearseExhibitionInstallTemplate(),id:'99',status:'APPROVED'}]}),{status:200});};
@@ -46,3 +46,13 @@ test('immutable approved send window differs from review expiry, no missing, ext
 });
 
 test('New Year offer maps only the approved exhibition name variable',()=>{const t={...NEW_YEAR_EXHIBITION_TEMPLATE,status:'APPROVED'};assert.equal(inspectBroadcastTemplateVariables(t,'exhibitions_selected').supported,true);assert.equal(inspectBroadcastTemplateVariables({...t,body:t.body+' {{2}}'},'exhibitions_selected').supported,false);assert.equal(inspectBroadcastTemplateVariables(t,'store').supported,false);const m=mapVerifiedBroadcastVariables(t,'exhibitions_all',[{index:1,source:'exhibition_name'}],'Bangalore Jathre');assert.equal(m.ready,true);assert.ok(m.preview.includes('Bangalore Jathre Exhibition'));});
+
+test('New Year diagnostic uses selected provider ID, never the unrelated install template',async()=>{
+ const install={...rehearseExhibitionInstallTemplate(),id:'99',status:'APPROVED'};
+ const offer={name:NEW_YEAR_EXHIBITION_TEMPLATE.name,id:'100',language:'en',category:'MARKETING',status:'APPROVED',parameter_format:'POSITIONAL',components:[{type:'HEADER',format:'IMAGE'},{type:'BODY',text:NEW_YEAR_EXHIBITION_TEMPLATE.body},{type:'BUTTONS',buttons:[{type:'URL',text:'Order Now',url:'https://store.wellwithkarnataka.in/'}]}]};
+ const fetcher=async()=>new Response(JSON.stringify({data:[install,offer]}),{status:200});
+ await assert.rejects(readExactBroadcastTemplate('synthetic',fetcher,'100'),e=>e.reason==='provider_template_order_button_mismatch'&&e.diagnostic.templateName===offer.name&&e.diagnostic.buttonType==='URL'&&e.diagnostic.buttonLabel==='Order Now');
+ assert.equal((await diagnoseBroadcastTemplate('synthetic',fetcher,'100')).buttonLabel,'Order Now');
+ assert.equal((await diagnoseBroadcastTemplate('synthetic',fetcher,'99')).buttonLabel,'Install App');
+ assert.equal((await diagnoseBroadcastTemplate('synthetic',fetcher,'101')).catalogueMatches,0);
+});
