@@ -13,6 +13,9 @@ on:
       - 'tests/whatsapp-reviewed-templates.browser.mjs'
       - 'functions/src/whatsapp/exhibitionBroadcast*.ts'
       - 'functions/src/whatsapp/newYearExhibitionAudience.ts'
+      - 'functions/src/whatsapp/ownerFutureOffersAttestation*.ts'
+      - 'functions/test/ownerFutureOffersAttestation.emulator.mjs'
+      - 'tests/owner-future-offers-scope.test.mjs'
       - 'functions/test/newYearExhibitionAudience.emulator.mjs'
       - 'functions/src/whatsapp/reusableBroadcast*.ts'
       - 'functions/src/whatsapp/marketingMessagesTransport.ts'
@@ -42,6 +45,7 @@ jobs:
           node-version: '22'
       - run: npm --prefix functions install --no-audit --no-fund
       - run: npm --prefix functions run build
+      - run: node tests/owner-future-offers-scope.test.mjs
       - run: node --test functions/test/exhibitionInstallTemplateDraft.test.mjs functions/test/exhibitionInstallAudiencePreviewPlan.test.mjs functions/test/exhibitionInstallReview.test.mjs functions/test/exhibitionInstallCrossEventReview.test.mjs functions/test/exhibitionBroadcastModel.test.mjs functions/test/exhibitionBroadcastRosterCounts.test.mjs functions/test/exhibitionBroadcastPaperBatch.test.mjs functions/test/exhibitionBroadcastPhysicalPaper.test.mjs
       - run: npm ci --no-audit --no-fund
       - run: npm run check
@@ -53,6 +57,10 @@ jobs:
         run: |
           printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18496},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/broadcast-roster.json
           ./node_modules/.bin/firebase emulators:exec --config /tmp/broadcast-roster.json --project demo-broadcast-roster --only firestore "GCLOUD_PROJECT=demo-broadcast-roster node --test functions/test/exhibitionBroadcastRosterReader.emulator.mjs"
+      - name: Isolated exact owner future-offers receipt, one action only
+        run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18496},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/future-offers.json
+          ./node_modules/.bin/firebase emulators:exec --config /tmp/future-offers.json --project demo-owner-future-offers --only firestore "GCLOUD_PROJECT=demo-owner-future-offers node --test functions/test/ownerFutureOffersAttestation.emulator.mjs"
       - name: Isolated exact New Year read-only audience
         run: |
           printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18496},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/new-year-audience.json
