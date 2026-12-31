@@ -52,7 +52,7 @@ async function api(path: string, method: 'GET' | 'POST', body?: Record<string, u
 export const createCustomerCheckoutOrder = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [keyId, keySecret] },
   async request => {
-    if(request.data?.action==='newYearReview'||request.data?.action==='newYearSave'){
+    if(request.data?.action==='newYearReview'||request.data?.action==='newYearSave'||request.data?.action==='newYearUpgradeSave'){
       const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in first.');
       return manageNewYearOffer(getFirestore(),uid,request.data);
     }
@@ -74,8 +74,9 @@ export const createCustomerCheckoutOrder = onCall(
       const db=getFirestore(),r=await reserveNewYearOrder(db,customerId,{items:input,expectedAmountPaise:request.data?.expectedAmountPaise,addressLine,city,state,pincode,deliveryName});
       let gatewayOrderId=r.existingGatewayOrderId;
       if(!newYearWindow(Date.now()))throw new HttpsError('failed-precondition','New Year offer expired.');
-      if(!gatewayOrderId){const gateway=await api('orders','POST',{amount:70000,currency:'INR',receipt:r.orderId,notes:{internalOrderId:r.orderId,customerId,offerId:'new_year_2027'}});await settleNewYearGateway(db,r.orderId,r.proof.digest,gateway);gatewayOrderId=String(gateway.id);}
-      return {internalOrderId:r.orderId,razorpayOrderId:gatewayOrderId,amount:70000,currency:'INR',keyId:keyId.value(),customerName:r.customerName,customerMobile:r.customerMobile,offerExpiresAtMs:NEW_YEAR_END};
+      if(!gatewayOrderId){const gateway=await api('orders','POST',{amount:r.amountPaise,currency:'INR',receipt:r.orderId,notes:{internalOrderId:r.orderId,customerId,offerId:'new_year_2027'}});await settleNewYearGateway(db,r.orderId,r.proof.digest,gateway);gatewayOrderId=String(gateway.id);}
+      if(!newYearWindow(Date.now()))throw new HttpsError('failed-precondition','New Year offer expired. Existing payment evidence remains available for review.');
+      return {internalOrderId:r.orderId,razorpayOrderId:gatewayOrderId,amount:r.amountPaise,currency:'INR',keyId:keyId.value(),customerName:r.customerName,customerMobile:r.customerMobile,offerExpiresAtMs:NEW_YEAR_END};
     }
     const quantities = new Map<string, number>();
     for (const item of input) {
@@ -171,7 +172,7 @@ export const verifyCustomerCheckoutPayment = onCall(
         String(payment.currency) !== 'INR' || String(payment.status) !== 'captured') {
       throw new HttpsError('failed-precondition', 'Payment is not captured for the exact order amount. If money was debited, contact WELLWITH.');
     }
-    if(order.newYearOffer){const gateway=await api('orders/'+encodeURIComponent(gatewayOrderId),'GET');if(gateway.id!==gatewayOrderId||gateway.amount!==70000||gateway.currency!=='INR'||gateway.receipt!==internalId||payment.id!==paymentId)throw new HttpsError('failed-precondition','New Year payment requires review.');}
+    if(order.newYearOffer){const gateway=await api('orders/'+encodeURIComponent(gatewayOrderId),'GET');if(gateway.id!==gatewayOrderId||gateway.amount!==Number(order.newYearOffer.amountPaise)||gateway.currency!=='INR'||gateway.receipt!==internalId||payment.id!==paymentId)throw new HttpsError('failed-precondition','New Year payment requires review.');}
     const resultStatus = await db.runTransaction(async tx => {
       const latest = await tx.get(ref);
       const customerLatest = await tx.get(customerRef);
@@ -262,7 +263,7 @@ export const razorpayCustomerWebhook = onRequest(
       const found=await getFirestore().collection('customerStoreOrders').where('payment.orderId','==',String(payment.order_id)).limit(2).get();
       if(found.docs.some(d=>!!d.get('newYearOffer'))){
         if(found.size!==1){res.status(200).send('Review required');return;}
-        try{const checked=await api('payments/'+encodeURIComponent(String(payment.id)),'GET');const gateway=await api('orders/'+encodeURIComponent(String(payment.order_id)),'GET');if(String(checked.id)!==String(payment.id)||String(checked.order_id)!==String(payment.order_id)||checked.status!=='captured'||checked.amount!==70000||checked.currency!=='INR'||checked.created_at!==payment.created_at||gateway.id!==payment.order_id||gateway.amount!==70000||gateway.currency!=='INR'||gateway.receipt!==found.docs[0].id){res.status(200).send('Review required');return;}}
+        try{const checked=await api('payments/'+encodeURIComponent(String(payment.id)),'GET');const gateway=await api('orders/'+encodeURIComponent(String(payment.order_id)),'GET');if(String(checked.id)!==String(payment.id)||String(checked.order_id)!==String(payment.order_id)||checked.status!=='captured'||checked.amount!==Number(found.docs[0].get('newYearOffer.amountPaise'))||checked.currency!=='INR'||checked.created_at!==payment.created_at||gateway.id!==payment.order_id||gateway.amount!==Number(found.docs[0].get('newYearOffer.amountPaise'))||gateway.currency!=='INR'||gateway.receipt!==found.docs[0].id){res.status(200).send('Review required');return;}}
         catch{res.status(503).send('Try again');return;}
       }
     }

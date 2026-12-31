@@ -5,10 +5,12 @@
  import {auth,functions} from '../../services/firebase/client';
  import {COMMUNICATION_WORDING,STORE_COMMUNICATION_VERSION,type StoreCommunicationChoices} from '../../../functions/src/customerStore/communicationPreferenceWording';
  import {disableStorePush,enableStorePush,readStorePush,requestStorePushPermission,registerAllowedStorePush,sendStorePushTest} from './customerPush';
- let {uid,profile=false,onboarding=false,onFeedback,children}:{uid:string;profile?:boolean;onboarding?:boolean;onFeedback?:()=>void;children?:Snippet}=$props();
+ type StoreOffer={productName:string;imageUrl:string;endsAtMs:number;quantity:number;maxQuantity:number;reserved:boolean};
+ let {uid,profile=false,onboarding=false,onFeedback,children,offer=null,offerPending=false,autoOffer=false,offerPrompt=0,onApplyOffer,onOfferNotice}:{uid:string;profile?:boolean;onboarding?:boolean;onFeedback?:()=>void;children?:Snippet;offer?:StoreOffer|null;offerPending?:boolean;autoOffer?:boolean;offerPrompt?:number;onApplyOffer?:()=>boolean;onOfferNotice?:(message:string)=>void}=$props();
  type Saved={version:number;revision:number;recorded:boolean;choices:StoreCommunicationChoices;whatsappVerification:string};
  const empty=():StoreCommunicationChoices=>({appOrder:false,appOffers:false,whatsappService:false,whatsappOffers:false});
  let saved=$state<Saved|null>(null),choices=$state<StoreCommunicationChoices>(empty()),busy=$state(false),loading=$state(true),error=$state(''),notice=$state(''),skipped=$state(false);
+ let offerSkipped=$state(false),offerManualOpen=$state(false),offerTermsAccepted=$state(false),offerNotifications=$state(false),offerSessionReady=$state(false);let lastOfferPrompt=0;
  let withdrew=$state(false),onboardingSelected=$state(false),needsReview=$state(false);let customize=$state(false),deviceOn=$state<boolean|null>(null),deviceBusy=$state(false);let disposed=false;
  const allChecked=$derived(Object.values(choices).every(Boolean));
  const someChecked=$derived(Object.values(choices).some(Boolean));
@@ -16,7 +18,22 @@
  async function allChanged(event:Event){const checked=(event.currentTarget as HTMLInputElement).checked;if(!current()||busy)return;const permission=checked?requestStorePushPermission().catch(()=>false):undefined;choices=checked?{appOrder:true,appOffers:true,whatsappService:true,whatsappOffers:true}:empty();await save(!checked,permission);}
  function saveCustomized(){if(!current()||busy)return;const permission=choices.appOrder?requestStorePushPermission().catch(()=>false):undefined;void save(false,permission);}
  const current=()=>!disposed&&auth?.currentUser?.uid===uid;
- const visible=$derived(onboarding&&!profile&&!skipped&&!loading&&saved!==null&&!saved.recorded);
+ const offerVisible=$derived(offerSessionReady&&!!offer&&!profile&&(offerManualOpen||(autoOffer&&!offerSkipped)));
+ const visible=$derived(onboarding&&!profile&&!skipped&&!loading&&saved!==null&&!saved.recorded&&!offerPending&&!offerVisible&&!offer);
+ const offerDeferKey=()=>`wellwith-new-year-offer-v1:${uid}`;
+ $effect(()=>{if(offerPrompt!==lastOfferPrompt){lastOfferPrompt=offerPrompt;if(offerPrompt>0&&offer){offerManualOpen=true;offerTermsAccepted=false;offerNotifications=false;}}});
+ $effect(()=>{if(!offer&&offerManualOpen){offerManualOpen=false;offerTermsAccepted=false;offerNotifications=false;}});
+ function dismissOffer(){offerSkipped=true;offerManualOpen=false;offerTermsAccepted=false;offerNotifications=false;try{sessionStorage.setItem(offerDeferKey(),'1');}catch{}later();}
+ function presentOffer(node:HTMLDialogElement){try{sessionStorage.setItem(offerDeferKey(),'1');}catch{}const action=presentOnboarding(node);return {destroy(){action.destroy();offerSkipped=true;offerManualOpen=false;offerTermsAccepted=false;offerNotifications=false;}};}
+ function cancelOffer(event:Event){event.preventDefault();dismissOffer();}
+ function applyOffer(){
+  if(!current()||!offer||!offerTermsAccepted||!onApplyOffer)return;
+  const subscribe=offerNotifications&&saved!==null&&!saved.recorded&&!busy;
+  if(!onApplyOffer())return;
+  dismissOffer();
+  if(subscribe){const permission=requestStorePushPermission().catch(()=>false);choices={appOrder:true,appOffers:true,whatsappService:true,whatsappOffers:true};void save(false,permission).then(()=>{if(!current())return;if(saved?.recorded&&Object.values(saved.choices).every(Boolean))onOfferNotice?.(notice||'Communication choices saved. WhatsApp verification is separate.');else onOfferNotice?.('Offer applied. Communication choices were not confirmed; you can review them in Account.');});}
+ }
+
  const deferKey=()=>`wellwith-store-communication-defer-v${STORE_COMMUNICATION_VERSION}:${uid}`;
  // This is a same-tab UI deferral, never a consent record.
  function later(){skipped=true;try{sessionStorage.setItem(deferKey(),'1');}catch{}}
@@ -88,7 +105,7 @@
  async function testDevice(){if(!current()||deviceOn!==true||!saved?.choices.appOrder||busy||deviceBusy)return;deviceBusy=true;notice='';error='';try{await sendStorePushTest();if(current())notice='Test accepted by the notification service. Check your device alerts.';}catch(e){if(current())error=e instanceof Error?e.message:'Test delivery was not confirmed.';}finally{if(current())deviceBusy=false;}}
  async function disableDevice(){if(!current()||deviceBusy||busy)return;deviceBusy=true;error='';try{await disableStorePush();if(current())deviceOn=false;}catch{if(current())error='Could not confirm device registration removal. Please retry.';}finally{if(current())deviceBusy=false;}}
  $effect(()=>{if(profile&&needsReview&&!busy&&!loading){needsReview=false;void load();}});
- onMount(()=>{try{skipped=sessionStorage.getItem(deferKey())==='1';}catch{}void load();return()=>{disposed=true;};});
+ onMount(()=>{try{skipped=sessionStorage.getItem(deferKey())==='1';offerSkipped=sessionStorage.getItem(offerDeferKey())==='1';}catch{}offerSessionReady=true;void load();return()=>{disposed=true;};});
 </script>
 
 {#snippet fields()}
@@ -110,7 +127,21 @@
  <p class="choice-note">{COMMUNICATION_WORDING.duration} <a href="?store=1&amp;policy=privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a></p>
 {/snippet}
 
-{#if visible}
+{#if offerVisible&&offer}
+ <dialog class="communication-onboarding new-year-offer-dialog" aria-label="WELLWITH New Year offer" use:presentOffer oncancel={cancelOffer} onkeydown={(event)=>{if(event.key==='Escape'){event.preventDefault();dismissOffer();}}}>
+   <div class="onboarding-head"><div class="offer-date">NEW YEAR · JAN 1 ONLY</div><button type="button" class="onboarding-close" aria-label="Close New Year offer" onclick={dismissOffer}>×</button></div>
+   <div class="offer-product">{#if offer.imageUrl}<img src={offer.imageUrl} alt={offer.productName}/>{/if}<div><h2>{offer.productName}</h2><strong class="offer-price">₹700 <small>each</small></strong><p>{offer.quantity} {offer.quantity===1?'bottle':'bottles'} · ₹{(offer.quantity*700).toLocaleString('en-IN')} total · prepaid online</p></div></div>
+   <div class="offer-benefits"><strong>🎁 One FREE gift</strong><strong>🚚 FREE home delivery</strong></div>
+   <p class="choice-note">One promotional order per verified customer. {#if offer.reserved}Original reserved quantity remains locked.{:else}Up to {offer.maxQuantity} {offer.maxQuantity===1?'bottle':'bottles'} in this order.{/if} One free gift per order. Ends 1 January 2027, midnight IST. Regular purchases are separate.</p>
+   <label class="onboarding-choice offer-terms"><input type="checkbox" bind:checked={offerTermsAccepted}/><span><strong>I accept these offer terms.</strong><small><a href="?store=1&amp;policy=terms" target="_blank" rel="noopener noreferrer">Store Terms</a> · <a href="?store=1&amp;policy=privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a></small></span></label>
+   {#if saved&&!saved.recorded}
+    <label class="onboarding-choice offer-notifications"><input type="checkbox" bind:checked={offerNotifications} disabled={busy}/><span><strong>Optional: I agree to receive WELLWITH order updates, offers and reorder reminders through WhatsApp and app notifications.</strong><small>App includes payment, delivery and support alerts; WhatsApp includes invoices and service updates. Device permission and WhatsApp verification are separate.</small></span></label>
+   {:else if saved?.recorded}<p class="choice-note">Your existing communication choices stay unchanged. Manage them in Account.</p>
+   {:else}<p class="choice-note">You can apply the offer without changing communication choices. Review them in Account.</p>{/if}
+   <button type="button" class="onboarding-continue" disabled={!offerTermsAccepted} onclick={applyOffer}>OK · Apply ₹700 offer</button>
+   <button type="button" class="decline-link" onclick={dismissOffer}>Not now</button>
+ </dialog>
+{:else if visible}
  <dialog class="communication-onboarding" aria-label="WELLWITH offers and updates" use:presentOnboarding oncancel={cancelOnboarding} onkeydown={(event)=>{if(event.key==='Escape'){event.preventDefault();later();}}}>
    <div class="onboarding-head"><div class="onboarding-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></div><button type="button" class="onboarding-close" aria-label="Close and continue shopping" onclick={later}>×</button></div>
    <h2>Stay updated with WELLWITH</h2>
@@ -141,6 +172,7 @@
  </section>
 {/if}
 <style>
+ .new-year-offer-dialog[open]{gap:8px;padding:15px}.offer-date{font-size:11px;font-weight:800;letter-spacing:.06em;color:#17634b}.offer-product{display:flex;align-items:center;gap:12px}.offer-product img{width:70px;height:86px;object-fit:contain;border-radius:10px;background:#f5f8f4}.offer-product h2{font-size:18px}.offer-product p{font-size:12px;margin:2px 0;color:#53645c}.offer-price small{font-size:14px}.offer-price{display:block;font-size:30px;line-height:1.15;color:#17634b}.offer-benefits{display:flex;gap:8px;flex-wrap:wrap;font-size:12px;color:#17634b}.offer-terms{padding:7px!important;border-color:#17634b!important}.offer-notifications{padding:7px!important}.offer-notifications strong{font-size:12px!important}.offer-notifications small{font-size:11px!important}.offer-terms a{color:#17634b;text-decoration:underline}.new-year-offer-dialog .choice-note{font-size:11px}.new-year-offer-dialog .decline-link{min-height:40px;padding:4px 12px}
  .communication-card{padding:clamp(16px,3vw,24px);display:grid;gap:12px}
  .communication-card{background:white;color:#17342b;border:1px solid #dce7df;border-radius:16px;margin:14px 0;box-shadow:0 8px 25px #183c2710}
  .communication-icon{display:grid;place-items:center;width:40px;height:40px;border-radius:13px;background:#e5f2ea;color:#17634b;font-weight:800}

@@ -1,7 +1,7 @@
 name: New Year website offer validation
 on:
   pull_request:
-    paths: ['functions/src/customerStore/**','functions/test/newYearStoreOffer*','src/modules/customerStore/CustomerStore.svelte','src/modules/marketing/SalesRecommendations.svelte','tests/customer-store-new-year.browser.mjs','tests/new-year-store-offer-scope.test.mjs','.github/workflows/new-year-store-offer-validation.yml']
+    paths: ['functions/src/customerStore/**','functions/test/newYearStoreOffer*','src/modules/customerStore/CustomerStore.svelte','src/modules/customerStore/CustomerCommunicationPreferences.svelte','src/modules/marketing/SalesRecommendations.svelte','tests/customer-store-new-year.browser.mjs','tests/new-year-store-offer-scope.test.mjs','.github/workflows/new-year-store-offer-validation.yml']
   push:
     branches: [main]
     paths: ['functions/src/customerStore/**','functions/test/newYearStoreOffer*','src/modules/customerStore/CustomerStore.svelte','src/modules/marketing/SalesRecommendations.svelte','tests/customer-store-new-year.browser.mjs','tests/new-year-store-offer-scope.test.mjs','.github/workflows/new-year-store-offer-validation.yml']
@@ -31,7 +31,7 @@ jobs:
           import {readFileSync,writeFileSync} from 'node:fs';import assert from 'node:assert/strict';
           const expr="(process.env.GCLOUD_PROJECT==='demo-new-year-store-transport'&&process.env.NEW_YEAR_MOCK==='1'?Date.parse('2026-12-31T18:31:00Z'):Date.now())";
           const f='functions/lib/customerStore/newYearStoreOffer.js',a=readFileSync(f,'utf8');assert.match(a,/Date\.now\(\)/);writeFileSync(f,a.replaceAll('Date.now()',expr));
-          const r='functions/lib/customerStore/razorpay.js',b=readFileSync(r,'utf8');assert.match(b,/newYearWindow.*Date.now\(\)/);writeFileSync(r,b.replace(/(newYearWindow[^\n]*?)Date\.now\(\)/,'$1'+expr));
+          const r='functions/lib/customerStore/razorpay.js',b=readFileSync(r,'utf8');assert.match(b,/newYearWindow.*Date.now\(\)/);writeFileSync(r,b.replace(/(newYearWindow[^\n]*?)Date\.now\(\)/g,'$1'+expr));
           JS
       - name: Actual registered auth, order, Razorpay mock and capture
         run: |
