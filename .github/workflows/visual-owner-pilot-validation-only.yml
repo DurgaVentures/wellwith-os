@@ -1,0 +1,49 @@
+name: Isolated verified visual owner pilot validation
+on:
+  push:
+    branches: ['dot/visual-owner-pilot-rebased-final']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm --prefix functions install --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: npm run check
+      - run: node --test tests/visual-owner-pilot-scope.test.mjs tests/visual-crm-internal-scope.test.mjs tests/mm-owner-pilot-scope.test.mjs functions/test/visualSignedReplyAdapter.test.mjs functions/test/visualServiceReplyProvider.test.mjs functions/test/visualRuntimeControl.test.mjs functions/test/visualWorkflowVideoAsset.test.mjs
+      - name: Existing signed graph validation and media race fences
+        run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18565},"ui":{"enabled":false},"singleProjectMode":true}}' > .visual-owner-signed-ci.json
+          trap 'rm -f .visual-owner-signed-ci.json' EXIT
+          npx firebase emulators:exec --config .visual-owner-signed-ci.json --project demo-visual-signed-planner --only firestore "GCLOUD_PROJECT=demo-visual-signed-planner node --test functions/test/visualSignedWorkflowRuntime.emulator.mjs"
+      - name: Actual Auth/HMAC/Firestore/Storage/worker with synthetic Meta mock
+        run: |
+          echo '127.0.0.1 graph.facebook.com' | sudo tee -a /etc/hosts >/dev/null
+          getent hosts graph.facebook.com | grep -q '^127.0.0.1 '
+          printf '%s\n' 'WHATSAPP_PHONE_NUMBER_ID=999' 'WHATSAPP_ACCESS_TOKEN=synthetic-fixture' 'WHATSAPP_APP_SECRET=synthetic-webhook-secret' 'WHATSAPP_VERIFY_TOKEN=synthetic-verify-token' > functions/.secret.local
+          export GCLOUD_PROJECT=demo-visual-owner-transport VISUAL_OWNER_GRAPH_MOCK=1 VISUAL_OWNER_TRACE="$RUNNER_TEMP/visual-owner-trace.jsonl"
+          export NODE_OPTIONS="--import=file://$PWD/functions/test/visualOwnerPilotGraphMock.mjs"
+          trap 'rm -f functions/.secret.local "$VISUAL_OWNER_TRACE"' EXIT
+          npx firebase emulators:exec --config firebase.json --project demo-visual-owner-transport --only auth,firestore,functions,storage "node functions/test/visualOwnerPilot.transport.mjs"
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/visual-owner-pilot.browser.mjs
