@@ -3,6 +3,7 @@ import {getAuth} from 'firebase-admin/auth';
 import {FieldValue,getFirestore,type Firestore} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
+import {manageOwnSuperAdminPhone} from './manageOwnSuperAdminPhone.js';
 
 const roleLabels:Record<string,string>={owner:'Owner',manager:'Manager',cashier:'Cashier',inventory_manager:'Inventory Manager',accounts:'Accounts',dispatch:'Dispatch',hr:'HR',marketing:'Marketing',telecaller:'Telecaller'};
 const roles=new Set(Object.keys(roleLabels));
@@ -68,4 +69,6 @@ export async function manageStaffProfileTransaction(db:Firestore,lookup:AuthLook
   return {saved:true,replayed:false,auditId};
  });
 }
-export const manageStaffProfiles=onCall({cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'},request=>manageStaffProfileTransaction(getFirestore(),uid=>getAuth().getUser(uid),request.auth?.uid,request.data));
+export const manageStaffProfiles=onCall({cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'},request=>request.data?.operation==='own_phone_read'||request.data?.operation==='own_phone_save'
+ ?manageOwnSuperAdminPhone(getFirestore(),getAuth(),request.auth?.uid,request.data)
+ :manageStaffProfileTransaction(getFirestore(),uid=>getAuth().getUser(uid),request.auth?.uid,request.data));
