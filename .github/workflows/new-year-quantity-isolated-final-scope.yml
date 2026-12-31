@@ -1,0 +1,15 @@
+name: Isolated New Year quantity final scope
+on:
+  push:
+    branches: [dot/validation-new-year-quantity-final-scope]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test tests/functions-deploy-serial.test.mjs tests/*scope.test.mjs tests/telecaller-activation-order.test.mjs tests/crm-telecalling-index-readiness.test.mjs tests/automation-workflow-index-readiness.test.mjs
