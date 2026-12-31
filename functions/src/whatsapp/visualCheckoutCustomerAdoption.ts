@@ -4,7 +4,7 @@
  * reservation must independently reconcile these immutable provisional terms. */
 import {FieldValue,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {createHash} from 'node:crypto';
-import {assertVisualCheckoutDemoDb} from './visualCheckoutIntent.js';
+import {assertVisualCheckoutMutationDb} from './visualCheckoutIntent.js';
 import {inspectVisualCheckoutSignedContext,type VisualCheckoutConfirmation} from './visualCheckoutSignedProof.js';
 import type {PrivateOwnerAuthReader} from './privateOwnerPilotProof.js';
 import {provisionalNewCheckoutQuote,type NewCheckoutTerms} from './visualCheckoutIdentityAcquisition.js';
@@ -21,7 +21,7 @@ const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_-
  * quote from creating another canonical customer or CRM lead. */
 type AdoptionResult={customerId:string;leadId:string;receiptId:string;terms:NewCheckoutTerms;replayed:boolean};
 export async function adoptVisualCheckoutCustomerInTransaction(db:Firestore,tx:Transaction,c:VisualCheckoutConfirmation,now:number,mode:'prepaid'|'cod',auth:PrivateOwnerAuthReader):Promise<AdoptionResult>{
- assertVisualCheckoutDemoDb(db);
+ assertVisualCheckoutMutationDb(db,c);
  const context=await inspectVisualCheckoutSignedContext(db,tx,c,now,mode,auth);
  if(context.identityKind!=='new_unclaimed'||context.reviewedOffer!==undefined)failLink('A standard fresh customer identity review is required.');
  const receiptId=visualCheckoutAdoptionId(c),receiptRef=db.doc('automationVisualCheckoutIdentityReceipts/'+receiptId),pubRef=db.doc('automationWorkflows/'+c.workflowId+'/versions/published-'+c.version);

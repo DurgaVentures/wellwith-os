@@ -1,3 +1,5 @@
+import {manageVisualCustomerCheckoutRuntime} from './visualCheckoutCustomerExecution.js';
+import {manageVisualCheckoutMerchantReview} from './visualCheckoutMerchantReadiness.js';
 import {readProductPricePin} from './visualCheckoutProductPrice.js';
 import {manageNativeAddressProviderForm} from './visualAddressProviderLifecycle.js';
 import {visualAddressRuntimeAvailable} from './visualAddressRelease.js';
@@ -15,7 +17,7 @@ import {reviewVisualWorkflowPublication,publishVisualWorkflowReview,VISUAL_ADDRE
 import {manageVisualCrmRuntime} from './visualCrmRuntime.js';
 import {VISUAL_CRM_RUNTIME_CAPABILITY} from './visualCrmCapability.js';
 import {readVisualRuntimeStatus,readVisualRunLogs,manageVisualOwnerTest} from './visualRuntimeControl.js';
-const phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID'),waToken=defineSecret('WHATSAPP_ACCESS_TOKEN');
+const phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID'),waToken=defineSecret('WHATSAPP_ACCESS_TOKEN'),merchantKeyId=defineSecret('RAZORPAY_KEY_ID'),merchantKeySecret=defineSecret('RAZORPAY_KEY_SECRET');
 type Scope={accountId:string;phoneNumberId:string};
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const exact=(v:any,k:string[])=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(a=>Object.hasOwn(v,a));
@@ -24,11 +26,12 @@ const active=(d:any,r:string)=>d?.status==='active'&&d.role===r&&['owner','super
 const denied=()=>new HttpsError('permission-denied','Verified active Owner or Super Admin required.');
 const invalid=()=>new HttpsError('invalid-argument','Invalid workflow draft request.');
 const held=(message:string)=>new HttpsError('failed-precondition',message);
-export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role:string,scope:Scope,input:unknown,providerAccess?:()=>string){
+export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role:string,scope:Scope,input:unknown,providerAccess?:()=>string,merchantKeyAccess?:()=>string,merchantSecretAccess?:()=>string){
  if(!uid||uid.includes('/')||uid.length>128||!['owner','super_admin'].includes(role))throw denied();
  if(scope.accountId!==WHATSAPP_BUSINESS_ACCOUNT_ID||!/^[1-9]\d{0,31}$/.test(scope.phoneNumberId))throw held('WhatsApp account setup needs review.');
  const scopeKey=hash(['automation-authoring-v1',scope.accountId,scope.phoneNumberId]),i=input as any,actor=db.doc('users/'+uid),root=db.collection('automationWorkflows');
  if(!active((await actor.get()).data(),role))throw denied();
+ if(['checkoutMerchantStatus','verifyCheckoutCredentials','reviewExpectedCheckoutMerchant'].includes(i?.action)){if(!merchantKeyAccess)throw held('Merchant verification unavailable.');return manageVisualCheckoutMerchantReview(db,uid,role,scope,input,merchantKeyAccess(),Date.now(),merchantSecretAccess?{secret:merchantSecretAccess,fetcher:fetch}:undefined);}
  if(['createNativeAddressForm','reviewNativeAddressForm','publishNativeAddressForm'].includes(i?.action)){if(!providerAccess)throw held('Native form provider lifecycle unavailable.');const result=await manageNativeAddressProviderForm(db,uid,role,scope,input,providerAccess);if(!active((await actor.get()).data(),role))throw denied();return result;}
  if(i?.action==='listAddressForms'){if(!exact(i,['action'])||role!=='super_admin'||!visualAddressRuntimeAvailable()||!providerAccess)throw held('Native form connection is not available.');let result;try{result=await listPublishedAddressFlowCandidates(scope.accountId,providerAccess());}catch{throw held('Published native form catalogue is unavailable.');}if(!active((await actor.get()).data(),role))throw denied();return {...result,executionEnabled:false};}
  if(i?.action==='reviewCheckoutProduct'){
@@ -59,13 +62,14 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   if(!exact(i,['action','graph']))throw invalid();const graph=parseGraph(i.graph);if(!graph)throw invalid();
   return i.action==='validate'?{issues:validateGraph(graph),executionEnabled:false}:simulateGraph(graph);
  }
- if(!['get','save','history','restore','setArchived','reviewPublication','publish','runtimeStatus','reviewActivation','runLogs','activateCrmWorkflow','stopCrmWorkflow','issueOwnerTest','startOwnerTest','stopOwnerTest'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
+ if(!['get','save','history','restore','setArchived','reviewPublication','publish','runtimeStatus','reviewActivation','runLogs','activateCrmWorkflow','stopCrmWorkflow','issueOwnerTest','startOwnerTest','stopOwnerTest','activateCustomerCheckout','stopCustomerCheckout'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
  const ref=root.doc(i.workflowId);
  const off=(r:any)=>r.exists&&r.get('scopeKey')===scopeKey&&r.get('activationState')==='off'&&r.get('activeVersion')===null&&Number.isSafeInteger(r.get('activationEpoch'))&&r.get('activationEpoch')>=0&&r.get('activationEpoch')<1000000&&r.get('deletionLocked')!==true&&Number.isSafeInteger(r.get('publicationVersion'))&&r.get('publicationVersion')>=0&&r.get('publicationVersion')<1000000;
  if(['issueOwnerTest','startOwnerTest','stopOwnerTest'].includes(i.action))return manageVisualOwnerTest(db,uid,role,scope,i,getAuth());
+ if(i.action==='activateCustomerCheckout'||i.action==='stopCustomerCheckout'){if(!merchantKeyAccess)throw held('Checkout credentials unavailable.');return manageVisualCustomerCheckoutRuntime(db,uid,role,scope,i,merchantKeyAccess());}
  if(i.action==='activateCrmWorkflow'||i.action==='stopCrmWorkflow')return manageVisualCrmRuntime(db,uid,role,scope,i);
- if(i.action==='runtimeStatus'){if(!exact(i,['action','workflowId']))throw invalid();return readVisualRuntimeStatus(db,uid,role,scope,i.workflowId);}
- if(i.action==='reviewActivation'){if(!exact(i,['action','workflowId','expectedVersion','expectedDigest']))throw invalid();return readVisualRuntimeStatus(db,uid,role,scope,i.workflowId,i.expectedVersion,i.expectedDigest);}
+ if(i.action==='runtimeStatus'){if(!exact(i,['action','workflowId']))throw invalid();return readVisualRuntimeStatus(db,uid,role,scope,i.workflowId,undefined,undefined,merchantKeyAccess?merchantKeyAccess():undefined);}
+ if(i.action==='reviewActivation'){if(!exact(i,['action','workflowId','expectedVersion','expectedDigest']))throw invalid();return readVisualRuntimeStatus(db,uid,role,scope,i.workflowId,i.expectedVersion,i.expectedDigest,merchantKeyAccess?merchantKeyAccess():undefined);}
  if(i.action==='runLogs'){if(!exact(i,['action','workflowId','beforeId']))throw invalid();return readVisualRunLogs(db,uid,role,scope,i.workflowId,i.beforeId);}
  if(i.action==='reviewPublication'){
   if(!exact(i,['action','workflowId','expectedRevision']))throw invalid();
@@ -125,4 +129,4 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   return {id:ref.id,draftRevision:revision,executionEnabled:false,replayed:false};
  });
 }
-export const manageAutomationWorkflowDrafts=onCall({region:'asia-south1',cors:callableCors,serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com',secrets:[phone,waToken]},req=>{if(!req.auth?.uid)throw new HttpsError('unauthenticated','Sign in first.');return manageAutomationWorkflowDraft(getFirestore(),req.auth.uid,String(req.auth.token.role??''),{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:phone.value().trim()},req.data,()=>waToken.value());});
+export const manageAutomationWorkflowDrafts=onCall({region:'asia-south1',cors:callableCors,serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com',secrets:[phone,waToken,merchantKeyId,merchantKeySecret]},req=>{if(!req.auth?.uid)throw new HttpsError('unauthenticated','Sign in first.');return manageAutomationWorkflowDraft(getFirestore(),req.auth.uid,String(req.auth.token.role??''),{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:phone.value().trim()},req.data,()=>waToken.value(),()=>merchantKeyId.value(),()=>merchantKeySecret.value());});

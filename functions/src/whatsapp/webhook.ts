@@ -3,6 +3,7 @@ import {readAutomationControl,automationEventAllowed} from './conversationAutoma
 import {validSignature} from './whatsappWebhookSignature.js';
 export {validSignature} from './whatsappWebhookSignature.js';
 import {inspectSignedVisualCrmInbound,writeSignedVisualCrmInbound} from './visualCrmRuntime.js';
+import {visualCheckoutCustomerRuntimeAvailable} from './visualCheckoutCustomerRelease.js';
 import {VISUAL_OWNER_PILOT_RELEASE_ENABLED} from './visualOwnerPilotRelease.js';
 import {VISUAL_CRM_INTERNAL_RUNTIME_ENABLED} from './visualCrmRelease.js';
 import {VISUAL_SIGNED_PLANNING_ENABLED,VISUAL_SIGNED_RECONCILIATION_ENABLED,inspectSignedVisualInbound,writeSignedVisualInbound,captureVisualSignedProviderStatus} from './visualSignedWorkflowRuntime.js';
@@ -81,7 +82,7 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
 
     const linear=!challengeCommand&&linearSignedScope?await inspectSignedLinearInbound(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),claimedByOther:!automationAllowed||graphPrivate||orderControl||!!orderConsent||linearInboundClaimedByOther(ownerPilot,ctwa),now:Date.now()}):null;
 
-    const visual=!challengeCommand&&VISUAL_OWNER_PILOT_RELEASE_ENABLED&&linearSignedScope?await inspectSignedVisualInbound(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),claimedByOther:graphPrivate||orderControl||!!orderConsent||linearInboundClaimedByOther(ownerPilot,ctwa)||!!linear?.writes.some(w=>w.path.startsWith('whatsappLinearWorkflowOutbox/')),now:Date.now()}):null;
+    const visual=!challengeCommand&&(VISUAL_OWNER_PILOT_RELEASE_ENABLED||visualCheckoutCustomerRuntimeAvailable(db))&&linearSignedScope?await inspectSignedVisualInbound(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),claimedByOther:graphPrivate||orderControl||!!orderConsent||linearInboundClaimedByOther(ownerPilot,ctwa)||!!linear?.writes.some(w=>w.path.startsWith('whatsappLinearWorkflowOutbox/')),now:Date.now()}):null;
     const crmVisual=!challengeCommand&&VISUAL_CRM_INTERNAL_RUNTIME_ENABLED&&linearSignedScope?await inspectSignedVisualCrmInbound(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,claimedByOther:graphPrivate||orderControl||!!orderConsent||linearInboundClaimedByOther(ownerPilot,ctwa)||!!linear?.writes.some(w=>w.path.startsWith('whatsappLinearWorkflowOutbox/'))||!!visual,now:Date.now()}):null;
 
     // Only the explicit permission text or exact withdrawal command needs the
@@ -118,7 +119,7 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
       ...(ownerPilot?{ownerPaymentPilotEvidenceId:messageId}:{}),
       ...(orderConsentId?{orderServiceConsentEvidenceId:orderConsentId}:{}),
       ...(linear?{linearWorkflowEvidenceId:linear.evidenceId}:{}),
-      ...(visual?{visualWorkflowClaimId:visual.claimId,...(visual.ownerTest&&visual.claimId===messageId?{visualOwnerPilotEvidenceId:messageId}:{})}:{}),
+      ...(visual?{visualWorkflowClaimId:visual.claimId,...(visual.ownerTest&&visual.claimId===messageId?{visualOwnerPilotEvidenceId:messageId}:{}),...(visual.customerCheckout&&visual.claimId===messageId?{visualCustomerCheckoutEvidenceId:messageId,...(visual.crmIntake?{visualCrmEvidenceId:messageId}:{})}:{})}:{}),
       ...(crmVisual?{visualCrmEvidenceId:crmVisual.claimId,visualWorkflowClaimId:crmVisual.claimId}:{}),
       ...(graphPilot?.kind==='private'?{privateGraphPilotEvidenceId:messageId}:{}),
       ...(graphPilot?.kind==='private_held'?{privateGraphPilotHeldEvidenceId:messageId}:{}),
@@ -207,7 +208,7 @@ export async function storeMessageStatus(phoneNumberId: string, status: Record<s
   // transaction remain unchanged. Disabled until independently approved release.
   if(MM_OWNER_PILOT_RECONCILE_ENABLED&&signedAccountId===WHATSAPP_BUSINESS_ACCOUNT_ID&&linearPhone.value().trim()===phoneNumberId&&typeof status.biz_opaque_callback_data==='string'&&status.biz_opaque_callback_data.startsWith('ww-mm-owner:'))await db.runTransaction(tx=>captureMarketingPilotStatus(db,tx,signedAccountId,phoneNumberId,status));
   if(BROADCAST_RUNTIME_ENABLED && typeof signedAccountId==='string')await db.runTransaction(tx=>captureBroadcastProviderStatus(db,tx,signedAccountId,phoneNumberId,status));
-  if(VISUAL_OWNER_PILOT_RELEASE_ENABLED&&linearPhone.value().trim()===phoneNumberId)await db.runTransaction(tx=>captureVisualSignedProviderStatus(db,tx,signedAccountId,phoneNumberId,status));
+  if((VISUAL_OWNER_PILOT_RELEASE_ENABLED||visualCheckoutCustomerRuntimeAvailable(db))&&linearPhone.value().trim()===phoneNumberId)await db.runTransaction(tx=>captureVisualSignedProviderStatus(db,tx,signedAccountId,phoneNumberId,status));
   await db.runTransaction(async transaction => {
     const [event, message] = await Promise.all([
       transaction.get(eventRef),
