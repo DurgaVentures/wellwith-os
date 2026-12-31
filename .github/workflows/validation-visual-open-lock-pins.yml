@@ -1,0 +1,15 @@
+name: Isolated reviewed open checkout scope and historical pin audit
+on:
+  push:
+    branches: [dot/validation-visual-open-lock-pins]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test tests/functions-deploy-serial.test.mjs tests/visual-checkout-customer-lock-scope.test.mjs tests/visual-checkout-customer-scope.test.mjs tests/visual-address-mmg-recovery-scope.test.mjs tests/visual-address-runtime-scope.test.mjs tests/visual-checkout-config-review-scope.test.mjs tests/visual-checkout-runtime-closure-audit.test.mjs tests/visual-crm-internal-scope.test.mjs tests/visual-checkout-authoring-scope.test.mjs tests/visual-checkout-merchant-scope.test.mjs tests/visual-checkout-capture-scope.test.mjs tests/mm-owner-pilot-scope.test.mjs tests/visual-owner-pilot-scope.test.mjs tests/crm-caller-roster-preview-scope.test.mjs tests/crm-caller-roster-active-scope.test.mjs
