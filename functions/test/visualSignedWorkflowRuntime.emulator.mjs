@@ -2,7 +2,9 @@ import {test,after} from 'node:test';import assert from 'node:assert/strict';
 import {createHash,createHmac} from 'node:crypto';
 import {initializeApp,deleteApp} from 'firebase-admin/app';import {getFirestore,Timestamp} from 'firebase-admin/firestore';
 import {VISUAL_SIGNED_PLANNING_ENABLED,VISUAL_SIGNED_DISPATCH_ENABLED,VISUAL_SIGNED_RECONCILIATION_ENABLED,visualRuntimeEmulatorHarness,writeSignedVisualInbound,inspectSignedVisualInbound,dispatchVisualSignedReply,captureVisualSignedProviderStatus} from '../lib/whatsapp/visualSignedWorkflowRuntime.js';
-import {VISUAL_RUNTIME_CAPABILITY,reviewVisualRuntime} from '../lib/whatsapp/automationWorkflowPublication.js';
+import {VISUAL_RUNTIME_CAPABILITY,VISUAL_VIDEO_RUNTIME_CAPABILITY,reviewVisualRuntime,readVisualRuntimeManifest} from '../lib/whatsapp/automationWorkflowPublication.js';
+import {VISUAL_MEDIA_RUNTIME_ENABLED} from '../lib/whatsapp/visualRuntimeRelease.js';
+import {reviewOwnerWorkflowVideo,uploadReviewedWorkflowVideo,workflowVideoDigest} from '../lib/whatsapp/visualWorkflowVideoAsset.js';
 import {messageContent} from '../lib/whatsapp/messageContent.js';
 import {sendVisualReviewedServiceReply,VISUAL_CALLBACK_PREFIX} from '../lib/whatsapp/visualServiceReplyProvider.js';
 import {readVisualRuntimeStatus,readVisualRunLogs} from '../lib/whatsapp/visualRuntimeControl.js';
@@ -25,10 +27,10 @@ async function seed(){
  await db.doc('automationWorkflowRuntime/'+sk).set({schema:1,mode:'visual_graph_v1',enabled:true,scope,workflowId:wid,version:1,epoch:1,digest,enabledAtMs:base-1000,executionScope:'single_verified_owner',recipientHash:h(recipient(1)),providerProofDigest:h('synthetic-proof'),expiresAtMs:base+899000,activatedBy:'synthetic-owner'});
 }
 async function allowSyntheticRecipient(to){await db.doc('automationWorkflowRuntime/'+sk).update({recipientHash:h(to)});}
-async function intake(m,{claimed=false,valid=true,account=scope.accountId,line=scope.phoneNumberId,now=Number(m.timestamp)*1000+500,store=true}={}){
+async function intake(m,{claimed=false,valid=true,account=scope.accountId,line=scope.phoneNumberId,now=Number(m.timestamp)*1000+500,store=true,allowMedia=false}={}){
  const raw=Buffer.from(JSON.stringify({object:'whatsapp_business_account',entry:[{id:account,changes:[{field:'messages',value:{messaging_product:'whatsapp',metadata:{phone_number_id:line},messages:[m]}}]}]})),sig='sha256='+createHmac('sha256',valid?secret:'incorrect').update(raw).digest('hex'),c=cid(m.from),id=mid(m.id);
  return db.runTransaction(async tx=>{
-  const plan=await harness.inspectSigned(tx,raw,sig,secret,scope,claimed,now);
+  const plan=await harness.inspectSigned(tx,raw,sig,secret,scope,claimed,now,allowMedia);
   if(!plan)return null;if(store){writeSignedVisualInbound(db,tx,plan);const at=Timestamp.fromMillis(Number(m.timestamp)*1000);tx.create(db.doc('whatsappConversations/'+c+'/messages/'+id),{wamid:m.id,type:m.type,direction:'inbound',waId:m.from,phoneNumberId:scope.phoneNumberId,content:messageContent(m),messageAt:at,visualWorkflowClaimId:plan.claimId});tx.set(db.doc('whatsappConversations/'+c),{waId:m.from,phoneNumberId:scope.phoneNumberId,lastInboundAt:at,lastMessageAt:at},{merge:true});}
   return plan.writes.find(x=>x.path.startsWith('whatsappLinearWorkflowOutbox/'))?.data.jobId??'terminal';
  });
@@ -110,4 +112,37 @@ test('deactivation epoch stops future planning/preflight; exact old signed callb
  assert.equal(await callback(a,'wamid.deactivated-accept','sent',base+111000),true);assert.equal((await job(id).get()).get('state'),'accepted');assert.equal((await session(cid(to)).get()).get('state'),'held');assert.equal((await session(cid(to)).get()).get('waiting'),null);
  const status=await readVisualRuntimeStatus(db,'synthetic-owner','owner',scope,wid);assert.equal(status.lineEpoch,2);assert.equal(status.runtimeEnabled,false);assert.equal(status.activationAvailable,false);assert.equal(status.storedState,'off');
  const runs=await readVisualRunLogs(db,'synthetic-owner','owner',scope,wid,null),entry=runs.rows.find(r=>r.runId===a.runId);assert.equal(entry.state,'held');assert.equal(entry.reason,'runtime_inactive');assert.equal(entry.accepted,1);assert.equal(entry.attempts,1);
+});
+
+test('media v2: one pinned upload, final exact message, callback unknown and no replay across control changes',async()=>{
+ assert.equal(VISUAL_MEDIA_RUNTIME_ENABLED,false);
+ await seed();const videoGraph=structuredClone(graph);videoGraph.nodes.find(x=>x.id==='a').data.config.header={kind:'video',mediaId:'fixture-video'};
+ const bytes=Buffer.alloc(28);bytes.writeUInt32BE(20);bytes.write('ftyp',4);bytes.write('isom',8);bytes.write('mp42',16);bytes.writeUInt32BE(8,20);bytes.write('mdat',24);
+ const asset=db.doc('whatsappMedia/fixture-video'),assetRow={type:'video',mimeType:'video/mp4',uploadedBy:'synthetic-owner',storagePath:'whatsappMedia/synthetic-owner/fixture.mp4',name:'fixture.mp4',size:bytes.length};
+ await asset.set(assetRow);let generation='12345';const reader=async path=>{assert.equal(path,assetRow.storagePath);return {bytes,generation,mimeType:'video/mp4',size:bytes.length}};
+ const binding=await reviewOwnerWorkflowVideo(db,'synthetic-owner','owner',scope,'fixture-video',reader);
+ const videoAssets=[{nodeId:'a',binding}],manifest=readVisualRuntimeManifest(videoGraph,VISUAL_VIDEO_RUNTIME_CAPABILITY,videoAssets,scope);assert.ok(manifest);
+ const dg=d(manifest.graph),runtimeDigest=manifest.runtimeDigest,ref=db.doc('automationWorkflows/'+wid);
+ await ref.set({scopeKey:sk,scope,activationState:'active',activeVersion:2,activationEpoch:2,publicationVersion:2,publishedDigest:dg,publishedRuntimeDigest:runtimeDigest,publishedDraftRevision:2});
+ await ref.collection('versions').doc('published-2').set({schemaVersion:1,kind:'published_review',scopeKey:sk,publicationVersion:2,sourceDraftRevision:2,digest:dg,runtimeDigest,videoAssets,graph:manifest.graph,createdBy:'synthetic-owner',capability:VISUAL_VIDEO_RUNTIME_CAPABILITY,executionEnabled:false,publicationEnabled:false});
+ const head=db.doc('automationWorkflowRuntime/'+sk);await head.set({schema:1,mode:'visual_graph_v1',enabled:true,scope,workflowId:wid,version:2,epoch:2,digest:dg,runtimeDigest,enabledAtMs:base-1000,executionScope:'single_verified_owner',recipientHash:h(recipient(50)),providerProofDigest:h('synthetic-proof'),expiresAtMs:base+899000,activatedBy:'synthetic-owner'});
+ const newJob=async (i,key,t)=>{const to=recipient(i);await allowSyntheticRecipient(to);const j=await intake(text(to,key,t),{allowMedia:true});assert.ok(j);return {to,j}};
+ const success=await newJob(50,'mp4-success',base+300000);let uploads=0,sends=0,captured;
+ const media={reader,upload:(pin,b)=>uploadReviewedWorkflowVideo(scope,pin,b,'mock-only',async(url,opts)=>{uploads++;assert.equal(url,'https://graph.facebook.com/v27.0/'+scope.phoneNumberId+'/media');assert.equal(opts.method,'POST');assert.equal(opts.body.get('type'),'video/mp4');return new Response(JSON.stringify({id:'1234567'}),{status:200})})};
+ const sender=a=>{captured=a;return sendVisualReviewedServiceReply(scope.phoneNumberId,a,'mock-only',async(url,opts)=>{sends++;assert.equal(url,'https://graph.facebook.com/v27.0/'+scope.phoneNumberId+'/messages');const wire=JSON.parse(opts.body);assert.deepEqual(wire.interactive.header,{type:'video',video:{id:'1234567'}});assert.equal(wire.interactive.body.text,'Choose a');assert.equal(wire.biz_opaque_callback_data,VISUAL_CALLBACK_PREFIX+a.attemptId);return new Response(JSON.stringify({contacts:[{wa_id:success.to}],messages:[{id:'wamid.mp4-success'}]}),{status:200})})};
+ const outcomes=await Promise.all([harness.dispatch(success.j,scope,sender,()=>base+300500,media),harness.dispatch(success.j,scope,sender,()=>base+300500,media)]);assert.deepEqual(outcomes.sort(),[false,true]);assert.equal(uploads,1);assert.equal(sends,1);assert.equal(captured.providerMediaId,'1234567');assert.equal((await job(success.j).get()).get('state'),'accepted');
+ const button=captured.payload.interactive.action.buttons[0].reply.id,clickJob=await intake(click(success.to,'mp4-click',base+302000,'wamid.mp4-success',button),{allowMedia:true});assert.ok(clickJob);assert.equal((await job(clickJob).get()).get('step.outbound.videoBinding'),undefined);
+ // changed storage generation before upload is held; no provider call.
+ const changed=await newJob(51,'mp4-generation',base+310000);generation='12346';assert.equal(await harness.dispatch(changed.j,scope,sender,()=>base+310500,media),false);assert.equal(uploads,1);assert.equal((await job(changed.j).get()).get('state'),'held');generation='12345';
+ // Pause after upload; no final messages request and no callback inference.
+ const paused=await newJob(52,'mp4-pause',base+320000);const pauseMedia={reader,upload:async(pin,b)=>{const result=await media.upload(pin,b);await db.doc('whatsappConversationAutomationControls/'+cid(paused.to)).set({schema:1,revision:1,mode:'paused',changedAt:Timestamp.fromMillis(base+320501),stoppedAt:null});return result;}};
+ assert.equal(await harness.dispatch(paused.j,scope,sender,()=>base+320600,pauseMedia),false);assert.equal(uploads,2);assert.equal(sends,1);assert.equal((await job(paused.j).get()).get('state'),'held');
+ const pr=await job(paused.j).get();assert.equal(pr.get('providerAttemptStarted'),undefined);assert.equal(await callback({attemptId:pr.get('attemptId'),waId:paused.to},'wamid.must-not-accept','sent',base+321000),false);
+ // Ambiguous upload never triggers message and never retries.
+ const ambiguous=await newJob(53,'mp4-upload-unknown',base+330000),badUpload={reader,upload:async()=>{uploads++;throw Error('mock upload unknown')}};
+ assert.equal(await harness.dispatch(ambiguous.j,scope,sender,()=>base+330500,badUpload),false);assert.equal(await harness.dispatch(ambiguous.j,scope,sender,()=>base+330501,badUpload),false);assert.equal(uploads,3);assert.equal(sends,1);
+ // Ambiguous *message* can settle only with exact signed opaque and WAMID.
+ const unknown=await newJob(54,'mp4-message-unknown',base+340000);let unknownAttempt;assert.equal(await harness.dispatch(unknown.j,scope,async a=>{unknownAttempt=a;sends++;throw Error('mock message unknown')},()=>base+340500,media),true);assert.equal(uploads,4);assert.equal(sends,2);assert.equal((await job(unknown.j).get()).get('state'),'send_unknown');
+ assert.equal(await callback(unknownAttempt,'wamid.mp4-unknown','sent',base+341000,{token:null}),false);assert.equal(await callback(unknownAttempt,'wamid.mp4-unknown','sent',base+341000,{recipient:recipient(55)}),false);assert.equal(await callback(unknownAttempt,'wamid.mp4-unknown','sent',base+341000),true);
+ assert.equal((await job(unknown.j).get()).get('state'),'accepted');assert.equal(await harness.dispatch(unknown.j,scope,sender,()=>base+342000,media),false);assert.equal(uploads,4);assert.equal(sends,2);
 });
