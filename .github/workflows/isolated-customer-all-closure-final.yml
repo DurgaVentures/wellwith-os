@@ -1,0 +1,22 @@
+name: Isolated full reverse closure and deployment scope verification
+on:
+  push:
+    branches: [dot/validation-customer-all-closure-final]
+permissions:
+  contents: read
+jobs:
+  closure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm run build --prefix functions
+      - name: Every pure historical/current reverse closure and exact scoped manifest
+        run: |
+          mapfile -t files < <(grep -lE 'while[[:space:]]*\(grew\)|registered.{0,15}closure|transitive.{0,20}closure|reverse.import' functions/test/*.test.mjs tests/*.test.mjs)
+          node --test "${files[@]}"
