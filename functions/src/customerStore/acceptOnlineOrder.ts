@@ -236,8 +236,8 @@ async function acceptOnlineOrderCore(request:CallableRequest<any>,db:Firestore,a
       tx.update(sequenceRef, {lastNumber:nextNumber,lastInvoiceNo:invoiceNo,lastSaleId:saleRef.id,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
       tx.create(saleRef, {
         invoiceNo, invoiceSequenceId:sequenceId, invoiceSequenceNumber:nextNumber,
-        channel:'online', transactionChannel:'online', status:'completed', paymentMode:String(current.payment?.method ?? 'UPI').toUpperCase(),
-        ...(codProjection?.sale??{paymentStatus:'paid',paidAmount:verifiedTotal,balanceDue:0}), dueDate:'',
+        channel:'online', transactionChannel:'online', status:'completed',
+        ...(codProjection?.sale??{paymentMode:String(current.payment?.method ?? 'UPI').toUpperCase(),paymentStatus:'paid',paidAmount:verifiedTotal,balanceDue:0}), dueDate:'',
         customerId:String(current.customerId), customerType:'online',
         customerName:String(current.deliveryName ?? current.customerName ?? customer.name ?? ''),
         customerMobile:String(current.customerMobile ?? customer.mobile ?? ''),
