@@ -2,6 +2,7 @@
  * not included. Production compile switch stays hard OFF. The only queue
  * and acceptance store reused are the existing linear runtime collections. */
 import {CHECKOUT_QUOTE_KIND} from './automationCheckoutModel.js';
+import {pinVisualCheckoutProduct,sameProductPricePin} from './visualCheckoutProductPrice.js';
 import {checkoutDigest} from './visualCheckoutQuote.js';
 import {prepareVisualCheckoutReview,bindVisualCheckoutQuote} from './visualCheckoutReviewBinding.js';
 import {visualCheckoutRuntimeAvailable} from './visualCheckoutRelease.js';
@@ -75,9 +76,9 @@ async function activeGraph(db:Firestore,tx:Transaction,scope:Scope,now:number,ow
  const root=r.data(),v=p.data();
  if(!root||root.scopeKey!==scopeKey(scope)||!same(root.scope,scope)||root.archived===true||root.deletionLocked===true||root.activationState!=='active'||root.activeVersion!==h.version||root.activationEpoch!==h.epoch||root.publicationVersion!==h.version||root.publishedDigest!==h.digest||!v||v.schemaVersion!==1||v.kind!=='published_review'||v.scopeKey!==scopeKey(scope)||v.publicationVersion!==h.version||v.sourceDraftRevision!==root.publishedDraftRevision||v.digest!==h.digest||![VISUAL_RUNTIME_CAPABILITY,VISUAL_VIDEO_RUNTIME_CAPABILITY,VISUAL_ADDRESS_RUNTIME_CAPABILITY,VISUAL_CHECKOUT_RUNTIME_CAPABILITY].includes(v.capability)||v.capability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY&&!visualCheckoutRuntimeAvailable(db)||v.capability===VISUAL_ADDRESS_RUNTIME_CAPABILITY&&ownerAuth&&!visualAddressRuntimeAvailable()||v.executionEnabled!==false||v.publicationEnabled!==false||!uid(v.createdBy))return null;
  const [publisher,activator]=await Promise.all([tx.get(db.doc('users/'+v.createdBy)),tx.get(db.doc('users/'+h.activatedBy))]);if([publisher.data(),activator.data()].some(a=>a?.status!=='active'||!['owner','super_admin'].includes(a.role)))return null;
- const reviewed=readVisualRuntimeManifest(v.graph,v.capability,v.videoAssets,scope,v.formAssets);if(!reviewed||digest(reviewed.graph)!==h.digest)return null;
+ const reviewed=readVisualRuntimeManifest(v.graph,v.capability,v.videoAssets,scope,v.formAssets,v.productPrice);if(!reviewed||digest(reviewed.graph)!==h.digest||reviewed.productPrice&&!sameProductPricePin(reviewed.productPrice,await pinVisualCheckoutProduct(db,reviewed.graph,tx)))return null;
  if([VISUAL_VIDEO_RUNTIME_CAPABILITY,VISUAL_ADDRESS_RUNTIME_CAPABILITY,VISUAL_CHECKOUT_RUNTIME_CAPABILITY].includes(v.capability)){if(v.runtimeDigest!==reviewed.runtimeDigest||h.runtimeDigest!==reviewed.runtimeDigest||root.publishedRuntimeDigest!==reviewed.runtimeDigest)return null;}else if(v.runtimeDigest!==undefined||h.runtimeDigest!==undefined||root.publishedRuntimeDigest!==undefined)return null;
- return {head:h,graph:reviewed.graph,scopeKey:scopeKey(scope),capability:v.capability as string,videoAssets:reviewed.videoAssets,formAssets:reviewed.formAssets,ownerVerified};
+ return {head:h,graph:reviewed.graph,scopeKey:scopeKey(scope),capability:v.capability as string,videoAssets:reviewed.videoAssets,formAssets:reviewed.formAssets,productPrice:reviewed.productPrice,ownerVerified};
 }
 const identity=(h:Row,i:Input,runId:string,nodeId:string):Identity=>({scope:i.scope,workflowId:h.workflowId,version:h.version,epoch:h.epoch,runId,nodeId,conversationId:i.conversationId,waIdHash:hash(i.waId)});
 const sameSession=(c:Row,h:Row,i:Input)=>same(c.scope,i.scope)&&c.workflowId===h.workflowId&&c.version===h.version&&c.epoch===h.epoch&&c.runtimeDigest===h.runtimeDigest&&(!h.ownerChallengeId||c.ownerChallengeId===h.ownerChallengeId&&c.ownerProofDigest===h.providerProofDigest)&&c.conversationId===i.conversationId&&c.waIdHash===hash(i.waId)&&hex(c.runId)&&pos(c.startedAtMs)&&pos(c.expiresAtMs)&&c.expiresAtMs<=c.startedAtMs+DAY&&pos(c.lastInboundAtMs)&&hex(c.lastInboundId);
