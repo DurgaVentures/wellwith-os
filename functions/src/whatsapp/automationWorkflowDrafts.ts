@@ -16,7 +16,7 @@ import {parseGraph,validateGraph,simulateGraph} from './automationWorkflowModel.
 import {reviewVisualWorkflowPublication,publishVisualWorkflowReview,VISUAL_ADDRESS_RUNTIME_CAPABILITY,VISUAL_CHECKOUT_RUNTIME_CAPABILITY} from './automationWorkflowPublication.js';
 import {manageVisualCrmRuntime} from './visualCrmRuntime.js';
 import {VISUAL_CRM_RUNTIME_CAPABILITY} from './visualCrmCapability.js';
-import {readVisualRuntimeStatus,readVisualRunLogs,manageVisualOwnerTest} from './visualRuntimeControl.js';
+import {readVisualRuntimeStatus,readVisualRunLogs,manageVisualOwnerTest,readActiveVisualCanvas,inspectActiveVisualCanvasTx} from './visualRuntimeControl.js';
 const phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID'),waToken=defineSecret('WHATSAPP_ACCESS_TOKEN'),merchantKeyId=defineSecret('RAZORPAY_KEY_ID'),merchantKeySecret=defineSecret('RAZORPAY_KEY_SECRET');
 type Scope={accountId:string;phoneNumberId:string};
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -56,18 +56,22 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   if(i.beforeId){const cursor=await root.doc(i.beforeId).get();if(!cursor.exists||cursor.get('scopeKey')!==scopeKey)throw held('Draft list cursor changed.');q=q.startAfter(cursor);}
   const rows=await q.limit(51).get();
   if(!active((await actor.get()).data(),role))throw denied();
-  return {workflows:rows.docs.slice(0,50).map(d=>({id:d.id,name:d.get('name'),draftRevision:d.get('draftRevision'),activationState:d.get('activationState')==='active'?(d.get('activationCustomerCheckout')===true?'customer_checkout_active':d.get('activationOwnerTest')===true?'owner_test':'crm_active'):'off',archived:d.get('archived')===true,publicationVersion:d.get('publicationVersion')??0,publishedDraftRevision:d.get('publishedDraftRevision')??null})),hasMore:rows.size>50,nextBeforeId:rows.size>50?rows.docs[49].id:null,executionEnabled:false};
+  return {workflows:rows.docs.slice(0,50).map(d=>({id:d.id,name:d.get('name'),draftRevision:d.get('draftRevision'),activationState:d.get('activationState')==='active'?(d.get('activationCustomerCheckout')===true?'customer_checkout_active':d.get('activationOwnerTest')===true?'owner_test':'crm_active'):'off',archived:d.get('archived')===true,publicationVersion:d.get('publicationVersion')??0,publishedDraftRevision:d.get('publishedDraftRevision')??null,...(d.get('derivedFromWorkflowId')?{derivedFromWorkflowId:d.get('derivedFromWorkflowId'),derivedFromPublicationVersion:d.get('derivedFromPublicationVersion')}:{} )})),hasMore:rows.size>50,nextBeforeId:rows.size>50?rows.docs[49].id:null,executionEnabled:false};
  }
  if(i?.action==='validate'||i?.action==='simulate'){
   if(!exact(i,['action','graph']))throw invalid();const graph=parseGraph(i.graph);if(!graph)throw invalid();
   return i.action==='validate'?{issues:validateGraph(graph),executionEnabled:false}:simulateGraph(graph);
  }
- if(!['get','save','history','restore','setArchived','reviewPublication','publish','runtimeStatus','reviewActivation','runLogs','activateCrmWorkflow','stopCrmWorkflow','issueOwnerTest','startOwnerTest','stopOwnerTest','activateCustomerCheckout','stopCustomerCheckout'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
+ if(!['get','getActiveCanvas','save','saveFromActive','history','restore','setArchived','reviewPublication','publish','runtimeStatus','reviewActivation','runLogs','activateCrmWorkflow','stopCrmWorkflow','issueOwnerTest','startOwnerTest','stopOwnerTest','activateCustomerCheckout','stopCustomerCheckout'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
  const ref=root.doc(i.workflowId);
+ if(['activateCustomerCheckout','activateCrmWorkflow','issueOwnerTest','startOwnerTest'].includes(i.action)){
+  await db.runTransaction(async tx=>{const [a,r]=await tx.getAll(actor,ref);if(!active(a.data(),role))throw denied();if(r.exists&&r.get('scopeKey')===scopeKey&&r.get('derivedFromWorkflowId')!==undefined)throw held('Next-version draft requires a reviewed replacement of the active workflow; generic activation is unavailable.');},{readOnly:true});
+ }
  const off=(r:any)=>r.exists&&r.get('scopeKey')===scopeKey&&r.get('activationState')==='off'&&r.get('activeVersion')===null&&Number.isSafeInteger(r.get('activationEpoch'))&&r.get('activationEpoch')>=0&&r.get('activationEpoch')<1000000&&r.get('deletionLocked')!==true&&Number.isSafeInteger(r.get('publicationVersion'))&&r.get('publicationVersion')>=0&&r.get('publicationVersion')<1000000;
  if(['issueOwnerTest','startOwnerTest','stopOwnerTest'].includes(i.action))return manageVisualOwnerTest(db,uid,role,scope,i,getAuth());
  if(i.action==='activateCustomerCheckout'||i.action==='stopCustomerCheckout'){if(!merchantKeyAccess)throw held('Checkout credentials unavailable.');return manageVisualCustomerCheckoutRuntime(db,uid,role,scope,i,merchantKeyAccess());}
  if(i.action==='activateCrmWorkflow'||i.action==='stopCrmWorkflow')return manageVisualCrmRuntime(db,uid,role,scope,i);
+ if(i.action==='getActiveCanvas'){if(!exact(i,['action','workflowId']))throw invalid();return readActiveVisualCanvas(db,uid,role,scope,i.workflowId);}
  if(i.action==='runtimeStatus'){if(!exact(i,['action','workflowId']))throw invalid();return readVisualRuntimeStatus(db,uid,role,scope,i.workflowId,undefined,undefined,merchantKeyAccess);}
  if(i.action==='reviewActivation'){if(!exact(i,['action','workflowId','expectedVersion','expectedDigest']))throw invalid();return readVisualRuntimeStatus(db,uid,role,scope,i.workflowId,i.expectedVersion,i.expectedDigest,merchantKeyAccess);}
  if(i.action==='runLogs'){if(!exact(i,['action','workflowId','beforeId']))throw invalid();return readVisualRunLogs(db,uid,role,scope,i.workflowId,i.beforeId);}
@@ -104,8 +108,9 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   if(!exact(i,['action','workflowId']))throw invalid();
   return db.runTransaction(async tx=>{const [a,r]=await Promise.all([tx.get(actor),tx.get(ref)]);if(!active(a.data(),role))throw denied();if(!r.exists||r.get('scopeKey')!==scopeKey||r.get('activationState')!=='off'||r.get('activeVersion')!==null)throw held('Draft unavailable.');const g=parseGraph(r.get('draftGraph'));if(!g||hash(g)!==r.get('draftDigest'))throw held('Draft integrity needs review.');return {id:ref.id,draftRevision:r.get('draftRevision'),graph:g,archived:r.get('archived')===true,publicationVersion:r.get('publicationVersion'),publishedDraftRevision:r.get('publishedDraftRevision')??null,executionEnabled:false};});
  }
- const restoring=i.action==='restore';
- if(!(restoring?exact(i,['action','workflowId','requestId','expectedRevision','sourceRevision'])&&Number.isSafeInteger(i.sourceRevision)&&i.sourceRevision>0&&i.sourceRevision<i.expectedRevision:exact(i,['action','workflowId','requestId','expectedRevision','graph']))||!uuid(i.requestId)||!Number.isSafeInteger(i.expectedRevision)||i.expectedRevision<0||i.expectedRevision>=999999)throw invalid();
+ const restoring=i.action==='restore',fromActive=i.action==='saveFromActive';
+ const lineage=fromActive?{derivedFromWorkflowId:i.sourceWorkflowId,derivedFromPublicationVersion:i.sourceVersion,derivedFromGraphDigest:i.sourceDigest,derivedFromActivationEpoch:i.sourceEpoch}:undefined;
+ if(!(restoring?exact(i,['action','workflowId','requestId','expectedRevision','sourceRevision'])&&Number.isSafeInteger(i.sourceRevision)&&i.sourceRevision>0&&i.sourceRevision<i.expectedRevision:exact(i,['action','workflowId','requestId','expectedRevision','graph',...(fromActive?['sourceWorkflowId','sourceVersion','sourceDigest','sourceEpoch']:[])]))||!uuid(i.requestId)||!Number.isSafeInteger(i.expectedRevision)||i.expectedRevision<0||i.expectedRevision>=999999||fromActive&&(i.expectedRevision!==0||!uuid(i.sourceWorkflowId)||i.sourceWorkflowId===i.workflowId||!Number.isSafeInteger(i.sourceVersion)||i.sourceVersion<1||typeof i.sourceDigest!=='string'||!/^[a-f0-9]{64}$/.test(i.sourceDigest)||!Number.isSafeInteger(i.sourceEpoch)||i.sourceEpoch<1))throw invalid();
  const supplied=restoring?null:parseGraph(i.graph);if(!restoring&&!supplied)throw invalid();
  // Scoped indexed query must succeed before accepting any draft creation.
  try{await root.where('scopeKey','==',scopeKey).orderBy('updatedAt','desc').limit(1).get();}catch{throw held('Workflow draft storage or index is not ready.');}
@@ -117,14 +122,15 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   if(restoring){const source=await tx.get(ref.collection('versions').doc('draft-'+i.sourceRevision));if(!source.exists||source.get('scopeKey')!==scopeKey||source.get('kind')!=='draft_snapshot'||source.get('revision')!==i.sourceRevision||source.get('publicationEnabled')!==false||source.get('executionEnabled')!==false)throw held('Source revision unavailable.');
    graph=parseGraph(source.get('graph'));if(!graph||hash(graph)!==source.get('digest'))throw held('Source revision integrity needs review.');
   }
-  if(!graph)throw invalid();const digest=hash(graph),fingerprint=hash(restoring?[scopeKey,i.expectedRevision,digest,'restore',i.sourceRevision]:[scopeKey,i.expectedRevision,digest]);
+  if(!graph)throw invalid();const digest=hash(graph),fingerprint=hash(restoring?[scopeKey,i.expectedRevision,digest,'restore',i.sourceRevision]:fromActive?[scopeKey,i.expectedRevision,digest,'from-active',lineage]:[scopeKey,i.expectedRevision,digest]);
   if(prior.exists){if(prior.get('fingerprint')!==fingerprint)throw held('Request ID already used.');return {id:ref.id,draftRevision:prior.get('revision'),executionEnabled:false,replayed:true};}
+  if(fromActive){if(r.exists)throw held('Next-version draft already exists. Reopen it.');const source=await inspectActiveVisualCanvasTx(db,tx,uid,role,scope,i.sourceWorkflowId);if(source.publicationVersion!==i.sourceVersion||source.graphDigest!==i.sourceDigest||source.activationEpoch!==i.sourceEpoch)throw held('Active version changed. Open the current canvas again.');}
   if(r.exists&&r.get('archived')===true)throw held('Unarchive this draft before editing or restoring.');
   if((r.exists?r.get('draftRevision'):0)!==i.expectedRevision)throw held('Draft changed. Reopen it before saving.');
   const revision=i.expectedRevision+1,version=ref.collection('versions').doc('draft-'+revision),stamp=FieldValue.serverTimestamp();
-  tx.create(version,{schemaVersion:1,kind:'draft_snapshot',revision,scopeKey,graph,digest,createdAt:stamp,createdBy:uid,publicationEnabled:false,executionEnabled:false,...(restoring?{restoredFromRevision:i.sourceRevision}:{})});
+  tx.create(version,{schemaVersion:1,kind:'draft_snapshot',revision,scopeKey,graph,digest,createdAt:stamp,createdBy:uid,publicationEnabled:false,executionEnabled:false,...(restoring?{restoredFromRevision:i.sourceRevision}:{}),...(lineage??{})});
   const data={schemaVersion:1,scopeKey,scope,name:graph.name,draftRevision:revision,draftDigest:digest,draftGraph:graph,publicationVersion:r.exists?r.get('publicationVersion'):0,activeVersion:null,activationState:'off',activationEpoch:r.exists?r.get('activationEpoch'):0,updatedAt:stamp,updatedBy:uid};
-  if(r.exists)tx.update(ref,data);else tx.create(ref,{...data,createdAt:stamp,createdBy:uid});
+  if(r.exists)tx.update(ref,data);else tx.create(ref,{...data,createdAt:stamp,createdBy:uid,...(lineage??{})});
   tx.create(receipt,{fingerprint,revision,createdAt:stamp,actorUid:uid});
   return {id:ref.id,draftRevision:revision,executionEnabled:false,replayed:false};
  });
