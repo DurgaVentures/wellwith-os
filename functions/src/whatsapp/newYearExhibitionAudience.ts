@@ -61,7 +61,7 @@ export async function readNewYearExhibitionAudienceCore(db:Firestore,tx:Transact
  const {chosen,identityHeld,unique}=chooseNewYearMembers(roster.members as NewYearAttestationMember[],roster.events,canonical.selected);
  const summary={state:'new_year_audience_review' as const,eligible:0,uniqueVerifiedExhibitionCustomers:unique,identityHeld,purchaseHeld:0,permissionHeld:0,suppressed:0,historyHeld:0,providerHeld:0,reusablePermission:0,exactOneTimePermission:0,unmatchedExhibitionRecords:roster.counts.eventAssignmentPending??0,sendEnabled:false as const,phonesExposed:false as const};
  const attestationCandidates:NewYearAttestationCandidate[]=[];
- const eligibleRows:{member:NewYearAttestationMember;customerRevision:string;purchase:{path:string;revision:string};permission:{kind:'reusable'|'one_time';digest:string;receiptId:string};suppressionDigest:string}[]=[];
+ const eligibleRows:{member:NewYearAttestationMember;eventLabel:string;customerRevision:string;purchase:{path:string;revision:string};permission:{kind:'reusable'|'one_time';digest:string;receiptId:string};suppressionDigest:string}[]=[];
  const sources=input.physicalSources??[];const eventMap=new Map(roster.events.map(e=>[e.id,e]));
  // Approved copy thanks purchasers, not merely acquisition/capture leads. Require
  // completed same-customer, same-phone, dated exhibition purchase evidence.
@@ -98,8 +98,10 @@ export async function readNewYearExhibitionAudienceCore(db:Firestore,tx:Transact
    }}}
    if(!permission)return {held:'permissionHeld' as const,candidate};
    const prior={id:rawHash(uid+':'+input.requestId),phoneNumberId:line} as Campaign,r={recipientHash:rawHash('91'+m.mobile)} as RecipientRecord;
-   if(!await reusablePriorDeliveryAllowed(db,tx,prior,r))return {held:'providerHeld' as const,candidate};
-   return {row:{member:m,customerRevision:revision(profile),purchase,permission,suppressionDigest:check.currentProfileEvidenceDigest},candidate};
+   const already=await tx.get(db.doc('whatsappBroadcastInvitationAttempts/'+rawHash(line+':new_year_2027_exhibition_offer:en:'+r.recipientHash)));
+   if(already.exists||!await reusablePriorDeliveryAllowed(db,tx,prior,r))return {held:'providerHeld' as const,candidate};
+   const eventLabel=eventMap.get(m.eventId)?.eventName;if(typeof eventLabel!=='string'||!eventLabel.trim()||eventLabel.length>120||/[\r\n\t{}]/.test(eventLabel))return {held:'identityHeld' as const,candidate};
+   return {row:{member:m,eventLabel,customerRevision:revision(profile),purchase,permission,suppressionDigest:check.currentProfileEvidenceDigest},candidate};
   }));
   for(const x of entries){if('candidate' in x&&x.candidate)attestationCandidates.push(x.candidate);if('held' in x&&x.held){summary[x.held]++;continue;}if('row'in x&&x.row){eligibleRows.push(x.row);if(x.row.permission.kind==='reusable')summary.reusablePermission++;else summary.exactOneTimePermission++;}}
  }
