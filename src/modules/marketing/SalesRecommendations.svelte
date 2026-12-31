@@ -19,7 +19,10 @@
 
   let products = $state<Product[]>([]);
   let campaigns = $state<Campaign[]>([]);
-  let promotionSection=$state<'quantity'|'recommendations'|'push'>('quantity');
+  type NewYearReview={config?:unknown;ready:boolean;productName:string;floorPaise:number;productRevision:string};
+  let newYearReview=$state<NewYearReview|null>(null),newYearBusy=$state(false);
+  async function reviewNewYear(save=false){if(!functions||newYearBusy)return;newYearBusy=true;error='';try{const result=await httpsCallable(functions,'createCustomerCheckoutOrder')({action:save?'newYearSave':'newYearReview',...(save?{confirmed:true,expectedProductRevision:newYearReview?.productRevision}:{})});newYearReview=result.data as NewYearReview;if(save)notice='New Year offer saved for 1 January IST only.';}catch(e){error=e instanceof Error?e.message:'Unable to review offer.';}finally{newYearBusy=false;}}
+  let promotionSection=$state<'quantity'|'recommendations'|'push'|'newyear'>('quantity');
   let recommendationSearch=$state(''),recommendationPage=$state(1);const recommendationPageSize=12;
   const filteredRecommendations=$derived(campaigns.filter(c=>!recommendationSearch.trim()||[c.name,c.headline,c.message,c.type].join(' ').toLowerCase().includes(recommendationSearch.trim().toLowerCase())));
   const currentRecommendationPage=$derived(Math.min(recommendationPage,Math.max(1,Math.ceil(filteredRecommendations.length/recommendationPageSize))));
@@ -190,8 +193,9 @@
 {#if notice}<div class="message success-message">{notice}</div>{/if}
 
 {#if authorized}
-  <nav class="promotion-tabs" aria-label="Offers and promotions sections"><button type="button" class:active={promotionSection==='quantity'} aria-pressed={promotionSection==='quantity'} onclick={()=>promotionSection='quantity'}>Quantity offers</button><button type="button" class:active={promotionSection==='recommendations'} aria-pressed={promotionSection==='recommendations'} onclick={()=>promotionSection='recommendations'}>Recommendations</button><button type="button" class:active={promotionSection==='push'} aria-pressed={promotionSection==='push'} onclick={()=>promotionSection='push'}>Push notifications</button></nav>
+  <nav class="promotion-tabs" aria-label="Offers and promotions sections"><button type="button" class:active={promotionSection==='newyear'} aria-pressed={promotionSection==='newyear'} onclick={()=>{promotionSection='newyear';void reviewNewYear();}}>New Year offer</button><button type="button" class:active={promotionSection==='quantity'} aria-pressed={promotionSection==='quantity'} onclick={()=>promotionSection='quantity'}>Quantity offers</button><button type="button" class:active={promotionSection==='recommendations'} aria-pressed={promotionSection==='recommendations'} onclick={()=>promotionSection='recommendations'}>Recommendations</button><button type="button" class:active={promotionSection==='push'} aria-pressed={promotionSection==='push'} onclick={()=>promotionSection='push'}>Push notifications</button></nav>
   <!-- The existing workflows stay mounted while hidden during navigation, preserving drafts and in-flight preview/confirmation state. -->
+  {#if promotionSection==='newyear'}<section class="promotion-pane"><h2>New Year offer · 1 January IST</h2><p>Every verified customer: one Sea Buckthorn bottle ₹700 prepaid, one free gift, free delivery. Automatically ends at midnight.</p><p>Staff will include one free gift in the box manually.</p><button type="button" disabled={newYearBusy} onclick={()=>void reviewNewYear()}>Review offer</button>{#if newYearReview}<p>{newYearReview.productName} · current floor ₹{newYearReview.floorPaise/100}</p>{#if newYearReview.config}<strong>Offer configured. Immutable product price and dates.</strong>{:else}<button type="button" disabled={newYearBusy||!newYearReview.ready} onclick={()=>void reviewNewYear(true)}>Confirm ₹700 offer for 1 January</button>{/if}{/if}</section>{/if}
   <div class="promotion-pane" hidden={promotionSection!=='push'}><StorePushCampaigns/></div>
   <div class="promotion-pane" hidden={promotionSection!=='quantity'}><StoreQuantityOffers products={productOptions}/></div>
   <div class="promotion-pane" hidden={promotionSection!=='recommendations'}>
