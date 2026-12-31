@@ -13,8 +13,8 @@ function provider({templates=[staticTemplate],status='ONBOARDED',lineId=line,pos
  if(url.pathname.endsWith('/'+accountId))return Response.json({id:accountId,marketing_messages_onboarding_status:status});throw Error('unexpected synthetic provider path');};
  return {calls,fetcher};}
 function seal(template){return sealOwnerPilot({scope:{accountId,phoneNumberId:line},challengeId:'a'.repeat(64),proofDigest:'b'.repeat(64),ownerUid:'fixture-owner',issuedAtMs:now,expiresAtMs:now+600000,template},recipient);}
-test('own-number pilot remains off; seal is exact, recipient/line/expiry/template mutations fail',async()=>{
- assert.equal(MM_OWNER_PILOT_ENABLED,false);const {fetcher}=provider();const t=await reviewOwnerPilotTemplate('mock','1001',null,fetcher),s=seal(t);
+test('own-number pilot is explicit-only; seal is exact, recipient/line/expiry/template mutations fail',async()=>{
+ assert.equal(MM_OWNER_PILOT_ENABLED,true);const {fetcher}=provider();const t=await reviewOwnerPilotTemplate('mock','1001',null,fetcher),s=seal(t);
  assert.equal(verifyOwnerPilotSeal(s,recipient,now),true);assert.equal(verifyOwnerPilotSeal(s,'919123456788',now),false);assert.equal(verifyOwnerPilotSeal(s,recipient,now+600001),false);assert.equal(verifyOwnerPilotSeal({...s,template:{...t,body:'changed'}},recipient,now),false);
  assert.equal(pilotWire(s,recipient,now).route,'marketing_messages');assert.equal(pilotWire(s,recipient,now).payload.product_policy,'STRICT');
 });
@@ -39,4 +39,13 @@ test('unknown result posts once and can reconcile only exact signed opaque, scop
  assert.equal(matchOwnerPilotCallback(s,'unknown',null,recipient,e,now,now+1),'wamid.fixture');
  for(const changed of [{...e,opaque:''},{...e,phoneNumberId:'789'},{...e,recipient:'919123456788'}])assert.equal(matchOwnerPilotCallback(s,'unknown',null,recipient,changed,now,now+1),null);
  assert.equal(matchOwnerPilotCallback(s,'accepted','wamid.other',recipient,e,now,now+1),null);assert.equal(matchOwnerPilotCallback(s,'held',null,recipient,e,now,now+1),null);assert.equal(matchOwnerPilotCallback(s,'unknown',null,recipient,e,now,now-1000),null);
+});
+
+test('verified image pin only for exact install template; strict header media ID and no send on unknown upload',async()=>{
+ const image={...installTemplate,components:[{type:'HEADER',format:'IMAGE'},...installTemplate.components]},imageBinding={id:'registered-fixture',recordRevision:'d'.repeat(64),generation:'123',sha256:'e'.repeat(64),mimeType:'image/png',size:68,name:'Fixture.png'};
+ const p=provider({templates:[image]}),t=await reviewOwnerPilotTemplate('mock','1002',event,p.fetcher,imageBinding),s=seal(t);
+ assert.throws(()=>pilotWire(s,recipient,now),/pilot_image_binding_changed/);assert.deepEqual(pilotWire(s,recipient,now,'1003').payload.template.components,[{type:'header',parameters:[{type:'image',image:{id:'1003'}}]},{type:'body',parameters:[{type:'text',text:event.label}]}]);
+ assert.equal(verifyOwnerPilotSeal({...s,template:{...t,imageBinding:{...imageBinding,generation:'124'}}},recipient,now),false);
+ assert.deepEqual(await sendOwnerPilotCore('mock',s,recipient,()=>now,async()=>{throw Error('not reached');},p.fetcher,async()=>({kind:'unknown'})),{kind:'unknown'});assert.equal(p.calls.filter(c=>c.method==='POST').length,0);
+ assert.deepEqual(await sendOwnerPilotCore('mock',s,recipient,()=>now,async(_s,id)=>id==='1003',p.fetcher,async()=>({kind:'ready',id:'1003'})),{kind:'accepted',wamid:'wamid.fixture'});assert.equal(p.calls.filter(c=>c.method==='POST').length,1);
 });

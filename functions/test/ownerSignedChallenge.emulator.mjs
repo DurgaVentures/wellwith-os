@@ -14,9 +14,9 @@ const auth={getUser:async uid=>({uid,disabled:false,phoneNumber:'+'+recipient,pr
 const root=Date.UTC(2026,0,1),challengeInput=now=>({scope,actorUid,purpose,now,auth});
 const gate=db.doc('whatsappWorkflowRuntime/adInquiryEvidence'),user=db.doc('users/'+actorUid),conv=db.doc('whatsappConversations/'+cid);
 const tx=fn=>db.runTransaction(fn);
-test('dormant release, exact private signed nonce, uniqueness, cross-purpose mutex and one atomic consume',async()=>{
+test('explicit owner release, exact private signed nonce, uniqueness, cross-purpose mutex and one atomic consume',async()=>{
  try{
-  assert.equal(OWNER_SIGNED_CHALLENGE_RELEASE_ENABLED,false);
+  assert.equal(OWNER_SIGNED_CHALLENGE_RELEASE_ENABLED,true);
   await user.set({status:'active',role:'cashier',phone:recipient});await gate.set({enabled:false,prepaidEnabled:false});
   await assert.rejects(tx(t=>issueOwnerSignedChallenge(db,t,challengeInput(root))),/Super Admin/);
   await user.update({role:'super_admin'});await db.doc('users/duplicate').set({status:'active',role:'manager',mobile:recipient});
