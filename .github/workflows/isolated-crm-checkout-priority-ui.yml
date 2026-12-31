@@ -1,0 +1,23 @@
+name: Detached verified Call Now priorities UI
+on:
+  push:
+    branches: ['dot/validation-crm-checkout-priority-ui']
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: npm run check
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/crm-checkout-priority.browser.mjs
