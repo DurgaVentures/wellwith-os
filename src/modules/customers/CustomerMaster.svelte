@@ -11,7 +11,7 @@
   } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
   import { httpsCallable } from 'firebase/functions';
-  import { customerAcquisitionSegment, normalizeIndianMobile } from '../../services/customerIdentity';
+  import { customerAcquisitionSegment, customerCrmSegment, normalizeIndianMobile } from '../../services/customerIdentity';
 
   type CustomerType = 'retail' | 'b2b' | 'online';
 type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
@@ -63,11 +63,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   let onlineMobileMessage = $state('');
 
   const selected = $derived(customers.find(c => c.id === selectedId) ?? null);
-  function segmentOf(c: Customer): CustomerSegment {
-    const assigned = String(c.crmSegmentChannel ?? '').trim().toLowerCase();
-    if (assigned === 'store' || assigned === 'online' || assigned === 'b2b' || assigned === 'exhibition') return assigned;
-    return customerAcquisitionSegment({ acquisitionChannel:c.acquisitionChannel, type:c.type, lastInvoiceNo:c.lastInvoiceNo });
-  }
+  function segmentOf(c: Customer): CustomerSegment { return customerCrmSegment(c); }
   function originalAcquisitionOf(c: Customer): CustomerSegment {
     return customerAcquisitionSegment({ acquisitionChannel:c.acquisitionChannel, type:c.type });
   }

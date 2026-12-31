@@ -16,6 +16,10 @@ on:
       - 'functions/src/whatsapp/approvedBroadcastTemplateDescriptor.ts'
       - 'functions/src/whatsapp/customerMasterOfferAudience.ts'
       - 'functions/src/whatsapp/customerMasterOfferQueue.ts'
+      - 'functions/src/whatsapp/newYearSampleDeliveryProof.ts'
+      - 'functions/src/customerLists/customerCrmSegment.ts'
+      - 'functions/test/customerCrmSegment.test.mjs'
+      - 'tests/customer-crm-canonical-signed-sample-scope.test.mjs'
       - 'tests/new-year-shared-bulk-scope.test.mjs'
       - 'functions/src/whatsapp/newYearOfferRecipientLock.ts'
       - 'functions/src/customerLists/manageCustomerLists.ts'
@@ -62,6 +66,8 @@ jobs:
       - run: node tests/new-year-mm-sample-scope.test.mjs
       - run: node tests/customer-master-offer-scope.test.mjs
       - run: node tests/new-year-shared-bulk-scope.test.mjs
+      - run: node tests/customer-crm-canonical-signed-sample-scope.test.mjs
+      - run: node --test functions/test/customerCrmSegment.test.mjs
       - run: node --test functions/test/approvedMarketingDescriptor.test.mjs
       - run: node --test functions/test/newYearMarketingProvider.test.mjs functions/test/marketingMessagesOwnerPilot.test.mjs
       - run: node --test functions/test/exhibitionInstallTemplateDraft.test.mjs functions/test/exhibitionInstallAudiencePreviewPlan.test.mjs functions/test/exhibitionInstallReview.test.mjs functions/test/exhibitionInstallCrossEventReview.test.mjs functions/test/exhibitionBroadcastModel.test.mjs functions/test/exhibitionBroadcastRosterCounts.test.mjs functions/test/exhibitionBroadcastPaperBatch.test.mjs functions/test/exhibitionBroadcastPhysicalPaper.test.mjs
