@@ -1,3 +1,4 @@
+import {manageVisualCustomerCheckoutRuntime} from './visualCheckoutCustomerExecution.js';
 import {manageVisualCheckoutMerchantReview} from './visualCheckoutMerchantReadiness.js';
 import {readProductPricePin} from './visualCheckoutProductPrice.js';
 import {manageNativeAddressProviderForm} from './visualAddressProviderLifecycle.js';
@@ -61,13 +62,14 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   if(!exact(i,['action','graph']))throw invalid();const graph=parseGraph(i.graph);if(!graph)throw invalid();
   return i.action==='validate'?{issues:validateGraph(graph),executionEnabled:false}:simulateGraph(graph);
  }
- if(!['get','save','history','restore','setArchived','reviewPublication','publish','runtimeStatus','reviewActivation','runLogs','activateCrmWorkflow','stopCrmWorkflow','issueOwnerTest','startOwnerTest','stopOwnerTest'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
+ if(!['get','save','history','restore','setArchived','reviewPublication','publish','runtimeStatus','reviewActivation','runLogs','activateCrmWorkflow','stopCrmWorkflow','issueOwnerTest','startOwnerTest','stopOwnerTest','activateCustomerCheckout','stopCustomerCheckout'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
  const ref=root.doc(i.workflowId);
  const off=(r:any)=>r.exists&&r.get('scopeKey')===scopeKey&&r.get('activationState')==='off'&&r.get('activeVersion')===null&&Number.isSafeInteger(r.get('activationEpoch'))&&r.get('activationEpoch')>=0&&r.get('activationEpoch')<1000000&&r.get('deletionLocked')!==true&&Number.isSafeInteger(r.get('publicationVersion'))&&r.get('publicationVersion')>=0&&r.get('publicationVersion')<1000000;
  if(['issueOwnerTest','startOwnerTest','stopOwnerTest'].includes(i.action))return manageVisualOwnerTest(db,uid,role,scope,i,getAuth());
+ if(i.action==='activateCustomerCheckout'||i.action==='stopCustomerCheckout'){if(!merchantKeyAccess)throw held('Checkout credentials unavailable.');return manageVisualCustomerCheckoutRuntime(db,uid,role,scope,i,merchantKeyAccess());}
  if(i.action==='activateCrmWorkflow'||i.action==='stopCrmWorkflow')return manageVisualCrmRuntime(db,uid,role,scope,i);
- if(i.action==='runtimeStatus'){if(!exact(i,['action','workflowId']))throw invalid();return readVisualRuntimeStatus(db,uid,role,scope,i.workflowId);}
- if(i.action==='reviewActivation'){if(!exact(i,['action','workflowId','expectedVersion','expectedDigest']))throw invalid();return readVisualRuntimeStatus(db,uid,role,scope,i.workflowId,i.expectedVersion,i.expectedDigest);}
+ if(i.action==='runtimeStatus'){if(!exact(i,['action','workflowId']))throw invalid();return readVisualRuntimeStatus(db,uid,role,scope,i.workflowId,undefined,undefined,merchantKeyAccess);}
+ if(i.action==='reviewActivation'){if(!exact(i,['action','workflowId','expectedVersion','expectedDigest']))throw invalid();return readVisualRuntimeStatus(db,uid,role,scope,i.workflowId,i.expectedVersion,i.expectedDigest,merchantKeyAccess);}
  if(i.action==='runLogs'){if(!exact(i,['action','workflowId','beforeId']))throw invalid();return readVisualRunLogs(db,uid,role,scope,i.workflowId,i.beforeId);}
  if(i.action==='reviewPublication'){
   if(!exact(i,['action','workflowId','expectedRevision']))throw invalid();
