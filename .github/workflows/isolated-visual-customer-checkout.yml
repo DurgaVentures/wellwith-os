@@ -1,0 +1,30 @@
+name: Isolated ordinary signed visual checkout validation
+on:
+  push:
+    branches: [dot/validation-visual-customer-checkout-ack-v2]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm run build --prefix functions
+      - run: npm run check
+      - run: node --test tests/visual-checkout-customer-scope.test.mjs
+      - run: node --test functions/test/visualCheckoutProductPrice.test.mjs functions/test/visualCheckoutIntakePrefix.test.mjs
+      - name: Actual signed inbound + CRM intake + native form + confirmed customer order
+        run: |
+          printf '%s\n' '127.0.0.1 graph.facebook.com' '127.0.0.1 lookaside.fbsbx.com' '::1 graph.facebook.com' '::1 lookaside.fbsbx.com' '127.0.0.1 api.razorpay.com' '::1 api.razorpay.com' | sudo tee -a /etc/hosts >/dev/null
+          for host in graph.facebook.com lookaside.fbsbx.com api.razorpay.com; do getent ahosts "$host" | awk 'BEGIN{n=0} {n++;if($1!="127.0.0.1"&&$1!="::1") exit 1} END{if(n==0) exit 1}'; done
+          printf '%s\n' 'WHATSAPP_PHONE_NUMBER_ID=999' 'WHATSAPP_ACCESS_TOKEN=synthetic-fixture' 'WHATSAPP_APP_SECRET=synthetic-webhook-secret' 'WHATSAPP_VERIFY_TOKEN=synthetic-verify-token' 'RAZORPAY_WEBHOOK_SECRET=synthetic-razorpay-secret' 'RAZORPAY_KEY_ID=rzp_live_syntheticFixture' 'RAZORPAY_KEY_SECRET=synthetic-fixture' > functions/.secret.local
+          export GCLOUD_PROJECT=demo-visual-checkout-customer-transport VISUAL_OWNER_GRAPH_MOCK=1 VISUAL_OWNER_TRACE="$RUNNER_TEMP/visual-customer-checkout-trace.jsonl"
+          export NODE_OPTIONS="--import=file://$PWD/functions/test/visualCheckoutCustomerMock.mjs"
+          trap 'rm -f functions/.secret.local "$VISUAL_OWNER_TRACE"' EXIT
+          for mode in prepaid_new cod_new prepaid_new_existing_lead cod_new_existing_lead; do rm -f "$VISUAL_OWNER_TRACE"; export CHECKOUT_TEST_MODE="$mode"; npx firebase emulators:exec --config firebase.json --project demo-visual-checkout-customer-transport --only auth,firestore,functions,storage "node functions/test/visualCheckoutCustomer.transport.mjs"; done
