@@ -1,12 +1,15 @@
+import {validateStaticStoreUrlButton} from './mediaTemplateBody.js';
 import type { validateTemplateMedia } from './templateMediaValidation.js';
 type Media=ReturnType<typeof validateTemplateMedia>;
 const GRAPH='https://graph.facebook.com/v27.0/', APP_ID='29570161746008651';
-export type MediaTemplateBody={name:string;language:string;category:'UTILITY'|'MARKETING';body:string;examples:string[]};
+export type MediaTemplateBody={name:string;language:string;category:'UTILITY'|'MARKETING';body:string;examples:string[];urlButton?:{label:string;url:string}};
 export function mediaTemplatePayload(draft:MediaTemplateBody,format:Media['format'],handle:string){
  if(!handle||handle.length>4096||/[\s\x00-\x1f]/.test(handle))throw Error('Meta sample handle not confirmed.');
+ const urlButton=validateStaticStoreUrlButton(draft.urlButton,draft.category);if(urlButton&&format!=='IMAGE')throw Error('Static website buttons require an IMAGE header.');
  return {name:draft.name,language:draft.language,category:draft.category,parameter_format:'POSITIONAL',components:[
   {type:'HEADER',format,example:{header_handle:[handle]}},
-  {type:'BODY',text:draft.body,...(draft.examples.length?{example:{body_text:[draft.examples]}}:{})}
+  {type:'BODY',text:draft.body,...(draft.examples.length?{example:{body_text:[draft.examples]}}:{})},
+  ...(urlButton?[{type:'BUTTONS',buttons:[{type:'URL',text:urlButton.label,url:urlButton.url}]}]:[])
  ]};
 }
 export function mediaTemplateProvider(token:string,wabaId:string,draft:MediaTemplateBody,media:Media,fetcher:typeof fetch=fetch){
