@@ -1,4 +1,5 @@
-/** Owner-only authoring, not execution. No provider or worker imports. */
+/** Owner-only authoring and exact scoped controls. No direct provider send. */
+import {getAuth} from 'firebase-admin/auth';
 import {createHash} from 'node:crypto';
 import {FieldValue,getFirestore,type Firestore} from 'firebase-admin/firestore';
 import {defineSecret} from 'firebase-functions/params';
@@ -9,7 +10,7 @@ import {parseGraph,validateGraph,simulateGraph} from './automationWorkflowModel.
 import {reviewVisualWorkflowPublication,publishVisualWorkflowReview} from './automationWorkflowPublication.js';
 import {manageVisualCrmRuntime} from './visualCrmRuntime.js';
 import {VISUAL_CRM_RUNTIME_CAPABILITY} from './visualCrmCapability.js';
-import {readVisualRuntimeStatus,readVisualRunLogs} from './visualRuntimeControl.js';
+import {readVisualRuntimeStatus,readVisualRunLogs,manageVisualOwnerTest} from './visualRuntimeControl.js';
 const phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
 type Scope={accountId:string;phoneNumberId:string};
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -30,15 +31,16 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   if(i.beforeId){const cursor=await root.doc(i.beforeId).get();if(!cursor.exists||cursor.get('scopeKey')!==scopeKey)throw held('Draft list cursor changed.');q=q.startAfter(cursor);}
   const rows=await q.limit(51).get();
   if(!active((await actor.get()).data(),role))throw denied();
-  return {workflows:rows.docs.slice(0,50).map(d=>({id:d.id,name:d.get('name'),draftRevision:d.get('draftRevision'),activationState:d.get('activationState')==='active'?'crm_active':'off',archived:d.get('archived')===true,publicationVersion:d.get('publicationVersion')??0,publishedDraftRevision:d.get('publishedDraftRevision')??null})),hasMore:rows.size>50,nextBeforeId:rows.size>50?rows.docs[49].id:null,executionEnabled:false};
+  return {workflows:rows.docs.slice(0,50).map(d=>({id:d.id,name:d.get('name'),draftRevision:d.get('draftRevision'),activationState:d.get('activationState')==='active'?(d.get('activationOwnerTest')===true?'owner_test':'crm_active'):'off',archived:d.get('archived')===true,publicationVersion:d.get('publicationVersion')??0,publishedDraftRevision:d.get('publishedDraftRevision')??null})),hasMore:rows.size>50,nextBeforeId:rows.size>50?rows.docs[49].id:null,executionEnabled:false};
  }
  if(i?.action==='validate'||i?.action==='simulate'){
   if(!exact(i,['action','graph']))throw invalid();const graph=parseGraph(i.graph);if(!graph)throw invalid();
   return i.action==='validate'?{issues:validateGraph(graph),executionEnabled:false}:simulateGraph(graph);
  }
- if(!['get','save','history','restore','setArchived','reviewPublication','publish','runtimeStatus','reviewActivation','runLogs','activateCrmWorkflow','stopCrmWorkflow'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
+ if(!['get','save','history','restore','setArchived','reviewPublication','publish','runtimeStatus','reviewActivation','runLogs','activateCrmWorkflow','stopCrmWorkflow','issueOwnerTest','startOwnerTest','stopOwnerTest'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
  const ref=root.doc(i.workflowId);
  const off=(r:any)=>r.exists&&r.get('scopeKey')===scopeKey&&r.get('activationState')==='off'&&r.get('activeVersion')===null&&Number.isSafeInteger(r.get('activationEpoch'))&&r.get('activationEpoch')>=0&&r.get('activationEpoch')<1000000&&r.get('deletionLocked')!==true&&Number.isSafeInteger(r.get('publicationVersion'))&&r.get('publicationVersion')>=0&&r.get('publicationVersion')<1000000;
+ if(['issueOwnerTest','startOwnerTest','stopOwnerTest'].includes(i.action))return manageVisualOwnerTest(db,uid,role,scope,i,getAuth());
  if(i.action==='activateCrmWorkflow'||i.action==='stopCrmWorkflow')return manageVisualCrmRuntime(db,uid,role,scope,i);
  if(i.action==='runtimeStatus'){if(!exact(i,['action','workflowId']))throw invalid();return readVisualRuntimeStatus(db,uid,role,scope,i.workflowId);}
  if(i.action==='reviewActivation'){if(!exact(i,['action','workflowId','expectedVersion','expectedDigest']))throw invalid();return readVisualRuntimeStatus(db,uid,role,scope,i.workflowId,i.expectedVersion,i.expectedDigest);}

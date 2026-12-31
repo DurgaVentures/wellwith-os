@@ -11,16 +11,16 @@ import {VISUAL_SIGNED_PLANNING_ENABLED,VISUAL_SIGNED_DISPATCH_ENABLED,dispatchVi
 import {uploadReviewedWorkflowVideo} from './visualWorkflowVideoAsset.js';
 import {dispatchVisualCrmInternal} from './visualCrmRuntime.js';
 import {VISUAL_CRM_RUNTIME_CAPABILITY} from './visualCrmCapability.js';
-import {VISUAL_MEDIA_RUNTIME_ENABLED} from './visualRuntimeRelease.js';
+import {VISUAL_OWNER_PILOT_RELEASE_ENABLED} from './visualOwnerPilotRelease.js';
 import {sendVisualReviewedServiceReply} from './visualServiceReplyProvider.js';
 const phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID'),token=defineSecret('WHATSAPP_ACCESS_TOKEN');
 export const dispatchQueuedLinearKeywordReply=onDocumentCreated({document:'whatsappLinearWorkflowOutbox/{jobId}',region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com',secrets:[phone,token],timeoutSeconds:60,retry:true,maxInstances:2},async event=>{
  const data=event.data?.data();
  if(data?.schema===2&&data.mode==='visual_graph_v1'){
   if(data.internalCapability===VISUAL_CRM_RUNTIME_CAPABILITY){const line=phone.value().trim();await dispatchVisualCrmInternal(getFirestore(),event.params.jobId,{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:line});return;}
-  if(!VISUAL_SIGNED_PLANNING_ENABLED||!VISUAL_SIGNED_DISPATCH_ENABLED)return;
+  if(!VISUAL_OWNER_PILOT_RELEASE_ENABLED)return;
   const line=phone.value().trim(),scope={accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:line};
-  await dispatchVisualSignedReply(getFirestore(),event.params.jobId,scope,a=>sendVisualReviewedServiceReply(line,a,token.value()),Date.now,VISUAL_MEDIA_RUNTIME_ENABLED?{upload:(binding,bytes)=>uploadReviewedWorkflowVideo(scope,binding,bytes,token.value())}:undefined);return;
+  await dispatchVisualSignedReply(getFirestore(),event.params.jobId,scope,a=>sendVisualReviewedServiceReply(line,a,token.value()),Date.now,{upload:(binding,bytes)=>uploadReviewedWorkflowVideo(scope,binding,bytes,token.value())});return;
  }
  if(!LINEAR_KEYWORD_EXECUTION_ENABLED)return;
  const line=phone.value().trim(),scope={accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:line};
