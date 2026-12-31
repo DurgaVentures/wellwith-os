@@ -2,7 +2,10 @@ import {createHash} from 'node:crypto';
 import {FieldValue,Timestamp,type Firestore} from 'firebase-admin/firestore';
 import {inspectIdentity,createWhatsAppCrmLead,runtimePath} from './crmLeadWorkflow.js';
 import {CRM_AUTOMATION_SETTINGS,crmAutomationConfig} from '../crm/crmAutomationConfig.js';
-import {PRESENT_ROUTING_MODE,selectPresentTelecaller,type PresentRoutingDecision} from './attendanceRouting.js';
+import {selectVisualRosterCaller} from './visualCallerRosterRouting.js';
+import {parseCallerRoster} from '../crm/crmCallerRoster.js';
+import {exactAssignmentChat,writeChatAssignment} from './crmChatAssignment.js';
+import {PRESENT_ROUTING_MODE,type PresentRoutingDecision} from './attendanceRouting.js';
 
 const runs='whatsappWorkflowRuns';
 const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
@@ -40,16 +43,18 @@ export async function executeVisualCrmNodesInTransaction(db:Firestore,tx:Firebas
   if(!identity.linked)tx.create(db.collection('whatsappWorkflowLeadLinks').doc(hash(mobile)),{leadId,createdAt:FieldValue.serverTimestamp()});
   return writeRun('existing_lead',leadNo,leadId);
  }
- const settings=(await tx.get(db.doc(CRM_AUTOMATION_SETTINGS))).data(),customer=identity.customer;
+ const settings=(await tx.get(db.doc(CRM_AUTOMATION_SETTINGS))).data(),customer=identity.customer,roster=parseCallerRoster(settings?.callerRoster);
+ if(!exactAssignmentChat(conversationId,c,mobile)||c.crmAssignmentLeadId!==undefined||typeof (c.assignedToUid??'')!=='string'||c.assignedToUid)return writeRun('identity_review_required','','','existing_chat_assignment_review');
  const name=String(customer?.[1]?.name||c.customerName||'WhatsApp enquiry').trim().slice(0,200)||'WhatsApp enquiry';
  try{
-  const routing=await selectPresentTelecaller(db,tx,state,new Date(),undefined,crmAutomationConfig(settings).roundRobinWorkloadEnabled);
+  const routing=await selectVisualRosterCaller(db,tx,state,new Date(),roster,crmAutomationConfig(settings).roundRobinWorkloadEnabled);
   const lead=await createWhatsAppCrmLead(db,tx,{actorUid,conversationId,mobile,name,customerId:customer?.[0]??'',attendanceRouting:routing,attendanceRoutingRunId:runRef.id,automationSettings:settings});
   const due=input.eventAtMs+3600000;
   tx.update(db.doc('leads/'+lead.leadId),{followUpDate:new Date(due+19800000).toISOString().slice(0,10),nextFollowUpAt:Timestamp.fromMillis(due),followUpPrecision:'minute',followUpAlertDueAt:Timestamp.fromMillis(due)});
   const final=lead.attendanceRouting;
   if(final?.uid){
    tx.update(stateRef,{routingCursorDay:final.day,routingCursorUid:final.uid});
+   writeChatAssignment(tx,{ref:conv.ref,leadId:lead.leadId},final.uid,final.name,runRef.id,FieldValue.serverTimestamp());
    tx.create(db.doc('leads/'+lead.leadId+'/assignmentHistory/'+runRef.id),{previousAssignedToUid:'',previousAssignedTo:'',newAssignedToUid:final.uid,newAssignedTo:final.name,reason:'Automatic WhatsApp assignment to a checked-in telecaller',changedBy:actorUid,changedByName:String(owner.data()?.displayName||owner.data()?.name||'Workflow owner').slice(0,200),changedAt:FieldValue.serverTimestamp()});
   }
   return writeRun(lead.assignedToUid?'created_assigned':'created_unassigned',lead.leadNo,lead.leadId,'',final);
