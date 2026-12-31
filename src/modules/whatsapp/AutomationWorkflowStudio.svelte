@@ -5,6 +5,7 @@
  import {auth,functions} from '../../services/firebase/client';
  import {httpsCallable} from 'firebase/functions';
  import {palette,defaultConfig,ports,parseGraph,validateGraph,simulateGraph,type WorkflowGraph,type WorkflowNode,type NodeType} from '../../../functions/src/whatsapp/automationWorkflowModel';
+ import {buildOrderLifecycleDraft} from '../../../functions/src/whatsapp/orderLifecycleCanvasModel';
  import AutomationWorkflowDraftManager from './AutomationWorkflowDraftManager.svelte';
  import AutomationSimulationPanel from './AutomationSimulationPanel.svelte';
  import type {SyntheticTrace} from '../../../functions/src/whatsapp/automationAuthoringSimulation';
@@ -60,6 +61,7 @@
  async function refresh(){catalogueReady=false;error='';const g=generation;if(!actorCurrent())return;try{const r=await call<{workflows:Saved[];nextBeforeId?:string|null}>({action:'list'});if(g===generation&&actorCurrent()){saved=r.workflows;nextBeforeId=r.nextBeforeId??null;catalogueReady=true;}}catch{if(g===generation&&actorCurrent())error='Draft storage or index is not ready. Saving is unavailable; refresh status.';}}
  async function loadMore(){if(!nextBeforeId||loadingMore||!catalogueReady||!accessReady||managementLocked||!actorCurrent())return;const cursor=nextBeforeId,g=generation;loadingMore=true;error='';try{const r=await call<{workflows:Saved[];nextBeforeId?:string|null}>({action:'list',beforeId:cursor});if(g===generation&&actorCurrent()){saved=[...saved,...r.workflows.filter(d=>!saved.some(s=>s.id===d.id))];nextBeforeId=r.nextBeforeId??null;}}catch{if(g===generation&&actorCurrent())error='Earlier drafts unavailable. Refresh list.';}finally{loadingMore=false;}}
  function open(){if(!actorCurrent()||!accessReady)return;generation++;clear();savedChoice='';opened=true;void refresh();}
+ function openOrderLifecycle(){if(!actorCurrent()||!accessReady||managementLocked)return;open();restore(buildOrderLifecycleDraft());viewport={x:24,y:24,zoom:.52};status='Five-stage order update draft. Live execution is not enabled.';}
  function openSaved(savedId:string){if(!actorCurrent()||!catalogueReady||!accessReady||saved.find(d=>d.id===savedId)?.archived)return;open();savedChoice=savedId;void load();}
  function close(){if(busy||pending||publicationBusy||publicationPending||publicationOpen||!canDiscard())return;publicationOpen=false;publicationReview=null;opened=false;generation++;dialog?.close();void refresh();}
  function newDraft(){if(busy||pending||publicationBusy||publicationPending||!canDiscard())return;clear();}
@@ -78,7 +80,7 @@
  async function save(){if(busy||publicationOpen||publicationPending||!actorCurrent()||!catalogueReady||!accessReady)return;const g=parseGraph(graph);if(!g||!g.name.trim()){error='Name the draft and check its fields.';return;}const p=pending??{action:'save' as const,workflowId,requestId:crypto.randomUUID(),expectedRevision:revision,graph:g};pending=p;busy=true;saveBlocked=false;error='';let gen=generation;try{const r=await call<{id:string;draftRevision:number;executionEnabled:boolean}>(p);if(!actorCurrent()||gen!==generation)return;if(r.id!==p.workflowId||r.draftRevision!==p.expectedRevision+1||r.executionEnabled!==false)throw Error('Save receipt unverified.');revision=r.draftRevision;lastSaved=JSON.stringify(p.graph);pending=null;status='Draft saved. No activation or publication.';await refresh();}catch(e){if(actorCurrent()&&gen===generation){const code=String((e as {code?:string}).code??'');if(/failed-precondition|permission-denied|invalid-argument|unauthenticated/.test(code)){pending=null;saveBlocked=true;error='Save rejected. Reopen the current draft or check access.';}else error='Save not verified. Retry the same request.';}}finally{if(actorCurrent()&&gen===generation)busy=false;}}
 </script>
 {#if !accessReady&&!accessChecking&&!opened}<p role="status">Access check interrupted. <button onclick={onRetryAccess}>Retry access</button></p>{/if}
-<section class="launch"><div><strong>Visual workflow board</strong><small>Build, validate and test your drafts. Runtime OFF.</small></div><button disabled={managementLocked||!accessReady} onclick={open}>＋ New visual workflow</button></section>
+<section class="launch"><div><strong>Visual workflow board</strong><small>Build, validate and test your drafts. Runtime OFF.</small></div><button disabled={managementLocked||!accessReady} onclick={open}>＋ New visual workflow</button><button disabled={managementLocked||!accessReady} onclick={openOrderLifecycle}>＋ Order status workflow</button></section>
 <section class="new-draft-list" aria-label="Visual workflow drafts">
  <h4>Workflow drafts</h4>
  {#if !catalogueReady}
