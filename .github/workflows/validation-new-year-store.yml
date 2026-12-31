@@ -1,0 +1,20 @@
+name: Isolated New Year website offer validation
+on:
+  push:
+    branches: [dot/validation-new-year-store]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm run build --prefix functions
+      - run: npx firebase emulators:exec --project demo-new-year-store-offer --only firestore "node --test functions/test/newYearStoreOffer.emulator.mjs"
