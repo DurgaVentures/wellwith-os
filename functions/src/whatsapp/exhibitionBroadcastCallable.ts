@@ -23,6 +23,7 @@ import {reusablePaperRosterPage,reviewReusablePaper,recordReusablePaper} from '.
 import {reviewReusableQueue,stageReusableQueue,approveReusableQueue,sendReusableQueueBatch} from './reusableBroadcastQueue.js';
 import {MM_MARKETING_RELEASE_ENABLED,MARKETING_MESSAGES_TRANSPORT,validCampaignTransport,readMarketingMessagesOnboarding} from './marketingMessagesTransport.js';
 import {readReusableApprovedTemplate} from './reusableBroadcastProvider.js';
+import {reviewExhibitionReorder,exactExhibitionReorderTemplate} from './exhibitionReorderPreview.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 import {resumeMarketingPilot} from './marketingMessagesOwnerPilotResume.js';
 import {ownerMarketingPilotAvailable,ownerMarketingPilotReview,issueMarketingPilotChallenge,readMarketingPilotAttempt,executeMarketingPilot} from './marketingMessagesOwnerPilotRepository.js';
@@ -49,6 +50,11 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
   if(i.action==='ownerMarketingPilotIssue')return checked(issueMarketingPilotChallenge(db,input,Date.now()));
   if(i.action==='ownerMarketingPilotReview')try{return await checked(ownerMarketingPilotReview(db,input,i.templateId,i.eventId,fetch,i.imageId));}catch(e){if(e instanceof HttpsError)throw e;const message=e instanceof Error?e.message:'';throw new HttpsError('failed-precondition',message==='template_image_required'?'This approved template requires an image header. Choose a registered saved image for this test.':'The exact approved marketing template is not supported for this test.');}
   return executeMarketingPilot(db,input,{challengeId:i.challengeId,templateId:i.templateId,eventId:i.eventId,imageId:i.imageId,reviewDigest:i.reviewDigest,authorizeOneOwnNumber:i.authorizeOneOwnNumber});
+ }
+ if(i.action==='reviewExhibitionReorderAudience'){
+  if(Object.keys(i).some(k=>!['action','audience','events','templateId'].includes(k)))throw new HttpsError('invalid-argument','Exact read-only audience review required.');
+  let t;if(i.templateId!==undefined){try{t=await readReusableApprovedTemplate(BROADCAST_TOKEN.value(),i.templateId,'exhibition_name');}catch{return {state:'review_required',reason:'exact_reorder_template_required',sendEnabled:false};}if(!exactExhibitionReorderTemplate(t))return {state:'review_required',reason:'exact_reorder_template_required',sendEnabled:false};}
+  return checked(reviewExhibitionReorder(db,uid,claim,BROADCAST_LINE.value(),{audience:i.audience,events:i.events},t));
  }
  if(i.action==='reusableStatus')return {enabled:REUSABLE_MARKETING_ENABLED,scope:'wellwith_reorder_offers_whatsapp_v1',sendEnabled:false};
  if(i.action==='reusablePaperRoster')return checked(reusablePaperRosterPage(db,uid,claim,BROADCAST_LINE.value(),i.list,i.page));
