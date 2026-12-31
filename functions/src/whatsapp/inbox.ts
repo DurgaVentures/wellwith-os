@@ -330,6 +330,7 @@ export const manageWhatsAppTemplates = onCall(
       })) };
     }
     if (action === 'create' || action === 'createMedia') {
+      if(request.data?.urlButton!==undefined&&action!=='createMedia')throw new HttpsError('invalid-argument','Static website buttons require a reviewed Marketing IMAGE template.');
       if(request.data?.savedImage!==undefined||action==='create'&&request.data?.sample&&typeof request.data.sample==='object'&&Object.hasOwn(request.data.sample,'savedImage'))throw new HttpsError('invalid-argument','Use an explicit IMAGE media sample for a saved photo.');
       if (action === 'createMedia' && !['owner','super_admin'].includes(staff.role)) throw new HttpsError('permission-denied','Only an active Owner or Super Admin can submit media templates.');
       const name = clean(request.data?.name, 'a template name', 512).toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '');
@@ -344,8 +345,9 @@ export const manageWhatsAppTemplates = onCall(
       let sample:ReturnType<typeof validateTemplateMedia>|undefined;
       try {
         if(action==='createMedia'){
-          mediaDraft=validateMediaTemplateBody({name,category,language,body,examples:request.data?.bodyExamples,confirmed:request.data?.reviewedMedia});
+          mediaDraft=validateMediaTemplateBody({name,category,language,body,examples:request.data?.bodyExamples,confirmed:request.data?.reviewedMedia,urlButton:request.data?.urlButton});
           sample=validateTemplateMedia(await resolveSavedTemplateSample(getFirestore(),request.data?.sample));
+          if(mediaDraft.urlButton&&sample.format!=='IMAGE')throw Error('Static website buttons require an IMAGE header.');
         }else payload=buildTemplatePayload({name,category,language,body,reviewedOrderTemplate:request.data?.reviewedOrderTemplate});
       }catch(e){throw new HttpsError('invalid-argument',e instanceof Error?e.message:'Check the template input.');}
       // Preflight the WABA object and token scopes before submitting a template.
