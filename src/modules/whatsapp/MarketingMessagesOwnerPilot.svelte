@@ -8,12 +8,12 @@
  type Challenge={challengeId:string;challengeText:string;ownerPhoneLast4:string;expiresAtMs:number};
  type Result={state:string;deliveryStatus?:string|null;providerCode?:number|null};
  let {actorUid,templates,events,disabled=false}:{actorUid:string;templates:Choice[];events:EventChoice[];disabled?:boolean}=$props();
- let templateId=$state(''),eventId=$state(''),imageId=$state(''),imageItems=$state<{id:string;name:string;mimeType:string;size:number}[]>([]),imageOpen=$state(false),review=$state<Review|null>(null),challenge=$state<Challenge|null>(null),result=$state<Result|null>(null),busy=$state(false),error=$state('');
+ let templateId=$state(''),eventId=$state(''),imageId=$state(''),imageItems=$state<{id:string;name:string;mimeType:string;size:number}[]>([]),imageOpen=$state(false),review=$state<Review|null>(null),challenge=$state<Challenge|null>(null),result=$state<Result|null>(null),busy=$state(false),error=$state(''),copyNotice=$state('');
  let selected=$derived(templates.find(t=>t.id===templateId));
  const install='wellwith_exhibition_app_install_v1';
  const display=$derived(review?.template.event?review.template.body.replace('{{1}}',review.template.event.label):review?.template.body??'');
  let generation=0;onDestroy(()=>{generation++;});
- function reset(){generation++;review=null;challenge=null;result=null;error='';}
+ function reset(){generation++;review=null;challenge=null;result=null;error='';copyNotice='';}
  function resetTemplate(){eventId='';imageId='';imageOpen=false;imageItems=[];reset();}
  async function call(action:string,data:Record<string,unknown>={}){if(!functions||!actorUid||auth?.currentUser?.uid!==actorUid)throw Error('Current Super Admin sign-in required.');return (await httpsCallable(functions,'manageWhatsAppBroadcastCentre',{timeout:550000})({action,...data})).data;}
  function explain(e:unknown){const m=e instanceof Error?e.message:'';if(m.includes('requires an image header'))return 'This approved template requires an image. Choose a registered saved image.';if(m.includes('fresh verification code'))return 'Send the verification code from your own WhatsApp number first.';if(m.includes('Unique current Super Admin phone'))return 'Your Super Admin profile needs its own unique current WhatsApp number.';if(m.includes('test or verification is already pending'))return 'A verification is already pending. Wait for its expiry before generating another.';if(m.includes('paused, stopped or has competing'))return 'Your own WhatsApp conversation has an active or held automation. Resolve it before testing.';if(m.includes('Current active Super Admin')||m.includes('Active Super Admin only'))return 'Only the active Super Admin can run this test.';if(m.includes('not supported'))return 'This approved template is not supported for the one-number test. Select an eligible text-only marketing template.';return 'The test could not be verified. Check its status before trying again.';}
@@ -22,6 +22,7 @@
  function loadImages(){if(!functions)return;imageOpen=true;void run(async()=>(await httpsCallable(functions!,'manageWhatsAppMedia')({action:'list'})).data as {media?:{id:string;name:string;mimeType:string;size:number}[]},v=>{imageItems=(v.media??[]).filter(x=>typeof x.id==='string'&&typeof x.name==='string'&&['image/jpeg','image/png'].includes(x.mimeType)&&x.size>0&&x.size<=5*1024*1024);});}
  function reviewNow(){review=null;challenge=null;result=null;void run(()=>call('ownerMarketingPilotReview',request()) as Promise<Review>,v=>{if(v.template?.id===templateId&&/^[a-f0-9]{64}$/.test(v.reviewDigest))review=v;else error='Template review unavailable.';});}
  function issue(){if(!review?.sendEnabled)return;void run(()=>call('ownerMarketingPilotIssue') as Promise<Challenge>,v=>{if(/^[a-f0-9]{64}$/.test(v.challengeId)&&/^WW OWNER VERIFY [a-f0-9]{32}$/.test(v.challengeText))challenge=v;else error='The own-number test is not enabled.';});}
+ async function copyCode(){if(!challenge)return;try{await navigator.clipboard.writeText(challenge.challengeText);copyNotice='Verification code copied.';}catch{copyNotice='Select and copy the code shown above.';}}
  function send(){if(!review?.sendEnabled||!challenge||result)return;const c=challenge,r=review;void run(()=>call('ownerMarketingPilotSend',{...request(),challengeId:c.challengeId,reviewDigest:r.reviewDigest,authorizeOneOwnNumber:true}) as Promise<Result>,v=>result=v);}
  function status(){if(!challenge)return;void run(()=>call('ownerMarketingPilotStatus',{challengeId:challenge!.challengeId}) as Promise<Result>,v=>{if(v.state!=='not_started')result=v;else error='No test message has been reserved yet.';});}
 </script>
@@ -36,12 +37,12 @@
   {#if !review.sendEnabled}<p role="status">Own-number sending is OFF pending reviewed release.</p>
   {:else if !challenge}<button disabled={disabled||busy} onclick={issue}>Get my verification code</button>
   {:else}
-   <p>Send this exact code from your own WhatsApp ending {challenge.ownerPhoneLast4} to your connected WELLWITH business number.</p><code>{challenge.challengeText}</code>
+   <p>Send this exact code from your own WhatsApp ending {challenge.ownerPhoneLast4} to your connected WELLWITH business number.</p><code>{challenge.challengeText}</code><button disabled={disabled||busy} onclick={()=>void copyCode()}>Copy verification code</button>{#if copyNotice}<small role="status">{copyNotice}</small>{/if}
    {#if !result}<button disabled={disabled||busy} onclick={send}>Send one test to my verified number</button>{/if}
    <button disabled={disabled||busy} onclick={status}>Check test status</button>
   {/if}
  {/if}
- {#if result}<p role="status">Own-number attempt: {result.state.replaceAll('_',' ')}{result.deliveryStatus?' · '+result.deliveryStatus:''}{result.providerCode?' · Meta '+result.providerCode:''}.</p>{#if ['unknown','message_started','claimed','reserved','image_uploading','image_upload_unknown'].includes(result.state)}<small>Do not retry. Wait for signed delivery status; no automatic resend.</small>{/if}{/if}
+ {#if result}<p role="status">Own-number attempt: {result.state.replaceAll('_',' ')}{result.deliveryStatus?' · '+result.deliveryStatus:''}{result.providerCode?' · Meta '+result.providerCode:''}.</p>{#if result.state==='image_upload_unknown'}<small>Image upload could not be confirmed; no WhatsApp message was sent. No automatic retry.</small>{:else if ['unknown','message_started','claimed','reserved','image_uploading'].includes(result.state)}<small>Do not retry. Wait for signed delivery status; no automatic resend.</small>{/if}{/if}
  {#if error}<p role="alert">{error}</p>{#if challenge&&!result}<button disabled={disabled||busy} onclick={status}>Check test status</button>{/if}{/if}
 </div>
 <style>
