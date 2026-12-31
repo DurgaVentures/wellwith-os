@@ -1,3 +1,4 @@
+import {customerCrmSegment} from './customerCrmSegment.js';
 /** Saved dynamic customer list definitions, not copied CRM identities.
  * Only current Owner/Super Admin profiles can use this protected callable. */
 import {createHash} from 'node:crypto';
@@ -136,13 +137,13 @@ export async function resolveListBroadcastAudience(db:Firestore,tx:Transaction,u
 export async function resolveCustomerMasterBroadcastAudience(db:Firestore,tx:Transaction,uid:string,claim:string){
  if(!owner((await tx.get(db.doc('users/'+uid))).data(),claim))throw new HttpsError('permission-denied','Active Owner required.');
  const f={kind:'customers' as const,status:'all',channel:'all'},selected=await selectDirectory(db,tx,f),a=await resolveListBroadcastAudience(db,tx,uid,claim,f,selected.revision);
- const channels=['store','exhibition','online'] as const,source=selected.rows.filter(r=>channels.some(c=>r.detail.toLowerCase()===c)),byId=new Map(source.map(r=>[r.id,r.detail.toLowerCase() as typeof channels[number]]));
+ const channels=['store','exhibition','online'] as const,canonical=new Map(selected.selected.map(d=>[d.id,customerCrmSegment(d.data())])),source=selected.rows.filter(r=>channels.some(c=>canonical.get(r.id)===c)),byId=new Map(source.map(r=>[r.id,canonical.get(r.id)! as typeof channels[number]]));
  const identities=a.identities.filter(r=>byId.has(r.customerId)).map(r=>({...r,channel:byId.get(r.customerId)!})).sort((a,b)=>a.customerId.localeCompare(b.customerId));
  if(new Set(identities.map(x=>x.customerId)).size!==identities.length||new Set(identities.map(x=>x.mobile)).size!==identities.length)throw new HttpsError('failed-precondition','Customer Master identity changed.');
- const inactiveHeld=source.filter(r=>r.status!=='active').length,identityHeld=source.length-inactiveHeld-identities.length;
+ const inactiveHeld=source.filter(r=>r.status==='inactive').length,statusHeld=source.filter(r=>!['active','inactive'].includes(r.status)).length,identityHeld=source.length-inactiveHeld-statusHeld-identities.length;
  if(identityHeld<0)throw new HttpsError('failed-precondition','Exact Customer Master status changed.');
- const sources=channels.map(channel=>({channel,selected:source.filter(r=>r.detail.toLowerCase()===channel).length}));
- return {identities,selectedCount:source.length,identityHeld,inactiveHeld,duplicateRows:0,sources,digest:hash(JSON.stringify(['customer-master-broadcast-v1',uid,a.digest,source,identities]))};
+ const sources=channels.map(channel=>({channel,selected:source.filter(r=>canonical.get(r.id)===channel).length}));
+ return {identities,selectedCount:source.length,allCustomerSourceCount:selected.rows.length,excludedB2B: selected.rows.length-source.length,identityHeld,inactiveHeld,statusHeld,duplicateRows:0,sources,digest:hash(JSON.stringify(['customer-master-broadcast-v2',uid,a.digest,source.map(r=>[r.id,canonical.get(r.id),r.status]),identities]))};
 }
 async function reviewListBroadcastAudience(db:Firestore,uid:string,claim:string,i:any){
  const result=await db.runTransaction(tx=>resolveListBroadcastAudience(db,tx,uid,claim,i.filter,i.revision,i.campaignId),{readOnly:true});

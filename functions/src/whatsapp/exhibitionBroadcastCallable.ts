@@ -85,7 +85,7 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
   const input:NewYearQueueInput={manifest:{audience:i.audience,events:i.events},requestId:i.requestId,templateId:i.templateId,imageId:i.imageId,imageDigest:i.imageDigest,mode:i.mode,...(i.sampleRecipientId?{sampleRecipientId:i.sampleRecipientId}:{}),...(!i.promisedLink&&!i.useRecordedEvidence&&Array.isArray(i.sources)?{physicalSources:i.sources}:{})};
   const mm=await checked(readMarketingMessagesOnboarding(token,line));if(!mm.ready)return {state:'review_required',reason:'marketing_messages_unavailable',sendEnabled:false};
   if(i.action==='newYearSampleChoices'){const result=await checked(listNewYearSampleCandidatesCore(db,uid,claim,line,input,p,i.page,i.search??''));return {...result,releaseEnabled:newYearModeReleased('sample'),providerReady:true};}
-  if(i.action==='reviewNewYearQueue'){const result=await checked(reviewNewYearQueueCore(db,uid,claim,line,input,p));return {...result,releaseEnabled:newYearModeReleased(input.mode),providerReady:true};}
+  if(i.action==='reviewNewYearQueue'){const result=await checked(reviewNewYearQueueCore(db,uid,claim,line,input,p));return {...result,releaseEnabled:newYearModeReleased(input.mode)&&(input.mode==='sample'||('sampleDelivery'in result&&result.sampleDelivery==='verified')),providerReady:true};}
   return stageNewYearQueue(db,uid,claim,line,input,p,i.review);
  }
  if(i.action==='reviewOwnerFutureOffers'||i.action==='recordOwnerFutureOffers'){
@@ -111,7 +111,7 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
   if(i.action==='stageCustomerMasterOffer'){if(!mm.ready)return {state:'review_required',reason:'marketing_messages_unavailable',sendEnabled:false};return stageCustomerMasterQueue(db,uid,claim,line,input,p.descriptor,i.review);}
   const result=await checked(reviewCustomerMasterCompleteCore(db,uid,claim,line,input,p.descriptor));let imageReady=false;
   if(typeof i.imageId==='string'&&typeof i.imageDigest==='string')try{const image=await checked(readBroadcastImage(db,i.imageId));imageReady=broadcastImageDigest(image.binding)===i.imageDigest;}catch{/* no provider or file mutation */}
-  return {...result,providerReady:mm.ready,imageReady,releaseEnabled:NEW_YEAR_CUSTOMER_BULK_RELEASE_ENABLED,sendEnabled:false};
+  return {...result,providerReady:mm.ready,imageReady,releaseEnabled:NEW_YEAR_CUSTOMER_BULK_RELEASE_ENABLED&&result.sampleDelivery==='verified',sendEnabled:false};
  }
  if(i.action==='previewApprovedTemplateDetails'){
   if(typeof i.templateId!=='string'||!/^[0-9]{1,64}$/.test(i.templateId))throw new HttpsError('invalid-argument','Select exact approved template.');
@@ -152,7 +152,7 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
     imageReason='current_image_unavailable_or_changed';try{const image=await readBroadcastImage(db,i.imageId);if(broadcastImageDigest(image.binding)===i.imageDigest)imageReview={id:image.binding.id,name:image.binding.name,digest:i.imageDigest};}catch{/* Keep current audience counts even if media held. */}
    }
    const mm=result.queueReview?await checked(readMarketingMessagesOnboarding(token,line)):null;
-   await requireOwner();return {...result.summary,templatePresentation:presentation,templateName:provider.templateName,imageReady:!!imageReview,...(imageReview?{imageReview}:{imageReason}),websiteButton:presentation.installationUrl?'verified_static_url':'quick_reply_link_not_live',...(result.queueReview?{newYearSendReview:{...result.queueReview,releaseEnabled:newYearModeReleased('all'),providerReady:mm?.ready===true},sampleReleaseEnabled:newYearModeReleased('sample')}:{}) ,sendEnabled:false};
+   await requireOwner();return {...result.summary,templatePresentation:presentation,templateName:provider.templateName,imageReady:!!imageReview,...(imageReview?{imageReview}:{imageReason}),websiteButton:presentation.installationUrl?'verified_static_url':'quick_reply_link_not_live',...(result.queueReview?{newYearSendReview:{...result.queueReview,releaseEnabled:newYearModeReleased('all')&&'sampleDelivery'in result.queueReview&&result.queueReview.sampleDelivery==='verified',providerReady:mm?.ready===true},sampleReleaseEnabled:newYearModeReleased('sample')}:{}) ,sendEnabled:false};
   }
   if(i.action==='approveCampaign')return approveBroadcastQueue(db,uid,claim,i.campaignId,i.review,line,provider);
   const input:Parameters<typeof reviewBroadcastQueue>[3]={physical:{manifest:{audience:i.audience,events:i.events},sources:i.sources,...(i.aliasReview?{aliasReview:i.aliasReview}:{}),...(i.promisedLink?{promisedLink:i.promisedLink,...(i.datedRoster===true?{datedRoster:true}:{})}:{})},requestId:i.requestId,templateId:i.templateId,mapping:i.mapping,...(i.imageId!==undefined||i.imageDigest!==undefined?{imageId:i.imageId,imageDigest:i.imageDigest}:{})};
