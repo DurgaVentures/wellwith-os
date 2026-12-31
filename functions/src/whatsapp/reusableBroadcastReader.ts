@@ -20,7 +20,7 @@ export async function resolveExactList(db:Firestore,tx:Transaction,uid:string,cl
  if(a.digest!==list.digest)fail('The selected audience changed. Refresh the list.');return a;
 }
 /** Source campaign attribution or uniquely latest exact completed sale; no date-only assignment. */
-async function readEvents(db:Firestore,tx:Transaction,a:Awaited<ReturnType<typeof resolveExactList>>){
+export async function readReusableExhibitionBindings(db:Firestore,tx:Transaction,a:Pick<Awaited<ReturnType<typeof resolveExactList>>,'identities'|'campaignId'>){
  const found=new Map<string,ExhibitionBinding>(),conflict=new Set<string>();
  function add(customerId:string,event:ExhibitionBinding){const old=found.get(customerId);if(old&&old.id!==event.id){conflict.add(customerId);found.delete(customerId);}else if(!conflict.has(customerId))found.set(customerId,event);}
  const events=await tx.get(db.collection('exhibitionEvents').limit(51));if(events.size>50)return found;
@@ -56,7 +56,7 @@ export async function recordReusablePaperCore(db:Firestore,uid:string,claim:stri
 export async function recordReusablePaper(...args:Parameters<typeof recordReusablePaperCore>){if(!REUSABLE_MARKETING_ENABLED)return {state:'release_disabled',count:0,sendEnabled:false};return recordReusablePaperCore(...args);}
 export async function prepareReusableAudience(db:Firestore,tx:Transaction,uid:string,claim:string,line:string,list:ListBinding,template:Template){
  const a=await resolveExactList(db,tx,uid,claim,list);if(a.identities.length>400)fail('Choose a narrower list: at most 400 current identities.');if(!a.identities.length)return {a,rows:[],held:0};
- const events=template.mapping==='exhibition_name'?await readEvents(db,tx,a):new Map<string,ExhibitionBinding>();
+ const events=template.mapping==='exhibition_name'?await readReusableExhibitionBindings(db,tx,a):new Map<string,ExhibitionBinding>();
  const grantDocs=await tx.getAll(...a.identities.map(r=>db.doc(grants+'/'+grantKey(line,r.customerId,r.mobile))));
  const rids=[...new Set(grantDocs.map(d=>d.get('receiptId')).filter(hex))];const receiptDocs=rids.length?await tx.getAll(...rids.map(rid=>db.doc(receipts+'/'+rid))):[];const receiptMap=new Map(receiptDocs.map(d=>[d.id,d.data() as GrantReceipt|undefined]));
  const rows:NonNullable<ReturnType<typeof reusableRecipient>>[]=[];let held=0;
