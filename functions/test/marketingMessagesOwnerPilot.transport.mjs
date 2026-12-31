@@ -11,7 +11,7 @@ try{
  await db.doc('whatsappWorkflowRuntime/adInquiryEvidence').set({enabled:false,prepaidEnabled:false});
  assert.equal((await call(null,{action:'ownerMarketingPilotStatus'})).body.error.status,'UNAUTHENTICATED');assert.equal((await call(cashier,{action:'ownerMarketingPilotIssue'})).body.error.status,'PERMISSION_DENIED');
  const st=await call(owner,{action:'ownerMarketingPilotStatus'});assert.equal(st.body.result.sendEnabled,true);assert.equal(trace().length,0);
- const b=await call(owner,{action:'marketingTransportStatus'});assert.equal(b.body.result.status,'ONBOARDED');assert.equal(b.body.result.lineVerified,true);assert.equal(b.body.result.releaseEnabled,false);
+ const b=await call(owner,{action:'marketingTransportStatus'});assert.equal(b.body.result.status,'ONBOARDED');assert.equal(b.body.result.lineVerified,true);assert.equal(b.body.result.releaseEnabled,false);assert.equal(b.body.result.ownerPilotEnabled,true);
  const r=await call(owner,{action:'ownerMarketingPilotReview',templateId:'1001',eventId:null,imageId:null});assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.result.sendEnabled,true);
  const issue=await call(owner,{action:'ownerMarketingPilotIssue'});assert.equal(issue.status,200,JSON.stringify(issue.body));const {challengeId,challengeText,ownerPhoneLast4}=issue.body.result;assert.equal(ownerPhoneLast4,'0001');assert.match(challengeText,/^WW OWNER VERIFY [a-f0-9]{32}$/);
  const req={action:'ownerMarketingPilotSend',challengeId,templateId:'1001',eventId:null,imageId:null,reviewDigest:r.body.result.reviewDigest,authorizeOneOwnNumber:true};
