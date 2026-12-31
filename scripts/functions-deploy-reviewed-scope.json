@@ -46,7 +46,7 @@
     "functions/src/whatsapp/visualRuntimeRelease.ts": "0717b2ff9d73fca51b0091e696521f99a5d34a41",
     "functions/src/whatsapp/visualServiceReplyProvider.ts": "5729171b07f305fec0153b8e1796761ced3ace5f",
     "functions/src/whatsapp/visualSignedSegmentPlan.ts": "faaa64c07bbbaa1f17494226b093fcb2d76501c9",
-    "functions/src/whatsapp/visualSignedWorkflowRuntime.ts": "97db8da3307b6386afd09d4e78f4eaf9e27f6988",
+    "functions/src/whatsapp/visualSignedWorkflowRuntime.ts": "c0cbfe0da3c029daf8ca561284cca56e79bb2e5f",
     "functions/src/whatsapp/visualWorkflowVideoAsset.ts": "ac1e7a95b821e1dc720cdf65efa05b7857f00475",
     "functions/src/whatsapp/whatsappServiceTransport.ts": "e7ae110dd468dbb3d79e2ef9bef7d6d886f3d67a",
     "functions/test/automationWorkflowPublication.emulator.mjs": "95326c5a0e794b58039f8b4da28b210e666cfb47",
