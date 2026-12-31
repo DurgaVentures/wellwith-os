@@ -142,7 +142,7 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
       unreadCount: FieldValue.increment(1),
       updatedAt: FieldValue.serverTimestamp(),
       ...(ctwaTracked?{ctwaTracked:true,...(ctwaTracked.latest?{ctwaLatestInboundId:messageId}:{})}:{}),
-      ...(isLatestInbound ? { lastInboundAt: messageAt } : {}),
+      ...(isLatestInbound ? { lastInboundAt: messageAt, lastInboundMessageId:messageId } : {}),
       ...(isLatest ? {
         lastMessageAt: messageAt,
         lastMessagePreview: messagePreview(content),

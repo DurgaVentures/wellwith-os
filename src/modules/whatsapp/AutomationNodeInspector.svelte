@@ -22,7 +22,8 @@
  <div class="title"><span>{node.type}</span><strong>{selection}</strong><small>Configuration only; not a live action.</small></div>
  {#if error}<p role="alert">{error}</p>{/if}
  {#if kind==='whatsapp.interactive'}<AutomationInteractiveMessageEditor config={c} {actorUid} {accessReady} {onChange}/>{:else if kind===CHECKOUT_QUOTE_KIND||kind===CHECKOUT_CONFIRM_KIND}<AutomationCheckoutEditor {kind} config={c} {actorUid} {accessReady} {onChange}/>{:else if kind===ADDRESS_FLOW_KIND}<AutomationAddressFormEditor config={c} {onChange} {actorUid} {accessReady} {workflowId} {draftRevision} {draftDirty} nodeId={node.id}/>{:else}
- {#each Object.entries(c) as [key,value]}
+ {#if kind==='whatsapp.inbound'}<label>Customer checkout inactivity<select value={String(c.inactivityHours??6)} onchange={e=>set('inactivityHours',Number(e.currentTarget.value))}>{#each Array.from({length:24},(_,n)=>n+1) as h}<option value={String(h)}>{h} {h===1?'hour':'hours'}{h===6?' (default)':''}</option>{/each}</select><small>Restarts unfinished safe journeys only after a fresh message. Never expires a pending payment or bypasses the WhatsApp 24-hour window.</small></label>{/if}
+ {#each Object.entries(c).filter(([key])=>key!=='inactivityHours') as [key,value]}
   {#if key==='header'}
    {@const header=value as {kind:string;mediaId:string}}
    <label>Media header<select value={header.kind} onchange={e=>setHeader('kind',e.currentTarget.value)}><option value="none">None</option><option value="video">Video</option><option value="image">Image</option></select></label>
