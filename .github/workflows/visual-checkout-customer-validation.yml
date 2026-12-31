@@ -37,6 +37,14 @@ jobs:
   proof:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: normal
+            modes: "prepaid_new cod_new prepaid_new_existing_lead cod_new_existing_lead prior_epoch_wait_new menu_context_recovery_new recovery_new cash_existing_new"
+          - group: lead-fields
+            modes: "profile_verified_existing profile_staff_edit_new profile_paused_new profile_pending_new"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -49,7 +57,10 @@ jobs:
       - run: node --test tests/visual-checkout-customer-scope.test.mjs functions/test/visualRuntimeControl.test.mjs functions/test/visualServiceReplyProvider.test.mjs tests/visual-address-mmg-recovery-scope.test.mjs tests/visual-address-runtime-scope.test.mjs tests/visual-checkout-config-review-scope.test.mjs tests/visual-checkout-runtime-closure-audit.test.mjs tests/visual-crm-internal-scope.test.mjs tests/visual-checkout-authoring-scope.test.mjs tests/visual-checkout-merchant-scope.test.mjs tests/visual-checkout-capture-scope.test.mjs
       - run: node --test functions/test/visualCheckoutProductPrice.test.mjs functions/test/visualCheckoutIntakePrefix.test.mjs
       - run: npm install --no-save --no-package-lock playwright-core@1.51.1
-      - run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/visual-checkout-customer.browser.mjs
+      - if: matrix.group == 'normal'
+        run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/visual-checkout-customer.browser.mjs
+      - if: matrix.group == 'lead-fields'
+        run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/whatsapp-chat.browser.mjs
       - name: Actual signed inbound + CRM intake + native form + confirmed customer order
         run: |
           printf '%s\n' '127.0.0.1 graph.facebook.com' '127.0.0.1 lookaside.fbsbx.com' '::1 graph.facebook.com' '::1 lookaside.fbsbx.com' '127.0.0.1 api.razorpay.com' '::1 api.razorpay.com' | sudo tee -a /etc/hosts >/dev/null
@@ -58,4 +69,4 @@ jobs:
           export GCLOUD_PROJECT=demo-visual-checkout-customer-transport VISUAL_OWNER_GRAPH_MOCK=1 VISUAL_OWNER_TRACE="$RUNNER_TEMP/visual-customer-checkout-trace.jsonl"
           export NODE_OPTIONS="--import=file://$PWD/functions/test/visualCheckoutCustomerMock.mjs"
           trap 'rm -f functions/.secret.local "$VISUAL_OWNER_TRACE"' EXIT
-          for mode in prepaid_new cod_new prepaid_new_existing_lead cod_new_existing_lead prior_epoch_wait_new menu_context_recovery_new recovery_new cash_existing_new; do rm -f "$VISUAL_OWNER_TRACE"; export CHECKOUT_TEST_MODE="$mode"; npx firebase emulators:exec --config firebase.json --project demo-visual-checkout-customer-transport --only auth,firestore,functions,storage "node functions/test/visualCheckoutCustomer.transport.mjs"; done
+          for mode in ${{ matrix.modes }}; do rm -f "$VISUAL_OWNER_TRACE"; export CHECKOUT_TEST_MODE="$mode"; npx firebase emulators:exec --config firebase.json --project demo-visual-checkout-customer-transport --only auth,firestore,functions,storage "node functions/test/visualCheckoutCustomer.transport.mjs"; done
