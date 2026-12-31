@@ -56,7 +56,7 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   if(i.beforeId){const cursor=await root.doc(i.beforeId).get();if(!cursor.exists||cursor.get('scopeKey')!==scopeKey)throw held('Draft list cursor changed.');q=q.startAfter(cursor);}
   const rows=await q.limit(51).get();
   if(!active((await actor.get()).data(),role))throw denied();
-  return {workflows:rows.docs.slice(0,50).map(d=>({id:d.id,name:d.get('name'),draftRevision:d.get('draftRevision'),activationState:d.get('activationState')==='active'?(d.get('activationOwnerTest')===true?'owner_test':'crm_active'):'off',archived:d.get('archived')===true,publicationVersion:d.get('publicationVersion')??0,publishedDraftRevision:d.get('publishedDraftRevision')??null})),hasMore:rows.size>50,nextBeforeId:rows.size>50?rows.docs[49].id:null,executionEnabled:false};
+  return {workflows:rows.docs.slice(0,50).map(d=>({id:d.id,name:d.get('name'),draftRevision:d.get('draftRevision'),activationState:d.get('activationState')==='active'?(d.get('activationCustomerCheckout')===true?'customer_checkout_active':d.get('activationOwnerTest')===true?'owner_test':'crm_active'):'off',archived:d.get('archived')===true,publicationVersion:d.get('publicationVersion')??0,publishedDraftRevision:d.get('publishedDraftRevision')??null})),hasMore:rows.size>50,nextBeforeId:rows.size>50?rows.docs[49].id:null,executionEnabled:false};
  }
  if(i?.action==='validate'||i?.action==='simulate'){
   if(!exact(i,['action','graph']))throw invalid();const graph=parseGraph(i.graph);if(!graph)throw invalid();
