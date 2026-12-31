@@ -1,0 +1,41 @@
+name: Verified native address Meta CDN recovery
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'functions/src/whatsapp/visualAddressFlowAsset.ts'
+      - 'functions/test/visualAddressMmgGraphMock.mjs'
+      - 'functions/test/visualAddressFlowAsset.test.mjs'
+      - 'tests/visual-address-mmg-recovery-scope.test.mjs'
+      - '.github/workflows/visual-address-mmg-recovery-validation.yml'
+permissions:
+  contents: read
+jobs:
+  pure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm run build --prefix functions
+      - run: npm run check
+      - run: node --test functions/test/visualAddressForm.test.mjs functions/test/visualAddressFlowAsset.test.mjs functions/test/visualSignedReplyAdapter.test.mjs functions/test/visualRuntimeControl.test.mjs
+      - run: node --test tests/visual-address-mmg-recovery-scope.test.mjs
+      - name: Actual registered Auth/HMAC/Firestore/worker with blocked provider domains and synthetic mock
+        run: |
+          printf '%s\n' '127.0.0.1 graph.facebook.com' '127.0.0.1 lookaside.fbsbx.com' '127.0.0.1 mmg.whatsapp.net' '::1 mmg.whatsapp.net' '::1 graph.facebook.com' '::1 lookaside.fbsbx.com' | sudo tee -a /etc/hosts >/dev/null
+          getent ahostsv4 graph.facebook.com | grep -q '^127.0.0.1 '
+          getent ahostsv4 mmg.whatsapp.net | grep -q '^127.0.0.1 '
+          getent ahostsv4 lookaside.fbsbx.com | grep -q '^127.0.0.1 '
+          printf '%s\n' 'WHATSAPP_PHONE_NUMBER_ID=999' 'WHATSAPP_ACCESS_TOKEN=synthetic-fixture' 'WHATSAPP_APP_SECRET=synthetic-webhook-secret' 'WHATSAPP_VERIFY_TOKEN=synthetic-verify-token' > functions/.secret.local
+          export GCLOUD_PROJECT=demo-visual-address-transport VISUAL_OWNER_GRAPH_MOCK=1 VISUAL_OWNER_TRACE="$RUNNER_TEMP/visual-address-trace.jsonl"
+          export NODE_OPTIONS="--import=file://$PWD/functions/test/visualAddressMmgGraphMock.mjs"
+          trap 'rm -f functions/.secret.local "$VISUAL_OWNER_TRACE"' EXIT
+          npx firebase emulators:exec --config firebase.json --project demo-visual-address-transport --only auth,firestore,functions "node functions/test/visualAddressRuntime.transport.mjs"

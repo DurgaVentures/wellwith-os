@@ -1,0 +1,3 @@
+# Exact native delivery form recovery
+
+Meta's authorized Graph Flow assets response can point to its dedicated `mmg.whatsapp.net` CDN under `/m1/v/t24/<opaque>.json`. Accept only that verified HTTPS path shape or the prior exact allowlist. The token is never forwarded to either CDN, redirects remain forbidden, and the downloaded schema must match the exact immutable canonical digest. No production retry or provider write is introduced. Existing uncertain create receipts can be reconciled by the existing read-only status action, including if the owner has published the exact form in Meta Manager. Publication and runtime gates remain unchanged.
