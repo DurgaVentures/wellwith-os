@@ -6,6 +6,8 @@ import {reviewBroadcastQueue,stageBroadcastQueue,approveBroadcastQueue,sendBroad
 import {readRecordedBroadcastScope} from './exhibitionBroadcastRecordedScope.js';
 import {reviewNewYearExhibitionAudience} from './newYearExhibitionAudience.js';
 import {reviewOwnerFutureOffers,recordOwnerFutureOffers} from './ownerFutureOffersAttestationReader.js';
+import {listNewYearSampleCandidatesCore,reviewNewYearQueueCore,reviewNewYearCompleteCore,stageNewYearQueue,approveNewYearQueue,sendNewYearQueueBatch,type NewYearQueueInput} from './newYearExhibitionQueue.js';
+import {newYearModeReleased,NEW_YEAR_MM_SAMPLE_RELEASE_ENABLED,NEW_YEAR_MM_BULK_RELEASE_ENABLED,newYearStaticWebsite} from './newYearMarketingProvider.js';
 import {readBroadcastImagePreview,readBroadcastImage,broadcastImageDigest} from './exhibitionBroadcastImage.js';
 import {readPromisedDatedCounts} from './exhibitionBroadcastDatedMembers.js';
 import {readExactBroadcastTemplate,BroadcastTemplateReadError,diagnoseBroadcastTemplate} from './exhibitionBroadcastProvider.js';
@@ -65,6 +67,26 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
   let t;try{t=await readReusableApprovedTemplate(token,i.input?.templateId,i.input?.mapping);}catch{return {state:'review_required',reason:'exact_approved_template_missing_or_unsupported',sendEnabled:false};}await requireOwner();
   if(i.action==='reviewReusableCampaign')return checked(reviewReusableQueue(db,uid,claim,line,i.input,t));return stageReusableQueue(db,uid,claim,line,i.input,t,i.review);
  }
+ if(i.action==='newYearQueueReleaseStatus')return {sampleReleaseEnabled:NEW_YEAR_MM_SAMPLE_RELEASE_ENABLED,bulkReleaseEnabled:NEW_YEAR_MM_BULK_RELEASE_ENABLED,transport:MARKETING_MESSAGES_TRANSPORT,sendEnabled:false};
+ if(['newYearSampleChoices','reviewNewYearQueue','stageNewYearQueue','approveNewYearQueue','sendNewYearQueueBatch'].includes(i.action)){
+  const line=BROADCAST_LINE.value(),token=BROADCAST_TOKEN.value();
+  if(i.action==='sendNewYearQueueBatch'){if(typeof i.campaignId!=='string'||!/^[a-f0-9]{64}$/.test(i.campaignId))throw new HttpsError('invalid-argument','Select exact campaign.');return sendNewYearQueueBatch(db,uid,claim,line,i.campaignId,token);}
+  if(i.action==='approveNewYearQueue'){
+   if(typeof i.campaignId!=='string'||!/^[a-f0-9]{64}$/.test(i.campaignId))throw new HttpsError('invalid-argument','Select exact campaign.');
+   const head=await db.doc('whatsappBroadcastCampaigns/'+i.campaignId).get();
+   if(head.get('audienceKind')!=='exhibition_marketing_v2'||head.get('createdBy')!==uid||head.get('transport')!==MARKETING_MESSAGES_TRANSPORT||!newYearModeReleased(head.get('newYearMode')))return {state:'release_disabled',sendEnabled:false};
+   const p=await checked(readExactBroadcastTemplate(token,fetch,head.get('templateId')));if(!newYearStaticWebsite(p)||!(await checked(readMarketingMessagesOnboarding(token,line))).ready)return {state:'review_required',reason:'marketing_messages_unavailable',sendEnabled:false};
+   return approveNewYearQueue(db,uid,claim,line,i.campaignId,p,i.review);
+  }
+  if(!['sample','all'].includes(i.mode)||i.action==='newYearSampleChoices'&&i.mode!=='sample'||typeof i.templateId!=='string'||!/^[0-9]{1,64}$/.test(i.templateId)||!Array.isArray(i.mapping)||i.mapping.length!==1||i.mapping[0]?.index!==1||i.mapping[0]?.source!=='exhibition_name')throw new HttpsError('invalid-argument','Exact approved New Year template and variable required.');
+  if(i.action==='stageNewYearQueue'&&!newYearModeReleased(i.mode))return {state:'release_disabled',sendEnabled:false};
+  const p=await checked(readExactBroadcastTemplate(token,fetch,i.templateId));if(!newYearStaticWebsite(p))return {state:'review_required',reason:'exact_approved_website_template_required',sendEnabled:false};
+  const input:NewYearQueueInput={manifest:{audience:i.audience,events:i.events},requestId:i.requestId,templateId:i.templateId,imageId:i.imageId,imageDigest:i.imageDigest,mode:i.mode,...(i.sampleRecipientId?{sampleRecipientId:i.sampleRecipientId}:{}),...(!i.promisedLink&&!i.useRecordedEvidence&&Array.isArray(i.sources)?{physicalSources:i.sources}:{})};
+  const mm=await checked(readMarketingMessagesOnboarding(token,line));if(!mm.ready)return {state:'review_required',reason:'marketing_messages_unavailable',sendEnabled:false};
+  if(i.action==='newYearSampleChoices'){const result=await checked(listNewYearSampleCandidatesCore(db,uid,claim,line,input,p,i.page,i.search??''));return {...result,releaseEnabled:newYearModeReleased('sample'),providerReady:true};}
+  if(i.action==='reviewNewYearQueue'){const result=await checked(reviewNewYearQueueCore(db,uid,claim,line,input,p));return {...result,releaseEnabled:newYearModeReleased(input.mode),providerReady:true};}
+  return stageNewYearQueue(db,uid,claim,line,input,p,i.review);
+ }
  if(i.action==='reviewOwnerFutureOffers'||i.action==='recordOwnerFutureOffers'){
   const input={sourceCampaignId:i.sourceCampaignId,manifest:{audience:i.audience,events:i.events},requestId:i.requestId};
   if(i.action==='reviewOwnerFutureOffers')return checked(reviewOwnerFutureOffers(db,uid,claim,BROADCAST_LINE.value(),input));
@@ -99,16 +121,17 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
   if('heldReason' in provider)return {state:'review_required',reason:provider.heldReason,diagnostic:provider.diagnostic,count:0,sendEnabled:false};
   if(provider.templateName==='new_year_2027_exhibition_offer'){
    if(i.action!=='reviewCampaign')return {state:'release_disabled',reason:'marketing_messages_bulk_release_pending',sendEnabled:false};
-   // A new promotion must not inherit the previous promised app-link receipt.
-   // Review the exact canonical purchase roster against independently recorded
-   // future-offers or exact new-year paper evidence. No write or send is possible.
    const presentation=provider.presentation;
    if(!Array.isArray(i.mapping)||i.mapping.length!==1||i.mapping[0]?.index!==1||i.mapping[0]?.source!=='exhibition_name')return {state:'review_required',reason:'exact_template_mapping_and_manifest_required',count:0,sendEnabled:false};
-   if(!presentation||presentation.headerType!=='image'||typeof i.imageDigest!=='string'||!/^[a-f0-9]{64}$/.test(i.imageDigest)||typeof i.imageId!=='string')return {state:'review_required',reason:'provider_image_header_requires_selection',templatePresentation:presentation,count:0,sendEnabled:false};
-   let image;try{image=await readBroadcastImage(db,i.imageId);}catch{return {state:'review_required',reason:'current_image_unavailable_or_changed',count:0,sendEnabled:false};}
-   if(broadcastImageDigest(image.binding)!==i.imageDigest)return {state:'review_required',reason:'current_image_unavailable_or_changed',count:0,sendEnabled:false};
-   const result=await checked(reviewNewYearExhibitionAudience(db,uid,claim,line,{manifest:{audience:i.audience,events:i.events},requestId:i.requestId,...(!i.promisedLink&&!i.useRecordedEvidence&&Array.isArray(i.sources)?{physicalSources:i.sources}:{})}));
-   return {...result,templatePresentation:presentation,templateName:provider.templateName,imageReview:{id:image.binding.id,name:image.binding.name,digest:i.imageDigest},websiteButton:presentation.installationUrl?'verified_static_url':'quick_reply_link_not_live',sendEnabled:false};
+   if(!presentation||presentation.headerType!=='image')return {state:'review_required',reason:'provider_image_header_requires_selection',templatePresentation:presentation,count:0,sendEnabled:false};
+   const input:NewYearQueueInput={manifest:{audience:i.audience,events:i.events},requestId:i.requestId,templateId:i.templateId,imageId:typeof i.imageId==='string'?i.imageId:'',imageDigest:typeof i.imageDigest==='string'?i.imageDigest:'',mode:'all',...(!i.promisedLink&&!i.useRecordedEvidence&&Array.isArray(i.sources)?{physicalSources:i.sources}:{})};
+   const result=await checked(reviewNewYearCompleteCore(db,uid,claim,line,input,provider));
+   let imageReview=result.imageReview;let imageReason='provider_image_header_requires_selection';
+   if(!imageReview&&typeof i.imageDigest==='string'&&/^[a-f0-9]{64}$/.test(i.imageDigest)&&typeof i.imageId==='string'){
+    imageReason='current_image_unavailable_or_changed';try{const image=await readBroadcastImage(db,i.imageId);if(broadcastImageDigest(image.binding)===i.imageDigest)imageReview={id:image.binding.id,name:image.binding.name,digest:i.imageDigest};}catch{/* Keep current audience counts even if media held. */}
+   }
+   const mm=result.queueReview?await checked(readMarketingMessagesOnboarding(token,line)):null;
+   await requireOwner();return {...result.summary,templatePresentation:presentation,templateName:provider.templateName,imageReady:!!imageReview,...(imageReview?{imageReview}:{imageReason}),websiteButton:presentation.installationUrl?'verified_static_url':'quick_reply_link_not_live',...(result.queueReview?{newYearSendReview:{...result.queueReview,releaseEnabled:newYearModeReleased('all'),providerReady:mm?.ready===true},sampleReleaseEnabled:newYearModeReleased('sample')}:{}) ,sendEnabled:false};
   }
   if(i.action==='approveCampaign')return approveBroadcastQueue(db,uid,claim,i.campaignId,i.review,line,provider);
   const input:Parameters<typeof reviewBroadcastQueue>[3]={physical:{manifest:{audience:i.audience,events:i.events},sources:i.sources,...(i.aliasReview?{aliasReview:i.aliasReview}:{}),...(i.promisedLink?{promisedLink:i.promisedLink,...(i.datedRoster===true?{datedRoster:true}:{})}:{})},requestId:i.requestId,templateId:i.templateId,mapping:i.mapping,...(i.imageId!==undefined||i.imageDigest!==undefined?{imageId:i.imageId,imageDigest:i.imageDigest}:{})};
