@@ -114,3 +114,28 @@ test('legacy aggregated reminder remains intact and empty delivery receipt preve
  await db.doc('products/clear').update({reorderDays:15,reorderDaysUpdatedAt:ts(delivery.toMillis()-1)});assert.equal(await processCrmDeliveredOrder(db,'empty-order',{status:'dispatched'},empty,delivery),'existing');
  assert.equal((await db.collection('crmReorderFollowUps').where('sourceOrderId','==','empty-order').get()).size,1);
 });
+
+test('rostered cashier and owner receive exact paid-delivered reorder task; current canonical lead/chat transfer syncs task',async()=>{
+ await set('users/task-cashier',{role:'cashier',status:'active',displayName:'Task Cashier'});
+ const customerId='task-buyer',leadId='task-lead',orderId='task-order',saleId='task-sale',paymentId='task-payment',mobile='9000082111',waId='91'+mobile,line='1234567890',cid=h(line+':'+waId),delivery=ts(now-15*86400000),product={productId:'task-product',sku:'TP',quantity:1};
+ await db.doc(CRM_AUTOMATION_SETTINGS).set({reorderEnabledAt:ts(now-40*86400000),reorderFollowUpsEnabled:true,indexRevision:CRM_INDEX_REVISION,verifiedIndexesAt:ts(now),callerRoster:[{uid:'task-cashier',available:true,allowExhibition:false},{uid:'owner',available:true,allowExhibition:false}]},{merge:true});
+ await set('products/task-product',{status:'active',sku:'TP',reorderDays:7,reorderDaysUpdatedAt:ts(now-30*86400000)});
+ await set('customers/'+customerId,{name:'Synthetic Task Buyer',mobile,mobileNormalized:mobile,status:'active'});
+ await lead(leadId,{source:'WhatsApp',mobile,customerId,assignedToUid:'task-cashier',whatsappConversationId:cid});
+ await set('whatsappConversations/'+cid,{phoneNumberId:line,waId,assignedToUid:'task-cashier'});
+ await set('whatsappWorkflowLeadLinks/'+h(mobile),{leadId});
+ const order={status:'delivered',crmDeliveryRevisionAt:delivery,customerId,customerMobile:mobile,saleId,payment:{provider:'razorpay',status:'captured',paymentId},items:[product]};
+ await set('sales/'+saleId,{source:'customer_store_order',sourceOrderId:orderId,status:'completed',channel:'online',paymentStatus:'paid',customerId,sourcePaymentId:paymentId,items:[product]});await set('customerStoreOrders/'+orderId,order);
+ assert.equal(await processCrmDeliveredOrder(db,orderId,{status:'dispatched'},order,delivery),'created');
+ const taskId=h(JSON.stringify(['crm-reorder-product-v2',orderId,product.productId])),task=db.doc('crmReorderFollowUps/'+taskId),call=(uid,role,data)=>manageCrmReorderFollowUps.run({auth:{uid,token:{role}},data});
+ assert.equal((await task.get()).get('assignedToUid'),'task-cashier');
+ assert.equal((await call('task-cashier','cashier',{action:'open',taskId})).conversationId,cid);
+ assert.ok((await call('task-cashier','cashier',{action:'list'})).rows.some(x=>x.id===taskId));
+ await assert.rejects(call('caller-a','telecaller',{action:'open',taskId}),{code:'failed-precondition'});
+ // Exact canonical transfer fixture changes lead and chat together, never payment.
+ await db.runTransaction(async tx=>{const l=db.doc('leads/'+leadId),c=db.doc('whatsappConversations/'+cid);await Promise.all([tx.get(l),tx.get(c)]);tx.update(l,{assignedToUid:'owner'});tx.update(c,{assignedToUid:'owner'});});
+ assert.equal((await call('task-cashier','cashier',{action:'list'})).rows.some(x=>x.id===taskId),false,'stale task cannot expose prior assignee');
+ await syncCrmReorderAssignment(db,leadId);assert.equal((await task.get()).get('assignedToUid'),'owner');assert.equal((await call('owner','owner',{action:'open',taskId})).conversationId,cid);
+ await assert.rejects(call('task-cashier','cashier',{action:'open',taskId}),{code:'failed-precondition'});
+ assert.equal((await db.doc('customerStoreOrders/'+orderId).get()).get('payment.status'),'captured');
+});
