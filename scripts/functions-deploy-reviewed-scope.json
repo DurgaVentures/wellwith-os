@@ -13,7 +13,7 @@
     "tests/functions-deploy-serial.test.mjs"
   ],
   "blobs": {
-    ".github/workflows/deploy-role-claim-functions.yml": "3863e5770c7dfd6bdc5bb421b2af42e455828edf",
+    ".github/workflows/deploy-role-claim-functions.yml": "75421db0090d0c8b2e1f5a4f121ff7fd96a4d580",
     "scripts/deploy-functions-serial.mjs": "72b821517038b80bd0bfcb2a03de0c6929c64b9e",
     "tests/functions-deploy-serial.test.mjs": "0e70014e37aae333ecc6653a53e4471bca7d5f0d"
   },
