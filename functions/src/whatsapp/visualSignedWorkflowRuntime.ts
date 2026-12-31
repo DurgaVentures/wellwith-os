@@ -195,7 +195,7 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,
  }
  // One exact stale-card hint per current accepted prompt. It does not
  // consume the current waiting cursor and never executes an old choice.
- if(c&&current.customerProof&&sameSession(c,h,i)&&c.state==='waiting_reply'&&c.controlRevision===control.revision&&at>c.lastInboundAtMs&&i.message.type==='interactive'&&i.message.interactive?.type==='button_reply'&&wmDifferent(i.message.context?.id,c.waiting?.outboundWamid)){
+ if(c&&current.customerProof&&sameSession(c,h,i)&&c.state==='waiting_reply'&&c.controlRevision===control.revision&&at>c.lastInboundAtMs&&i.message.type==='interactive'&&i.message.interactive?.type==='button_reply'&&wamid(i.message.context?.id)&&wmDifferent(i.message.context.id,c.waiting?.outboundWamid)){
   const oldBinding=(await tx.get(db.doc(bindingPath(i.phoneNumberId,i.message.context.id)))).data(),origin=oldBinding&&hex(oldBinding.jobId)?(await tx.get(db.doc(jobPath(oldBinding.jobId)))).data():null;
   if(oldBinding&&origin&&origin.state==='accepted'&&oldBinding.runId===c.runId&&oldBinding.workflowId===c.workflowId&&oldBinding.epoch===c.epoch&&oldBinding.version===c.version&&oldBinding.conversationId===cid&&origin.runId===c.runId&&origin.nodeId===oldBinding.nodeId&&origin.outboundWamid===oldBinding.outboundWamid&&pos(origin.eventAtMs)&&hex(origin.messageId)&&origin.eventAtMs<c.lastInboundAtMs){
    const oldCursor={...c,nodeId:oldBinding.nodeId,waiting:oldBinding,pendingJobId:null,lastInboundId:origin.messageId,lastInboundAtMs:origin.eventAtMs,hops:origin.ordinal};
