@@ -1,0 +1,42 @@
+name: Isolated actual signed checkout inactivity and payment expiry boundary validation
+on:
+  push:
+    branches: [dot/validation-visual-checkout-clock]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: normal
+            modes: "inactivity_wait_new continuation_2h_new continuation_expired_new"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm run build --prefix functions
+      - run: node functions/test/visualCheckoutContinuation.test.mjs
+      - name: Inject only existing application clock seams into compiled emulator fixture
+        run: |
+          node --input-type=module <<'JS'
+          import {readFileSync,writeFileSync} from 'node:fs';
+          import assert from 'node:assert/strict';
+          const prefix="const {readFileSync:readVisualTestClockFile}=require('node:fs');\nconst visualTestClock=()=>{if(process.env.GCLOUD_PROJECT!=='demo-visual-checkout-customer-transport'||!['inactivity_wait_new','continuation_2h_new','continuation_expired_new'].includes(process.env.CHECKOUT_TEST_MODE))return Date.now();try{return Date.now()+(readVisualTestClockFile(process.env.VISUAL_OWNER_TRACE,'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse).filter(x=>x.kind==='clock_offset').at(-1)?.ms??0);}catch{return Date.now();}};\n";
+          for(const [file,pattern,replacement] of [['functions/lib/whatsapp/webhook.js',/^(.*inspectSignedVisualInbound.*)now:\s*Date.now\(\)(.*)$/m,'$1now: visualTestClock()$2'],['functions/lib/whatsapp/linearKeywordReplyWorker.js',/^(.*dispatchVisualSignedReply.*)Date.now(.*)$/m,'$1visualTestClock$2'],['functions/lib/whatsapp/linearKeywordReplyWorker.js',/^(.*dispatchVisualCheckoutContinuationJob.*),\s*keyId\)(.*)$/m,'$1, keyId, visualTestClock)$2'],['functions/lib/whatsapp/visualCrmLeadAdapter.js',/input.eventAtMs\s*>\s*Date.now\(\)/,'input.eventAtMs > visualTestClock()']]){const s=readFileSync(file,'utf8');assert.match(s,pattern,file);writeFileSync(file,prefix+s.replace(pattern,replacement));}
+          JS
+      - name: Actual signed inbound + CRM intake + native form + confirmed customer order
+        run: |
+          printf '%s\n' '127.0.0.1 graph.facebook.com' '127.0.0.1 lookaside.fbsbx.com' '::1 graph.facebook.com' '::1 lookaside.fbsbx.com' '127.0.0.1 api.razorpay.com' '::1 api.razorpay.com' | sudo tee -a /etc/hosts >/dev/null
+          for host in graph.facebook.com lookaside.fbsbx.com api.razorpay.com; do getent ahosts "$host" | awk 'BEGIN{n=0} {n++;if($1!="127.0.0.1"&&$1!="::1") exit 1} END{if(n==0) exit 1}'; done
+          printf '%s\n' 'WHATSAPP_PHONE_NUMBER_ID=999' 'WHATSAPP_ACCESS_TOKEN=synthetic-fixture' 'WHATSAPP_APP_SECRET=synthetic-webhook-secret' 'WHATSAPP_VERIFY_TOKEN=synthetic-verify-token' 'RAZORPAY_WEBHOOK_SECRET=synthetic-razorpay-secret' 'RAZORPAY_KEY_ID=rzp_live_syntheticFixture' 'RAZORPAY_KEY_SECRET=synthetic-fixture' > functions/.secret.local
+          export GCLOUD_PROJECT=demo-visual-checkout-customer-transport VISUAL_OWNER_GRAPH_MOCK=1 VISUAL_OWNER_TRACE="$RUNNER_TEMP/visual-customer-checkout-trace.jsonl"
+          export NODE_OPTIONS="--import=file://$PWD/functions/test/visualCheckoutCustomerMock.mjs"
+          trap 'rm -f functions/.secret.local "$VISUAL_OWNER_TRACE"' EXIT
+          for mode in ${{ matrix.modes }}; do rm -f "$VISUAL_OWNER_TRACE"; export CHECKOUT_TEST_MODE="$mode"; npx firebase emulators:exec --config firebase.json --project demo-visual-checkout-customer-transport --only auth,firestore,functions,storage "node functions/test/visualCheckoutCustomer.transport.mjs"; done
