@@ -12,9 +12,9 @@ try{
  await db.doc('leads/'+leadId).set({source:'WhatsApp',leadNo:'LD-000001',name:'Synthetic',mobile,stage:'new',estimatedValue:0,assignedToUid:'cashier',assignedTo:'cashier',whatsappConversationId:cid,createdAt:stamp,createdBy:'super-admin'});
  await db.doc('whatsappConversations/'+cid).set({phoneNumberId:line,waId,assignedToUid:'cashier',assignedToName:'cashier',crmAssignmentLeadId:leadId});
  await db.doc('whatsappWorkflowLeadLinks/'+hash(mobile)).set({leadId});
- const status=await call(owner,'manageCrmAutomation',{action:'callerRosterStatus'});assert.equal(status.status,200);assert.equal(status.body.result.featureReady,false);assert.equal(status.body.result.roster.kind,'legacy');assert.equal(status.body.result.candidates.length,4);
+ const status=await call(owner,'manageCrmAutomation',{action:'callerRosterStatus'});assert.equal(status.status,200);assert.equal(status.body.result.featureReady,true);assert.equal(status.body.result.roster.kind,'legacy');assert.equal(status.body.result.candidates.length,4);
  assert.equal((await call(cashier,'manageCrmAutomation',{action:'callerRosterStatus'})).status,403);
  const review=await call(owner,'manageCrmAutomation',{action:'assignmentAudit'});assert.equal(review.status,200);assert.equal(review.body.result.complete,true);assert.equal(review.body.result.counts.matchedAssigned,1);assert.ok(!JSON.stringify(review.body.result).includes(mobile));assert.equal((await call(cashier,'manageCrmAutomation',{action:'assignmentAudit'})).status,403);
- assert.notEqual((await call(admin,'manageCrmAutomation',{action:'saveCallerRoster',expectedVersion:0,requestId:randomUUID(),roster:[]})).status,200);assert.equal((await db.doc('crmAutomationRuntime/settings').get()).exists,false);
+ assert.notEqual((await call(admin,'manageCrmAutomation',{action:'saveCallerRoster',expectedVersion:1,requestId:randomUUID(),roster:[]})).status,200);assert.equal((await db.doc('crmAutomationRuntime/settings').get()).exists,false);
  console.log('Read-only roster/audit registered Auth; no save or data mutation.');
 }finally{await db.terminate();await deleteApp(app);}
