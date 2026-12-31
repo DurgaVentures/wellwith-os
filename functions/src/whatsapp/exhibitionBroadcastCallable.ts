@@ -64,6 +64,12 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
   let t;try{t=await readReusableApprovedTemplate(token,i.input?.templateId,i.input?.mapping);}catch{return {state:'review_required',reason:'exact_approved_template_missing_or_unsupported',sendEnabled:false};}await requireOwner();
   if(i.action==='reviewReusableCampaign')return checked(reviewReusableQueue(db,uid,claim,line,i.input,t));return stageReusableQueue(db,uid,claim,line,i.input,t,i.review);
  }
+ if(i.action==='previewApprovedTemplateDetails'){
+  if(typeof i.templateId!=='string'||!/^[0-9]{1,64}$/.test(i.templateId))throw new HttpsError('invalid-argument','Select exact approved template.');
+  const token=BROADCAST_TOKEN.value();
+  try{const p=await checked(readExactBroadcastTemplate(token,fetch,i.templateId));return {state:'approved_details',templateId:p.templateId,templateName:p.templateName,language:p.language,templatePresentation:p.presentation,buttonType:p.presentation.installationUrl?'URL':'QUICK_REPLY',sendEnabled:false};}
+  catch(e){await requireOwner();return {state:'review_required',reason:e instanceof BroadcastTemplateReadError?e.reason:'provider_catalog_unavailable',diagnostic:e instanceof BroadcastTemplateReadError?(e.diagnostic??null):null,sendEnabled:false};}
+ }
  if(i.action==='previewCampaignImage')return checked(readBroadcastImagePreview(db,i.imageId));
  if(i.action==='resultRows')return checked(readBroadcastResultRows(db,uid,claim,i));
  if(i.action==='results'){if(typeof i.campaignId!=='string'||!/^[a-f0-9]{64}$/.test(i.campaignId))throw new HttpsError('invalid-argument','Select a campaign.');return checked(readBroadcastResults(db,uid,i.campaignId));}
