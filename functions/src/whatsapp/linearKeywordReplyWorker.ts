@@ -22,7 +22,7 @@ import {VISUAL_CRM_RUNTIME_CAPABILITY} from './visualCrmCapability.js';
 import {VISUAL_OWNER_PILOT_RELEASE_ENABLED} from './visualOwnerPilotRelease.js';
 import {sendVisualReviewedServiceReply} from './visualServiceReplyProvider.js';
 const phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID'),token=defineSecret('WHATSAPP_ACCESS_TOKEN'),razorpayKey=defineSecret('RAZORPAY_KEY_ID'),razorpaySecret=defineSecret('RAZORPAY_KEY_SECRET');
-export const dispatchQueuedLinearKeywordReply=onDocumentCreated({document:'whatsappLinearWorkflowOutbox/{jobId}',region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com',secrets:[phone,token,razorpayKey,razorpaySecret],timeoutSeconds:60,retry:true,maxInstances:2},async event=>{
+export const dispatchQueuedLinearKeywordReply=onDocumentCreated({document:'whatsappLinearWorkflowOutbox/{jobId}',region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com',secrets:[phone,token,razorpayKey,razorpaySecret],memory:'512MiB',concurrency:1,timeoutSeconds:60,retry:true,maxInstances:2},async event=>{
  const data=event.data?.data();
  if(data?.schema===2&&data.mode==='visual_graph_v1'){
   if(data.internalCapability===VISUAL_CHECKOUT_ACK_CAPABILITY){const line=phone.value().trim();await dispatchVisualCheckoutAcknowledgement(getFirestore(),event.params.jobId,{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:line},token.value());return;}
