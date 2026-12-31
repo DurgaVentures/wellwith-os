@@ -19,6 +19,7 @@ export const VISUAL_VIDEO_RUNTIME_CAPABILITY='visual_text_buttons_mp4_v2';
 import {checkoutProductId,validProductBody,parseProductPricePin,pinVisualCheckoutProduct,sameProductPricePin,type ProductPricePin} from './visualCheckoutProductPrice.js';
 import {visualCheckoutRuntimeAvailable} from './visualCheckoutRelease.js';
 import {CHECKOUT_QUOTE_KIND,CHECKOUT_CONFIRM_KIND} from './automationCheckoutModel.js';
+import {reviewVisualCheckoutRoutes} from './visualCheckoutRoutes.js';
 export const VISUAL_CHECKOUT_RUNTIME_CAPABILITY='visual_checkout_v1';
 export const VISUAL_ADDRESS_RUNTIME_CAPABILITY='visual_text_buttons_address_v3';
 const pinnedCapability=(v:unknown)=>v===VISUAL_VIDEO_RUNTIME_CAPABILITY||v===VISUAL_ADDRESS_RUNTIME_CAPABILITY||v===VISUAL_CHECKOUT_RUNTIME_CAPABILITY;
@@ -40,7 +41,7 @@ export function reviewVisualRuntime(input:unknown,capability:unknown=VISUAL_RUNT
  const videoNodes=graph.nodes.filter(n=>n.data.kind==='whatsapp.interactive'&&(n.data.config as any).header?.kind==='video');
  if(capability===VISUAL_VIDEO_RUNTIME_CAPABILITY&&(videoNodes.length<1||videoNodes.length>MAX_VIDEO_NODES))issues.push('MP4 capability requires one to four video header nodes.');
  if(capability===VISUAL_ADDRESS_RUNTIME_CAPABILITY&&(graph.nodes.filter(n=>n.data.kind===ADDRESS_FLOW_KIND).length!==1||videoNodes.length>MAX_VIDEO_NODES))issues.push('Address capability requires exactly one delivery address form and at most four saved MP4 headers.');
- if(capability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY){const forms=graph.nodes.filter(n=>n.data.kind===ADDRESS_FLOW_KIND),quotes=graph.nodes.filter(n=>n.data.kind===CHECKOUT_QUOTE_KIND);if(quotes.length<1||quotes.length>2||forms.length!==quotes.length||videoNodes.length>MAX_VIDEO_NODES||!checkoutProductId(graph))issues.push('Checkout needs one exact delivery form per payment mode and one or two quote branches.');}
+ if(capability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY){const forms=graph.nodes.filter(n=>n.data.kind===ADDRESS_FLOW_KIND),quotes=graph.nodes.filter(n=>n.data.kind===CHECKOUT_QUOTE_KIND);if(quotes.length<1||quotes.length>2||forms.length!==quotes.length||videoNodes.length>MAX_VIDEO_NODES||!checkoutProductId(graph))issues.push('Checkout needs one exact delivery form per payment mode and one or two quote branches.');issues.push(...reviewVisualCheckoutRoutes(graph));}
  for(const n of graph.nodes){
   const c=n.data.config as any;
   switch(n.data.kind){
