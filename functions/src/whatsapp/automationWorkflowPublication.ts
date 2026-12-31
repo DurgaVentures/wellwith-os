@@ -10,7 +10,7 @@ import {FieldValue,type Firestore,type DocumentSnapshot} from 'firebase-admin/fi
 import {HttpsError} from 'firebase-functions/v2/https';
 import {VISUAL_CRM_RUNTIME_CAPABILITY,readVisualCrmPlan} from './visualCrmCapability.js';
 export {VISUAL_CRM_RUNTIME_CAPABILITY} from './visualCrmCapability.js';
-import {parseGraph,validateGraph,type WorkflowGraph,type WorkflowNode} from './automationWorkflowModel.js';
+import {parseGraph,validateGraph,customerCheckoutIdleHours,type WorkflowGraph,type WorkflowNode} from './automationWorkflowModel.js';
 import {reviewOwnerWorkflowVideo,workflowVideoDigest,workflowVideoRecordStillMatches,type WorkflowVideoBinding,type VideoObjectReader} from './visualWorkflowVideoAsset.js';
 
 export const VISUAL_RUNTIME_LIMITS=Object.freeze({nodes:32,edges:80,hopsPerSignedEvent:8,hopsPerSession:32,sessionAgeSeconds:86400,outboundPerSignedEvent:1});
@@ -232,5 +232,5 @@ export async function reviewVisualWorkflowPublication(db:Firestore,uid:string,ro
   if(manifest.productPrice&&!sameProductPricePin(manifest.productPrice,await pinVisualCheckoutProduct(db,manifest.graph,tx)))throw held('Product Master price changed. Reopen review.');
   for(const p of pins)if(!workflowVideoRecordStillMatches(await tx.get(db.doc('whatsappMedia/'+p.binding.id)),p.binding))throw held('MP4 reference changed. Reopen review.');
  });
- return {...result,runtimeDigest:manifest.runtimeDigest,...(manifest.productPrice?{productPrice:{productId:manifest.productPrice.productId,name:manifest.productPrice.name,mrpPaise:manifest.productPrice.mrpPaise,standardOnlinePaise:manifest.productPrice.standardOnlinePaise}}:{})};
+ return {...result,runtimeDigest:manifest.runtimeDigest,...(result.capability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY?{inactivityHours:customerCheckoutIdleHours(manifest.graph)}:{}),...(manifest.productPrice?{productPrice:{productId:manifest.productPrice.productId,name:manifest.productPrice.name,mrpPaise:manifest.productPrice.mrpPaise,standardOnlinePaise:manifest.productPrice.standardOnlinePaise}}:{})};
 }

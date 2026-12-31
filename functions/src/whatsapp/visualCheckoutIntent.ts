@@ -1,4 +1,4 @@
-import {readVisualCheckoutCommitLock,writeVisualCheckoutCommitLock} from './visualCheckoutOpenIntent.js';
+import {readVisualCheckoutCommitLock,writeVisualCheckoutCommitLock,visualUnpaidClosureDigest,readVerifiedVisualUnpaidClosure,type VisualUnpaidClosure} from './visualCheckoutOpenIntent.js';
 import {enqueueVisualCheckoutAcknowledgement} from './visualCheckoutAcknowledgement.js';
 /** Product-neutral prepaid checkout. Production mutation requires the exact
  * current customer activation, signed confirmation and independently reviewed
@@ -10,10 +10,10 @@ import {readVisualLinkIdentity as readLinkIdentity} from './visualCheckoutIdenti
 import {validAdoptionProof,verifyStoredVisualAdoption,type VisualAdoptionProof} from './visualCheckoutAdoptionReceipt.js';
 import {quoteVisualCheckout,checkoutDigest,verifyVisualCheckoutQuoteDigest,type VisualCheckoutQuoteInput,type VisualCheckoutQuote} from './visualCheckoutQuote.js';
 import {inspectVisualCheckoutConfirmation,validVisualCheckoutConfirmation,type VisualCheckoutConfirmation} from './visualCheckoutSignedProof.js';
-import {CUSTOMER_CHECKOUT_EXECUTION_SCOPE,customerActivationPath,exactCustomerCheckoutActivation,type CustomerCheckoutActivation} from './visualCheckoutCustomerExecution.js';
+import {CUSTOMER_CHECKOUT_EXECUTION_SCOPE,customerActivationPath,exactCustomerCheckoutActivation,customerCheckoutScopeKey,readCurrentCustomerCheckoutActivation,type CustomerCheckoutActivation} from './visualCheckoutCustomerExecution.js';
 import type {PrivateOwnerAuthReader} from './privateOwnerPilotProof.js';
 export type {VisualCheckoutConfirmation} from './visualCheckoutSignedProof.js';
-import {visualCheckoutLinkReference,validVisualCheckoutReference,parseVisualCheckoutCreatedLink,parseVisualCheckoutRecoveredLink,readSignedVisualCheckoutCapture,verifyVisualCheckoutCapture,type LinkExpected} from './visualCheckoutProvider.js';
+import {visualCheckoutLinkReference,validVisualCheckoutReference,parseVisualCheckoutCreatedLink,parseVisualCheckoutRecoveredLink,inspectVisualCheckoutUnpaidLink,readSignedVisualCheckoutCapture,verifyVisualCheckoutCapture,type LinkExpected} from './visualCheckoutProvider.js';
 
 const CAPABILITY='visual_checkout_prepaid_v1',MODE='visual_graph_v1',INTENTS='automationVisualCheckoutIntents',PROOFS='automationVisualCheckoutProviderProofs',CLAIMS='whatsappPaymentLinkClaims',RECEIPTS='whatsappPaymentLinkCaptureReceipts';
 const digest=(v:unknown)=>hash(JSON.stringify(v)),eq=(a:unknown,b:unknown)=>checkoutDigest(a)===checkoutDigest(b);
@@ -109,7 +109,7 @@ export async function rehearseVisualCheckoutPipeline(db:Firestore,reference:stri
 }
 export async function rehearseVisualCheckoutCapture(db:Firestore,reference:string,raw:Buffer,signature:string,secret:string,eventId:string,provider:VisualCheckoutProvider,now:number,keyId?:string){
  if(!validVisualCheckoutReference(reference))return 'held';const ref=db.doc(INTENTS+'/'+reference),prior=(await ref.get()).data() as Intent|undefined;
- if(!prior||!intentOkay(prior,reference)||!['create_reserved','create_unknown','link_created','send_reserved','send_unknown','sent','captured','capture_review'].includes(prior.state))return 'held';
+ if(!prior||!intentOkay(prior,reference)||!['create_reserved','create_unknown','link_created','send_reserved','send_unknown','sent','cancel_reserved','cancel_unknown','closed_unpaid','captured','capture_review'].includes(prior.state))return 'held';
  assertVisualCheckoutMutationDb(db,prior.confirmation);if(!providerKeyMatches(prior,keyId))return 'provider_unavailable';
  const e=expected(prior),signal=readSignedVisualCheckoutCapture(raw,signature,secret,eventId,e,now,prior.merchantAccountId);if(!signal)return 'held';
  let proof;try{const [l,p,o]=await Promise.all([provider.link(signal.linkId),provider.payment(signal.paymentId),provider.order(signal.orderId)]);proof=verifyVisualCheckoutCapture(e,signal,l,p,o);}catch{return 'provider_unavailable';}if(!proof)return 'held';
@@ -122,7 +122,7 @@ export async function rehearseVisualCheckoutCapture(db:Firestore,reference:strin
   if([pc,gc,lc].some(x=>x.exists&&x.get('reference')!==reference)||[...foreignP.docs,...foreignG.docs].some(x=>x.id!==orderRef.id)||p.linkId&&p.linkId!==verified.linkId){tx.create(receipt,{...record,outcome:'held_foreign_payment'});return 'held_foreign_payment';}
   if(['captured','capture_review'].includes(p.state)){if(p.paymentId!==verified.paymentId||p.gatewayOrderId!==verified.orderId||!pc.exists||!gc.exists||!lc.exists)return 'held';const outcome=p.state==='captured'?'already_captured':'capture_review';tx.create(receipt,{...record,outcome});return outcome;}
   if(order.exists||pc.exists||gc.exists)return 'held';
-  let reason:string|null=!await immutableCustomerActivation(db,tx,p)?'activation_review':verified.captureAtMs>p.expiresAtMs?'late_capture':!['send_reserved','send_unknown','sent'].includes(p.state)?'link_delivery_unverified':null;
+  let reason:string|null=!await immutableCustomerActivation(db,tx,p)?'activation_review':verified.captureAtMs>p.expiresAtMs?'late_capture':p.state==='closed_unpaid'?'payment_after_unpaid_closure':!(['send_reserved','send_unknown','sent'].includes(p.state)||['cancel_reserved','cancel_unknown'].includes(p.state)&&validHash(p.sendWamidHash))?'link_delivery_unverified':null;
   // Capture reconciliation must not be stopped by a subsequent pause or
   // disabled flow: funds already captured require a durable receipt/review.
   let identity:Awaited<ReturnType<typeof readLinkIdentity>>|null=null;
@@ -136,4 +136,49 @@ export async function rehearseVisualCheckoutCapture(db:Firestore,reference:strin
   if(!reason&&identity){const q=p.quote,a=q.address;tx.create(orderRef,{customerId:q.customerId,customerName:String(identity.customer.name),customerMobile:p.confirmation.waId.slice(-10),deliveryName:a.name,deliveryAddress:[a.addressLine1,a.addressLine2??'',a.city,a.state,a.pincode].filter(Boolean).join(', '),deliveryAddressLine:[a.addressLine1,a.addressLine2??''].filter(Boolean).join(' '),deliveryCity:a.city,deliveryState:a.state,deliveryPincode:a.pincode,items:q.lines.map(x=>({productId:x.productId,sku:x.sku,name:x.name,quantity:x.quantity,unitPrice:x.unitPaise/100,lineTotal:x.linePaise/100,gstRate:x.gstRate,hsn:x.hsn,pricingBasis:x.pricingBasis})),combo:null,subtotal:q.subtotalPaise/100,deliveryCharge:q.shippingPaise/100,total:q.totalPaise/100,currency:'INR',status:'paid_pending_stock_check',source:'whatsapp_visual_prepaid_checkout',payment:{provider:'razorpay',orderId:verified.orderId,paymentId:verified.paymentId,status:'captured',method:verified.method,verifiedAt:stamp},visualCheckout:{reference,fingerprint:p.fingerprint,quoteDigest:q.quoteDigest,signedQuoteDigest:p.confirmation.quoteDigest,...(p.adoptionProof?{adoptionReceiptId:p.adoptionProof.receiptId}:{}),confirmationMessageId:p.confirmation.messageId,workflowId:p.confirmation.workflowId,runId:p.confirmation.runId,leadId:q.leadId,captureReceiptId:receipt.id,...(p.customerActivation?{executionScope:CUSTOMER_CHECKOUT_EXECUTION_SCOPE,customerActivationProofDigest:p.customerActivation.activationProofDigest}:{})},paidAt:stamp,createdAt:stamp,updatedAt:stamp});enqueueVisualCheckoutAcknowledgement(db,tx,p.confirmation,p.customerActivation,orderRef.id,'prepaid',receipt.id,q.totalPaise);}
   return outcome;
  });
+}
+
+/** Private continuation seam, invoked only from the existing signed worker.
+ * No new callable or scheduler; the caller supplies its existing transaction
+ * guard for the exact admitted current control event. Financial provenance
+ * and immutable current credential/account are independently rechecked. */
+type ContinuationAction={reference:string;fingerprint:string;jobId:string;messageId:string;scope:Scope;conversationId:string;waId:string;action:'resume'|'switch';currentActivation:CustomerCheckoutActivation};
+type ContinuationProvider=Pick<VisualCheckoutProvider,'link'>&{cancel(id:string):Promise<unknown>};
+type ContinuationGuard=(tx:Transaction)=>Promise<boolean>;
+type ContinuationResult={state:'pending';reference:string;url:string;totalPaise:number}|{state:'closed_unpaid'|'captured'|'held';reference:string};
+export async function processVisualCheckoutContinuation(db:Firestore,a:ContinuationAction,provider:ContinuationProvider,keyId:string,guard:ContinuationGuard,clock:()=>number=Date.now):Promise<ContinuationResult>{
+ const held={state:'held' as const,reference:a.reference};
+ if(!customerVisualCheckoutFinancialDb(db)||!validVisualCheckoutReference(a.reference)||!validHash(a.fingerprint)||!validHash(a.jobId)||!validHash(a.messageId)||!validHash(a.currentActivation?.activationProofDigest)||!['resume','switch'].includes(a.action)||a.conversationId!==hash(a.scope.phoneNumberId+':'+a.waId))return held;
+ const ref=db.doc(INTENTS+'/'+a.reference),read=async(tx:Transaction)=>{
+  const p=(await tx.get(ref)).data() as Intent|undefined;
+  if(!p||!intentOkay(p,a.reference)||p.fingerprint!==a.fingerprint||p.confirmation.executionScope!==CUSTOMER_CHECKOUT_EXECUTION_SCOPE||!providerKeyMatches(p,keyId)||p.confirmation.conversationId!==a.conversationId||p.confirmation.waId!==a.waId||p.confirmation.scope.accountId!==a.scope.accountId||p.confirmation.scope.phoneNumberId!==a.scope.phoneNumberId||p.merchantAccountId!==a.currentActivation.merchantAccountId||p.keyBindingDigest!==a.currentActivation.keyBindingDigest||!validHash(p.sendWamidHash)||!p.linkId||!p.url||!await immutableCustomerActivation(db,tx,p)||!await guard(tx))return null;
+  const head=(await tx.get(db.doc('automationWorkflowRuntime/'+customerCheckoutScopeKey(a.scope)))).data(),active=await readCurrentCustomerCheckoutActivation(db,tx,a.scope,head,clock());if(!active||active.activationProofDigest!==a.currentActivation.activationProofDigest||active.merchantAccountId!==p.merchantAccountId||active.keyBindingDigest!==p.keyBindingDigest||p.state==='closed_unpaid'&&!await readVerifiedVisualUnpaidClosure(db,tx,p as any))return null;
+  return p;
+ };
+ const initial=await db.runTransaction(read);if(!initial)return held;
+ if(initial.state==='captured')return {state:'captured',reference:a.reference};
+ if(!['sent','cancel_reserved','cancel_unknown','closed_unpaid'].includes(initial.state))return held;
+ const inspect=async(p:Intent)=>{try{return inspectVisualCheckoutUnpaidLink(expected(p),await provider.link(p.linkId!),clock());}catch{return null;}};
+ const commitClosed=async(p:Intent,proof:NonNullable<Awaited<ReturnType<typeof inspect>>>):Promise<ContinuationResult>=>{
+  if(proof.state!=='closed_unpaid')return held;
+  return db.runTransaction(async tx=>{const current=await read(tx);if(!current)return held;if(current.state==='captured')return {state:'captured',reference:a.reference};if(!['sent','cancel_reserved','cancel_unknown','closed_unpaid'].includes(current.state)||current.fingerprint!==p.fingerprint||current.linkId!==proof.linkId)return held;
+   if(current.state==='closed_unpaid')return {state:'closed_unpaid',reference:a.reference};const receipt:VisualUnpaidClosure={schema:1,reference:a.reference,fingerprint:current.fingerprint,linkId:proof.linkId,keyBindingDigest:current.keyBindingDigest!,merchantAccountId:current.merchantAccountId,totalPaise:current.quote.totalPaise,expiresAtMs:current.expiresAtMs,status:proof.status,providerTerminalAtMs:proof.providerTerminalAtMs,verifiedAtMs:clock(),actionJobId:a.jobId,actionMessageId:a.messageId};
+   const id=visualUnpaidClosureDigest(receipt),r=db.doc('automationVisualCheckoutUnpaidReceipts/'+id),old=await tx.get(r);if(old.exists)return held;
+   tx.create(r,receipt);tx.update(ref,{state:'closed_unpaid',unpaidClosureId:id,updatedAt:FieldValue.serverTimestamp()});return {state:'closed_unpaid',reference:a.reference};
+  });
+ };
+ const before=await inspect(initial);if(!before)return held;
+ if(before.state==='closed_unpaid')return commitClosed(initial,before);
+ if(a.action==='resume'){
+  if(initial.state!=='sent'||before.shortUrl!==initial.url||clock()>=initial.expiresAtMs)return held;
+  return db.runTransaction(async tx=>{const current=await read(tx);if(!current)return held;if(current.state==='captured')return {state:'captured',reference:a.reference};return current.state==='sent'&&current.fingerprint===initial.fingerprint&&current.url===before.shortUrl?{state:'pending',reference:a.reference,url:before.shortUrl,totalPaise:current.quote.totalPaise}:held;});
+ }
+ if(initial.state!=='sent')return held; // uncertain cancellation: GET above only.
+ const attempt=checkoutDigest(['visual-switch-payment-v1',a.reference,a.jobId,a.messageId,a.currentActivation.activationProofDigest]);
+ const reserved=await db.runTransaction(async tx=>{const p=await read(tx);if(!p||p.state!=='sent'||p.fingerprint!==initial.fingerprint)return false;tx.update(ref,{state:'cancel_reserved',cancelAttemptId:attempt,cancelJobId:a.jobId,cancelMessageId:a.messageId,updatedAt:FieldValue.serverTimestamp()});return true;});if(!reserved)return held;
+ const prepared=await db.runTransaction(async tx=>{const p=await read(tx);if(!p||p.state!=='cancel_reserved'||(p as any).cancelAttemptId!==attempt)return null;tx.update(ref,{cancelProviderStarted:true,updatedAt:FieldValue.serverTimestamp()});return p;});
+ if(!prepared)return held;
+ try{await provider.cancel(prepared.linkId!);}catch{/* never issue a second POST */}
+ const after=await inspect(prepared);if(after?.state==='closed_unpaid')return commitClosed(prepared,after);
+ return db.runTransaction(async tx=>{const p=(await tx.get(ref)).data() as Intent|undefined;if(p?.state==='captured')return {state:'captured',reference:a.reference};if(p?.state==='cancel_reserved'&&(p as any).cancelAttemptId===attempt)tx.update(ref,{state:'cancel_unknown',updatedAt:FieldValue.serverTimestamp()});return held;});
 }
