@@ -21,6 +21,14 @@
   let selectedId = $state('');
   let imageUploadStatus=$state('');
   let pendingImage:{uid:string;name:string;mimeType:string;base64:string;category:string;requestId:string}|null=null;
+  let pendingVideo:{uid:string;name:string;base64:string;category:string;requestId:string}|null=null;
+  async function readVideoBase64(file:File):Promise<string>{
+    if(!/\.mp4$/i.test(file.name)||(file.type&&file.type!=='video/mp4')||file.size<=0||file.size>16*1024*1024)throw Error('Choose an actual MP4 video up to 16 MB.');
+    const bytes=new Uint8Array(await file.slice(0,264).arrayBuffer()),view=new DataView(bytes.buffer);
+    if(bytes.length<24||String.fromCharCode(...bytes.subarray(4,8))!=='ftyp')throw Error('Choose an actual MP4 video.');
+    const n=view.getUint32(0);if(n<16||n>Math.min(256,bytes.length-8)||(n-16)%4!==0)throw Error('Choose an actual MP4 video.');
+    return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('Could not read the selected video.'));reader.onabort=reader.onerror;reader.onload=()=>{const result=String(reader.result??''),at=result.indexOf(';base64,');if(at<0)reject(Error('Could not read the selected video.'));else resolve(result.slice(at+8));};reader.readAsDataURL(file);});
+  }
   const categories = ['Product Demo', 'Product Benefits', 'Usage Instructions', 'Catalogue', 'Offers', 'General'];
   const visibleItems = $derived(items.filter(item => {
     const term = search.trim().toLowerCase();
@@ -45,6 +53,16 @@
     if(!uid){error='Sign in again before uploading media.';input.value='';return;}
     uploading=true;progress=0;error='';notice='';imageUploadStatus='Checking selected file…';const chosenCategory=category;
     try{
+      if(file.type==='video/mp4'||/\.mp4$/i.test(file.name)){
+        const base64=await readVideoBase64(file);
+        if((auth?.currentUser?.uid??getAuth(app).currentUser?.uid)!==uid)return;
+        if(!pendingVideo||pendingVideo.uid!==uid||pendingVideo.name!==file.name||pendingVideo.base64!==base64||pendingVideo.category!==chosenCategory)pendingVideo={uid,name:file.name,base64,category:chosenCategory,requestId:crypto.randomUUID()};
+        imageUploadStatus='Saving video securely to the media library…';
+        const result=(await httpsCallable(functions,'manageWhatsAppMedia',{timeout:150000})({action:'uploadVideo',requestId:pendingVideo.requestId,name:file.name,mimeType:'video/mp4',base64,category:chosenCategory})).data as {id?:string;saved?:boolean};
+        if((auth?.currentUser?.uid??getAuth(app).currentUser?.uid)!==uid)return;
+        if(result.saved!==true||!result.id)throw Error('Video saving was not confirmed. Select the same file to retry.');
+        pendingVideo=null;progress=100;notice='Saved to the shared WhatsApp media library.';await load();return;
+      }
       const image=await inspectWhatsAppImage(file);
       if((auth?.currentUser?.uid??getAuth(app).currentUser?.uid)!==uid)return;
       if(image){
@@ -65,7 +83,7 @@
       if((auth?.currentUser?.uid??getAuth(app).currentUser?.uid)!==uid)return;
       await httpsCallable(functions,'manageWhatsAppMedia')({action:'register',storagePath:path,name:safeName,category:chosenCategory});
       notice='Saved to the shared WhatsApp media library.';await load();
-    }catch(e){if((auth?.currentUser?.uid??getAuth(app).currentUser?.uid)===uid){const code=(e as {code?:unknown})?.code,message=e instanceof Error?e.message:'';error=code==='functions/permission-denied'?'Your current role is not authorized to upload WhatsApp media.':message.includes('Private image storage access denied.')?'Secure media server lacks private storage access.':message.includes('Private image storage could not be verified.')?'Secure image storage could not be verified. Select the same file to retry.':e instanceof Error?e.message:'Upload not confirmed; no message was sent.';}}
+    }catch(e){if((auth?.currentUser?.uid??getAuth(app).currentUser?.uid)===uid){const code=(e as {code?:unknown})?.code,message=e instanceof Error?e.message:'';error=code==='functions/permission-denied'?'Your current role is not authorized to upload WhatsApp media.':(message.includes('Private image storage access denied.')||message.includes('Private video storage access denied.'))?'Secure media server lacks private storage access.':(message.includes('Private image storage could not be verified.')||message.includes('Private video storage could not be verified.'))?'Secure media storage could not be verified. Select the same file to retry.':e instanceof Error?e.message:'Upload not confirmed; no message was sent.';}}
     finally{uploading=false;imageUploadStatus='';input.value='';}
   }
 
