@@ -1,4 +1,6 @@
 <script lang="ts">
+ import AutomationCheckoutEditor from './AutomationCheckoutEditor.svelte';
+ import {CHECKOUT_QUOTE_KIND,CHECKOUT_CONFIRM_KIND} from '../../../functions/src/whatsapp/automationCheckoutModel';
  import AutomationAddressFormEditor from './AutomationAddressFormEditor.svelte';
  import {ADDRESS_FLOW_KIND} from '../../../functions/src/whatsapp/automationAddressFormModel';
  import AutomationInteractiveMessageEditor from './AutomationInteractiveMessageEditor.svelte';
@@ -19,7 +21,7 @@
 <aside class="inspector" aria-label="Node inspector">
  <div class="title"><span>{node.type}</span><strong>{selection}</strong><small>Configuration only; not a live action.</small></div>
  {#if error}<p role="alert">{error}</p>{/if}
- {#if kind==='whatsapp.interactive'}<AutomationInteractiveMessageEditor config={c} {actorUid} {accessReady} {onChange}/>{:else if kind===ADDRESS_FLOW_KIND}<AutomationAddressFormEditor config={c} {onChange} {actorUid} {accessReady} {workflowId} {draftRevision} {draftDirty} nodeId={node.id}/>{:else}
+ {#if kind==='whatsapp.interactive'}<AutomationInteractiveMessageEditor config={c} {actorUid} {accessReady} {onChange}/>{:else if kind===CHECKOUT_QUOTE_KIND||kind===CHECKOUT_CONFIRM_KIND}<AutomationCheckoutEditor {kind} config={c} {actorUid} {accessReady} {onChange}/>{:else if kind===ADDRESS_FLOW_KIND}<AutomationAddressFormEditor config={c} {onChange} {actorUid} {accessReady} {workflowId} {draftRevision} {draftDirty} nodeId={node.id}/>{:else}
  {#each Object.entries(c) as [key,value]}
   {#if key==='header'}
    {@const header=value as {kind:string;mediaId:string}}

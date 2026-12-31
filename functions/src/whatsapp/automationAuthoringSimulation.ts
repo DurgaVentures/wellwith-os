@@ -1,3 +1,4 @@
+import {CHECKOUT_QUOTE_KIND,CHECKOUT_CONFIRM_KIND,CHECKOUT_QUOTE_PORTS,parseCheckoutQuote} from './automationCheckoutModel.js';
 import {ADDRESS_FLOW_KIND,ADDRESS_FORM_PORT} from './automationAddressFormModel.js';
 import {validateGraph,type WorkflowGraph,type WorkflowNode} from './automationWorkflowModel.js';
 import {interactivePorts,toRichInteractive,previewDynamic} from './automationInteractiveModel.js';
@@ -13,6 +14,10 @@ export function simulateAuthoringGraph(g:WorkflowGraph,s: SyntheticSample){
    input=String(c.field)+' = '+JSON.stringify(actual);let result:boolean|null=null;if(actual!==null){if(c.field==='lead.tags'&&Array.isArray(actual))result=actual.includes(String(c.value));else if(c.op==='eq')result=actual===c.value;else if(typeof actual==='number'&&typeof c.value==='number')result=c.op==='gte'?actual>=c.value:c.op==='lte'?actual<=c.value:null;}
    next=result===null?'unknown':String(result);output='Condition '+next;reason='Evaluated on synthetic values.';
   }else if(k===ADDRESS_FLOW_KIND){input='Sample customer-service window: '+(s.windowOpen?'open':'closed');output='Delivery address form (sample only)';if(!s.windowOpen){state='held';reason='24-hour window closed.';}else if(s.replies[node.id]!==ADDRESS_FORM_PORT){state='held';reason='Complete the sample form to preview the next connection.';}else{next=ADDRESS_FORM_PORT;lastReply=ADDRESS_FORM_PORT;output+=' → confirmed';reason='Synthetic address submitted. No customer record or order changed.';}
+  }else if(k===CHECKOUT_QUOTE_KIND){
+   const cfg=parseCheckoutQuote(c),choice=CHECKOUT_QUOTE_PORTS.find(p=>p===s.replies[node.id]);input='Synthetic address and quantity';output=cfg?.paymentMode==='cod'?'Sample full COD review · ₹0 paid':'Sample prepaid quote review';
+   if(!s.windowOpen){state='held';reason='24-hour window closed.';}else if(!choice){state='held';reason='Choose a sample quote-review action.';}else{next=choice;lastReply=choice;reason='Sample quote response only; no live product price or address accessed.';}
+  }else if(k===CHECKOUT_CONFIRM_KIND){state='held';output=c.paymentMode==='cod'?'Would create one unpaid COD order after signed confirmation':'Would create one verified payment link after signed confirmation';reason='Checkout runtime not connected. No order, payment link, or customer message created.';
   }else if(k==='whatsapp.interactive'||k==='whatsapp.reply_text'){
    input='Sample customer-service window: '+(s.windowOpen?'open':'closed');if(!s.windowOpen){state='held';output='No service message';reason='24-hour window closed. Approved template needed.';}
    else if(k==='whatsapp.interactive'){const msg=toRichInteractive(c),choice=interactivePorts(c).find(p=>p.id===s.replies[node.id]);output=previewDynamic(msg.body);if(!choice){state='held';reason='Choose a sample option to preview the next branch.';}else{next=choice.id;lastReply=choice.id;output+=' → '+choice.label;reason='Synthetic button/list option selected.';}}
