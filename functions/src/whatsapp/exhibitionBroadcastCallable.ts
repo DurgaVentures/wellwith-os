@@ -8,6 +8,7 @@ import {reviewNewYearExhibitionAudience} from './newYearExhibitionAudience.js';
 import {reviewOwnerFutureOffers,recordOwnerFutureOffers} from './ownerFutureOffersAttestationReader.js';
 import {listNewYearSampleCandidatesCore,reviewNewYearQueueCore,reviewNewYearCompleteCore,stageNewYearQueue,approveNewYearQueue,sendNewYearQueueBatch,type NewYearQueueInput} from './newYearExhibitionQueue.js';
 import {newYearModeReleased,NEW_YEAR_MM_SAMPLE_RELEASE_ENABLED,NEW_YEAR_MM_BULK_RELEASE_ENABLED,newYearStaticWebsite} from './newYearMarketingProvider.js';
+import {reviewCustomerMasterOfferAudience} from './customerMasterOfferAudience.js';
 import {readBroadcastImagePreview,readBroadcastImage,broadcastImageDigest} from './exhibitionBroadcastImage.js';
 import {readPromisedDatedCounts} from './exhibitionBroadcastDatedMembers.js';
 import {readExactBroadcastTemplate,BroadcastTemplateReadError,diagnoseBroadcastTemplate} from './exhibitionBroadcastProvider.js';
@@ -26,7 +27,7 @@ import {REUSABLE_MARKETING_ENABLED} from './reusableBroadcastModel.js';
 import {reusablePaperRosterPage,reviewReusablePaper,recordReusablePaper} from './reusableBroadcastReader.js';
 import {reviewReusableQueue,stageReusableQueue,approveReusableQueue,sendReusableQueueBatch} from './reusableBroadcastQueue.js';
 import {MM_MARKETING_RELEASE_ENABLED,MARKETING_MESSAGES_TRANSPORT,validCampaignTransport,readMarketingMessagesOnboarding} from './marketingMessagesTransport.js';
-import {readReusableApprovedTemplate} from './reusableBroadcastProvider.js';
+import {readReusableApprovedTemplate,readApprovedMarketingDescriptor,exactNewYearCustomerOfferShape} from './reusableBroadcastProvider.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 import {resumeMarketingPilot} from './marketingMessagesOwnerPilotResume.js';
 import {ownerMarketingPilotAvailable,ownerMarketingPilotReview,issueMarketingPilotChallenge,readMarketingPilotAttempt,executeMarketingPilot} from './marketingMessagesOwnerPilotRepository.js';
@@ -91,6 +92,16 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
   const input={sourceCampaignId:i.sourceCampaignId,manifest:{audience:i.audience,events:i.events},requestId:i.requestId};
   if(i.action==='reviewOwnerFutureOffers')return checked(reviewOwnerFutureOffers(db,uid,claim,BROADCAST_LINE.value(),input));
   return recordOwnerFutureOffers(db,uid,claim,BROADCAST_LINE.value(),input,{digest:i.digest,count:i.count,confirmed:i.confirmed});
+ }
+ if(i.action==='previewApprovedMarketingDescriptor'||i.action==='reviewCustomerMasterOffer'){
+  if(typeof i.templateId!=='string'||!/^[0-9]{1,64}$/.test(i.templateId))throw new HttpsError('invalid-argument','Select exact approved template.');
+  const line=BROADCAST_LINE.value(),token=BROADCAST_TOKEN.value(),p=await checked(readApprovedMarketingDescriptor(token,i.templateId));
+  if(i.action==='previewApprovedMarketingDescriptor')return p;
+  if(p.state!=='approved_descriptor'||!('descriptor'in p)||!p.descriptor||!exactNewYearCustomerOfferShape(p.descriptor))return {state:'review_required',reason:'exact_customer_offer_shape_required',...(p.state==='approved_descriptor'?{descriptor:p.descriptor}:{}),sendEnabled:false};
+  if(i.audience!=='customers_all'||typeof i.requestId!=='string'||!/^[A-Za-z0-9_-]{1,150}$/.test(i.requestId))throw new HttpsError('invalid-argument','Select the exact Customer Master audience.');
+  const audience=await checked(reviewCustomerMasterOfferAudience(db,uid,claim,line,i.requestId)),mm=await checked(readMarketingMessagesOnboarding(token,line));
+  let imageReady=false;if(typeof i.imageId==='string'&&typeof i.imageDigest==='string')try{const image=await checked(readBroadcastImage(db,i.imageId));imageReady=broadcastImageDigest(image.binding)===i.imageDigest;}catch{/* no provider or file mutation */}
+  return {...audience,descriptor:p.descriptor,providerReady:mm.ready,imageReady,sendEnabled:false};
  }
  if(i.action==='previewApprovedTemplateDetails'){
   if(typeof i.templateId!=='string'||!/^[0-9]{1,64}$/.test(i.templateId))throw new HttpsError('invalid-argument','Select exact approved template.');

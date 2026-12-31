@@ -1,3 +1,4 @@
+import {describeApprovedMarketingTemplate,type ApprovedTemplateDescriptor} from './approvedBroadcastTemplateDescriptor.js';
 import {broadcastTransportFields,readMarketingMessagesOnboarding,validCampaignTransport,MARKETING_MESSAGES_TRANSPORT} from './marketingMessagesTransport.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 import {reusableTemplate,type Template} from './reusableBroadcastModel.js';
@@ -10,6 +11,16 @@ export async function readReusableApprovedTemplate(token:string,selectedId:strin
  const list=new URL(graph+WHATSAPP_BUSINESS_ACCOUNT_ID+'/message_templates');list.searchParams.set('fields','id,name,language,status,category,components,parameter_format');list.searchParams.set('limit','100');
  const rr=await fetcher(list,{headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(20000)});if(!rr.ok)throw Error('Provider template catalogue unavailable');
  const t=reusableTemplate(await boundedJson(rr),selectedId,mapping);if(!t)throw Error('Exact approved template shape changed or unsupported');return t;
+}
+/** Selected approved provider component descriptor, read-only. Never expose
+ * catalogue examples, auth material, or infer unavailable component metadata. */
+export async function readApprovedMarketingDescriptor(token:string,selectedId:string,fetcher=fetch){
+ if(!token||!meta(selectedId))return {state:'review_required' as const,reason:'exact_approved_template_required',sendEnabled:false as const};
+ const list=new URL(graph+WHATSAPP_BUSINESS_ACCOUNT_ID+'/message_templates');list.searchParams.set('fields','id,name,language,status,category,components,parameter_format');list.searchParams.set('limit','100');
+ try{const r=await fetcher(list,{headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(20000)});if(!r.ok)return {state:'review_required' as const,reason:'provider_catalog_unavailable',sendEnabled:false as const};return describeApprovedMarketingTemplate(await boundedJson(r),selectedId);}catch{return {state:'review_required' as const,reason:'provider_catalog_unavailable',sendEnabled:false as const};}
+}
+export function exactNewYearCustomerOfferShape(d:ApprovedTemplateDescriptor){
+ return d.name==='new_year_2027_customer_offer'&&d.language==='en'&&d.parameterFormat==='POSITIONAL'&&d.header.kind==='image'&&d.slots.length===0&&d.body.slots.length===0&&d.sendShapeSupported&&d.buttons.length===1&&d.buttons[0].kind==='website_static'&&d.buttons[0].label==='Order Now'&&d.buttons[0].url==='https://store.wellwithkarnataka.in/';
 }
 /** Called only from protected gated queue after shared durable attempt claim. */
 export async function sendReusableMessageCore(token:string,c:Campaign,r:RecipientRecord,template:Template,beforePost:()=>Promise<boolean>,fetcher:typeof fetch,allowMm=false){

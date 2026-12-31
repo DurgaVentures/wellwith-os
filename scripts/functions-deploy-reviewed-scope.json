@@ -1,17 +1,29 @@
 {
-  "reviewKind": "reviewed_new_year_store_discovery_noop",
-  "before": "bcb8e1c45be2ff7152936bec52cc6f1ad734d09c",
-  "reviewedExports": [],
+  "reviewKind": "reviewed_customer_master_offer_read_only",
+  "before": "657c992ae144bea36b3fb3602b83d93560f12c72",
+  "reviewedExports": [
+    "manageCustomerLists",
+    "whatsappWebhook",
+    "manageWhatsAppBroadcastCentre"
+  ],
   "paths": [
-    ".github/workflows/deploy-role-claim-functions.yml",
+    ".github/workflows/exhibition-install-review-validation.yml",
+    "functions/src/customerLists/manageCustomerLists.ts",
+    "functions/src/whatsapp/approvedBroadcastTemplateDescriptor.ts",
+    "functions/src/whatsapp/customerMasterOfferAudience.ts",
+    "functions/src/whatsapp/exhibitionBroadcastCallable.ts",
+    "functions/src/whatsapp/newYearOfferRecipientLock.ts",
+    "functions/src/whatsapp/reusableBroadcastProvider.ts",
+    "functions/test/approvedMarketingDescriptor.test.mjs",
+    "functions/test/customerMasterOfferAudience.emulator.mjs",
     "scripts/deploy-functions-serial.mjs",
     "scripts/functions-deploy-reviewed-scope.json",
-    "src/modules/customerStore/CustomerStore.svelte",
-    "tests/customer-store-new-year.browser.mjs",
-    "tests/functions-deploy-serial.test.mjs"
+    "src/modules/whatsapp/WhatsAppBroadcastCentre.svelte",
+    "tests/customer-master-offer-scope.test.mjs",
+    "tests/functions-deploy-serial.test.mjs",
+    "tests/whatsapp-reviewed-templates.browser.mjs"
   ],
   "unchangedBlobs": {
-    ".github/workflows/exhibition-install-review-validation.yml": "a647f1fb157b56261e4cd652af9c51b76ced2afe",
     ".github/workflows/new-year-store-offer-validation.yml": "4421eb99940b290b69d25ce08a7aded749becfe2",
     "docs/new-year-store-offer.md": "08102df7813a0c4c8cd787822e5abe0a04c10513",
     "firebase.json": "fedb1d314ef9e1612426a4e40c159d0f6c43e78e",
@@ -26,7 +38,6 @@
     "functions/src/customerStore/quantityPricing.ts": "b1d686b2064c4a795b3c43b3402e8e9c0265eb20",
     "functions/src/customerStore/razorpay.ts": "6ad04c477c1ba08e586daab1f8f8ebae5271d7b7",
     "functions/src/index.ts": "f7e84e19a6658492e75addc45b9fb7d257cf2337",
-    "functions/src/whatsapp/exhibitionBroadcastCallable.ts": "260b7c2e966381cddcd6b04fecc36e42e1a80d62",
     "functions/src/whatsapp/exhibitionBroadcastDatedMembers.ts": "2d3a4905c1d0cc72f303a64e6a6e253e0bbda8d5",
     "functions/src/whatsapp/exhibitionBroadcastModel.ts": "0c57553f36fc10e4aceea9224bc2b3f64065bedc",
     "functions/src/whatsapp/exhibitionBroadcastPhysicalPaperReader.ts": "70d50ddd002be34436f161df034f2350a77dfb02",
@@ -43,7 +54,6 @@
     "functions/src/whatsapp/ownerFutureOffersAttestationModel.ts": "9351a5597fb63b88aa1490034edf93f9bff3549e",
     "functions/src/whatsapp/ownerFutureOffersAttestationReader.ts": "6ec48b96c1cebb9a066df1ce6418499bf6fa8d45",
     "functions/src/whatsapp/reusableBroadcastModel.ts": "54fda3ad75f783eb6d8c9933f73206fb5fa4537f",
-    "functions/src/whatsapp/reusableBroadcastProvider.ts": "07b277f6c0368b74e78fdff1300fefd370dd9cbd",
     "functions/src/whatsapp/reusableBroadcastQueue.ts": "5040b428ced318e1ac985a92aae9529217025376",
     "functions/src/whatsapp/reusableBroadcastReader.ts": "efaf84f27277edf32a468d412509c0ff50f3a4a6",
     "functions/src/whatsapp/visualCheckoutCaptureRoute.ts": "1364fa2e22dd9df905b29c9048b1f84abcaade2d",
@@ -58,19 +68,29 @@
     "functions/test/ownerFutureOffersAttestation.emulator.mjs": "a20cebbad5a0a02bf926084a5049fba8d479a89d",
     "src/modules/customerStore/CustomerCommunicationPreferences.svelte": "f3707343d770f9dc421a8d21ce8e00fa9c19544b",
     "src/modules/marketing/SalesRecommendations.svelte": "045661b10689ca2f2b8145161726295a9e4b7aa3",
-    "src/modules/whatsapp/WhatsAppBroadcastCentre.svelte": "641576fd4b6a2cb940e1715be68e812d4ed08216",
     "storage.rules": "2f32edd1baeaf88c918b6e0a4bb85ef1f322be54",
     "tests/new-year-mm-sample-scope.test.mjs": "d6edf7813a40315c114269d83e2d6725f59034c7",
     "tests/new-year-store-offer-scope.test.mjs": "1464c04027c325c59ce884900d4b84e06c466d53",
     "tests/owner-future-offers-scope.test.mjs": "0629d2ece21275cb26ce94b4205e5b45b5239d72",
     "tests/visual-checkout-capture-scope.test.mjs": "79893c066b57f2b972c3a0a341b5384c2834f868",
-    "tests/whatsapp-reviewed-templates.browser.mjs": "3dcd833fd4e2b2243d36a54332aa61f954f50ed6"
-  },
-  "blobs": {
     "src/modules/customerStore/CustomerStore.svelte": "addf4281ddfbd97423d7d6985c990f439c2b1efe",
     "tests/customer-store-new-year.browser.mjs": "243b93119950542385b8a5f7fe7bb10622c661c9",
-    "scripts/deploy-functions-serial.mjs": "36f60212866b88eff6f863fc0a7c05c42dc300b1",
-    "tests/functions-deploy-serial.test.mjs": "4eaf43bf0311ce31b8bed1758d37770352855fde",
     ".github/workflows/deploy-role-claim-functions.yml": "adafd5c3c995d178b7d5cbc5ad6ad999c3749d2e"
+  },
+  "blobs": {
+    "functions/src/customerLists/manageCustomerLists.ts": "67242ab0e9e150094f002aa0d9cbef9b6f2ffd1b",
+    "functions/src/whatsapp/newYearOfferRecipientLock.ts": "b99a3ea5c2c7c5c32721faf3fb8da0d0181a760b",
+    "functions/src/whatsapp/reusableBroadcastProvider.ts": "34809840bd8ec12c048ec7d94bfa4f4a6d05845f",
+    "functions/src/whatsapp/exhibitionBroadcastCallable.ts": "be5744f89b3857a2a4c3378c790153e344107649",
+    "functions/test/customerMasterOfferAudience.emulator.mjs": "f29540e24e68f5b0aff229b7638da2717233f4ca",
+    "functions/test/approvedMarketingDescriptor.test.mjs": "6cabd3bad14f440637c3b666ce4c1b8d52ed6904",
+    "tests/whatsapp-reviewed-templates.browser.mjs": "ced9fb484d54ea16893e14dde5728734749000e6",
+    "functions/src/whatsapp/approvedBroadcastTemplateDescriptor.ts": "43e523c6026ce13d0c992592947e810c52750e52",
+    "functions/src/whatsapp/customerMasterOfferAudience.ts": "0c5dc63d57e52cf0ff52ee69133b90549c8770f7",
+    "src/modules/whatsapp/WhatsAppBroadcastCentre.svelte": "bd57d8e412e5624647be0543c50878d6762b212f",
+    "tests/customer-master-offer-scope.test.mjs": "a5c838e85ff3d42cefc30c7715f87759702284ab",
+    "scripts/deploy-functions-serial.mjs": "600d155289215a8374667b4d69d121ecab1685e2",
+    "tests/functions-deploy-serial.test.mjs": "6cffdd0e5a3397edf17eaa153f45b300d74c07a2",
+    ".github/workflows/exhibition-install-review-validation.yml": "c896a1c7fb1e2e7538ef67487b5255a36808b001"
   }
 }
