@@ -41,7 +41,7 @@ try{
  const armed=await call(owner,start);assert.equal(armed.status,200,JSON.stringify(armed.body));assert.equal(armed.body.result.ownerTestState,'armed');assert.equal(armed.body.result.runtimeEnabled,false);assert.equal((await call(owner,start)).body.result.replayed,true);
  await setTimeout(1400);await send(msg('919000000004','Other customer'));assert.equal(trace().length,0);
  const first=await send(msg(recipient,'Fresh owner pilot hello'));const a=await accepted(1);assert.equal(uploads().length,1);assert.equal(a.wire.to,recipient);assert.equal(a.wire.interactive.header.type,'video');assert.equal(a.wire.interactive.header.video.id,'1234567');assert.deepEqual(a.wire.interactive.action.buttons.map(x=>x.reply.title),['Order Now','How to Use','Benefits']);
- await send(first);assert.equal(messages().length,1);
+ await send(first);assert.equal(messages().length,1);const callback={statuses:[{id:a.wamid,recipient_id:recipient,status:'delivered',timestamp:String(Math.floor(Date.now()/1000)),biz_opaque_callback_data:a.wire.biz_opaque_callback_data}]};assert.notEqual((await signed(callback,false)).status,200);assert.equal((await signed(callback,true)).status,200);await waitFor(async()=>(await db.doc('whatsappConversations/'+cid(recipient)+'/messages/'+mid(a.wamid)).get()).get('status')==='delivered','exact signed delivered callback');
  await setTimeout(1400);const wrong=await send(click(recipient,'wamid.wrongContext',a.wire.interactive.action.buttons[1].reply.id));assert.equal(messages().length,1);
  await setTimeout(1400);const howClick=await send(click(recipient,a.wamid,a.wire.interactive.action.buttons[1].reply.id));const b1=await accepted(2);assert.deepEqual(b1.wire.interactive.action.buttons.map(x=>x.reply.title),['Order Now','Benefits']);assert.equal(uploads().length,1);
  await send(howClick);assert.equal(messages().length,2);
@@ -49,6 +49,7 @@ try{
  await setTimeout(1400);await send(click(recipient,b2.wamid,b2.wire.interactive.action.buttons[1].reply.id));const b3=await accepted(4);assert.deepEqual(b3.wire.interactive.action.buttons.map(x=>x.reply.title),['Order Now','Benefits']);
  assert.equal(uploads().length,1);assert.ok(messages().every(x=>x.wire.to===recipient));assert.equal((await db.collection('leads').get()).empty,true);
  const status=await call(owner,{action:'runtimeStatus',workflowId:wid});assert.equal(status.body.result.ownerTestState,'armed');assert.equal(status.body.result.runtimeEnabled,false);
+ await setTimeout(1300);await send(msg(recipient,'STOP'));assert.equal((await db.doc('automationVisualWorkflowStops/'+cid(recipient)).get()).exists,true);await setTimeout(1300);await send(msg(recipient,'No reply after STOP'));assert.equal(messages().length,4);
  const stop=await call(owner,{action:'stopOwnerTest',requestId:randomUUID(),confirmed:true,...cmd,expectedEpoch:1});assert.equal(stop.status,200,JSON.stringify(stop.body));assert.equal(stop.body.result.ownerTestState,'off');
  await setTimeout(1400);await send(msg(recipient,'After stop'));assert.equal(messages().length,4);assert.equal((await head.get()).get('enabled'),false);
 

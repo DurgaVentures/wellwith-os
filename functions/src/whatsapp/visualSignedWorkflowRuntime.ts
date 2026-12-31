@@ -124,9 +124,10 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,
  add(claimPath(i.messageId),{...baseEvidence,...runtimeFields,state:'queued',jobId:id,runId,entry,payloadDigest,sourceEvidence});
  return {claimId:i.messageId,writes,...(current.ownerVerified?{ownerTest:true as const}:{})};
 }
+const registeredOwnerAuth=()=>{const app=getApps().find(a=>a.name==='[DEFAULT]');return app?getAuth(app):null;};
 export async function inspectSignedVisualInbound(db:Firestore,tx:Transaction,i:Input){
- if(!VISUAL_OWNER_PILOT_RELEASE_ENABLED)return null;
- return inspectCore(db,tx,i,true,getAuth());
+ if(!VISUAL_OWNER_PILOT_RELEASE_ENABLED)return null;const auth=registeredOwnerAuth();if(!auth)return null;
+ return inspectCore(db,tx,i,true,auth);
 }
 export function writeSignedVisualInbound(db:Firestore,tx:Transaction,p:Plan){for(const w of p.writes){if(w.create)tx.create(db.doc(w.path),w.data);else if(w.merge)tx.update(db.doc(w.path),w.data);else tx.set(db.doc(w.path),w.data);}}
 /** Reservation/acceptance logic for synthetic emulator only. Future real
@@ -290,8 +291,8 @@ async function preflightCore(db:Firestore,a:SealedVisualAttempt,now:number,owner
 /** Exact existing dispatcher calls this only after hard release gates pass. */
 type MediaDispatch={reader?:VideoObjectReader;upload:(binding:WorkflowVideoBinding,bytes:Uint8Array)=>Promise<{id:string;bindingDigest:string}>};
 export async function dispatchVisualSignedReply(db:Firestore,id:string,scope:Scope,sender:(a:SealedVisualAttempt)=>Promise<string>,clock:()=>number=Date.now,media?:MediaDispatch){
- if(!VISUAL_OWNER_PILOT_RELEASE_ENABLED)return false;
- return dispatchCore(db,id,scope,sender,clock,media,getAuth());
+ if(!VISUAL_OWNER_PILOT_RELEASE_ENABLED)return false;const auth=registeredOwnerAuth();if(!auth)return false;
+ return dispatchCore(db,id,scope,sender,clock,media,auth);
 }
 async function dispatchCore(db:Firestore,id:string,scope:Scope,sender:(a:SealedVisualAttempt)=>Promise<string>,clock:()=>number,media?:MediaDispatch,ownerAuth?:PrivateOwnerAuthReader){
  const reserved=await reserveCore(db,id,scope,clock(),!!media,ownerAuth);if(!reserved)return false;
@@ -327,8 +328,8 @@ async function reconcileCore(db:Firestore,tx:Transaction,accountId:unknown,line:
  return settleCore(db,tx,a,j,p,w,now,'signed_callback',state,at,ownerAuth);
 }
 export async function captureVisualSignedProviderStatus(db:Firestore,tx:Transaction,accountId:unknown,line:string,status:Row,now:number=Date.now()){
- if(!VISUAL_OWNER_PILOT_RELEASE_ENABLED)return false;
- return reconcileCore(db,tx,accountId,line,status,now,getAuth());
+ if(!VISUAL_OWNER_PILOT_RELEASE_ENABLED)return false;const auth=registeredOwnerAuth();if(!auth)return false;
+ return reconcileCore(db,tx,accountId,line,status,now,auth);
 }
 /** Exact isolated emulator entry; no dependency injection into production.
  * Signature verifier matches Meta HMAC and raw bytes. Real registered webhook
