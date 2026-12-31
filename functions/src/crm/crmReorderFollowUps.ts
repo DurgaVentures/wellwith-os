@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+import {configuredProductReorderDays} from '../products/productReorderPolicy.js';
 import {FieldValue,Timestamp,getFirestore,FieldPath,type Firestore,type DocumentData} from 'firebase-admin/firestore';
 import {onDocumentWritten} from 'firebase-functions/v2/firestore';
 import {onCall,HttpsError} from 'firebase-functions/v2/https';
@@ -10,40 +12,56 @@ const managers=new Set(['owner','super_admin','manager','marketing']);
 const ended=new Set(['returned','cancelled','rejected','rto']);
 const phone=(v:unknown)=>typeof v==='string'?v.replace(/\D/g,'').replace(/^91(?=\d{10}$)|^0(?=\d{10}$)/,''):'';
 type Item={productId:string;sku:string;quantity:number};
-function items(d:DocumentData,eligible:readonly string[]):Item[]|null{
+function items(d:DocumentData,eligible?:readonly string[]):Item[]|null{
  if(!Array.isArray(d.items)||!d.items.length||d.items.length>30)return null;
  const m=new Map<string,Item>();
  for(const i of d.items){if(!id(i?.productId)||typeof i.sku!=='string'||!i.sku.trim()||i.sku.length>100||typeof i.quantity!=='number'||!Number.isFinite(i.quantity)||i.quantity<=0||i.quantity>1000000)return null;
-  if(!eligible.includes(i.productId))continue;const prior=m.get(i.productId);if(prior&&prior.sku!==i.sku)return null;const quantity=Math.round(((prior?.quantity??0)+i.quantity)*1e8)/1e8;if(quantity<=0||quantity>1000000)return null;m.set(i.productId,{productId:i.productId,sku:i.sku,quantity});
+  if(eligible&&!eligible.includes(i.productId))continue;const prior=m.get(i.productId);if(prior&&prior.sku!==i.sku)return null;const quantity=Math.round(((prior?.quantity??0)+i.quantity)*1e8)/1e8;if(quantity<=0||quantity>1000000)return null;m.set(i.productId,{productId:i.productId,sku:i.sku,quantity});
  }
  return [...m.values()].sort((a,b)=>a.productId.localeCompare(b.productId));
 }
 const key=(arr:Item[])=>JSON.stringify(arr);
 const binding=(d:DocumentData)=>[d.customerId,d.saleId,d.payment?.paymentId,d.payment?.status,d.payment?.provider];
 const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
+/** New reminders remain in the existing collection; the bare order-ID doc is
+ * a non-task delivery receipt, or the original legacy aggregate reminder.
+ * Query bound: 30 exact products + one receipt/legacy task. */
+const productTaskId=(orderId:string,productId:string)=>createHash('sha256').update(JSON.stringify(['crm-reorder-product-v2',orderId,productId])).digest('hex');
 export async function processCrmDeliveredOrder(db:Firestore,orderId:string,before:DocumentData|undefined,after:DocumentData|undefined,deliveredAt:Timestamp|undefined){
  if(!id(orderId)||!after)return 'ignored';
  const terminal=ended.has(String(after.status)),transition=before?.status!== 'delivered'&&after.status==='delivered'&&deliveredAt instanceof Timestamp&&after.crmDeliveryRevisionAt instanceof Timestamp&&Math.abs(after.crmDeliveryRevisionAt.toMillis()-deliveredAt.toMillis())<=1000;
  if(!terminal&&!transition)return 'ignored';
- const ref=db.doc('customerStoreOrders/'+orderId),task=db.doc('crmReorderFollowUps/'+orderId);
+ const ref=db.doc('customerStoreOrders/'+orderId),tasks=db.collection('crmReorderFollowUps'),receipt=tasks.doc(orderId);
  return db.runTransaction(async tx=>{
-  const [orderSnap,taskSnap,settings]=await Promise.all([tx.get(ref),tx.get(task),tx.get(db.doc(CRM_AUTOMATION_SETTINGS))]);const order=orderSnap.data(),c=crmAutomationConfig(settings.data());
+  const [orderSnap,receiptSnap,related,settings]=await Promise.all([tx.get(ref),tx.get(receipt),tx.get(tasks.where('sourceOrderId','==',orderId).limit(32)),tx.get(db.doc(CRM_AUTOMATION_SETTINGS))]);const order=orderSnap.data(),c=crmAutomationConfig(settings.data());
   if(!order)return 'missing';
-  if(terminal){if(taskSnap.get('state')==='open'&&ended.has(String(order.status)))tx.update(task,{state:'cancelled',closedReason:'source_order_'+String(order.status),updatedAt:FieldValue.serverTimestamp()});return 'closed_or_unchanged';}
-  if(taskSnap.exists){const prior=taskSnap.get('sourceDeliveryRevision');if(taskSnap.get('state')==='open'&&order.status==='delivered'&&order.crmDeliveryRevisionAt instanceof Timestamp&&prior instanceof Timestamp&&!order.crmDeliveryRevisionAt.isEqual(prior))tx.update(task,{state:'cancelled',closedReason:'source_delivery_superseded',updatedAt:FieldValue.serverTimestamp()});return 'existing';}
+  if(related.size>31)return 'bounded_review_required';
+  const rows=new Map(related.docs.map(d=>[d.id,d]));if(receiptSnap.exists&&!rows.has(receiptSnap.id))return 'identity_review_required';
+  const stamp=()=>FieldValue.serverTimestamp();
+  if(terminal){if(ended.has(String(order.status)))for(const row of rows.values())if(row.get('state')==='open')tx.update(row.ref,{state:'cancelled',closedReason:'source_order_'+String(order.status),updatedAt:stamp()});return 'closed_or_unchanged';}
+  if(rows.size){for(const row of rows.values()){const prior=row.get('sourceDeliveryRevision');if(row.get('state')==='open'&&order.status==='delivered'&&order.crmDeliveryRevisionAt instanceof Timestamp&&prior instanceof Timestamp&&!order.crmDeliveryRevisionAt.isEqual(prior))tx.update(row.ref,{state:'cancelled',closedReason:'source_delivery_superseded',updatedAt:stamp()});}return 'existing';}
   if(!c.reorderEnabled||!transition||deliveredAt!.toMillis()<c.reorderEnabledAt.toMillis()||order.status!=='delivered'||!(order.crmDeliveryRevisionAt instanceof Timestamp)||!order.crmDeliveryRevisionAt.isEqual(after.crmDeliveryRevisionAt)||!same(binding(order),binding(after))||!id(order.customerId)||!id(order.saleId)||!id(order.payment?.paymentId)||order.payment?.provider!=='razorpay'||order.payment.status!=='captured')return 'off_or_changed';
-  const a=items(after,c.eligibleProductIds),b=items(order,c.eligibleProductIds);
+  const a=items(after),b=items(order);
   if(!a||!b||!a.length||key(a)!==key(b))return 'ineligible_or_changed';
-  const [sale,customer,leadCandidates]=await Promise.all([tx.get(db.doc('sales/'+order.saleId)),tx.get(db.doc('customers/'+order.customerId)),tx.get(db.collection('leads').where('customerId','==',order.customerId).limit(2))]);
+  const [sale,customer,leadCandidates,products]=await Promise.all([tx.get(db.doc('sales/'+order.saleId)),tx.get(db.doc('customers/'+order.customerId)),tx.get(db.collection('leads').where('customerId','==',order.customerId).limit(2)),tx.getAll(...a.map(i=>db.doc('products/'+i.productId)))]);
   const sold=sale.data(),buyer=customer.data();
   if(!sold||sold.source!=='customer_store_order'||sold.sourceOrderId!==orderId||sold.status!=='completed'||sold.channel!=='online'||sold.paymentStatus!=='paid'||sold.customerId!==order.customerId||sold.sourcePaymentId!==order.payment.paymentId||!buyer||buyer.status!=='active'||!/^\d{10}$/.test(phone(buyer.mobile??buyer.mobileNormalized))||phone(buyer.mobile??buyer.mobileNormalized)!==phone(order.customerMobile))return 'identity_or_sale_review';
-  const actual=items(sold,c.eligibleProductIds);if(!actual||key(actual)!==key(a))return 'sale_items_changed';
+  const actual=items(sold);if(!actual||key(actual)!==key(a))return 'sale_items_changed';
+  const eligible=a.flatMap((item,i)=>{const p=products[i].data(),legacy=c.eligibleProductIds.includes(item.productId)?c.reorderDays:null;
+   if(p&&Object.hasOwn(p,'reorderDays')&&(!(p.reorderDaysUpdatedAt instanceof Timestamp)||p.reorderDaysUpdatedAt.toMillis()>deliveredAt!.toMillis()))return [];
+   const days=configuredProductReorderDays(p,legacy);return days===null?[]:[{item,days}];
+  });
   const lead=leadCandidates.size===1?leadCandidates.docs[0]:null,leadData=lead?.data(),candidateUid=leadData?.assignedToUid;
-  const assignee=id(candidateUid)?await tx.get(db.doc('users/'+candidateUid)):null;
+  const assignee=id(candidateUid)&&eligible.length?await tx.get(db.doc('users/'+candidateUid)):null;
   const assignedToUid=assignee?.get('status')==='active'&&assignee.get('role')==='telecaller'?candidateUid:'';
-  const dueAt=Timestamp.fromMillis(deliveredAt!.toMillis()+c.reorderDays*86400000);
-  tx.create(task,{sourceOrderId:orderId,sourceSaleId:order.saleId,customerId:order.customerId,leadId:lead?.id??'',assignedToUid,deliveredAt,dueAt,state:'open',eligibleProducts:a,sourceDeliveryRevision:after.crmDeliveryRevisionAt,createdAt:FieldValue.serverTimestamp(),updatedAt:FieldValue.serverTimestamp()});
-  return 'created';
+  // A delivered order is sealed exactly once even when no product is eligible.
+  // This receipt deliberately has no dueAt, customer identity, assignee or task status.
+  tx.create(receipt,{kind:'product_delivery_receipt',state:'processed',sourceOrderId:orderId,sourceDeliveryRevision:after.crmDeliveryRevisionAt,reminderCount:eligible.length,createdAt:stamp()});
+  for(const {item,days} of eligible){
+   const dueAt=Timestamp.fromMillis(deliveredAt!.toMillis()+days*86400000);
+   tx.create(tasks.doc(productTaskId(orderId,item.productId)),{kind:'product_reorder_reminder',sourceOrderId:orderId,sourceSaleId:order.saleId,customerId:order.customerId,leadId:lead?.id??'',assignedToUid,deliveredAt,dueAt,reorderDays:days,state:'open',eligibleProducts:[item],sourceDeliveryRevision:after.crmDeliveryRevisionAt,createdAt:stamp(),updatedAt:stamp()});
+  }
+  return eligible.length?'created':'ineligible_or_changed';
  });
 }
 export const scheduleCrmReorderFromDelivery=onDocumentWritten({document:'customerStoreOrders/{orderId}',region:'asia-south1',serviceAccount:runtime,retry:true},async event=>{const before=event.data?.before,after=event.data?.after;await processCrmDeliveredOrder(getFirestore(),event.params.orderId,before?.data(),after?.data(),after?.updateTime);});
@@ -63,7 +81,7 @@ export async function syncCrmReorderAssignment(db:Firestore,leadId:string){
 export const syncCrmReorderLeadAssignment=onDocumentWritten({document:'leads/{leadId}',region:'asia-south1',serviceAccount:runtime,retry:true},async event=>{if(event.data?.before.get('assignedToUid')!==event.data?.after.get('assignedToUid')||event.data?.before.get('customerId')!==event.data?.after.get('customerId'))await syncCrmReorderAssignment(getFirestore(),event.params.leadId);});
 function allowed(d:DocumentData|undefined,role:string){return d?.status==='active'&&d.role===role&&(managers.has(role)||role==='telecaller');}
 async function reviewTask(db:Firestore,row:FirebaseFirestore.QueryDocumentSnapshot,uid:string,role:string){
- const d=row.data();if(d.state!=='open'||!id(d.customerId)||!id(d.sourceOrderId)||!id(d.sourceSaleId)||!(d.dueAt instanceof Timestamp)||d.dueAt.toMillis()>Date.now()||!(d.deliveredAt instanceof Timestamp))return null;
+ const d=row.data();if(d.kind==='product_delivery_receipt'||d.state!=='open'||!id(d.customerId)||!id(d.sourceOrderId)||!id(d.sourceSaleId)||!(d.dueAt instanceof Timestamp)||d.dueAt.toMillis()>Date.now()||!(d.deliveredAt instanceof Timestamp))return null;
  const [lead,customer,order,sale]=await Promise.all([id(d.leadId)?db.doc('leads/'+d.leadId).get():null,db.doc('customers/'+d.customerId).get(),db.doc('customerStoreOrders/'+d.sourceOrderId).get(),db.doc('sales/'+d.sourceSaleId).get()]);
  if(role==='telecaller'&&(d.assignedToUid!==uid||!lead?.exists||lead.get('assignedToUid')!==uid||lead.get('customerId')!==d.customerId))return null;
  if(!customer.exists||customer.get('status')!=='active'||order.get('status')!=='delivered'||!(order.get('crmDeliveryRevisionAt') instanceof Timestamp)||!(d.sourceDeliveryRevision instanceof Timestamp)||!order.get('crmDeliveryRevisionAt').isEqual(d.sourceDeliveryRevision)||order.get('customerId')!==d.customerId||order.get('saleId')!==d.sourceSaleId||sale.get('status')!=='completed'||sale.get('sourceOrderId')!==d.sourceOrderId)return null;
@@ -83,7 +101,7 @@ export const manageCrmReorderFollowUps=onCall({cors:callableCors,region:'asia-so
   const end=page.at(-1),time=end?.get('dueAt');return {rows:rows.filter(Boolean),nextCursor:raw.size>limit&&time instanceof Timestamp?{id:end!.id,seconds:time.seconds,nanoseconds:time.nanoseconds}:null,held:rows.filter(x=>x===null).length};
  }
  if(d.action==='open'&&id(d.taskId)){if(role==='marketing')throw new HttpsError('permission-denied','Sales Desk access required.');const row=await db.doc('crmReorderFollowUps/'+d.taskId).get();if(!row.exists)throw new HttpsError('not-found','Reminder unavailable.');const r=await reviewTask(db,row as FirebaseFirestore.QueryDocumentSnapshot,uid,role);await verify();if(!r?.conversationId)throw new HttpsError('failed-precondition','A verified CRM WhatsApp conversation is needed for Sales Desk. No order created.');return {conversationId:r.conversationId,products:r.products};}
- if(d.action==='complete'&&id(d.taskId)){const ref=db.doc('crmReorderFollowUps/'+d.taskId);return db.runTransaction(async tx=>{const [u,t]=await Promise.all([tx.get(actor),tx.get(ref)]);if(!allowed(u.data(),role))throw new HttpsError('permission-denied','CRM access changed.');if(!t.exists)throw new HttpsError('not-found','Reminder unavailable.');const l=id(t.get('leadId'))?await tx.get(db.doc('leads/'+t.get('leadId'))):null;const o=id(t.get('sourceOrderId'))?await tx.get(db.doc('customerStoreOrders/'+t.get('sourceOrderId'))):null;
+ if(d.action==='complete'&&id(d.taskId)){const ref=db.doc('crmReorderFollowUps/'+d.taskId);return db.runTransaction(async tx=>{const [u,t]=await Promise.all([tx.get(actor),tx.get(ref)]);if(!allowed(u.data(),role))throw new HttpsError('permission-denied','CRM access changed.');if(!t.exists||t.get('kind')==='product_delivery_receipt')throw new HttpsError('not-found','Reminder unavailable.');const l=id(t.get('leadId'))?await tx.get(db.doc('leads/'+t.get('leadId'))):null;const o=id(t.get('sourceOrderId'))?await tx.get(db.doc('customerStoreOrders/'+t.get('sourceOrderId'))):null;
   if(role==='telecaller'&&(t.get('assignedToUid')!==uid||!l||l.get('assignedToUid')!==uid||l.get('customerId')!==t.get('customerId')))throw new HttpsError('permission-denied','Reminder no longer assigned.');
   if(t.get('state')==='completed'&&t.get('completedBy')===uid)return {completed:true,replayed:true};if(t.get('state')!=='open'||!(t.get('dueAt') instanceof Timestamp)||t.get('dueAt').toMillis()>Date.now()||!o||o.get('status')!=='delivered'||!(o.get('crmDeliveryRevisionAt') instanceof Timestamp)||!(t.get('sourceDeliveryRevision') instanceof Timestamp)||!o.get('crmDeliveryRevisionAt').isEqual(t.get('sourceDeliveryRevision')))throw new HttpsError('failed-precondition','Reminder or source delivery changed.');
   tx.update(ref,{state:'completed',completedBy:uid,completedAt:FieldValue.serverTimestamp(),updatedAt:FieldValue.serverTimestamp()});return {completed:true,replayed:false};

@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {FieldValue,getFirestore} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
+import {validProductReorderDays} from './productReorderPolicy.js';
 const roles=new Set(['super_admin','owner','manager','inventory_manager']);
 const allowed=(p:any)=>p?.status==='active'&&roles.has(p.role);
 const idOk=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&v!=='.'&&v!=='..'&&!/^__.*__$/.test(v);
@@ -15,8 +16,10 @@ const boolFields=['isFeatured','batchTracking','expiryTracking'] as const;
 const keys=[...Object.keys(stringFields),...numberFields,...boolFields,'healthConcernTags'];
 const expectedKeys=keys.slice().sort().join(',');
 const keysWithMrp=[...keys,'mrp'].sort().join(',');
+const keysWithReorder=[...keys,'reorderDays'].sort().join(',');
+const keysWithMrpAndReorder=[...keys,'mrp','reorderDays'].sort().join(',');
 function payload(v:any){
- if(!v||typeof v!=='object'||Array.isArray(v)||![expectedKeys,keysWithMrp].includes(Object.keys(v).sort().join(',')))throw new HttpsError('invalid-argument','Invalid product field shape.');
+ if(!v||typeof v!=='object'||Array.isArray(v)||![expectedKeys,keysWithMrp,keysWithReorder,keysWithMrpAndReorder].includes(Object.keys(v).sort().join(',')))throw new HttpsError('invalid-argument','Invalid product field shape.');
  const result:any={};
  for(const [name,max] of Object.entries(stringFields)){const raw=v[name];if(typeof raw!=='string'||raw.trim().length>max)throw new HttpsError('invalid-argument','Check product text fields.');result[name]=raw.trim();}
  if(!result.sku||!result.name||!result.category)throw new HttpsError('invalid-argument','SKU, product name and category required.');
@@ -31,6 +34,7 @@ function payload(v:any){
   if(v.mrp!==null&&(typeof v.mrp!=='number'||!Number.isFinite(v.mrp)||v.mrp<=0||!Number.isSafeInteger(Math.round(v.mrp*100))||Math.round(v.mrp*100)/100!==v.mrp))throw new HttpsError('invalid-argument','MRP must be a positive amount in rupees with up to two decimal places, or blank.');
   result.mrp=v.mrp;
  }
+ if(Object.hasOwn(v,'reorderDays')){if(!validProductReorderDays(v.reorderDays))throw new HttpsError('invalid-argument','Reorder days must be a whole number from 1 to 365, or blank.');result.reorderDays=v.reorderDays;}
  return result;
 }
 // Routine existing product-master workflow; no automatic pricing or stock changes.
@@ -64,8 +68,9 @@ export const saveProductMaster=onCall(
   if(cat.exists&&String(cat.data()?.name??'').trim().toLowerCase()!==normalized)throw new HttpsError('already-exists','Category name conflicts with an existing category.');
   const stamp=FieldValue.serverTimestamp();
   if(!cat.exists&&!allCategories.docs.some(x=>String(x.data().name??'').trim().toLowerCase()===normalized))tx.create(categoryRef,{name:value.category,normalizedName:normalized,createdAt:stamp,createdBy:uid,updatedAt:stamp,updatedBy:uid});
-  if(d.productId)tx.update(productRef,{...value,updatedAt:stamp,updatedBy:uid});
-  else tx.create(productRef,{...value,status:'active',updatedAt:stamp,updatedBy:uid,createdAt:stamp,createdBy:uid});
+  const reorderChange=Object.hasOwn(value,'reorderDays')&&(!current||!Object.hasOwn(current,'reorderDays')||current.reorderDays!==value.reorderDays)?{reorderDaysUpdatedAt:stamp}:{};
+  if(d.productId)tx.update(productRef,{...value,...reorderChange,updatedAt:stamp,updatedBy:uid});
+  else tx.create(productRef,{...value,...reorderChange,status:'active',updatedAt:stamp,updatedBy:uid,createdAt:stamp,createdBy:uid});
   tx.create(receiptRef,{productId:id,fingerprint,createdBy:uid,createdAt:stamp});
   return {saved:true,id,replayed:false};
  });
