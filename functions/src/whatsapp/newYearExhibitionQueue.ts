@@ -1,3 +1,4 @@
+import {newYearOfferRecipientKeys} from './newYearOfferRecipientLock.js';
 /** Exact New Year campaign uses the existing private broadcast queue, lease and
  * attempt/status receipt. All exported entry points remain OFF until release;
  * test-only cores do not have a registered callable or production schedule.
@@ -32,7 +33,8 @@ const oncePath=(c:Campaign,r:RecipientRecord)=>'whatsappBroadcastInvitationAttem
 type Provider=Awaited<ReturnType<typeof readExactBroadcastTemplate>>;
 export type NewYearQueueInput=NewYearAudienceInput&{templateId:string;imageId:string;imageDigest:string;mode:'sample'|'all';sampleRecipientId?:string;};
 export type NewYearQueueReview={digest:string;count:number;confirmed:boolean;templateDigest:string;offerDigest:string};
-type Head=Campaign&{templateDigestVersion:2;imageBinding:BroadcastImageBinding;newYearInput:NewYearQueueInput;providerImageId?:string;providerImageUploadState?:string};
+export type NewYearImageQueueHead=Campaign&{templateDigestVersion:2;imageBinding:BroadcastImageBinding;newYearInput:{imageId:string;imageDigest:string;mode:'sample'|'all'};providerImageId?:string;providerImageUploadState?:string};
+type Head=NewYearImageQueueHead&{newYearInput:NewYearQueueInput};
 const clean=(i:NewYearQueueInput):NewYearQueueInput=>({manifest:{audience:i.manifest.audience,events:i.manifest.events.map(e=>({id:e.id,revision:e.revision}))},requestId:i.requestId,templateId:i.templateId,imageId:i.imageId,imageDigest:i.imageDigest,mode:i.mode,...(i.mode==='sample'&&i.sampleRecipientId?{sampleRecipientId:i.sampleRecipientId}:{}),...(i.physicalSources?{physicalSources:i.physicalSources.map(s=>({eventId:s.eventId,eventRevision:s.eventRevision,sourceLocation:s.sourceLocation,batchReference:s.batchReference,captureStartDate:s.captureStartDate,captureEndDate:s.captureEndDate,exactScopeText:s.exactScopeText}))}:{})});
 async function prepare(db:Firestore,tx:Transaction,uid:string,claim:string,line:string,i:NewYearQueueInput,p:Provider,reader:ImageObjectReader,now=Date.now(),offerNow=now,audienceData?:Awaited<ReturnType<typeof readNewYearExhibitionAudienceCore>>){
  if(!i||!id(i.requestId)||!id(i.imageId)||!hex(i.imageDigest)||!['sample','all'].includes(i.mode)||i.mode==='sample'&&!hex(i.sampleRecipientId)||i.mode==='all'&&i.sampleRecipientId!==undefined||i.templateId!==p.templateId||!newYearStaticWebsite(p)||!/^\d{1,64}$/.test(line))return null;
@@ -102,7 +104,7 @@ export async function approveNewYearQueueCore(db:Firestore,uid:string,claim:stri
   if(!x||!match(x,review)||!canApproveCampaign(c,rows.docs.map(d=>d.data() as RecipientRecord),x.campaign,uid,now,true))fail('Campaign review changed or expired.');
   tx.update(ref,{state:'approved',approvedBy:uid,approvedAt:FieldValue.serverTimestamp(),approvedAtMs:now,sendUntil:now+BROADCAST_SEND_TTL_MS});return {state:'approved',id:campaignId,duplicate:false};});
 }
-async function currentOfferMatches(db:Firestore,tx:Transaction,c:Head,offerNow=Date.now()){
+export async function currentOfferMatches(db:Firestore,tx:Transaction,c:Campaign,offerNow=Date.now()){
  const x=await readCurrentNewYearOfferForBroadcast(db,tx,offerNow);const o=c.newYearOffer;
  return !!x&&x.offer.schema===2&&!!o&&o.offerId==='new_year_2027'&&o.offerVersion===2&&o.offerDigest===x.offer.digest&&o.priorOfferDigest===x.offer.priorOfferDigest&&o.productId===x.offer.productId&&o.productRevision===x.offer.productRevision&&o.endsAtMs===x.offer.endsAtMs&&o.quantityPolicy===x.offer.quantityPolicy&&o.maxQuantity===x.offer.maxQuantity&&o.pricePaise===x.offer.pricePaise&&o.includeOneFreeNewYearGift===x.offer.includeOneFreeNewYearGift;
 }
@@ -123,8 +125,9 @@ export async function verifyNewYearRecipient(db:Firestore,tx:Transaction,c:Head,
  }else return false;
  if(r.state==='sending'){
   const sample=c.newYearMode==='sample'?db.doc('whatsappBroadcastInvitationAttempts/'+newYearSampleInvitationId(c.phoneNumberId)):null;
-  const [saved,guard,once,attempt,sampleOnce]=await Promise.all([tx.get(ref.collection('recipients').doc(r.recipientId)),tx.get(db.doc('whatsappReusableMarketingDeliveryGuards/'+rawHash(c.phoneNumberId+':'+r.recipientHash))),tx.get(db.doc(oncePath(c,r))),tx.get(db.doc('whatsappBroadcastAttempts/'+r.attemptId)),sample?tx.get(sample):Promise.resolve(null)]);
-  if(saved.get('state')!=='sending'||saved.get('attemptId')!==r.attemptId||digestBroadcastRecipients([saved.data() as RecipientRecord])!==digestBroadcastRecipients([r])||[guard,once,...(sampleOnce?[sampleOnce]:[])].some(x=>x.get('campaignId')!==c.id||x.get('recipientId')!==r.recipientId||x.get('attemptId')!==r.attemptId)||attempt.get('campaignId')!==c.id||attempt.get('recipientId')!==r.recipientId||attempt.get('recipientHash')!==r.recipientHash||attempt.get('transport')!==MARKETING_MESSAGES_TRANSPORT||attempt.get('newYearOfferDigest')!==c.newYearOffer?.offerDigest||attempt.get('recipientSeal')!==digestBroadcastRecipients([r])||!attempt.get('attemptSeal')||attempt.get('attemptSeal')!==newYearBroadcastAttemptSeal(head.data() as Campaign,r))return false;
+  const [commonKey]=newYearOfferRecipientKeys(c.phoneNumberId,r.recipientHash);
+  const [saved,guard,once,common,attempt,sampleOnce]=await Promise.all([tx.get(ref.collection('recipients').doc(r.recipientId)),tx.get(db.doc('whatsappReusableMarketingDeliveryGuards/'+rawHash(c.phoneNumberId+':'+r.recipientHash))),tx.get(db.doc(oncePath(c,r))),tx.get(db.doc('whatsappBroadcastInvitationAttempts/'+commonKey)),tx.get(db.doc('whatsappBroadcastAttempts/'+r.attemptId)),sample?tx.get(sample):Promise.resolve(null)]);
+  if(saved.get('state')!=='sending'||saved.get('attemptId')!==r.attemptId||digestBroadcastRecipients([saved.data() as RecipientRecord])!==digestBroadcastRecipients([r])||[guard,once,common,...(sampleOnce?[sampleOnce]:[])].some(x=>x.get('campaignId')!==c.id||x.get('recipientId')!==r.recipientId||x.get('attemptId')!==r.attemptId)||common.get('offerId')!=='new_year_2027'||common.get('phoneNumberId')!==c.phoneNumberId||common.get('recipientHash')!==r.recipientHash||attempt.get('campaignId')!==c.id||attempt.get('recipientId')!==r.recipientId||attempt.get('recipientHash')!==r.recipientHash||attempt.get('transport')!==MARKETING_MESSAGES_TRANSPORT||attempt.get('newYearOfferDigest')!==c.newYearOffer?.offerDigest||attempt.get('recipientSeal')!==digestBroadcastRecipients([r])||!attempt.get('attemptSeal')||attempt.get('attemptSeal')!==newYearBroadcastAttemptSeal(head.data() as Campaign,r))return false;
  }
  return true;
 }
@@ -134,17 +137,23 @@ export async function sendNewYearQueueBatchCore(db:Firestore,uid:string,claim:st
  if(h?.audienceKind!=='exhibition_marketing_v2'||h.transport!==MARKETING_MESSAGES_TRANSPORT||h.newYearMode!==h.newYearInput?.mode||h.newYearMode==='sample'&&h.count!==1||h.createdBy!==uid||snap.get('approvedBy')!==uid||h.phoneNumberId!==line||!validBroadcastSendWindow(h,Date.now()))return fail('Exact approved current campaign required.');
  if(!(await readMarketingMessagesOnboarding(token,line,fetcher)).ready)return fail('Marketing Messages unavailable; no Cloud fallback.');
  const provider=await readExactBroadcastTemplate(token,fetcher,h.templateId);if(!newYearStaticWebsite(provider)||provider.semanticTemplateDigest!==h.templateDigest)return fail('Exact approved website template changed.');
+ return runPreparedNewYearImageBatch(db,uid,claim,line,id,h,token,fetcher,reader,offerClock,(tx,c,r,leaseToken)=>verifyNewYearRecipient(db,tx,c as Head,r,claim,leaseToken,provider,offerClock),(c,r,image,beforePost)=>sendNewYearMarketingMessageCore(token,c as Head,r,image,beforePost,fetcher,true));
+}
+/** One bounded image reservation, line lease and existing shared worker for
+ * both New Year audiences. No second queue or provider retry engine. */
+export async function runPreparedNewYearImageBatch(db:Firestore,uid:string,claim:string,line:string,id:string,h:NewYearImageQueueHead,token:string,fetcher:typeof fetch,reader:ImageObjectReader,offerClock:()=>number,verify:(tx:Transaction,c:Campaign,r:RecipientRecord,leaseToken:string)=>Promise<boolean>,send:(c:Campaign,r:RecipientRecord,image:{id:string;binding:BroadcastImageBinding},beforePost:()=>Promise<boolean>)=>ReturnType<typeof sendNewYearMarketingMessageCore>){
+ const ref=db.doc('whatsappBroadcastCampaigns/'+id);
  const lease=db.doc('whatsappBroadcastWorkerLeases/'+rawHash(line)),leaseToken=randomUUID();
  const acquired=await db.runTransaction(async tx=>{const [a,l]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(lease)]);if(!owner(a.data(),claim)||!await currentOfferMatches(db,tx,h,offerClock()))return fail('Current offer or owner unavailable.');if(Number(l.get('until')??0)>Date.now())return false;tx.set(lease,{token:leaseToken,until:Date.now()+10*60000,campaignId:id,uid});return true;});if(!acquired)return {state:'busy',attempted:0,remainingQueued:true};
  try{
   const source=await readBroadcastImage(db,h.newYearInput.imageId,reader),binding=h.imageBinding;if(!binding||broadcastImageDigest(source.binding)!==h.newYearInput.imageDigest||broadcastImageDigest(binding)!==h.newYearInput.imageDigest)return fail('Exact image changed.');
-  const checkImage=async(tx:Transaction)=>{const [a,c,l,m]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(ref),tx.get(lease),tx.get(db.doc('whatsappMedia/'+binding.id))]);if(!owner(a.data(),claim)||c.get('createdBy')!==uid||c.get('approvedBy')!==uid||!validBroadcastSendWindow(c.data() as Campaign,Date.now())||l.get('token')!==leaseToken||c.get('rosterDigest')!==h.rosterDigest||c.get('templateDigest')!==h.templateDigest||!await currentOfferMatches(db,tx,c.data() as Head,offerClock())||!imageRecordStillMatches(m,binding)||broadcastImageDigest(c.get('imageBinding'))!==h.newYearInput.imageDigest)return fail('Exact offer or image changed.');return c;};
+  const checkImage=async(tx:Transaction)=>{const [a,c,l,m]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(ref),tx.get(lease),tx.get(db.doc('whatsappMedia/'+binding.id))]);if(!owner(a.data(),claim)||c.get('createdBy')!==uid||c.get('approvedBy')!==uid||c.get('audienceKind')!==h.audienceKind||c.get('newYearInput.mode')!==h.newYearInput.mode||c.get('templateId')!==h.templateId||!validBroadcastSendWindow(c.data() as Campaign,Date.now())||l.get('token')!==leaseToken||c.get('rosterDigest')!==h.rosterDigest||c.get('templateDigest')!==h.templateDigest||!await currentOfferMatches(db,tx,c.data() as Campaign,offerClock())||!imageRecordStillMatches(m,binding)||broadcastImageDigest(c.get('imageBinding'))!==h.newYearInput.imageDigest)return fail('Exact offer or image changed.');return c;};
   const prior=await db.runTransaction(async tx=>{const c=await checkImage(tx),stored=c.get('providerImageId');if(typeof stored==='string'&&/^\d{1,64}$/.test(stored)&&c.get('providerImageUploadState')==='ready')return stored;if(c.get('providerImageUploadState')!==undefined)return fail('Prior image upload uncertain.');tx.update(ref,{providerImageUploadState:'uploading'});return null;});
   const image=prior?{id:prior,binding}:await uploadProviderBroadcastImage(token,line,source,fetcher);
   if(prior){if(!await verifyProviderBroadcastImage(token,line,image,fetcher))return fail('Provider image unavailable.');}
   else await db.runTransaction(async tx=>{const c=await checkImage(tx);if(c.get('providerImageUploadState')!=='uploading')fail('Image reservation changed.');tx.update(ref,{providerImageUploadState:'ready',providerImageId:image.id});});
-  const check=(tx:Transaction,c:Campaign,r:RecipientRecord)=>verifyNewYearRecipient(db,tx,c as Head,r,claim,leaseToken,provider,offerClock);
-  const result=await runBroadcastBatch(db,id,check,(c,r)=>sendNewYearMarketingMessageCore(token,c as Head,r,image,()=>db.runTransaction(tx=>check(tx,c,r),{readOnly:true}),fetcher,true),Date.now(),reusablePriorDeliveryAllowed);
+  const check=(tx:Transaction,c:Campaign,r:RecipientRecord)=>verify(tx,c,r,leaseToken);
+  const result=await runBroadcastBatch(db,id,check,(c,r)=>send(c,r,image,()=>db.runTransaction(tx=>check(tx,c,r),{readOnly:true})),Date.now(),reusablePriorDeliveryAllowed);
   const remaining=await ref.collection('recipients').where('state','==','queued').limit(1).get();return {...result,remainingQueued:!remaining.empty};
  }finally{await db.runTransaction(async tx=>{const l=await tx.get(lease);if(l.get('token')===leaseToken)tx.delete(lease);});}
 }
