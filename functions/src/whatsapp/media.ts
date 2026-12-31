@@ -3,7 +3,7 @@ import { getStorage } from 'firebase-admin/storage';
 import { defineSecret } from 'firebase-functions/params';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
-import { uploadWhatsAppLibraryImage } from './whatsappImageUpload.js';
+import { uploadWhatsAppLibraryImage, uploadWhatsAppLibraryVideo } from './whatsappImageUpload.js';
 import { readBroadcastImagePreview } from './exhibitionBroadcastImage.js';
 
 const REGION = 'asia-south1';
@@ -49,7 +49,7 @@ function safeName(value: string): string {
 }
 
 export const manageWhatsAppMedia = onCall(
-  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [ACCESS_TOKEN, PHONE_NUMBER_ID] },
+  { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, memory:'512MiB', concurrency:2, timeoutSeconds:120, secrets: [ACCESS_TOKEN, PHONE_NUMBER_ID] },
   async request => {
     const staff = await requireStaff(request);
     const db = getFirestore();
@@ -57,6 +57,7 @@ export const manageWhatsAppMedia = onCall(
     const action = request.data?.action;
 
     if(action==='uploadImage')return uploadWhatsAppLibraryImage(db,staff.uid,String(request.auth?.token?.role??''),request.data);
+    if(action==='uploadVideo')return uploadWhatsAppLibraryVideo(db,staff.uid,String(request.auth?.token?.role??''),request.data);
 
     if (action === 'previewImage') {
       if(Object.keys(request.data??{}).length!==2||!Object.hasOwn(request.data,'mediaId'))throw new HttpsError('invalid-argument','Choose one registered image.');
