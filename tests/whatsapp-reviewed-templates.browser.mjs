@@ -64,7 +64,7 @@ try{for(const width of [320,390,768,1280]){
  assert.deepEqual(creates.slice(0,-1),REVIEWED_ORDER_TEMPLATES.map(s=>({action:'create',name:s.name,category:'UTILITY',language:'en',body:s.body,reviewedOrderTemplate:true})));
  assert.deepEqual(creates.at(-1),{action:'create',name:'manual_fixture',category:'UTILITY',language:'en',body:'Synthetic custom template'});
  await p.getByRole('button',{name:'＋ Create',exact:true}).click();
- await p.getByLabel('Template name').fill('wellwith_newyear_reorder_v2');await p.getByLabel('Category',{exact:true}).selectOption('MARKETING');await p.getByLabel('Message body').fill('Synthetic approved New Year text');await p.getByLabel('Media header').selectOption('IMAGE');
+ await p.getByLabel('Template name').fill('wellwith_newyear_reorder_v2');await p.getByLabel('Category').selectOption('MARKETING');await p.getByLabel('Message body').fill('Synthetic approved New Year text');await p.getByLabel('Media header').selectOption('IMAGE');
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XnYQAAAAASUVORK5CYII=','base64');
  await p.locator('input[type=file]').setInputFiles({name:'Synthetic.png',mimeType:'image/png',buffer:png});
  const label=p.getByLabel('Website button label (optional)',{exact:true});await label.fill('Shop & Reorder');assert.equal(await p.getByLabel('Website button URL',{exact:true}).inputValue(),'https://store.wellwithkarnataka.in/');
