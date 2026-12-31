@@ -2,9 +2,10 @@
  import {onDestroy} from 'svelte';
  import {auth,functions} from '../../services/firebase/client';
  import {httpsCallable} from 'firebase/functions';
+ import MetaAdsHierarchy from './MetaAdsHierarchy.svelte';
  import {reconcilePreview,syntheticReport} from './metaDevelopmentReport.mjs';
  const istDay=(offset:number)=>new Date(Date.now()+19800000+offset*86400000).toISOString().slice(0,10);
- let start=$state(istDay(-7)),end=$state(istDay(-1)),level=$state('account'),accountRaw=$state(''),detailRaw=$state(''),complete=$state(false);
+ let start=$state(istDay(-7)),end=$state(istDay(-1)),level=$state('ad'),accountRaw=$state(''),detailRaw=$state(''),complete=$state(false);
  let preset=$state<'7'|'14'|'30'|'custom'>('7'),customOpen=$state(false),importOpen=$state(false);
  let result=$state<ReturnType<typeof reconcilePreview>|null>(null),error=$state(''),source=$state('');
  let liveBusy=$state(false),verifiedAt=$state(0),epoch=0;
@@ -15,7 +16,7 @@
  const year=(date:string)=>date.slice(0,4);
  const dateLabel=(a:string,b:string)=>a&&b?year(a)===year(b)?shortDate(a)+' – '+shortDate(b)+', '+year(b):shortDate(a)+' '+year(a)+' – '+shortDate(b)+' '+year(b):'Choose completed dates';
  const validDates=$derived(!!start&&!!end&&end>=start&&end<istDay(0)&&(Date.parse(end)-Date.parse(start))/86400000<31);
- const selectedLabel=$derived(levels.find(item=>item.key===level)?.label||'Account');
+ const selectedLabel=$derived(level==='ad'?'Campaign / Ad set / Ad':levels.find(item=>item.key===level)?.label||'Account');
  const checkedTime=$derived(verifiedAt?new Date(verifiedAt).toLocaleString('en-IN',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Kolkata'})+' IST':'');
  function choosePreset(key:typeof preset){if(liveBusy)return;if(key==='custom'){customOpen=preset==='custom'?!customOpen:true;preset=key;return;}preset=key;customOpen=false;start=istDay(-Number(key));end=istDay(-1);invalidate();}
  function chooseLevel(key:string){if(liveBusy||key===level)return;level=key;invalidate();}
@@ -67,9 +68,9 @@
    <section class="chart-card"><div class="mini-head"><h3>Daily spend</h3><small>{bars.length} {bars.length===1?'day':'days'}</small></div><div class="spend-chart" role="img" aria-label="Daily spend trend. Exact amounts are displayed in daily results.">{#each bars as bar (bar.date)}<div class="bar-track" aria-hidden="true" title={shortDate(bar.date)+': '+bar.spend}><span class="bar" style:height={barHeight(bar.amount,maxBar)+'%'}></span></div>{/each}</div><div class="axis"><span>{shortDate(result.start)}</span><span>{shortDate(result.end)}</span></div></section>
    <section class="daily-card"><div class="mini-head"><h3>Daily results</h3><small>{result.days.length} days{#if result.days.length>4} · scroll{/if}</small></div><!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard access to the scrollable day list) --><div class="daily-list" role="region" aria-label="Daily results list" tabindex="0">{#each result.days as d}<article><div><strong>{shortDate(d.date)}</strong><small>{d.impressions} impressions · {d.clicks} clicks</small></div><b>{d.spend}</b></article>{/each}</div></section>
   </div>
-  {#if level!=='account'}<details class="secondary-details"><summary><span>{selectedLabel} results</span><small>{result.groups.length} shown</small></summary><!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard access to scrollable report details) --><div class="secondary-list" role="region" aria-label="Selected report level results" tabindex="0">{#each result.groups as g}<article><div><strong>{g.label}</strong><small>{g.impressions} impressions · {g.clicks} clicks</small></div><b>{g.spend}</b></article>{/each}</div></details>{/if}
+  {#if level==='ad'}{#key `${result.start}:${result.end}:${verifiedAt}:${source}`}<MetaAdsHierarchy rows={result.hierarchy} levelLabel="Campaign → Ad set → Ad"/>{/key}{:else if level!=='account'}<details class="secondary-details"><summary><span>{selectedLabel} results</span><small>{result.groups.length} shown</small></summary><!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard access to scrollable report details) --><div class="secondary-list" role="region" aria-label="Selected report level results" tabindex="0">{#each result.groups as g}<article><div><strong>{g.label}</strong><small>{g.impressions} impressions · {g.clicks} clicks</small></div><b>{g.spend}</b></article>{/each}</div></details>{/if}
   {#if result.actions.length}<details class="secondary-details"><summary><span>Meta action types</span><small>{result.actions.length} types</small></summary><p>Meta-reported counts; types may overlap. Not verified leads or sales.</p><!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard access to scrollable report details) --><div class="secondary-list" role="region" aria-label="Meta action type counts" tabindex="0">{#each result.actions as a}<article><span>{a.type}</span><b>{a.value}</b></article>{/each}</div></details>{/if}
- {:else if !liveBusy}<div class="empty-state"><strong>{error?'No report available':'Ready when you are'}</strong><span>{error?'Change dates or retry the connection.':'Select a range and refresh to see verified spend, clicks and daily results.'}</span></div>{/if}
+ {:else if !liveBusy}<div class="empty-state"><strong>{error?'No report available':'Ready when you are'}</strong><span>{error?'Change dates or retry the connection.':'Select a range and refresh to see verified campaign, ad set and ad results. For large reports, shorten the period or choose Campaign / Ad set / Account.'}</span></div>{/if}
  <details class="secondary-details import-panel" bind:open={importOpen}>
   <summary><span>Import or sample report</span><small>Optional</small></summary>
   {#if importOpen}
@@ -79,7 +80,7 @@
  <label class="check"><input type="checkbox" bind:checked={complete} disabled={liveBusy}/> {level==='account'?'Report is complete, selected dates and no omitted pages.':'Both reports are complete, same account and dates, no omitted pages.'}</label>
  <div class="actions"><button class="main" disabled={liveBusy||!complete||!validDates||!accountRaw.trim()||(level!=='account'&&!detailRaw.trim())} onclick={preview}>Check actual report</button><button disabled={liveBusy} onclick={sample}>Load sample</button><button disabled={liveBusy} onclick={clear}>Clear</button></div>  {/if}
  </details>
- <footer>Read-only · no ads changes or auto sync. Manual campaign spend remains separate from live reports; no leads, orders, revenue or ROAS inferred.</footer>
+ <footer>Read-only · no ads changes or auto sync. Expand or search the loaded ad hierarchy without additional API calls. Manual campaign spend remains separate from live reports; no leads, orders, revenue or ROAS inferred.</footer>
 </section>
 <style>
  .meta-development{display:grid;gap:10px;min-width:0;border:1px solid #dce8df;border-radius:18px;background:#fff;padding:14px;margin-bottom:14px;color:#20372a;overflow-wrap:anywhere}
