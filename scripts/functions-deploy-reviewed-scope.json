@@ -22,7 +22,7 @@
     "scripts/deploy-functions-serial.mjs": "0be46fda22ec36fc3acc188e5059e30e8b135379",
     "src/modules/administration/OwnSuperAdminPhone.svelte": "cc1b0c300d77f7d7d1cadbd0c48f26ae2203be95",
     "src/modules/administration/SuperAdmin.svelte": "02716ade5d915a0a682adc64109a66501274a176",
-    "tests/functions-deploy-serial.test.mjs": "a38124050c951304b081c0dab6c3c5ce4d0ee624",
+    "tests/functions-deploy-serial.test.mjs": "2b31a5ff5e54d8b6de82be152f20ff06a617ee7c",
     "tests/super-admin-control-centre.browser.mjs": "9753c95edbf7c5c09fec18cf3169bacb866568e9"
   }
 }
