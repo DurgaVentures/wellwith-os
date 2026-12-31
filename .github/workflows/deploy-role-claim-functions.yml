@@ -97,12 +97,12 @@ jobs:
       - name: Test CRM call schema and browser timer pure contracts
         run: node --experimental-strip-types --test functions/test/crmTelecallingSchema.test.mjs tests/crm-call-panel-model.test.mjs
 
-      - name: Classify exact reviewed deployment scope
+      - name: Classify actual Git diff before credentials (PR merge tree or main push)
         id: deploy-plan
         run: node scripts/deploy-functions-serial.mjs plan
 
       - name: Authenticate to Google Cloud with Workload Identity Federation
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.deploy-plan.outputs.mode == 'scoped'
         uses: google-github-actions/auth@v2
         with:
           project_id: wellwithosnew

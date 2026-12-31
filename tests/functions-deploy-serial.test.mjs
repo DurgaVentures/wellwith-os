@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
-import {classifyReviewedScope,deploymentBatches,deploySerial,verifyFunctionOutput} from '../scripts/deploy-functions-serial.mjs';
+import {classifyReviewedScope,reviewedEvent,requireScopedAutomaticMode,deploymentBatches,deploySerial,verifyFunctionOutput} from '../scripts/deploy-functions-serial.mjs';
 const workflow=readFileSync(new URL('../.github/workflows/deploy-role-claim-functions.yml',import.meta.url),'utf8');
 const raw=workflow.match(/node scripts\/deploy-functions-serial[.]mjs deploy (functions:[^\n]+)/)?.[1].trim();
 const manifest={reviewKind:'reviewed_crm_telecalling_stage3',reviewedExports:["readCrmCallingQueuePage","manageMyCrmAlerts","manageCrmReorderFollowUps","manageOnlineOrders","syncCustomerOrderDispatchStatus","correctCrmLeadRecords","manageWhatsAppCrmLeadWorkflow","captureWhatsAppCrmLead","manageWhatsAppSalesDesk","getWhatsAppCrmLeadContext","scheduleCrmReorderFromDelivery","syncCrmReorderLeadAssignment","flagCrmOverdueFollowUps","reassignStaleCrmLeads","manageCrmAutomation"],before:'0f1c515862b48258d3690b578d34b7224d250eb2',paths:['functions/src/whatsapp/one.ts','scripts/ci.mjs','scripts/functions-deploy-reviewed-scope.json'],blobs:{'functions/src/whatsapp/one.ts':'c'.repeat(40),'scripts/ci.mjs':'d'.repeat(40)}};
@@ -40,20 +40,38 @@ test('exact CRM Stage 3 scope runs serially, all full-mode and failure invariant
  assert.throws(()=>verifyFunctionOutput(['functions:manageWhatsAppMedia'],'functions[manageWhatsAppMedia(us-central1)] Successful update operation.','full'));
 });
 
-test('exact CRM status manifest validates every file and deploys only three reviewed functions',()=>{
+test('exact repair pins original CRM source and deploys only the two unfinished functions',()=>{
  const actual=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
- const exports=['readCrmReporting','setCrmLeadDisposition','getWhatsAppCrmLeadContext'];assert.equal(actual.before,'a549c58b2a73f83eb325f113b1c7da961e92e31b');assert.equal(actual.reviewKind,'reviewed_crm_verified_status_display');assert.deepEqual(actual.reviewedExports,exports);
- const blobs={};for(const p of Object.keys(actual.blobs)){const bytes=readFileSync(new URL('../'+p,import.meta.url));blobs[p]=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');assert.equal(blobs[p],actual.blobs[p],p);}
+ const exports=['readCrmReporting','setCrmLeadDisposition'];assert.equal(actual.before,'d91734e2e02589a127ca1421515da7e91e67a67c');assert.equal(actual.reviewKind,'reviewed_crm_verified_status_deploy_repair');assert.deepEqual(actual.reviewedExports,exports);
+ const blobs={};for(const p of [...Object.keys(actual.blobs),...Object.keys(actual.unchangedBlobs)]){const bytes=readFileSync(new URL('../'+p,import.meta.url));blobs[p]=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');assert.equal(blobs[p],actual.blobs[p]??actual.unchangedBlobs[p],p);}
+ assert.equal(Object.keys(actual.unchangedBlobs).length,3);assert.ok(Object.keys(actual.unchangedBlobs).every(p=>!actual.paths.includes(p)));
  const e={event:{ref:'refs/heads/main',forced:false,deleted:false,before:actual.before,after:'b'.repeat(40)},head:'b'.repeat(40),files:actual.paths,blobs,manifest:actual};assert.equal(classifyReviewedScope(e),'scoped');
  for(const p of Object.keys(blobs))assert.equal(classifyReviewedScope({...e,blobs:{...blobs,[p]:'0'.repeat(40)}}),'full',p);
  for(const p of ['firestore.indexes.json','firestore.rules','functions/src/crm/crmTelecallingWorkers.ts','functions/src/whatsapp/salesDeskCallable.ts','functions/src/customerLists/manageCustomerLists.ts'])assert.equal(classifyReviewedScope({...e,files:[...e.files,p]}),'full',p);
  assert.deepEqual(deploymentBatches(raw,'scoped',actual.reviewKind).flat(),exports.map(v=>'functions:'+v));
  const calls=[];assert.deepEqual(deploySerial(raw,'scoped',args=>{calls.push(args);return mock(args);},()=>{},actual.reviewKind),exports.map(v=>['functions:'+v]));assert.equal(calls.length,exports.length);
  assert.throws(()=>deploymentBatches(raw,'scoped','unreviewed'));
+ assert.equal(classifyReviewedScope({...e,manifest:{...actual,unchangedBlobs:{}}}),'full');
+ assert.equal(classifyReviewedScope({...e,manifest:{...actual,unchangedBlobs:{...actual.unchangedBlobs,'functions/src/crm/crmReportingCallable.ts':'0'.repeat(40)}}}),'full');
+ assert.throws(()=>requireScopedAutomaticMode('push','full'));assert.throws(()=>requireScopedAutomaticMode('pull_request','full'));
+ assert.equal(requireScopedAutomaticMode('push','scoped'),'scoped');assert.equal(requireScopedAutomaticMode('pull_request','scoped'),'scoped');
+ assert.equal(requireScopedAutomaticMode('workflow_dispatch','full'),'full'); // historical non-production rehearsal
 });
 
 
 test('historical reviewed cleanup and WhatsApp intake scopes remain exact and ordered',()=>{
  const kinds=[['reviewed_crm_verified_status_display','a549c58b2a73f83eb325f113b1c7da961e92e31b',['readCrmReporting','setCrmLeadDisposition','getWhatsAppCrmLeadContext']],['reviewed_meta_ads_catalogue_read_only','567404301053f3c91be4c193866fb1dc764278e0',['readMetaAdsInsights']],['reviewed_crm_stage4_reporting','473110349646f08a8cfd09c7ef8185fad2bd5ce8',['projectCrmCallerActivity','projectCrmCallerSale','readCrmReporting','setCrmLeadDisposition']],['reviewed_visual_mp4_runtime_off','a0b7ef6c126f47eb227308d638a4585bac95e10e',['dispatchQueuedCtwaReply','dispatchQueuedPrivateGraphReply','manageWhatsAppPrivateGraphPilot','dispatchQueuedLinearKeywordReply','whatsappWebhook','manageAutomationWorkflowDrafts']],["reviewed_visual_runtime_readiness_off","6b2097814a8e8b83be6c987a9c0b8432b61cf2f7",["dispatchQueuedLinearKeywordReply","whatsappWebhook","manageAutomationWorkflowDrafts"]],['reviewed_visual_signed_dispatch_off','9c79475816f0f98853018b2abde5cc7bb4e520c7',['dispatchQueuedCtwaReply','dispatchQueuedPrivateGraphReply','manageWhatsAppPrivateGraphPilot','dispatchQueuedLinearKeywordReply','whatsappWebhook']],['reviewed_visual_signed_planner_off','d46f131fd3860bc85931d603872f953b463ed885',['whatsappWebhook']],['reviewed_automation_workflow_publication','db7f1379be9e98b25b7673d397efeeac0f9b6ea4',['manageAutomationWorkflowDrafts']],['reviewed_automation_workflow_archive','735aa04f5d97b6202991f1456f43b38657a22abe',['manageAutomationWorkflowDrafts']],['reviewed_automation_workflow_draft_management','f9d78cdde315a739daf464c61a982b97e2087957',['manageAutomationWorkflowDrafts']],['reviewed_automation_workflow_phase11','12b2767d7e42e80469de22278d5f1fee6ff78e5d',['manageAutomationWorkflowDrafts']],['reviewed_automation_workflow_phase1','8479ca8d3ede6502c096f68c9e82580880006500',['manageAutomationWorkflowDrafts']],['reviewed_crm_legacy_cleanup','9c1ed8acfdf26efc8b5a6b99bcd695e0a5436630',['correctCrmLeadRecords']],['reviewed_marketing_messages_off_capability','33eadce766a6b6021bc406a49e342ff8b20cf8ed',['whatsappWebhook','manageCustomerLists','manageWhatsAppBroadcastCentre']],['reviewed_whatsapp_only_intake','0ad8478bb5320970e74f1aa1e67c64c74c6fd9b7',['materializeTelecallerPosFollowUp','storeCashCheckout','replaceStoreInvoiceWithExhibition','correctCrmLeadRecords','manageWhatsAppSalesDesk']]];
  for(const [kind,before,exports] of kinds){const m={...manifest,reviewKind:kind,before,reviewedExports:exports};const e={...evidence,event:{...evidence.event,before},manifest:m};assert.equal(classifyReviewedScope(e),'scoped');assert.equal(classifyReviewedScope({...e,manifest:{...m,reviewedExports:[...exports,'manageWhatsAppBroadcastCentre']}}),'full');assert.deepEqual(deploymentBatches(raw,'scoped',kind).flat(),exports.map(v=>'functions:'+v));}
+});
+
+test('PR classifier validates the actual merge tree scope, no unverified push fallback or workflow-dispatch deployment',()=>{
+ const pr={pull_request:{base:{ref:'main',sha:'a'.repeat(40)},head:{sha:'b'.repeat(40)}}},head='c'.repeat(40);
+ assert.deepEqual(reviewedEvent('pull_request',pr,head),{ref:'refs/heads/main',forced:false,deleted:false,before:'a'.repeat(40),after:head});
+ assert.equal(reviewedEvent('pull_request',{...pr,pull_request:{...pr.pull_request,base:{ref:'other',sha:'a'.repeat(40)}}},head),null);
+ assert.equal(reviewedEvent('workflow_dispatch',pr,head),null);
+ assert.equal(reviewedEvent('push',evidence.event,head),evidence.event);
+ const plan=workflow.indexOf('Classify actual Git diff before credentials');
+ const auth=workflow.indexOf('Authenticate to Google Cloud with Workload Identity Federation');
+ assert.ok(plan>=0&&auth>plan);
+ assert.match(workflow.slice(auth,auth+350),/steps[.]deploy-plan[.]outputs[.]mode == 'scoped'/);
 });
