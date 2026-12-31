@@ -26,7 +26,7 @@ export async function manageNewYearOffer(db:Firestore,uid:string,input:Record<st
  if(input.action==='newYearReview')return out;
  if(input.action!=='newYearSave'||input.confirmed!==true||now>=NEW_YEAR_END||!g||!productOkay(p,g)||input.expectedProductRevision!==rev(p)||input.expectedGiftRevision!==rev(g))fail('Review exact product and gift; ₹700 must meet the current floor.');
  if(cfg.exists)fail('Offer already configured. Preserve immutable reviewed gift and prior redemptions.');
- const base={schema:1 as const,enabled:true as const,productId:p.id,productRevision:rev(p),giftId:g.id,giftRevision:rev(g),approvedBy:uid,startsAtMs:NEW_YEAR_START,endsAtMs:NEW_YEAR_END,pricePaise:NEW_YEAR_AMOUNT};const config={...base,digest:offerDigest(base)};tx.create(cfg.ref,config);return {...out,config};});
+ const base={schema:1 as const,enabled:true as const,productId:p.id,productRevision:rev(p),giftId:g!.id,giftRevision:rev(g!),approvedBy:uid,startsAtMs:NEW_YEAR_START,endsAtMs:NEW_YEAR_END,pricePaise:NEW_YEAR_AMOUNT};const config={...base,digest:offerDigest(base)};tx.create(cfg.ref,config);return {...out,config};});
 }
 export async function readNewYearIdentity(db:Firestore,tx:Transaction,customerId:string){
  if(!id(customerId))fail();const [customer,credential]=await Promise.all([tx.get(db.doc('customers/'+customerId)),tx.get(db.doc('customerStoreCredentials/'+customerId))]);
