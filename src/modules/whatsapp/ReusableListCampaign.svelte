@@ -1,5 +1,6 @@
 <script lang="ts">
  import {onDestroy} from 'svelte';import {httpsCallable} from 'firebase/functions';import {auth,functions} from '../../services/firebase/client';
+ import MarketingMessagesReadiness from './MarketingMessagesReadiness.svelte';
  type Binding={filter:unknown;revision:string;campaignId?:string;digest:string};type Choice={id:string;name:string;body:string;language:string};type Row={customerId:string;name:string;mobile:string;alreadyRecorded:boolean;sourceHeld:boolean};type Page={page:number;pageSize:number;total:number;rows:Row[];writeEnabled:boolean};
  let {actorUid,list,template,onBusy}:{actorUid:string;list:Binding;template?:Choice;onBusy?:(v:boolean)=>void}=$props();
  const mapping=$derived(template?.body.includes('{{1}}')?'exhibition_name':'none');
@@ -10,7 +11,6 @@
  async function call(action:string,fields:Record<string,unknown>={}){if(!functions||!actorUid||auth?.currentUser?.uid!==actorUid)throw Error('Verified owner required');return(await httpsCallable(functions,'manageWhatsAppBroadcastCentre',{timeout:550000})({action,...fields})).data as any;}
  async function work(fn:(g:number,u:string)=>Promise<void>){if(busy)return;const g=generation,u=actorUid;busy=true;onBusy?.(true);error='';notice='';try{await fn(g,u);}catch{if(current(g,u))error='Action not confirmed. Retry the same request or refresh the list. No automatic resend.';}finally{if(current(g,u)){busy=false;onBusy?.(false);}}}
  async function status(){await work(async(g,u)=>{const r=await call('reusableStatus');if(current(g,u)){statusSeen=true;enabled=r.enabled===true;}});}
- async function checkMarketingTransport(){await work(async(g,u)=>{const r=await call('marketingTransportStatus');if(current(g,u)){mmStatus={status:String(r.status??'UNKNOWN'),lineVerified:r.lineVerified===true,ready:r.ready===true,releaseEnabled:r.releaseEnabled===true};if(!mmStatus.ready||!mmStatus.releaseEnabled)transport='';}});}
  async function roster(n:number){await work(async(g,u)=>{const r=await call('reusablePaperRoster',{list:$state.snapshot(list),page:n});if(current(g,u)){page=r;enabled=r.writeEnabled===true;statusSeen=true;}});}
  function resetPaper(){paperReview=null;paperInput=null;}
  function selectPage(){if(busy||!page||paperInput)return;selected=[...new Set([...selected,...page.rows.filter(r=>!r.alreadyRecorded&&!r.sourceHeld).map(r=>r.customerId)])];resetPaper();}
@@ -35,8 +35,7 @@
  </details>
  <h3>3 · Review new campaign</h3>
  <details><summary>Marketing Messages API</summary><p>Regular WhatsApp Cloud API remains the default. Marketing Messages is a separate, strict transport for new marketing campaigns only; it never falls back.</p>
- <button disabled={busy||phase==='staged'||phase==='approved'} onclick={()=>void checkMarketingTransport()}>Check Meta onboarding</button>
- {#if mmStatus}<p role="status">Meta status: {mmStatus.status.replaceAll('_',' ')}. {mmStatus.releaseEnabled?(mmStatus.ready?'Verified business line.':'Not ready for this business line.'):'OS Marketing Messages sending is OFF pending reviewed release.'}</p>{/if}
+ <MarketingMessagesReadiness {actorUid} disabled={busy||phase==='staged'||phase==='approved'} onStatus={v=>{mmStatus=v;if(!v?.ready||!v.releaseEnabled)transport='';}} onBusy={v=>{busy=v;onBusy?.(v);}}/>
  <label><input type="radio" name="broadcastTransport" value="" bind:group={transport} disabled={busy||phase==='staged'||phase==='approved'}/> Cloud API (standard)</label>
  <label><input type="radio" name="broadcastTransport" value="marketing_messages" bind:group={transport} disabled={busy||phase==='staged'||phase==='approved'||!mmStatus?.ready||!mmStatus?.releaseEnabled}/> Marketing Messages API · Strict, no fallback</label>
  </details><p>{mapping==='exhibition_name'?'Variable 1 uses the exact verified event name. Missing or ambiguous evidence is held.':'Static body; no customer variables.'}</p><button disabled={busy||!template?.id||phase==='staged'||phase==='approved'} onclick={()=>void reviewCampaign()}>Review current eligible audience</button>
