@@ -6,5 +6,5 @@ test('exact transitive registered closure for runtime controls, epoch preservati
  const map=new Map(all.map(p=>[p,readFileSync(p,'utf8')])),changed=new Set(['whatsapp/automationWorkflowDrafts.ts','whatsapp/automationWorkflowPublication.ts','whatsapp/visualRuntimeControl.ts','whatsapp/visualRuntimeRelease.ts','whatsapp/visualSignedWorkflowRuntime.ts'].map(p=>resolve(root,p)));
  let grew=true;while(grew){grew=false;for(const [p,s] of map){if(changed.has(p)||relative(root,p)==='index.ts')continue;for(const m of s.matchAll(/(?:from\s+|import\s*\(\s*)['"](\.[^'"]+)['"]/g)){if(changed.has(resolve(dirname(p),m[1].replace(/\.js$/,'.ts')))){changed.add(p);grew=true;break;}}}}
  const functions=[...changed].flatMap(p=>[...(map.get(p)??'').matchAll(/export\s+const\s+(\w+)\s*=\s*on(?:Call|Request|DocumentCreated|DocumentUpdated|DocumentWritten)\s*\(/g)].map(m=>m[1])).sort();
- assert.deepEqual(functions,['dispatchQueuedLinearKeywordReply','manageAutomationWorkflowDrafts','whatsappWebhook'].sort());
+ assert.deepEqual(functions,["acceptPaidOnlineOrder","createCustomerCheckoutOrder","dispatchQueuedLinearKeywordReply","manageAutomationWorkflowDrafts","manageOnlineOrders","razorpayCustomerWebhook","verifyCustomerCheckoutPayment","whatsappWebhook"]);
 });

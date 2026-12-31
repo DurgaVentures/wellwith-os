@@ -1,0 +1,23 @@
+name: Isolated all current reverse closure assertions
+on:
+  push:
+    branches: [dot/validation-customer-all-closure-audit]
+permissions:
+  contents: read
+jobs:
+  closure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm run build --prefix functions
+      - name: Discover and execute every pure exact reverse-closure assertion
+        run: |
+          mapfile -t files < <(grep -lE 'while[[:space:]]*\(grew\)|registered.{0,15}closure|transitive.{0,20}closure|reverse.import' functions/test/*.test.mjs tests/*.test.mjs | grep -v 'functions-deploy-serial.test.mjs')
+          printf '%s\n' "${files[@]}"
+          node --test "${files[@]}"
