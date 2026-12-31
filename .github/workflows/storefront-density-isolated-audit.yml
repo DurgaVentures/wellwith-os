@@ -1,0 +1,24 @@
+name: Storefront density isolated audit
+on:
+  push:
+    branches: [dot/validation-storefront-density-audit]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright-core install chromium --with-deps
+      - run: CHROMIUM_PATH="$(node -e 'console.log(require("playwright-core").chromium.executablePath())')" node tests/storefront-density-audit.browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-storefront-density-screenshots
+          path: storefront-density-audit
+          retention-days: 1
