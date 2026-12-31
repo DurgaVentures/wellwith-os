@@ -1,0 +1,33 @@
+/** Actual registered raw signed Razorpay webhook transport. Synthetic data
+ * only; no provider network, no production secrets, no Graph send. */
+import assert from 'node:assert/strict';
+import {createHash,createHmac,randomUUID} from 'node:crypto';
+import {initializeApp,deleteApp} from 'firebase-admin/app';
+import {getFirestore,Timestamp} from 'firebase-admin/firestore';
+import {quoteVisualCheckout,checkoutDigest} from '../lib/whatsapp/visualCheckoutQuote.js';
+import {buildVisualCheckoutLinkRequest,visualCheckoutLinkReference} from '../lib/whatsapp/visualCheckoutProvider.js';
+const project='demo-visual-checkout-transport';assert.equal(process.env.GCLOUD_PROJECT,project);assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8080');assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST,'127.0.0.1:9099');assert.equal(process.env.VISUAL_CHECKOUT_SYNTHETIC_CAPTURE,'1');
+const app=initializeApp({projectId:project},'register-visual-capture-test'),db=getFirestore(app),root='http://127.0.0.1:5001/'+project+'/asia-south1/razorpayCustomerWebhook',hash=x=>createHash('sha256').update(x).digest('hex'),now=Math.floor(Date.now()/1000)*1000,stamp=Timestamp.fromMillis(now),secret='synthetic-visual-razorpay-webhook',merchant='acc_syntheticcheckout',scope={accountId:'1024692244044681',phoneNumberId:'999'};
+try{
+ await db.doc('products/p').set({status:'active',sku:'pulp',name:'Synthetic',onlinePrice:749,minimumOnlinePrice:700,mrp:849,gstRate:5,hsnCode:'1234'});
+ let seq=0;
+ async function fixture(){
+ const n=++seq,waId='9190000000'+String(n).padStart(2,'0'),customerId='fixture-buyer-'+n,leadId='fixture-lead-'+n,conversationId=hash(scope.phoneNumberId+':'+waId),address={name:'Synthetic Buyer',address:'Synthetic long street address',city:'Mangalore',state:'Karnataka',pincode:'575002'};
+ await Promise.all([db.doc('customers/'+customerId).set({name:address.name,mobile:waId.slice(-10),mobileNormalized:waId.slice(-10),status:'active',type:'retail'}),db.doc('leads/'+leadId).set({customerId,mobile:waId.slice(-10),whatsappConversationId:conversationId,source:'WhatsApp'}),db.doc('whatsappWorkflowLeadLinks/'+hash(waId.slice(-10))).set({leadId}),db.doc('whatsappConversations/'+conversationId).set({waId,phoneNumberId:scope.phoneNumberId,lastInboundAt:stamp})]);
+ const quoteInput={...scope,waId,conversationId,customerId,leadId,items:[{productId:'p',quantity:1}],address,paymentMode:'prepaid'},quote=await db.runTransaction(tx=>quoteVisualCheckout(db,tx,quoteInput));assert.equal(quote.totalPaise,74900);
+ const confirmation={scope,waId,conversationId,workflowId:randomUUID(),version:1,epoch:1,runId:hash('run'+n),graphDigest:hash('graph'+n),runtimeDigest:hash('runtime'+n),addressEventId:hash('address'+n),messageId:hash('confirm'+n),outboundWamid:'wamid.syntheticquote'+n,eventAtMs:now-1000,controlRevision:0,quoteDigest:quote.quoteDigest};
+ const reference=visualCheckoutLinkReference(checkoutDigest(['visual-checkout-confirmation-v2',scope,confirmation.workflowId,1,1,confirmation.runId,conversationId,confirmation.outboundWamid,quote.quoteDigest])),providerProofDigest=hash('merchant-proof'+n),fingerprint=checkoutDigest(['visual-checkout-intent-v1',confirmation,quote.quoteDigest,merchant,providerProofDigest,null]),expiresAtMs=now+600000,linkId='plink_synthetic'+n,paymentId='pay_synthetic'+n,gatewayOrderId='order_synthetic'+n;
+ const expected={reference,totalPaise:quote.totalPaise,createdAtMs:confirmation.eventAtMs,expiresAtMs},link={...buildVisualCheckoutLinkRequest(expected),id:linkId,status:'paid',amount_paid:quote.totalPaise,short_url:'https://rzp.io/rzp/synthetic'+n,upi_link:false,created_at:Math.floor(now/1000),updated_at:Math.floor(now/1000),order_id:gatewayOrderId,payments:[{status:'captured',payment_id:paymentId,amount:quote.totalPaise,method:'upi'}]},payment={id:paymentId,order_id:gatewayOrderId,amount:quote.totalPaise,currency:'INR',status:'captured',captured:true,amount_refunded:0,refund_status:null,method:'upi',created_at:Math.floor(now/1000)},order={id:gatewayOrderId,status:'paid',amount:quote.totalPaise,amount_paid:quote.totalPaise,amount_due:0,currency:'INR',receipt:reference};
+ // Private fixture stands in for an earlier separately verified worker send.
+ await db.doc('automationVisualCheckoutIntents/'+reference).set({schema:1,reference,fingerprint,confirmation,quote,quoteInput,merchantAccountId:merchant,providerProofDigest,expiresAtMs,state:'sent',linkId,createdAt:stamp});await db.doc('automationVisualCheckoutSyntheticProviderProofs/'+reference).set({schema:1,reference,link,payment,order});
+ const event={entity:'event',event:'payment_link.paid',account_id:merchant,created_at:Math.floor(now/1000),payload:{payment_link:{entity:link},payment:{entity:payment},order:{entity:order}}};
+ return {reference,paymentId,gatewayOrderId,event,orderId:'wav_'+reference.slice(4)};
+ }
+ async function post(event,eventId,valid=true){const raw=JSON.stringify(event),sig=valid?createHmac('sha256',secret).update(raw).digest('hex'):'0'.repeat(64);return fetch(root,{method:'POST',headers:{'Content-Type':'application/json','x-razorpay-signature':sig,'x-razorpay-event-id':eventId},body:raw});}
+ const f=await fixture();assert.equal((await post(f.event,'wrong-signature',false)).status,401);assert.equal((await db.doc('customerStoreOrders/'+f.orderId).get()).exists,false);
+ assert.equal((await post({...f.event,account_id:'acc_wrong'},'wrong-merchant')).status,200);assert.equal((await db.doc('customerStoreOrders/'+f.orderId).get()).exists,false);
+ const out=await Promise.all([post(f.event,'exact-event'),post(f.event,'exact-event')]);assert.ok(out.every(x=>x.status===200));const o=(await db.doc('customerStoreOrders/'+f.orderId).get()).data();assert.equal(o.status,'paid_pending_stock_check');assert.equal(o.total,749);assert.equal(o.payment.paymentId,f.paymentId);assert.equal((await db.collection('customerStoreOrders').where('payment.paymentId','==',f.paymentId).get()).size,1);
+ const second=await fixture();await db.doc('whatsappPaymentLinkClaims/'+hash('payment:'+second.paymentId)).set({reference:'wwl_foreign'});assert.equal((await post(second.event,'foreign-claim')).status,200);assert.equal((await db.doc('customerStoreOrders/'+second.orderId).get()).exists,false);
+ const third=await fixture();await db.doc('automationVisualCheckoutSyntheticProviderProofs/'+third.reference).delete();assert.equal((await post(third.event,'provider-unavailable')).status,503);assert.equal((await db.doc('customerStoreOrders/'+third.orderId).get()).exists,false);
+ console.log('Registered Razorpay webhook: exact HMAC/merchant/receipt, one captured order, foreign claim held and provider unavailable retry passed.');
+}finally{await db.terminate();await deleteApp(app);}
