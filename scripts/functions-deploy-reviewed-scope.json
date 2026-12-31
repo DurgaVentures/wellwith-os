@@ -1,40 +1,41 @@
 {
-  "reviewKind": "reviewed_visual_full_cod_staff",
-  "before": "3ffe43a1853de9baa3c9f915a13f5a4a1c064284",
+  "reviewKind": "reviewed_visual_checkout_configuration_only",
+  "before": "bef47b7dc8de13fd4731d98a279a8319cda6b383",
   "reviewedExports": [
-    "acceptPaidOnlineOrder",
-    "manageOnlineOrders"
+    "dispatchQueuedLinearKeywordReply",
+    "whatsappWebhook",
+    "manageAutomationWorkflowDrafts"
   ],
   "paths": [
-    ".github/workflows/visual-full-cod-staff-validation.yml",
-    "docs/visual-full-cod-staff.md",
-    "functions/src/customerStore/acceptOnlineOrder.ts",
-    "functions/src/customerStore/onlineOrders.ts",
-    "functions/src/whatsapp/visualFullCodStaffRelease.ts",
-    "functions/test/visualFullCodConfirmation.emulator.mjs",
-    "functions/test/visualFullCodStaff.transport.mjs",
+    ".github/workflows/visual-checkout-config-review-validation.yml",
+    "docs/visual-checkout-configuration-review.md",
+    "functions/src/whatsapp/automationWorkflowPublication.ts",
+    "functions/src/whatsapp/visualCheckoutConfigurationReview.ts",
+    "functions/src/whatsapp/visualRuntimeControl.ts",
+    "functions/test/visualCheckoutConfigurationMock.mjs",
+    "functions/test/visualCheckoutConfigurationReview.transport.mjs",
     "scripts/deploy-functions-serial.mjs",
     "scripts/functions-deploy-reviewed-scope.json",
-    "src/modules/customerStore/AppOrders.svelte",
-    "tests/app-orders-full-cod.browser.mjs",
+    "src/modules/whatsapp/AutomationWorkflowStudio.svelte",
     "tests/functions-deploy-serial.test.mjs",
-    "tests/visual-checkout-capture-scope.test.mjs",
-    "tests/visual-full-cod-staff-scope.test.mjs"
+    "tests/mm-owner-pilot-scope.test.mjs",
+    "tests/visual-checkout-config-review-scope.test.mjs",
+    "tests/visual-owner-pilot-scope.test.mjs"
   ],
   "blobs": {
-    "tests/visual-full-cod-staff-scope.test.mjs": "3c8d330cdd126323179a910a2b80f91a1f13b258",
-    "tests/visual-checkout-capture-scope.test.mjs": "a71efa01c17d12c65acccae3927e040f69b3b115",
-    ".github/workflows/visual-full-cod-staff-validation.yml": "40d058d4b17a8ffaf7801ceef95a104f9c84cdab",
-    "docs/visual-full-cod-staff.md": "d1fa41323c9732581da52abec90002a983ab51c3",
-    "functions/src/customerStore/onlineOrders.ts": "840b9f78dad657a7f70ac0db970e1f5153c4933c",
-    "tests/app-orders-full-cod.browser.mjs": "34a8fcb961dde54e859b7f080379d44bbbcd0f2a",
-    "functions/src/whatsapp/visualFullCodStaffRelease.ts": "7d7b9948533f9454eca20d7da9f41afdf677efb4",
-    "src/modules/customerStore/AppOrders.svelte": "1334d38b700cd8f4eb3986338aa03a1faf5d8cd7",
-    "scripts/deploy-functions-serial.mjs": "d825c1a72ea5d660bea194bce122c6e411b636ca",
-    "functions/test/visualFullCodStaff.transport.mjs": "1e807932202ae71ed8d55a51702541ade95a48da",
-    "functions/test/visualFullCodConfirmation.emulator.mjs": "9f2490f2f3cf7e3cd5691ffe189a1ad4349c805a",
-    "functions/src/customerStore/acceptOnlineOrder.ts": "bdf25bcfa77b65843434c98a4566f4da676e616a",
-    "tests/functions-deploy-serial.test.mjs": "a80e5efe9b549c88ff2c6a84accc4385c44400cb"
+    "functions/src/whatsapp/automationWorkflowPublication.ts": "b10c5dcbe2da030ca3b625022d0787eeb8e6cfb6",
+    "functions/src/whatsapp/visualCheckoutConfigurationReview.ts": "41ef75fe0454fda5fc13ee3de34180b4360ff041",
+    "functions/src/whatsapp/visualRuntimeControl.ts": "8959ddd7808dce61a6af9ed3ed08176df28d8b46",
+    "functions/test/visualCheckoutConfigurationMock.mjs": "e03f17c283d8e67e5f4bc10744d0c5f30e225002",
+    "functions/test/visualCheckoutConfigurationReview.transport.mjs": "dca39c1906fd128f2b86a0886b7c18cc7fb89990",
+    "src/modules/whatsapp/AutomationWorkflowStudio.svelte": "3d23c5bfe028a3bf298caacdcace68b95bcfdf9e",
+    "tests/visual-checkout-config-review-scope.test.mjs": "129cab7c3eda2d02ce5553dfbb4d04fb6e759383",
+    ".github/workflows/visual-checkout-config-review-validation.yml": "7ea0504f1e606c06cb79a7bc1b6fa40cc8ca5910",
+    "docs/visual-checkout-configuration-review.md": "308a60b8c806c5cc07a01406281d79c43f392635",
+    "scripts/deploy-functions-serial.mjs": "dd9d88987b216e88ed5b49662881329527e31151",
+    "tests/functions-deploy-serial.test.mjs": "62d6fbefe98760d50c1da933989869e9cf95d765",
+    "tests/mm-owner-pilot-scope.test.mjs": "a72bb854cc6380319903e96a49e1a794e5069546",
+    "tests/visual-owner-pilot-scope.test.mjs": "abb780f9e7b3f6b0f00e7754c753073d4f9206c1"
   },
   "unchangedBlobs": {
     "functions/src/index.ts": "f7e84e19a6658492e75addc45b9fb7d257cf2337",
@@ -70,11 +71,9 @@
     "functions/src/whatsapp/linearKeywordReplyWorker.ts": "bf53c049a6793248d735b513b833e93d21204401",
     "functions/src/whatsapp/visualCheckoutReviewBinding.ts": "3ff5c64cd660e4cc432fff6bafc526fffb9e3bf6",
     "functions/src/whatsapp/visualFullCodModel.ts": "651f714a75cdf8532f54b1663718516683fbeb7e",
-    "functions/src/whatsapp/automationWorkflowPublication.ts": "323202f954eab60c109c9951e8faedea1337d5ee",
     "functions/src/whatsapp/visualSignedWorkflowRuntime.ts": "b3df88cbdcc1047ab9e2687623303f4e39689a69",
     "functions/src/whatsapp/visualCheckoutAdoptionReceipt.ts": "7d20ebe0cbd516d009607114e3cd3cc405a353e7",
     "functions/src/whatsapp/visualAddressFlowAsset.ts": "bd2966859baf5cb5d39254ff78162d815979d3b3",
-    "functions/src/whatsapp/visualRuntimeControl.ts": "c70b5d299e89c26e0ab735a25e835354f80a4f2b",
     "firestore.indexes.json": "272b66d3ae6fbb63cce506107e91a63e288a9333",
     "functions/src/whatsapp/visualCheckoutCustomerAdoption.ts": "c53be8b6e88fb8e1ee5c704acef4bf0c1ae24181",
     "functions/src/whatsapp/automationAddressFormModel.ts": "87bb33e980e0115167ca380864263536c73b5738",
@@ -82,6 +81,9 @@
     "functions/src/whatsapp/visualCheckoutProvider.ts": "7a502e0232c633b20e6a0d567a1b6f99e87a1b7f",
     ".github/workflows/deploy-role-claim-functions.yml": "d4c5752da1c5ed888947fda8d47f7d347b96744c",
     "functions/src/whatsapp/crmLeadWorkflow.ts": "0ef2d45b4fa7a1c2c1d9ee9fc66cbb9854445ab4",
-    "functions/src/whatsapp/visualCheckoutIdentityAcquisition.ts": "871e76cbcfd958254646a2cbaa478eaf0c49bcaa"
+    "functions/src/whatsapp/visualCheckoutIdentityAcquisition.ts": "871e76cbcfd958254646a2cbaa478eaf0c49bcaa",
+    "functions/src/customerStore/acceptOnlineOrder.ts": "bdf25bcfa77b65843434c98a4566f4da676e616a",
+    "functions/src/customerStore/onlineOrders.ts": "840b9f78dad657a7f70ac0db970e1f5153c4933c",
+    "functions/src/whatsapp/visualFullCodStaffRelease.ts": "7d7b9948533f9454eca20d7da9f41afdf677efb4"
   }
 }

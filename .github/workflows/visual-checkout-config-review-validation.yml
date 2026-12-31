@@ -1,0 +1,43 @@
+name: Immutable checkout configuration review (runtime OFF)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'functions/src/whatsapp/visualCheckoutConfigurationReview.ts'
+      - 'functions/src/whatsapp/automationWorkflowPublication.ts'
+      - 'functions/src/whatsapp/visualRuntimeControl.ts'
+      - 'functions/test/visualCheckoutConfiguration*.mjs'
+      - 'src/modules/whatsapp/AutomationWorkflowStudio.svelte'
+      - 'tests/visual-checkout-config-review-scope.test.mjs'
+      - '.github/workflows/visual-checkout-config-review-validation.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm run build --prefix functions
+      - run: npm run check
+      - run: node --test functions/test/visualCheckoutAuthoring.test.mjs functions/test/visualCheckoutProductPrice.test.mjs functions/test/visualRuntimeControl.test.mjs
+      - run: node --test tests/visual-checkout-config-review-scope.test.mjs
+      - name: Actual registered owner configuration only
+        run: |
+          printf '%s\n' '127.0.0.1 graph.facebook.com' '127.0.0.1 lookaside.fbsbx.com' '::1 graph.facebook.com' '::1 lookaside.fbsbx.com' '127.0.0.1 api.razorpay.com' '::1 api.razorpay.com' | sudo tee -a /etc/hosts >/dev/null
+          for host in graph.facebook.com lookaside.fbsbx.com api.razorpay.com; do getent ahosts "$host" | awk 'BEGIN{n=0} {n++;if($1!="127.0.0.1"&&$1!="::1") exit 1} END{if(n==0) exit 1}'; done
+          printf '%s\n' 'WHATSAPP_PHONE_NUMBER_ID=999' 'WHATSAPP_ACCESS_TOKEN=synthetic-fixture' 'WHATSAPP_APP_SECRET=synthetic-webhook-secret' 'WHATSAPP_VERIFY_TOKEN=synthetic-verify-token' 'RAZORPAY_WEBHOOK_SECRET=synthetic-razorpay-secret' 'RAZORPAY_KEY_ID=rzp_live_synthetic_fixture' 'RAZORPAY_KEY_SECRET=synthetic-fixture' > functions/.secret.local
+          export GCLOUD_PROJECT=demo-visual-checkout-config-review VISUAL_CHECKOUT_CONFIG_MOCK=1 VISUAL_OWNER_TRACE="$RUNNER_TEMP/visual-checkout-config-trace.jsonl"
+          export NODE_OPTIONS="--import=file://$PWD/functions/test/visualCheckoutConfigurationMock.mjs"
+          trap 'rm -f functions/.secret.local "$VISUAL_OWNER_TRACE"' EXIT
+          npx firebase emulators:exec --config firebase.json --project demo-visual-checkout-config-review --only auth,firestore,functions,storage "node functions/test/visualCheckoutConfigurationReview.transport.mjs"
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/visual-checkout-authoring.browser.mjs
