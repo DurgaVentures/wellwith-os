@@ -1,0 +1,21 @@
+name: Isolated historical merchant proof
+on:
+  push:
+    branches: [dot/validation-visual-merchant-proof]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm run build --prefix functions
+      - run: node --test functions/test/visualCheckoutHistoricalMerchant.test.mjs functions/test/paymentLinkProvider.test.mjs
