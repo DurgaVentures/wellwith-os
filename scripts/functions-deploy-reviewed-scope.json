@@ -39,11 +39,11 @@
     "functions/test/mmOwnerPilotGraphMock.mjs": "83c485ff4ac828cfba2729f0d6cf77719eb2d829",
     "functions/test/ownerSignedChallenge.emulator.mjs": "437101fb95a0500d8b9e760ea54193d958e09942",
     "scripts/deploy-functions-serial.mjs": "cccbe90374fd4e410e8e871baed7349d093a64f4",
-    "src/modules/whatsapp/MarketingMessagesOwnerPilot.svelte": "592bd89a146e27f6a7995faace8303ab771802ca",
+    "src/modules/whatsapp/MarketingMessagesOwnerPilot.svelte": "5bda71b3d0becca788c8ac295fe0036ccf6df4bf",
     "src/modules/whatsapp/MarketingMessagesReadiness.svelte": "2feb38e559c1eda5ff15830acdaa51af19fbea04",
     "src/modules/whatsapp/WhatsAppBroadcastCentre.svelte": "8481b190bcad15e10c6b3dcd9c5a40260bf7e9d3",
     "tests/functions-deploy-serial.test.mjs": "f98962ac1457dc3cc892b5520a72ac155b7ba06c",
-    "tests/marketing-messages-owner-pilot.browser.mjs": "493781e83ce6721836575ba5b476eb45db351cdc",
+    "tests/marketing-messages-owner-pilot.browser.mjs": "72d68b7b7ada5c39afd75ab884fbc95dad563085",
     "tests/mm-owner-pilot-scope.test.mjs": "abaa6527594b661594d76ea1dbc10dd18e0f7621"
   }
 }
