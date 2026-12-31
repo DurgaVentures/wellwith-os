@@ -1,11 +1,15 @@
 {
-  "reviewKind": "reviewed_visual_worker_media_memory",
-  "before": "2484b85d409950465a1f4405b61d86e96334b1ff",
+  "reviewKind": "reviewed_visual_safe_fresh_restart",
+  "before": "94e7c92a04a62c7d94d75cd28321d62cb1c978d9",
   "reviewedExports": [
-    "dispatchQueuedLinearKeywordReply"
+    "dispatchQueuedLinearKeywordReply",
+    "whatsappWebhook",
+    "manageAutomationWorkflowDrafts"
   ],
   "paths": [
-    "functions/src/whatsapp/linearKeywordReplyWorker.ts",
+    ".github/workflows/visual-checkout-customer-validation.yml",
+    "functions/src/whatsapp/visualRuntimeControl.ts",
+    "functions/src/whatsapp/visualSignedWorkflowRuntime.ts",
     "functions/test/visualCheckoutCustomer.transport.mjs",
     "functions/test/visualCheckoutCustomerMock.mjs",
     "scripts/deploy-functions-serial.mjs",
@@ -14,12 +18,14 @@
     "tests/visual-checkout-customer-scope.test.mjs"
   ],
   "blobs": {
-    "functions/src/whatsapp/linearKeywordReplyWorker.ts": "d9f15a86be26515cd8c136b249cfb95df5595b41",
-    "functions/test/visualCheckoutCustomer.transport.mjs": "2057f98e33f273a89c75d01e49d365587d03a930",
-    "functions/test/visualCheckoutCustomerMock.mjs": "e86f35c6bd1349c428132fe6d1ea39a0658b4ac0",
-    "tests/visual-checkout-customer-scope.test.mjs": "3c3a07d02cce355620a216dc5ddb3a3deac50c14",
-    "scripts/deploy-functions-serial.mjs": "bad5dbaaa6038b14a2fb2cf60922cf5fb8be854e",
-    "tests/functions-deploy-serial.test.mjs": "a47e6c5658e46590c2736bad2b838dd224171379"
+    "functions/src/whatsapp/visualSignedWorkflowRuntime.ts": "86faf2410c00945c43dad1c55523fcb3de03600e",
+    "functions/src/whatsapp/visualRuntimeControl.ts": "73680bf2518ba24bad73faab0050e72cf80fb82c",
+    "functions/test/visualCheckoutCustomer.transport.mjs": "0a32dd78dcf0ff0268ed385988f00d505a8ad49a",
+    "functions/test/visualCheckoutCustomerMock.mjs": "5ffea020def53bc36b92ada178bb71cec660552c",
+    ".github/workflows/visual-checkout-customer-validation.yml": "8e830f8715e9fac84a2197619133790d9f390c69",
+    "tests/visual-checkout-customer-scope.test.mjs": "7960276026c4716f03fd36582a567787ae287ad0",
+    "scripts/deploy-functions-serial.mjs": "d4a958dd094b83cb667e98317163b77bd1d993fe",
+    "tests/functions-deploy-serial.test.mjs": "9397636cc437388961b43cae423073b69b30c49d"
   },
   "unchangedBlobs": {
     "functions/src/index.ts": "f7e84e19a6658492e75addc45b9fb7d257cf2337",
@@ -60,7 +66,6 @@
     "functions/src/whatsapp/visualCheckoutHistoricalMerchant.ts": "7e839ddde17ecf40b3499668e6f62e2f5886e6b3",
     "functions/src/whatsapp/visualCheckoutMerchantReadiness.ts": "a56683a04a4f0b246cbcbc65d091fabca3d36683",
     "functions/src/whatsapp/automationWorkflowDrafts.ts": "f853d29b6de0c9c772baba8cec9f0dde6f9edd4c",
-    "functions/src/whatsapp/visualRuntimeControl.ts": "bd504715f58751b9f998c25d0325293ceb44e71d",
     "functions/src/whatsapp/visualCheckoutSignedProof.ts": "d3dec0f0e87885d03c320055c2193edb8773c107",
     "functions/src/whatsapp/visualCheckoutCustomerRelease.ts": "81b6b3e2363a8928cd90393d84131ad4430a9423",
     "functions/src/whatsapp/visualCheckoutIntent.ts": "55f32ab7a4706bc1754f6dee77af39261a4249f3",
@@ -72,7 +77,7 @@
     "functions/src/whatsapp/automationWorkflowPublication.ts": "12f102ac3b301da4b9e7bb0d796e203333e23268",
     "functions/src/whatsapp/webhook.ts": "d1e63f1d3e49fe3c96d7d670742f57e4aafa4a73",
     "functions/src/whatsapp/visualCheckoutCaptureRoute.ts": "1364fa2e22dd9df905b29c9048b1f84abcaade2d",
-    "functions/src/whatsapp/visualSignedWorkflowRuntime.ts": "e7c9017097e5d62630a36ec2f366b02eec32e840",
-    "functions/src/whatsapp/visualCheckoutAcknowledgement.ts": "f8b64ddf50ca605d229844854cd9c298df06251f"
+    "functions/src/whatsapp/visualCheckoutAcknowledgement.ts": "f8b64ddf50ca605d229844854cd9c298df06251f",
+    "functions/src/whatsapp/linearKeywordReplyWorker.ts": "d9f15a86be26515cd8c136b249cfb95df5595b41"
   }
 }
