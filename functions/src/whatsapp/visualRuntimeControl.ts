@@ -59,6 +59,7 @@ export async function readVisualRuntimeStatus(db:Firestore,uid:string,role:strin
    const crmExecutionEnabled=VISUAL_CRM_INTERNAL_RUNTIME_ENABLED&&configured&&off&&!!activeActor&&activeActor.status==='active'&&activeActor.role==='super_admin';
    return {workflowId:w,publicationVersion:root.publicationVersion,publishedDraftRevision:root.publishedDraftRevision,publishedDigest:pub.digest,lineEpoch:head?.epoch??0,storedState:isSelected&&head?.enabled?'configured_active':'off',lineOccupied:head?.enabled===true,activeVersion:isSelected&&head?.enabled?head.version:null,runtimeEnabled:false,activationAvailable:false,deactivationAvailable:false,crmExecutionEnabled,crmActivationAvailable:role==='super_admin'&&VISUAL_CRM_INTERNAL_RUNTIME_ENABLED&&off&&head?.enabled!==true&&root.draftRevision===root.publishedDraftRevision,crmDeactivationAvailable:role==='super_admin'&&configured,reasons:['Internal CRM only. No customer messages.',...(!off?['Legacy CRM or ordering is not confirmed OFF.']:[]),...(configured&&!crmExecutionEnabled?['Execution held; stop and review current configuration.']:[])]};
   }
+  reasons.push('Customer-wide visual runtime is OFF. Only a verified owner-number test is available.');
   const ownerTest=role==='super_admin'&&releaseAvailable();
   const activeOwnerTest=isSelected&&head?.enabled===true&&head.executionScope==='single_verified_owner'&&hex(head.ownerChallengeId);
   let ownerTestState:'off'|'armed'|'expired'|'held'|'configured'='off';
