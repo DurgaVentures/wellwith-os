@@ -14,7 +14,7 @@ function iso(value: any): string { return value?.toDate?.()?.toISOString?.() ?? 
 /** Dedicated API for prepaid customer-store orders; invoices remain in sales. */
 export const manageOnlineOrders = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
-  request=>{const db=getFirestore();return manageOnlineOrdersCore(request,db,allowVisualFullCodStaffDemo(db));}
+  request=>{const db=getFirestore();return manageOnlineOrdersCore(request,db,allowVisualFullCodStaff(db));}
 );
 /** Isolated fixture of the exact registered staff queue. */
 export async function rehearseFullCodStaffQueue(db:Firestore,request:CallableRequest<any>){if(db!==visualCheckoutDemoDb())throw new HttpsError('failed-precondition','COD staff queue is not released.');return manageOnlineOrdersCore(request,db,true);}

@@ -36,7 +36,7 @@ function stateCode(value: string): string {
 
 export const acceptPaidOnlineOrder = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
-  request => {const db=getFirestore();return acceptOnlineOrderCore(request,db,allowVisualFullCodStaffDemo(db));}
+  request => {const db=getFirestore();return acceptOnlineOrderCore(request,db,allowVisualFullCodStaff(db));}
 );
 /** Registered staff capability is restricted to exact signed COD receipts. The isolated demo
  * uses this exact stock/invoice transaction, never production activation. */
