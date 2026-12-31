@@ -9,7 +9,7 @@ import {readPromisedDatedRoster} from './exhibitionBroadcastDatedMembers.js';
 import {readCrmExhibitionRosterSnapshot,type RosterManifest} from './exhibitionBroadcastRosterReader.js';
 import {readReusableExhibitionBindings} from './reusableBroadcastReader.js';
 import {readPhysicalSuppression} from './exhibitionBroadcastPhysicalPaperReader.js';
-import {reusableGrantValid,reusableRecipient,grantKey,type Grant,type GrantReceipt,type Template} from './reusableBroadcastModel.js';
+import {reusableGrantValid,grantKey,type Grant,type GrantReceipt} from './reusableBroadcastModel.js';
 import {reusablePriorDeliveryAllowed} from './reusableBroadcastQueue.js';
 import type {Campaign,RecipientRecord} from './exhibitionBroadcastModel.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
@@ -18,13 +18,9 @@ const rev=(d:DocumentSnapshot)=>d.updateTime?hash(d.id+':'+d.updateTime.seconds+
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const normal=(v:unknown)=>typeof v==='string'&&/^[+0-9 ()-]+$/.test(v.trim())?v.replace(/\D/g,'').replace(/^91(?=\d{10}$)|^0(?=\d{10}$)/,''):'';
 const owner=(d:any,claim:string)=>d?.status==='active'&&['owner','super_admin'].includes(claim)&&d.role===claim;
-const body='ನಮಸ್ಕಾರ! ಹೊಸ ವರ್ಷದ ಶುಭಾಶಯಗಳು! 🌿 {{1}} ನಲ್ಲಿ ನಮ್ಮನ್ನು ಭೇಟಿ ಮಾಡಿದಕ್ಕಾಗಿ ಧನ್ಯವಾದಗಳು. Happy New Year! 🎉 Reorder through the WELLWITH Karnataka app or website. WELLWITH Karnataka ಆ್ಯಪ್ ಅಥವಾ ವೆಬ್‌ಸೈಟ್ ಮೂಲಕ ಮರುಆರ್ಡರ್ ಮಾಡಿ.';
-export function exactExhibitionReorderTemplate(t:Template){
- return t.name==='wellwith_newyear_reorder_v2'&&t.language==='en'&&t.mapping==='exhibition_name'&&t.body.replace(/\s+/g,' ').trim()===body&&t.button?.label==='Shop & Reorder'&&t.button.url==='https://store.wellwithkarnataka.in/';
-}
 const off={sendEnabled:false,pricePromiseIncluded:false,bulkMarketingMessagesEnabled:false,transport:'none_preview_only' as const};
-export async function reviewExhibitionReorder(db:Firestore,uid:string,claim:string,line:string,manifest:RosterManifest,template?:Template){
- if(template&&!exactExhibitionReorderTemplate(template)||!/^\d{1,64}$/.test(line))return {state:'review_required',reason:'exact_reorder_template_required',...off};
+export async function reviewExhibitionReorder(db:Firestore,uid:string,claim:string,line:string,manifest:RosterManifest){
+ if(!/^\d{1,64}$/.test(line))return {state:'review_required',reason:'exact_business_line_required',...off};
  const scope=await readRecordedBroadcastScope(db,uid,claim,manifest);
  return db.runTransaction(async tx=>{
   if(!owner((await tx.get(db.doc('users/'+uid))).data(),claim))throw new HttpsError('permission-denied','Owner authorization changed.');
@@ -68,11 +64,11 @@ export async function reviewExhibitionReorder(db:Firestore,uid:string,claim:stri
     if(!matched)attributionHeld++;
     if(!permission||!matched||!delivery)return false;
     const suppression=await readPhysicalSuppression(db,tx,identity,line);
-    const candidate=template?!!reusableRecipient(identity,line,grant,receipt,suppression,template,event):suppression.customerId===identity.customerId&&suppression.mobile===identity.mobile&&suppression.knownStop===false&&suppression.knownWithdrawal===false&&suppression.currentOfferDecline===false&&suppression.storedHistoryComplete===true&&hex(suppression.currentProfileEvidenceDigest);
+    const candidate=suppression.customerId===identity.customerId&&suppression.mobile===identity.mobile&&suppression.knownStop===false&&suppression.knownWithdrawal===false&&suppression.currentOfferDecline===false&&suppression.storedHistoryComplete===true&&hex(suppression.currentProfileEvidenceDigest);
     if(!candidate)stopOrHistoryHeld++;
     return !!candidate;
    }));policyQualified+=checks.filter(Boolean).length;
   }
-  return {state:'reorder_preview',scope:manifest.audience,events:r.events.filter(e=>selected.has(e.id)).map(e=>({name:e.eventName,startDate:e.startDate,endDate:e.endDate})),aliasVerified:!!scope.physical.aliasReview,attributedUnique:byId.size,activeUnique:identities.length,inactiveOrIdentityHeld,permissionHeld,attributionHeld,priorDeliveryHeld,stopOrHistoryHeld,policyQualified,heldAttributed:byId.size-policyQualified,sendEligible:0,overlap,globalUnattributed:manifest.audience==='exhibitions_all'?r.counts.eventAssignmentPending:null,templateApproved:!!template,...(template?{template:{name:template.name,language:template.language,body:template.body,button:template.button}}:{}),...off};
+  return {state:'reorder_preview',scope:manifest.audience,events:r.events.filter(e=>selected.has(e.id)).map(e=>({name:e.eventName,startDate:e.startDate,endDate:e.endDate})),aliasVerified:!!scope.physical.aliasReview,attributedUnique:byId.size,activeUnique:identities.length,inactiveOrIdentityHeld,permissionHeld,attributionHeld,priorDeliveryHeld,stopOrHistoryHeld,policyQualified,heldAttributed:byId.size-policyQualified,sendEligible:0,overlap,globalUnattributed:manifest.audience==='exhibitions_all'?r.counts.eventAssignmentPending:null,templateVerified:false,...off};
  },{readOnly:true});
 }
