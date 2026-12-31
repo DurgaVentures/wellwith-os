@@ -272,6 +272,8 @@
   let analyticsEnd = $state(today());
   let reassignLeadTarget = $state<Lead | null>(null);
   let assignableStaff = $state<{uid:string;name:string;email:string}[]>([]);
+  let manualAssignmentStaff = $state<{uid:string;name:string;email:string}[]>([]);
+  async function loadManualAssignmentStaff(whatsapp:boolean){if(whatsapp){if(!functions||!['owner','super_admin'].includes(userRole))throw Error('Owner or Super Admin required.');const r=await httpsCallable(functions,'manageCrmAutomation')({action:'callerRosterStatus'});const data=r.data as {candidates?:{uid:string;name:string;role:string}[]};if(!Array.isArray(data.candidates))throw Error('Caller list unavailable.');return data.candidates.map(x=>({uid:x.uid,name:x.name,email:x.role}));}if(!db)return [];const snap=await getDocs(query(collection(db,'users'),where('role','==','telecaller'),where('status','==','active'),limit(250)));return snap.docs.map(d=>({uid:d.id,name:String(d.data().displayName||d.data().name||d.data().email||'Telecaller'),email:String(d.data().email||'')}));}
   let selectedStaffUid = $state('');
   let reassignmentReason = $state('');
   let loadingAssignableStaff = $state(false);
@@ -1546,29 +1548,16 @@
   }
 
   async function reassignLead(l: Lead) {
-    if (!isManagerView || !db) return;
+    if (!isManagerView || !db || l.source==='WhatsApp'&&!['owner','super_admin'].includes(userRole)) return;
     if(pendingAutoAssignment||autoAssignmentBlocked||autoDistributing||pendingSingleAssignment||singleAssignmentBlocked||pendingBulkAssignment||bulkAssignmentBlocked||savingBulkAssignment){error='Resolve the saved transfer before starting another.';return;}
     error = ''; success = ''; loadingAssignableStaff = true;
-    assignableStaff = [];
+    manualAssignmentStaff = [];
     try {
-      // Spark-compatible: read only active telecaller profiles through a
-      // role-constrained Firestore query. Rules separately restrict this list
-      // operation to authorised CRM managers and telecaller documents.
-      const staffSnap = await getDocs(query(
-        collection(db, 'users'),
-        where('role', '==', 'telecaller'),
-        where('status', '==', 'active'),
-        limit(250)
-      ));
-      assignableStaff = staffSnap.docs.map(d => ({
-        uid: d.id,
-        name: String(d.data().displayName || d.data().name || d.data().email || 'Telecaller'),
-        email: String(d.data().email || '')
-      })).sort((a, b) => a.name.localeCompare(b.name));
+      manualAssignmentStaff=await loadManualAssignmentStaff(l.source==='WhatsApp');
       selectedStaffUid = l.assignedToUid || '';
       reassignmentReason = '';
       reassignLeadTarget = l;
-      if (!assignableStaff.length) error = 'No active telecaller accounts were found. Check that staff profiles have role “telecaller” and status “active”.';
+      if (!manualAssignmentStaff.length) error = 'No active eligible callers found.';
     } catch (e) {
       error = firebaseErrorMessage(e, 'Unable to load telecaller list.');
     } finally { loadingAssignableStaff = false; }
@@ -1578,8 +1567,8 @@
     if(pendingAutoAssignment||autoAssignmentBlocked||autoDistributing||savingReassignment||singleAssignmentBlocked||pendingBulkAssignment||bulkAssignmentBlocked||savingBulkAssignment)return;
     if(pendingSingleAssignment){await submitSingleAssignment();return;}
     if(!functions||!uid||auth?.currentUser?.uid!==uid||!isManagerView||!reassignLeadTarget||!selectedStaffUid||reassignmentReason.trim().length<3)return;
-    const staff=assignableStaff.find(s=>s.uid===selectedStaffUid);
-    if(!staff||staff.uid===reassignLeadTarget.assignedToUid){error='Select a different active telecaller.';return;}
+    const staff=manualAssignmentStaff.find(s=>s.uid===selectedStaffUid);
+    if(!staff||staff.uid===reassignLeadTarget.assignedToUid){error='Select a different active caller.';return;}
     const lead=reassignLeadTarget;
     const marker:PendingSingleAssignment={uid,payload:{requestId:crypto.randomUUID(),mode:'single',assigneeUid:staff.uid,reason:reassignmentReason.trim(),targets:[{id:lead.id,previousUid:lead.assignedToUid||'',previousName:lead.assignedTo||''}]}};
     try{sessionStorage.setItem(singleAssignmentKey(uid),JSON.stringify(marker));pendingSingleAssignment=marker;}catch{error='Cannot safely save the transfer request in this tab. No transfer was sent.';return;}
@@ -1683,12 +1672,11 @@
   async function openBulkAssignment() {
     if(pendingAutoAssignment||autoAssignmentBlocked||autoDistributing||pendingSingleAssignment||singleAssignmentBlocked||pendingBulkAssignment||bulkAssignmentBlocked||savingReassignment){error='Resolve the saved transfer before starting another.';return;}
     if (!isManagerView || !db || !selectedLeadIds.length) return;
-    error = ''; success = ''; loadingAssignableStaff = true; assignableStaff = [];
+    error = ''; success = ''; loadingAssignableStaff = true; manualAssignmentStaff = [];
     try {
-      const staffSnap = await getDocs(query(collection(db, 'users'), where('role', '==', 'telecaller'), where('status', '==', 'active'), limit(250)));
-      assignableStaff = staffSnap.docs.map(d => ({ uid:d.id, name:String(d.data().displayName || d.data().name || d.data().email || 'Telecaller'), email:String(d.data().email || '') })).sort((a,b)=>a.name.localeCompare(b.name));
+      const selected=leads.filter(l=>selectedLeadIds.includes(l.id));if(selected.some(l=>l.source==='WhatsApp')&&!['owner','super_admin'].includes(userRole))throw Error('Owner or Super Admin required.');manualAssignmentStaff=await loadManualAssignmentStaff(selected.length>0&&selected.every(l=>l.source==='WhatsApp'));
       bulkAssignUid = ''; bulkAssignReason = ''; bulkAssignOpen = true;
-      if (!assignableStaff.length) error = 'No active telecaller accounts were found. Check staff role and status.';
+      if (!manualAssignmentStaff.length) error = 'No active eligible caller accounts were found.';
     } catch (e) { error = firebaseErrorMessage(e, 'Unable to load telecaller list.'); }
     finally { loadingAssignableStaff = false; }
   }
@@ -1698,7 +1686,7 @@
     if(pendingBulkAssignment){await resumeBulkAssignment();return;}
     if(!functions||!uid||auth?.currentUser?.uid!==uid||!isManagerView||!bulkAssignUid||bulkAssignReason.trim().length<3||!selectedLeadIds.length)return;
     if(selectedLeadIds.length>200){error='Select no more than 200 leads per operation.';return;}
-    const staff=assignableStaff.find(s=>s.uid===bulkAssignUid);
+    const staff=manualAssignmentStaff.find(s=>s.uid===bulkAssignUid);
     if(!staff){error='Choose an active telecaller.';return;}
     const targets=leads.filter(l=>selectedLeadIds.includes(l.id)&&l.assignedToUid!==staff.uid);
     if(!targets.length){error='All selected leads are already assigned to this telecaller.';return;}
@@ -2401,7 +2389,7 @@
   <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingBulkAssignment && !pendingBulkAssignment)bulkAssignOpen=false;}}>
     <section class="modal" role="dialog" aria-modal="true" aria-labelledby="bulk-assign-title">
       <div class="modal-head"><div><p class="eyebrow">BULK LEAD OWNERSHIP</p><h2 id="bulk-assign-title">Assign {selectedLeadIds.length} selected leads</h2><p class="form-intro">Each lead receives its own immutable assignment-history entry. Converted and lost leads are not excluded; review the selection before confirming.</p></div><button class="icon-button" onclick={()=>bulkAssignOpen=false} aria-label="Close" disabled={savingBulkAssignment || !!pendingBulkAssignment}>×</button></div>
-      <div class="form-grid"><label class="wide">Assign all selected leads to<select bind:value={bulkAssignUid} disabled={!!pendingBulkAssignment || savingBulkAssignment}><option value="" disabled>Select an active telecaller</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid}>{staff.name}{staff.email?` · ${staff.email}`:''}</option>{/each}</select></label><label class="wide">Reason for bulk transfer <em>Required</em><textarea bind:value={bulkAssignReason} disabled={!!pendingBulkAssignment || savingBulkAssignment} rows="3" maxlength="485" placeholder="Explain why these leads are being transferred…"></textarea></label></div>
+      <div class="form-grid"><label class="wide">Assign all selected leads to<select bind:value={bulkAssignUid} disabled={!!pendingBulkAssignment || savingBulkAssignment}><option value="" disabled>Select an active caller</option>{#each manualAssignmentStaff as staff (staff.uid)}<option value={staff.uid}>{staff.name}{staff.email?` · ${staff.email}`:''}</option>{/each}</select></label><label class="wide">Reason for bulk transfer <em>Required</em><textarea bind:value={bulkAssignReason} disabled={!!pendingBulkAssignment || savingBulkAssignment} rows="3" maxlength="485" placeholder="Explain why these leads are being transferred…"></textarea></label></div>
       <p class="kpi-note">Maximum 200 leads per operation. Leads already owned by the selected telecaller are skipped. No lead or history is deleted.</p>
       <div class="modal-foot"><button class="secondary" onclick={()=>bulkAssignOpen=false} disabled={savingBulkAssignment || !!pendingBulkAssignment}>Cancel</button><button class="primary" onclick={confirmBulkAssignment} disabled={savingBulkAssignment || !bulkAssignUid || bulkAssignReason.trim().length<3 || selectedLeadIds.length>200}>{savingBulkAssignment?'Transferring…':pendingBulkAssignment?'Retry saved transfer':'Confirm bulk assignment'}</button></div>
     </section>
@@ -2411,9 +2399,9 @@
 {#if reassignLeadTarget}
   <div class="modal-backdrop" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget && !savingReassignment && !pendingSingleAssignment)reassignLeadTarget=null;}}>
     <div class="modal panel" role="dialog" aria-modal="true" aria-labelledby="reassign-title">
-      <div class="modal-head"><div><p class="eyebrow">LEAD OWNERSHIP</p><h2 id="reassign-title">Reassign · {reassignLeadTarget.leadNo}</h2><p class="form-intro">Choose an active telecaller. Firebase UID is handled automatically.</p></div><button class="icon-button" onclick={()=>reassignLeadTarget=null} aria-label="Close" disabled={savingReassignment || !!pendingSingleAssignment}>×</button></div>
+      <div class="modal-head"><div><p class="eyebrow">LEAD OWNERSHIP</p><h2 id="reassign-title">Reassign · {reassignLeadTarget.leadNo}</h2><p class="form-intro">Choose an active caller. The linked WhatsApp conversation transfers with the lead.</p></div><button class="icon-button" onclick={()=>reassignLeadTarget=null} aria-label="Close" disabled={savingReassignment || !!pendingSingleAssignment}>×</button></div>
       {#if loadingAssignableStaff}<div class="empty">Loading active telecallers…</div>{:else if !assignableStaff.length}<div class="empty">No active telecallers available.</div>{:else}
-        <div class="form-grid"><label class="wide">Assign to<select bind:value={selectedStaffUid} disabled={!!pendingSingleAssignment || savingReassignment}><option value="" disabled>Select a telecaller</option>{#each assignableStaff as staff (staff.uid)}<option value={staff.uid} disabled={staff.uid===reassignLeadTarget.assignedToUid}>{staff.name}{staff.email?` · ${staff.email}`:''}{staff.uid===reassignLeadTarget.assignedToUid?' (Current owner)':''}</option>{/each}</select></label><label class="wide">Reason for reassignment <em>Required</em><textarea bind:value={reassignmentReason} disabled={!!pendingSingleAssignment || savingReassignment} rows="3" maxlength="500" placeholder="Explain why this lead is being transferred…"></textarea></label></div>
+        <div class="form-grid"><label class="wide">Assign to<select bind:value={selectedStaffUid} disabled={!!pendingSingleAssignment || savingReassignment}><option value="" disabled>Select a caller</option>{#each manualAssignmentStaff as staff (staff.uid)}<option value={staff.uid} disabled={staff.uid===reassignLeadTarget.assignedToUid}>{staff.name}{staff.email?` · ${staff.email}`:''}{staff.uid===reassignLeadTarget.assignedToUid?' (Current owner)':''}</option>{/each}</select></label><label class="wide">Reason for reassignment <em>Required</em><textarea bind:value={reassignmentReason} disabled={!!pendingSingleAssignment || savingReassignment} rows="3" maxlength="500" placeholder="Explain why this lead is being transferred…"></textarea></label></div>
       {/if}
       <div class="modal-foot"><span class="muted">Transfer history will be recorded.</span><button class="secondary" onclick={()=>reassignLeadTarget=null} disabled={savingReassignment || !!pendingSingleAssignment}>Cancel</button><button class="primary" onclick={confirmReassignment} disabled={savingReassignment || loadingAssignableStaff || !selectedStaffUid || reassignmentReason.trim().length<3}>{savingReassignment?'Saving…':pendingSingleAssignment?'Retry same transfer':'Confirm reassignment'}</button></div>
     </div>
