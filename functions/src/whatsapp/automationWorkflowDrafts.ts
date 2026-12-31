@@ -1,3 +1,4 @@
+import {readProductPricePin} from './visualCheckoutProductPrice.js';
 import {manageNativeAddressProviderForm} from './visualAddressProviderLifecycle.js';
 import {visualAddressRuntimeAvailable} from './visualAddressRelease.js';
 import {listPublishedAddressFlowCandidates} from './visualAddressFlowAsset.js';
@@ -30,6 +31,22 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
  if(!active((await actor.get()).data(),role))throw denied();
  if(['createNativeAddressForm','reviewNativeAddressForm','publishNativeAddressForm'].includes(i?.action)){if(!providerAccess)throw held('Native form provider lifecycle unavailable.');const result=await manageNativeAddressProviderForm(db,uid,role,scope,input,providerAccess);if(!active((await actor.get()).data(),role))throw denied();return result;}
  if(i?.action==='listAddressForms'){if(!exact(i,['action'])||role!=='super_admin'||!visualAddressRuntimeAvailable()||!providerAccess)throw held('Native form connection is not available.');let result;try{result=await listPublishedAddressFlowCandidates(scope.accountId,providerAccess());}catch{throw held('Published native form catalogue is unavailable.');}if(!active((await actor.get()).data(),role))throw denied();return {...result,executionEnabled:false};}
+ if(i?.action==='reviewCheckoutProduct'){
+  if(!exact(i,['action','productId'])||typeof i.productId!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(i.productId))throw invalid();
+  const pin=readProductPricePin(await db.doc('products/'+i.productId).get());
+  if(!active((await actor.get()).data(),role))throw denied();
+  if(!pin)throw held('Current standard online price, MRP and minimum floor need review.');
+  return {productId:pin.productId,name:pin.name,mrpPaise:pin.mrpPaise,standardOnlinePaise:pin.standardOnlinePaise,executionEnabled:false};
+ }
+ if(i?.action==='listCheckoutProducts'){
+  if(!exact(i,['action','afterId'])||i.afterId!==null&&(typeof i.afterId!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(i.afterId)))throw invalid();
+  let query=db.collection('products').where('status','==','active');
+  if(i.afterId){const cursor=await db.doc('products/'+i.afterId).get();if(!cursor.exists||cursor.get('status')!=='active')throw held('Product catalogue changed; reload from the beginning.');query=query.startAfter(cursor);}
+  const rows=await query.limit(101).get();
+  if(!active((await actor.get()).data(),role))throw denied();
+  const products=rows.docs.slice(0,100).flatMap(d=>{const name=d.get('name'),sku=d.get('sku');return /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(d.id)&&typeof name==='string'&&name.trim()&&name.length<=250&&typeof sku==='string'&&sku.length<=100?[{id:d.id,name,sku}]:[];});
+  return {products,nextAfterId:rows.size>100?rows.docs[99].id:null,executionEnabled:false};
+ }
  if(i?.action==='list'){
   if(!exact(i,['action'])&&!(exact(i,['action','beforeId'])&&uuid(i.beforeId)))throw invalid();
   let q=root.where('scopeKey','==',scopeKey).orderBy('updatedAt','desc');

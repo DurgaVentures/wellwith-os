@@ -1,0 +1,63 @@
+name: Checkout canvas authoring and verified price preview
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'functions/src/whatsapp/automationCheckoutModel.ts'
+      - 'functions/src/whatsapp/automationWorkflowModel.ts'
+      - 'functions/src/whatsapp/automationWorkflowDrafts.ts'
+      - 'functions/src/whatsapp/automationAuthoringSimulation.ts'
+      - 'functions/src/whatsapp/visualCheckoutProductPrice.ts'
+      - 'functions/test/visualCheckoutAuthoring.test.mjs'
+      - 'functions/test/visualCheckoutCatalogue*'
+      - 'functions/test/visualCheckoutProductPrice.test.mjs'
+      - 'src/modules/whatsapp/AutomationCheckoutEditor.svelte'
+      - 'src/modules/whatsapp/AutomationProductPicker.svelte'
+      - 'src/modules/whatsapp/AutomationInteractiveMessageEditor.svelte'
+      - 'src/modules/whatsapp/AutomationNodeInspector.svelte'
+      - 'src/modules/whatsapp/AutomationSimulationPanel.svelte'
+      - 'src/modules/whatsapp/AutomationFlowNode.svelte'
+      - 'tests/visual-checkout-authoring*'
+      - '.github/workflows/visual-checkout-authoring-validation.yml'
+permissions:
+  contents: read
+jobs:
+  pure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm run build --prefix functions
+      - run: npm run check
+      - run: node --test tests/visual-checkout-authoring-scope.test.mjs functions/test/visualCheckoutAuthoring.test.mjs functions/test/visualCheckoutProductPrice.test.mjs functions/test/visualAddressForm.test.mjs functions/test/visualRuntimeControl.test.mjs
+      - run: |
+          export GCLOUD_PROJECT=demo-visual-checkout-authoring
+          npx firebase emulators:exec --config firebase.json --project demo-visual-checkout-authoring --only firestore "node --test functions/test/visualCheckoutCatalogue.emulator.mjs"
+      - name: Actual registered owner read-only product catalogue and price
+        run: |
+          printf '%s\n' 'WHATSAPP_PHONE_NUMBER_ID=999' 'WHATSAPP_ACCESS_TOKEN=synthetic-fixture' > functions/.secret.local
+          export GCLOUD_PROJECT=demo-checkout-authoring-transport
+          trap 'rm -f functions/.secret.local' EXIT
+          npx firebase emulators:exec --config firebase.json --project demo-checkout-authoring-transport --only auth,firestore,functions "node functions/test/visualCheckoutCatalogue.transport.mjs"
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/visual-checkout-authoring.browser.mjs

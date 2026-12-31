@@ -1,4 +1,5 @@
 <script lang="ts">
+ import AutomationProductPicker from './AutomationProductPicker.svelte';
  import {tick,onDestroy} from 'svelte';
  import {httpsCallable} from 'firebase/functions';
  import {auth,functions} from '../../services/firebase/client';
@@ -43,6 +44,7 @@
  {:else if value.header.kind!=='none'}<button disabled={loading||!accessReady} onclick={()=>void loadMedia()}>{loading?'Loading…':'Choose saved media'}</button><label>Saved file<select aria-label="Saved file" value={value.header.mediaId} onchange={e=>change({header:{...value.header,mediaId:e.currentTarget.value}})}><option value="">Select saved media</option>{#if value.header.mediaId&&!media.some(m=>m.id===value.header.mediaId)}<option value={value.header.mediaId}>Saved reference</option>{/if}{#each media.filter(matchesMedia) as m}<option value={m.id}>{m.name}</option>{/each}</select></label>{/if}
  <label>Message body · {value.body.length}/1024<textarea bind:this={bodyInput} rows="4" maxlength="1024" value={value.body} oninput={e=>change({body:e.currentTarget.value})}></textarea></label>
  <label>Footer · {value.footer.length}/60<input maxlength="60" value={value.footer} oninput={e=>change({footer:e.currentTarget.value})}/></label>
+ <details><summary>Choose Product Master item for price variables</summary><AutomationProductPicker productId={value.productId} {actorUid} {accessReady} onChange={id=>change({productId:id})}/><small>Current standard online price and MRP must be reviewed before using these variables. Final customer quote is verified separately.</small></details>
  <label>Product master reference (draft only)<input maxlength="150" value={value.productId} oninput={e=>change({productId:e.currentTarget.value})}/></label>
  <details class="variables"><summary>＋ Insert dynamic variable</summary><label>Insert into<select bind:value={target}><option value="body">Body</option><option value="footer">Footer</option>{#if value.header.kind==='text'}<option value="header">Header</option>{/if}</select></label><label>Search variables<input placeholder="Search name, order, tracking…" bind:value={search}/></label><div class="variable-list">{#each variableOptions as v}<button onclick={()=>void insertVariable(v[0])}>{v[1]} <small>{v[0]}</small></button>{/each}</div><small>All displayed values are synthetic. Production variable resolution is not enabled.</small></details>
  {#if value.format==='buttons'}

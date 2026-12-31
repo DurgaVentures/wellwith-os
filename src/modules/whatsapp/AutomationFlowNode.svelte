@@ -1,10 +1,11 @@
 <script lang="ts">
  import {Handle,Position,useUpdateNodeInternals} from '@xyflow/svelte';
  import {tick} from 'svelte';
+ import {CHECKOUT_QUOTE_KIND} from '../../../functions/src/whatsapp/automationCheckoutModel';
  import {interactivePorts} from '../../../functions/src/whatsapp/automationInteractiveModel';
  import {ports,palette,type WorkflowNode} from '../../../functions/src/whatsapp/automationWorkflowModel';
  let {id,data,type,selected=false}:{id:string;data:WorkflowNode['data'];type:WorkflowNode['type'];selected?:boolean}=$props();
- let output=$derived(data.kind==='whatsapp.interactive'?interactivePorts(data.config):ports({id,data,type,position:{x:0,y:0}}).map(id=>({id,label:id})));
+ let output=$derived(data.kind==='whatsapp.interactive'?interactivePorts(data.config):ports({id,data,type,position:{x:0,y:0}}).map(id=>({id,label:data.kind===CHECKOUT_QUOTE_KIND?(id==='button:confirm_order'?'Confirm Order':id==='button:edit_address'?'Edit Address':'Main Menu'):id})));
  const updateNodeInternals=useUpdateNodeInternals();
  $effect(()=>{const portIds=output.map(p=>p.id+':'+p.label).join('|');void portIds;void tick().then(()=>updateNodeInternals(id));});
  let label=$derived(palette.find(p=>p[1]===data.kind)?.[2]??data.kind);
