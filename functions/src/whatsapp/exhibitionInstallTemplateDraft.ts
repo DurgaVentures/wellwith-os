@@ -11,6 +11,8 @@ export const EXHIBITION_INSTALL_TEMPLATE={
  buttonText:'Install App',
  url:'https://store.wellwithkarnataka.in/?install=1'
 } as const;
+export const NEW_YEAR_EXHIBITION_TEMPLATE={name:'new_year_2027_exhibition_offer',category:'MARKETING',language:'en',body:"🎉 *Happy New Year 2027!*\nಹೊಸ ವರ್ಷದ ಹಾರ್ದಿಕ ಶುಭಾಶಯಗಳು!\n\nThank you for purchasing from WELLWITH at the *{{1}} Exhibition*.\n\nAs a special New Year gift to our valued customers, we bring you an exclusive offer!\n\n🍊 *Sea Buckthorn Juice – 300 ml*\n\n🔥 *Just ₹700*\n🎁 *One FREE Product*\n🚚 *FREE Home Delivery*\n\nನಮ್ಮ ಪ್ರೀತಿಯ ಗ್ರಾಹಕರಿಗಾಗಿ ಹೊಸ ವರ್ಷದ ವಿಶೇಷ ಕೊಡುಗೆ!\n\nಕೇವಲ ₹700ಕ್ಕೆ ಸೀ ಬಕ್ಥಾರ್ನ್ ಜ್ಯೂಸ್, ಜೊತೆಗೆ ಒಂದು ಉಚಿತ ಉತ್ಪನ್ನ ಹಾಗೂ ಉಚಿತ ಮನೆ ವಿತರಣೆ.\n\n*Exclusive one-time New Year offer!*\n\nOrder now and begin 2027 with WELLWITH.",buttonText:'Order Now',url:''} as const;
+export const exhibitionTemplateDefinition=(name:unknown)=>name===EXHIBITION_INSTALL_TEMPLATE.name?EXHIBITION_INSTALL_TEMPLATE:name===NEW_YEAR_EXHIBITION_TEMPLATE.name?NEW_YEAR_EXHIBITION_TEMPLATE:null;
 const exactLabel=(v:unknown):v is string=>typeof v==='string'&&v.trim()===v&&v.length>=1&&v.length<=120&&!/[\r\n\t{}]/.test(v);
 /** Synthetic review payload only. Fixed static URL button, approved category
  * and positional example, no arbitrary user-selected destinations. */
@@ -21,10 +23,10 @@ export function planExhibitionInstallTemplateSubmission(){if(!EXHIBITION_INSTALL
  * No media, unknown components, duplicate parts or additional parameters. */
 const onlyKeys=(v:any,keys:string[])=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).every(k=>keys.includes(k));
 const staticText=(v:unknown):v is string=>typeof v==='string'&&v.trim().length>0&&v.length<=60&&!/[{}\x00-\x1F\x7F]/.test(v);
-export function exhibitionInstallTemplateCatalogReason(result:unknown){
+export function exhibitionInstallTemplateCatalogReason(result:unknown,name:string=EXHIBITION_INSTALL_TEMPLATE.name){
  const v=result as {data?:unknown;paging?:{next?:unknown}};if(!Array.isArray(v?.data))return 'provider_catalog_invalid';
  if(v?.paging?.next)return 'provider_catalog_incomplete';
- const t=EXHIBITION_INSTALL_TEMPLATE;
+ const t=exhibitionTemplateDefinition(name);if(!t)return 'provider_exact_template_not_unique';
  const matches=v.data.filter((x:any)=>x?.name===t.name&&x.language===t.language);if(matches.length!==1)return 'provider_exact_template_not_unique';
  const x=matches[0] as any;if(x?.status!=='APPROVED'||x.category!==t.category||typeof x.id!=='string'||!x.id)return 'provider_template_approval_mismatch';
  if(!Array.isArray(x.components)||x.parameter_format&&x.parameter_format!=='POSITIONAL')return 'provider_template_structure_mismatch';
@@ -36,9 +38,11 @@ export function exhibitionInstallTemplateCatalogReason(result:unknown){
   else if(header.format==='IMAGE'){if(!onlyKeys(header,['type','format','example'])||header.example!==undefined&&(!onlyKeys(header.example,['header_handle'])||!Array.isArray(header.example.header_handle)||header.example.header_handle.length!==1||typeof header.example.header_handle[0]!=='string'||!header.example.header_handle[0]||header.example.header_handle[0].length>8192))return 'provider_image_header_structure_mismatch';}
   else return 'provider_supported_header_required';
  }
+ if(t.name===NEW_YEAR_EXHIBITION_TEMPLATE.name&&header?.format!=='IMAGE')return 'provider_image_header_required';
  if(footer&&(!onlyKeys(footer,['type','text'])||!staticText(footer.text)))return 'provider_static_text_footer_required';
  const body=x.components.find((p:any)=>p?.type==='BODY'),buttonPart=x.components.find((p:any)=>p?.type==='BUTTONS'),buttons=buttonPart?.buttons;
  if(!onlyKeys(body,['type','text','example'])||body?.text!==t.body)return 'provider_template_body_mismatch';
+ if(t.name===NEW_YEAR_EXHIBITION_TEMPLATE.name){return onlyKeys(buttonPart,['type','buttons'])&&Array.isArray(buttons)&&buttons.length===1&&onlyKeys(buttons[0],['type','text'])&&buttons[0]?.type==='QUICK_REPLY'&&buttons[0]?.text===t.buttonText?null:'provider_template_order_button_mismatch';}
  if(!onlyKeys(buttonPart,['type','buttons'])||!Array.isArray(buttons)||buttons.length!==1||!onlyKeys(buttons[0],['type','text','url'])||buttons[0]?.type!=='URL'||![t.buttonText,'Install Now'].includes(buttons[0]?.text)||buttons[0]?.url!==t.url)return 'provider_template_install_button_mismatch';
  return null;
 }
@@ -56,9 +60,9 @@ function legacyExhibitionInstallTemplateCatalogReason(result:unknown){
 }
 export function verifiedExhibitionInstallTemplateCatalog(result:unknown){return legacyExhibitionInstallTemplateCatalogReason(result)===null;}
 
-export function exhibitionInstallTemplatePresentation(result:unknown){
- if(exhibitionInstallTemplateCatalogReason(result)!==null)return null;
- const t=EXHIBITION_INSTALL_TEMPLATE,x=(result as {data:any[]}).data.find(p=>p?.name===t.name&&p.language===t.language),parts=x.components as any[];
+export function exhibitionInstallTemplatePresentation(result:unknown,name:string=EXHIBITION_INSTALL_TEMPLATE.name){
+ if(exhibitionInstallTemplateCatalogReason(result,name)!==null)return null;
+ const t=exhibitionTemplateDefinition(name)!,x=(result as {data:any[]}).data.find(p=>p?.name===t.name&&p.language===t.language),parts=x.components as any[];
  const headerPart=parts.find(p=>p.type==='HEADER'),header=headerPart?.text??'',footer=parts.find(p=>p.type==='FOOTER')?.text??'',buttonLabel=parts.find(p=>p.type==='BUTTONS').buttons[0].text as string;
  return {header:String(header),headerType:(headerPart?.format==='IMAGE'?'image':header?'text':'none') as 'image'|'text'|'none',body:t.body,footer:String(footer),buttonLabel,installationUrl:t.url,expanded:!!headerPart||!!footer||buttonLabel!==t.buttonText};
 }

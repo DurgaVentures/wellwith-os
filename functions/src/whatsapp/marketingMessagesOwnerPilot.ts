@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto';
 import {broadcastTransportFields,readMarketingMessagesOnboarding,MARKETING_MESSAGES_TRANSPORT} from './marketingMessagesTransport.js';
 import {readReusableApprovedTemplate} from './reusableBroadcastProvider.js';
 import {readExactBroadcastTemplate} from './exhibitionBroadcastProvider.js';
-import {EXHIBITION_INSTALL_TEMPLATE,exhibitionInstallTemplatePresentation} from './exhibitionInstallTemplateDraft.js';
+import {EXHIBITION_INSTALL_TEMPLATE,NEW_YEAR_EXHIBITION_TEMPLATE} from './exhibitionInstallTemplateDraft.js';
 import {broadcastImageDigest,type BroadcastImageBinding} from './exhibitionBroadcastImage.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 export const MM_OWNER_PILOT_ENABLED:boolean=true;
@@ -19,7 +19,7 @@ const wa=(v:unknown):v is string=>typeof v==='string'&&/^91[6-9]\d{9}$/.test(v);
 const wamid=(v:unknown):v is string=>typeof v==='string'&&/^wamid\.[^\s/]{1,506}$/.test(v);
 const label=(v:unknown):v is string=>typeof v==='string'&&v.trim()===v&&v.length>0&&v.length<=120&&!/[{}\x00-\x1f\x7f]/.test(v);
 export type EventBinding={id:string;revision:string;label:string};
-export type PilotTemplate={kind:'static'|'install';id:string;name:string;language:string;providerDigest:string;body:string;header:string;footer:string;button:{label:string;url:string}|null;event:EventBinding|null;imageBinding?:BroadcastImageBinding};
+export type PilotTemplate={kind:'static'|'install'|'new_year';id:string;name:string;language:string;providerDigest:string;body:string;header:string;footer:string;button:{label:string;url:string}|null;event:EventBinding|null;imageBinding?:BroadcastImageBinding};
 export type PilotScope={accountId:string;phoneNumberId:string};
 export type PilotRequest={scope:PilotScope;challengeId:string;proofDigest:string;ownerUid:string;issuedAtMs:number;expiresAtMs:number;template:PilotTemplate};
 export type PilotSeal=PilotRequest&{schema:1;attemptId:string;payloadDigest:string};
@@ -29,17 +29,18 @@ export async function reviewOwnerPilotTemplate(token:string,selectedId:string,ev
  if(!meta(selectedId))throw Error('exact_approved_marketing_template_required');
  if(event===null){if(imageBinding)throw Error('template_image_not_required');const t=await readReusableApprovedTemplate(token,selectedId,'none',fetcher);return {kind:'static',id:t.id,name:t.name,language:t.language,providerDigest:t.digest,body:t.body,header:'',footer:'',button:t.button,event:null};}
  if(!eventValid(event))throw Error('canonical_exhibition_required');
- const t=await readExactBroadcastTemplate(token,fetcher),p=exhibitionInstallTemplatePresentation(t.catalog);
+ const t=await readExactBroadcastTemplate(token,fetcher,selectedId),p=t.presentation;
  if(t.templateId!==selectedId||!p)throw Error('exact_approved_install_template_required');
  if(p.headerType==='image'&&!imageBinding)throw Error('template_image_required');
  if(p.headerType!=='image'&&imageBinding)throw Error('template_image_not_required');
- return {kind:'install',id:t.templateId,name:EXHIBITION_INSTALL_TEMPLATE.name,language:EXHIBITION_INSTALL_TEMPLATE.language,providerDigest:t.semanticTemplateDigest,body:p.body,header:p.header,footer:p.footer,button:{label:p.buttonLabel,url:p.installationUrl},event,...(imageBinding?{imageBinding}:{})};
+ return {kind:t.templateName===NEW_YEAR_EXHIBITION_TEMPLATE.name?'new_year':'install',id:t.templateId,name:t.templateName,language:t.language,providerDigest:t.semanticTemplateDigest,body:p.body,header:p.header,footer:p.footer,button:{label:p.buttonLabel,url:p.installationUrl},event,...(imageBinding?{imageBinding}:{})};
 }
 function validImage(b:BroadcastImageBinding|undefined){return !!b&&/^[A-Za-z0-9_-]{1,150}$/.test(b.id)&&hex(b.recordRevision)&&/^\d{1,18}$/.test(b.generation)&&hex(b.sha256)&&['image/jpeg','image/png'].includes(b.mimeType)&&Number.isSafeInteger(b.size)&&b.size>0&&b.size<=5*1024*1024&&typeof b.name==='string'&&b.name.length>0&&b.name.length<=180;}
 function validTemplate(t:PilotTemplate){
  if(!t||!meta(t.id)||!hex(t.providerDigest)||!/^\w{1,150}$/.test(t.name)||!/^\w{1,20}$/.test(t.language)||typeof t.body!=='string'||!t.body.trim()||t.body.length>1024||typeof t.header!=='string'||typeof t.footer!=='string')return false;
  if(t.imageBinding&&!validImage(t.imageBinding))return false;
  if(t.kind==='static')return !t.imageBinding&&t.event===null&&!/[{}]/.test(t.body)&&!t.header&&!t.footer&&(t.button===null||t.button.url==='https://store.wellwithkarnataka.in/');
+ if(t.kind==='new_year')return eventValid(t.event)&&t.name===NEW_YEAR_EXHIBITION_TEMPLATE.name&&t.language===NEW_YEAR_EXHIBITION_TEMPLATE.language&&t.body===NEW_YEAR_EXHIBITION_TEMPLATE.body&&!!t.imageBinding&&t.button?.label==='Order Now'&&t.button.url==='';
  return t.kind==='install'&&eventValid(t.event)&&t.name===EXHIBITION_INSTALL_TEMPLATE.name&&t.language===EXHIBITION_INSTALL_TEMPLATE.language&&t.body===EXHIBITION_INSTALL_TEMPLATE.body&&t.button?.url===EXHIBITION_INSTALL_TEMPLATE.url&&['Install App','Install Now'].includes(t.button.label);
 }
 function sealShape(r:PilotRequest){const t=r.template;return ['mm-owner-pilot-v1',r.scope.accountId,r.scope.phoneNumberId,r.challengeId,r.proofDigest,r.ownerUid,r.issuedAtMs,r.expiresAtMs,t.kind,t.id,t.name,t.language,t.providerDigest,t.body,t.header,t.footer,t.button?.label??null,t.button?.url??null,t.event?.id??null,t.event?.revision??null,t.event?.label??null,t.imageBinding?broadcastImageDigest(t.imageBinding):null];}
@@ -56,7 +57,7 @@ export function pilotWire(s:PilotSeal,recipient:string,now:number,providerImageI
  if(!verifyOwnerPilotSeal(s,recipient,now))throw Error('pilot_seal_changed');
  if(s.template.imageBinding?!meta(providerImageId):providerImageId!==undefined)throw Error('pilot_image_binding_changed');
  const route=broadcastTransportFields(MARKETING_MESSAGES_TRANSPORT);
- return {route:route.endpoint,payload:{messaging_product:'whatsapp',recipient_type:'individual',to:recipient,type:'template',template:{name:s.template.name,language:{code:s.template.language},...(s.template.event?{components:[...(providerImageId?[{type:'header',parameters:[{type:'image',image:{id:providerImageId}}]}]:[]),{type:'body',parameters:[{type:'text',text:s.template.event.label}]}]}:{})},biz_opaque_callback_data:pilotOpaque(s.attemptId),...route.extra}};
+ return {route:route.endpoint,payload:{messaging_product:'whatsapp',recipient_type:'individual',to:recipient,type:'template',template:{name:s.template.name,language:{code:s.template.language},...(s.template.event?{components:[...(providerImageId?[{type:'header',parameters:[{type:'image',image:{id:providerImageId}}]}]:[]),{type:'body',parameters:[{type:'text',text:s.template.event.label}]},...(s.template.kind==='new_year'?[{type:'button',sub_type:'quick_reply',index:'0',parameters:[{type:'payload',payload:'new_year_2027_order_now'}]}]:[])]}:{})},biz_opaque_callback_data:pilotOpaque(s.attemptId),...route.extra}};
 }
 async function boundedJson(r:Response){const reader=r.body?.getReader();if(!reader)throw Error('provider_invalid');const parts:Uint8Array[]=[];let n=0;try{for(;;){const {value,done}=await reader.read();if(done)break;n+=value.length;if(n>65536)throw Error('provider_bound');parts.push(value);}return JSON.parse(Buffer.concat(parts).toString('utf8'));}finally{await reader.cancel().catch(()=>{});}}
 /** The production caller must own a transactionally reserved exact attempt.
