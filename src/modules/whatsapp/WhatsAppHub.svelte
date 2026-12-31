@@ -41,11 +41,13 @@
   let samplePreview = $state('');
   let mediaExamples = $state('');
   let mediaConfirmed = $state(false);
+  let storeCtaLabel=$state('');const storeCtaUrl='https://store.wellwithkarnataka.in/';
+  const storeCtaValid=$derived(!storeCtaLabel||!!storeCtaLabel.trim()&&storeCtaLabel.trim()===storeCtaLabel&&Array.from(storeCtaLabel).length<=25&&!/[\x00-\x1f\x7f{}]/.test(storeCtaLabel));
   let mediaError = $state('');
   function clearSavedSample(){savedSample=null;savedSampleReset++;mediaConfirmed=false;}
   function clearSample() { if(samplePreview)URL.revokeObjectURL(samplePreview);samplePreview='';sampleFile=null;clearSavedSample(); }
   function chooseSavedSample(value:{mediaId:string;digest:string;name:string;mimeType:string}|null){if(saving||mediaFormat!=='IMAGE')return;if(samplePreview)URL.revokeObjectURL(samplePreview);samplePreview='';sampleFile=null;if(sampleInput)sampleInput.value='';savedSample=value;mediaConfirmed=false;mediaError='';}
-  function chooseMediaFormat(value:string) { clearSample();mediaFormat=value==='IMAGE'||value==='VIDEO'?value:'';mediaError=''; }
+  function chooseMediaFormat(value:string) { clearSample();mediaFormat=value==='IMAGE'||value==='VIDEO'?value:'';if(mediaFormat!=='IMAGE')storeCtaLabel='';mediaError=''; }
   function chooseSample(file:File|null) {
     clearSample();mediaError='';
     if(!file)return;
@@ -140,7 +142,7 @@
     const preset = selectedPreset;
     if (preset && (!reviewedConfirmed || presetExists || !templateLoaded || !!templateError || !templateOnline)) return;
     const media=!preset&&mediaFormat;
-    if(media&&(!canCreateMedia||!sampleReady||!mediaConfirmed||!templateLoaded||!!templateError||!templateOnline))return;
+    if(media&&(!canCreateMedia||!sampleReady||!mediaConfirmed||!templateLoaded||!!templateError||!templateOnline||!storeCtaValid||!!storeCtaLabel&&(media!=='IMAGE'||category!=='MARKETING')))return;
     const saved=media==='IMAGE'?savedSample:null,actor=auth?.currentUser?.uid;
     if(saved&&!actor){error='Sign in again before submitting the reviewed saved photo.';return;}
     saving = true; error = ''; notice = '';
@@ -151,7 +153,7 @@
       const input = preset
         ? {action:'create', name:preset.name, category:'UTILITY', language:'en', body:preset.body, reviewedOrderTemplate:true}
         : media&&sample
-          ? {action:'createMedia',name,category,language,body,reviewedMedia:true,bodyExamples:mediaExamples.trim()?mediaExamples.split(/\r?\n/).map(s=>s.trim()):[],sample}
+          ? {action:'createMedia',name,category,language,body,reviewedMedia:true,bodyExamples:mediaExamples.trim()?mediaExamples.split(/\r?\n/).map(s=>s.trim()):[],sample,...(storeCtaLabel?{urlButton:{label:storeCtaLabel,url:storeCtaUrl}}:{})}
           : {action:'create', name, category, language, body};
       await httpsCallable(functions, 'manageWhatsAppTemplates')(input);
       if (preset) { presetName = ''; reviewedConfirmed = false; }
@@ -273,7 +275,7 @@
           {#if createOpen}
             <form class="template-form" onsubmit={(event) => { event.preventDefault(); void createTemplate(); }}>
               <label>Template type
-                <select value={presetName} onchange={(event) => { presetName = event.currentTarget.value; reviewedConfirmed = false; }} disabled={saving}>
+                <select value={presetName} onchange={(event) => { presetName = event.currentTarget.value; reviewedConfirmed = false;mediaConfirmed=false; }} disabled={saving}>
                   <option value="">Custom template</option>
                   {#each REVIEWED_ORDER_TEMPLATES as spec}<option value={spec.name}>{spec.label} · Order update</option>{/each}
                 </select>
@@ -287,7 +289,7 @@
               {:else}
               <label>Template name<input bind:value={name} oninput={()=>mediaConfirmed=false} disabled={saving} placeholder="order_confirmation" required /></label>
               <div class="form-grid">
-                <label>Category<select bind:value={category} onchange={()=>mediaConfirmed=false} disabled={saving}><option value="UTILITY">Utility</option><option value="MARKETING">Marketing</option><option value="AUTHENTICATION">Authentication</option></select></label>
+                <label>Category<select bind:value={category} onchange={()=>{mediaConfirmed=false;if(category!=='MARKETING')storeCtaLabel='';}} disabled={saving}><option value="UTILITY">Utility</option><option value="MARKETING">Marketing</option><option value="AUTHENTICATION">Authentication</option></select></label>
                 <label>Language<input bind:value={language} oninput={()=>mediaConfirmed=false} disabled={saving} placeholder="en" /></label>
               </div>
               <label>Message body<textarea bind:value={body} oninput={()=>mediaConfirmed=false} disabled={saving} rows="5" placeholder="Your order &#123;&#123;1&#125;&#125; has been confirmed." required /></label>
@@ -303,17 +305,18 @@
                     <small>{sampleFile?.name}</small>
                   {/if}
                   {#if mediaFormat==='IMAGE'}<SavedTemplateImagePicker selection={savedSample} resetToken={savedSampleReset} disabled={saving} onChange={chooseSavedSample}/>{/if}
+                  {#if mediaFormat==='IMAGE'&&category==='MARKETING'}<label>Website button label (optional)<input bind:value={storeCtaLabel} maxlength="25" placeholder="Shop & Reorder" oninput={()=>mediaConfirmed=false} disabled={saving}/></label>{#if storeCtaLabel}<label>Website button URL<input value={storeCtaUrl} readonly/></label>{#if !storeCtaValid}<small role="alert">Use a static label up to 25 characters without variables.</small>{/if}{/if}{/if}
                   <label>Example values (one per numbered variable)<textarea bind:value={mediaExamples} rows="3" disabled={saving} oninput={()=>mediaConfirmed=false} placeholder="Example only; no customer details"></textarea></label>
                   {#if category==='AUTHENTICATION'}<p class="error-banner" role="status">Media headers are available for Utility and Marketing templates only.</p>{/if}
                   <p class="security-note">Choose a business sample with no customer information. Meta will review the media and text together. Nothing is sent to customers.</p>
-                  <label class="reviewed-confirm"><input type="checkbox" bind:checked={mediaConfirmed} disabled={saving||!sampleReady} /> I have reviewed the exact sample and text for Meta approval.</label>
+                  <label class="reviewed-confirm"><input type="checkbox" bind:checked={mediaConfirmed} disabled={saving||!sampleReady||!storeCtaValid} /> I have reviewed the exact sample and text for Meta approval.</label>
                 {/if}
               {:else if mediaFormat}
                 <p class="error-banner" role="alert">Media template access is no longer verified. Your text draft is preserved, but the media sample has been cleared. Switch to text only explicitly if that is what you want.</p>
                 <button class="secondary-button" type="button" onclick={()=>chooseMediaFormat('')}>Switch to text only</button>
               {/if}
-              {#if body.trim()}<div class="draft-preview"><small>Message preview</small><p>{body}</p></div>{/if}
-              <button class="primary-button full-width" type="submit" disabled={saving || !name.trim() || !body.trim() || (!!mediaFormat && (!canCreateMedia || !sampleReady || !mediaConfirmed || !templateLoaded || !!templateError || !templateOnline || category==='AUTHENTICATION'))}>{saving ? 'Submitting…' : 'Submit for Meta approval'}</button>
+              {#if body.trim()}<div class="draft-preview"><small>Message preview</small><p>{body}</p>{#if storeCtaLabel&&mediaFormat==='IMAGE'&&category==='MARKETING'}<p><b>{storeCtaLabel}</b><br/><small>{storeCtaUrl}</small></p>{/if}</div>{/if}
+              <button class="primary-button full-width" type="submit" disabled={saving || !name.trim() || !body.trim() || (!!mediaFormat && (!canCreateMedia || !sampleReady || !mediaConfirmed || !templateLoaded || !!templateError || !templateOnline || category==='AUTHENTICATION' || !storeCtaValid))}>{saving ? 'Submitting…' : 'Submit for Meta approval'}</button>
               {/if}
             </form>
           {/if}
