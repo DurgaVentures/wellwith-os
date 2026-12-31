@@ -30,6 +30,7 @@
     batchTracking: boolean;
     expiryTracking: boolean;
     reorderLevel: number;
+    reorderDays?: number|null;
     piecesPerPack: number;
     piecePrice: number;
     status: 'active' | 'inactive';
@@ -82,9 +83,10 @@
   const blank = () => ({
     sku: '', name: '', category: 'Juice & Pulp', subcategory: '', hsnCode: '', barcode: '', description: '', imageUrl: '', healthConcernTags: [] as string[],
     gstRate: 5, unit: 'pcs', purchaseCost: 0, mrp: undefined as number|undefined, retailPrice: 0, b2bPrice: 0, onlinePrice: 0, minimumOnlinePrice: 0, isFeatured: false,
-    batchTracking: true, expiryTracking: false, reorderLevel: 0, piecesPerPack: 0, piecePrice: 0
+    batchTracking: true, expiryTracking: false, reorderLevel: 0, reorderDays: undefined as number|undefined, piecesPerPack: 0, piecePrice: 0
   });
   let form = $state(blank());
+  let reorderDaysTouched=$state(false),reorderDaysWasMissing=$state(false);
 
   const categories = $derived(
     [...new Set([...standardCategories, ...managedCategories, ...products.map((p) => p.category).filter(Boolean)])].sort()
@@ -149,6 +151,7 @@
           batchTracking: v.batchTracking !== false,
           expiryTracking: v.expiryTracking === true,
           reorderLevel: Number(v.reorderLevel ?? 0),
+          reorderDays:Object.hasOwn(v,'reorderDays')?(typeof v.reorderDays==='number'&&Number.isInteger(v.reorderDays)&&v.reorderDays>=1&&v.reorderDays<=365?v.reorderDays:null):undefined,
           status: v.status === 'inactive' ? 'inactive' : 'active',
           healthConcernTags: Array.isArray(v.healthConcernTags) ? v.healthConcernTags.map(String) : [],updatedAtVersion:v.updatedAt==null?null:Number.isSafeInteger(v.updatedAt.seconds)&&Number.isInteger(v.updatedAt.nanoseconds)?String(v.updatedAt.seconds)+':'+String(v.updatedAt.nanoseconds):'invalid'
         } satisfies Product;
@@ -163,7 +166,7 @@
   function openCreate() {
     if(pendingProduct||recoveryBlocked){error='Retry or review the previous unconfirmed product save first.';return;}
     editingId = null;editExpectedVersion=null;
-    form = blank();
+    form = blank();reorderDaysTouched=false;reorderDaysWasMissing=false;
     customCategory = '';
     useCustomCategory = false;
     notice = '';
@@ -174,14 +177,14 @@
 
   function openEdit(product: Product) {
     if(pendingProduct||recoveryBlocked){error='Retry or review the previous unconfirmed product save first.';return;}
-    editingId = product.id;editExpectedVersion=product.updatedAtVersion;
+    editingId = product.id;editExpectedVersion=product.updatedAtVersion;reorderDaysTouched=false;reorderDaysWasMissing=product.reorderDays===undefined;
     form = {
       sku: product.sku, name: product.name, category: product.category, subcategory: product.subcategory,
       hsnCode: product.hsnCode, barcode: product.barcode, description: product.description, imageUrl: product.imageUrl,
       gstRate: product.gstRate, unit: product.unit, purchaseCost: product.purchaseCost,
       mrp: product.mrp, retailPrice: product.retailPrice, b2bPrice: product.b2bPrice,
       onlinePrice: product.onlinePrice, minimumOnlinePrice: product.minimumOnlinePrice ?? 0, isFeatured: product.isFeatured, batchTracking: product.batchTracking,
-      expiryTracking: product.expiryTracking, reorderLevel: product.reorderLevel,
+      expiryTracking: product.expiryTracking, reorderLevel: product.reorderLevel,reorderDays:product.reorderDays??undefined,
       piecesPerPack: product.piecesPerPack ?? 0, piecePrice: product.piecePrice ?? 0, healthConcernTags: product.healthConcernTags ?? []
     };
     customCategory = '';
@@ -201,9 +204,10 @@
     const numberFields=[['gstRate',form.gstRate,'pricing'],['purchaseCost',form.purchaseCost,'pricing'],['retailPrice',form.retailPrice,'pricing'],['b2bPrice',form.b2bPrice,'pricing'],['onlinePrice',form.onlinePrice,'pricing'],['minimumOnlinePrice',form.minimumOnlinePrice,'pricing'],['reorderLevel',form.reorderLevel,'stock'],['piecesPerPack',form.piecesPerPack,'stock'],['piecePrice',form.piecePrice,'stock']] as const;
     const invalidNumber=numberFields.find(([,v])=>!Number.isFinite(v)||v<0);if(invalidNumber){await showEditorError(invalidNumber[2],invalidNumber[0],'Tax rate and prices must be valid non-negative numbers.');return;}
     if(form.mrp!=null&&(!Number.isFinite(form.mrp)||form.mrp<=0||!Number.isSafeInteger(Math.round(form.mrp*100))||Math.round(form.mrp*100)/100!==form.mrp)){await showEditorError('pricing','mrp','MRP must be a positive amount with up to two decimal places, or leave it blank.');return;}
+    if(form.reorderDays!=null&&(!Number.isSafeInteger(form.reorderDays)||form.reorderDays<1||form.reorderDays>365)){await showEditorError('stock','reorderDays','Reorder days must be a whole number from 1 to 365, or blank.');return;}
     if((Number(form.piecesPerPack)>0&&(!Number.isInteger(Number(form.piecesPerPack))||Number(form.piecePrice)<=0))||(Number(form.piecesPerPack)===0&&Number(form.piecePrice)>0)){await showEditorError('stock','piecesPerPack','Set a whole-number pieces-per-pack value and a positive piece price, or leave both as zero.');return;}
     if(products.some(p=>p.sku.toLowerCase()===form.sku.trim().toLowerCase()&&p.id!==editingId)){await showEditorError('details','sku','This SKU already exists. Use a unique SKU.');return;}
-    const product={sku:form.sku.trim(),name:form.name.trim(),category:selectedCategory,subcategory:form.subcategory.trim(),hsnCode:form.hsnCode.trim(),barcode:form.barcode.trim(),description:form.description.trim(),imageUrl:form.imageUrl.trim(),gstRate:Number(form.gstRate),unit:form.unit.trim()||'pcs',mrp:form.mrp??null,retailPrice:Number(form.retailPrice),b2bPrice:Number(form.b2bPrice),onlinePrice:Number(form.onlinePrice),minimumOnlinePrice:Number(form.minimumOnlinePrice),isFeatured:Boolean(form.isFeatured),piecesPerPack:Number(form.piecesPerPack),piecePrice:Number(form.piecePrice),purchaseCost:Number(form.purchaseCost),batchTracking:Boolean(form.batchTracking),expiryTracking:Boolean(form.expiryTracking),reorderLevel:Number(form.reorderLevel),healthConcernTags:Array.isArray(form.healthConcernTags)?form.healthConcernTags:[]};
+    const product={sku:form.sku.trim(),name:form.name.trim(),category:selectedCategory,subcategory:form.subcategory.trim(),hsnCode:form.hsnCode.trim(),barcode:form.barcode.trim(),description:form.description.trim(),imageUrl:form.imageUrl.trim(),gstRate:Number(form.gstRate),unit:form.unit.trim()||'pcs',mrp:form.mrp??null,retailPrice:Number(form.retailPrice),b2bPrice:Number(form.b2bPrice),onlinePrice:Number(form.onlinePrice),minimumOnlinePrice:Number(form.minimumOnlinePrice),isFeatured:Boolean(form.isFeatured),piecesPerPack:Number(form.piecesPerPack),piecePrice:Number(form.piecePrice),purchaseCost:Number(form.purchaseCost),batchTracking:Boolean(form.batchTracking),expiryTracking:Boolean(form.expiryTracking),reorderLevel:Number(form.reorderLevel),...(!editingId||reorderDaysTouched?{reorderDays:form.reorderDays??null}:{}),healthConcernTags:Array.isArray(form.healthConcernTags)?form.healthConcernTags:[]};
     const p:ProductSave={uid:operator,payload:{productId:editingId,expectedVersion:editExpectedVersion,requestId:crypto.randomUUID(),product}};
     try{sessionStorage.setItem(productKey(p.uid),JSON.stringify(p));pendingProduct=p;}catch{recoveryBlocked=true;error='Product save not sent: browser recovery storage is unavailable.';return;}
     await submitPendingProduct();
@@ -287,6 +291,8 @@
 <label><span>GST rate (%)</span><input type="number" min="0" step="0.01" data-editor-field="gstRate" bind:value={form.gstRate} disabled={saving||!!pendingProduct} /></label></div></div>
       <div class="editor-section" hidden={editorSection!=='stock'} id="product-editor-stock"><h3>Units and inventory</h3><div class="product-form-grid"><label><span>Unit</span><input data-editor-field="unit" bind:value={form.unit} disabled={saving||!!pendingProduct} placeholder="pcs, bottle, box" /></label>
 <label><span>Reorder level (units)</span><input type="number" min="0" step="1" data-editor-field="reorderLevel" bind:value={form.reorderLevel} disabled={saving||!!pendingProduct} /></label>
+<label><span>Reorder days (CRM follow-up)</span><input aria-label="Reorder days (CRM follow-up)" type="number" min="1" max="365" step="1" data-editor-field="reorderDays" bind:value={form.reorderDays} oninput={()=>reorderDaysTouched=true} disabled={saving||!!pendingProduct}/><small>Days after actual delivery. Blank disables this product. Staff reminder only.</small></label>
+{#if reorderDaysWasMissing&&!reorderDaysTouched}<small>Not yet configured. A previously selected legacy reminder may still apply.</small>{/if}<button type="button" class="secondary" onclick={()=>{form.reorderDays=undefined;reorderDaysTouched=true;}} disabled={saving||!!pendingProduct}>Disable reorder reminders for this product</button>
 <label><span>Pieces in one pack (0 = disabled)</span><input type="number" min="0" step="1" data-editor-field="piecesPerPack" bind:value={form.piecesPerPack} disabled={saving||!!pendingProduct} /></label>
 <label><span>Selling price per piece (₹)</span><input type="number" min="0" step="0.01" data-editor-field="piecePrice" bind:value={form.piecePrice} disabled={saving||!!pendingProduct} /></label>
 <label class="toggle-field"><span><input type="checkbox" bind:checked={form.batchTracking} disabled={saving||!!pendingProduct} /> Track batches</span></label>

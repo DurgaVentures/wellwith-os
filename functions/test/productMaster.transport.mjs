@@ -23,6 +23,12 @@ try{const t=await token(uid,'inventory_manager'),c=await token(cashier,'cashier'
  deny(await call({...edit,expectedVersion:'10:2000'},t),'FAILED_PRECONDITION');
  const editResult=await call(edit,t);assert.ok(editResult.ok,JSON.stringify(editResult.body));const updated=(await ref.get()).data();
  assert.equal(updated.status,'inactive');assert.equal(updated.legacyStock,7);assert.equal(updated.onlinePrice,95);
+ const version=p=>p.updatedAt.seconds+':'+p.updatedAt.nanoseconds;
+ const cadence={...edit,expectedVersion:version(updated),requestId:randomUUID(),product:{...product,mrp:null,reorderDays:28}};
+ deny(await call({...cadence,product:{...cadence.product,reorderDays:0}},t),'INVALID_ARGUMENT');deny(await call({...cadence,product:{...cadence.product,reorderDays:366}},t),'INVALID_ARGUMENT');deny(await call({...cadence,product:{...cadence.product,reorderDays:1.5}},t),'INVALID_ARGUMENT');deny(await call(cadence,c),'PERMISSION_DENIED');
+ assert.ok((await call(cadence,t)).ok);const configured=(await ref.get()).data();assert.equal(configured.reorderDays,28);assert.ok(configured.reorderDaysUpdatedAt instanceof Timestamp);assert.equal((await call(cadence,t)).body.result.replayed,true);
+ const old={...edit,expectedVersion:version(configured),requestId:randomUUID()};assert.ok((await call(old,t)).ok);const retained=(await ref.get()).data();assert.equal(retained.reorderDays,28);assert.ok(retained.reorderDaysUpdatedAt.isEqual(configured.reorderDaysUpdatedAt));
+ const clear={...edit,expectedVersion:version(retained),requestId:randomUUID(),product:{...product,reorderDays:null}};assert.ok((await call(clear,t)).ok);assert.equal((await ref.get()).get('reorderDays'),null);
  assert.equal((await db.collection('products').get()).size,1);assert.equal((await db.collection('productCategories').get()).size,1);
  for(const name of ['inventoryBatches','posStockBatches','sales','purchaseInvoices'])assert.equal((await db.collection(name).get()).size,0);
  console.log('PASS registered product master: existing roles, exact version/replay, unique SKU, preserved status/stock fields');
