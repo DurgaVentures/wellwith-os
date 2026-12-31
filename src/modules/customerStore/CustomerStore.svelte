@@ -53,9 +53,11 @@
   let orderFilter = $state<'all'|'processing'|'dispatched'|'delivered'|'history'>('all');
   type NewYearOffer={offerId:string;productId:string;productName:string;includeOneFreeNewYearGift:true;amountPaise:number;endsAtMs:number;available:boolean;reserved:boolean;reviewRequired?:boolean};
   let newYearOffer=$state<NewYearOffer|null>(null),newYearSelected=$state(false),offerClock=$state(Date.now()),newYearChecked=$state(false),newYearLoading=$state(false);
+  let newYearRequest=0,newYearSessionUid=$state(auth?.currentUser?.uid??''),newYearAccountUid=$state('');
+  function resetNewYearSession(uid:string){if(uid===newYearSessionUid)return;newYearSessionUid=uid;offerClock=Date.now();newYearRequest++;newYearOffer=null;newYearAccountUid='';newYearSelected=false;newYearChecked=false;newYearLoading=false;}
   const newYearDay=$derived(offerClock>=Date.parse('2026-12-31T18:30:00Z')&&offerClock<Date.parse('2027-01-01T18:30:00Z'));
-  async function checkNewYear(){if(!functions||!newYearDay||newYearLoading)return;newYearLoading=true;try{const result=await httpsCallable(functions,'createCustomerCheckoutOrder')({action:'newYearSummary'});newYearOffer=(result.data as {newYearOffer:NewYearOffer|null}).newYearOffer??null;newYearChecked=true;}catch{error='Could not check the New Year offer. Please try again.';}finally{newYearLoading=false;}}
-  const newYearReady=$derived(!!newYearOffer&&offerClock<newYearOffer.endsAtMs&&(newYearOffer.available||newYearOffer.reserved));
+  async function checkNewYear(quiet=false){if(!functions||!newYearDay||newYearLoading||!auth?.currentUser?.uid)return;const uid=auth.currentUser.uid,request=++newYearRequest;newYearLoading=true;try{const result=await httpsCallable(functions,'createCustomerCheckoutOrder')({action:'newYearSummary'});if(request!==newYearRequest||auth?.currentUser?.uid!==uid)return;newYearOffer=(result.data as {newYearOffer:NewYearOffer|null}).newYearOffer??null;newYearAccountUid=uid;newYearChecked=true;}catch{if(request===newYearRequest&&!quiet)error='Could not check the New Year offer. Please try again.';}finally{if(request===newYearRequest)newYearLoading=false;}}
+  const newYearReady=$derived(!!newYearOffer&&!!newYearAccountUid&&newYearAccountUid===newYearSessionUid&&offerClock<newYearOffer.endsAtMs&&(newYearOffer.available||newYearOffer.reserved));
   onMount(()=>{const timer=setInterval(()=>{offerClock=Date.now();},1000);return ()=>clearInterval(timer);});
   let cart = $state<Record<string, number>>({});
   let recommendation = $state<Recommendation | null>(null);
@@ -123,6 +125,9 @@
   onMount(() => {
     if (!auth) return;
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      const switched=!!user?.uid&&!!newYearSessionUid&&user.uid!==newYearSessionUid;
+      resetNewYearSession(user?.uid??'');
+      if(switched){customerName='';products=[];history=[];onlineOrders=[];cart={};selectedCombo=null;view='home';}
       await reconcileStorePushBinding(user?.uid??'');
       if (!user || customerName) return;
       busy = true;
@@ -205,6 +210,7 @@
   function backToMobile() { step='mobile'; pin=''; error=''; notice=''; }
   async function loadStore() {
     if (!functions) return;
+    resetNewYearSession(auth?.currentUser?.uid??'');
     loadingStore=true;
     try {
     const call=httpsCallable(functions,'getCustomerStoreData');
@@ -212,8 +218,9 @@
     const data=result.data as {customer:{name:string;mobile:string;shippingAddress:string;city:string;state:string;pincode:string};products:Product[];history:History[];orders?:OnlineOrder[];recentlyPurchasedProductIds?:string[]};
     customerName=data.customer.name; mobile=data.customer.mobile??''; deliveryName=data.customer.name; address=data.customer.shippingAddress??''; pinCode=data.customer.pincode??''; city=data.customer.city??''; stateName=data.customer.state??'';
     editingDelivery = !(deliveryName.trim().length>=2 && address.trim().length>=8 && /^\d{6}$/.test(pinCode) && !!city.trim() && !!stateName.trim());
-    if(!newYearSelected){newYearOffer=null;newYearChecked=false;}
+    if(!newYearSelected&&!newYearLoading){newYearOffer=null;newYearChecked=false;}
     products=data.products; history=data.history; onlineOrders=data.orders??[]; recentlyPurchasedProductIds=data.recentlyPurchasedProductIds??[];
+    if(newYearDay&&products.some(p=>p.sku==='pulp')&&!newYearChecked)void checkNewYear(true);
     const url=new URL(window.location.href),pushView=url.searchParams.get('storeView'),recordId=url.searchParams.get('recordId')??'';
     if(pushView==='orders'||pushView==='tickets'){
       view=pushView;
@@ -417,7 +424,7 @@
     try { try{await disableStorePush();}catch{/* Local notification binding is cleared even when offline. */} if(auth) await signOut(auth); }
     catch(e) { error=e instanceof Error?e.message:'Unable to sign out. Please try again.'; return; }
     finally { busy=false; }
-    products=[];history=[];onlineOrders=[];cart={};newYearOffer=null;newYearSelected=false;newYearChecked=false;selectedCombo=null;recommendation=null;recommendationLoading=false;view='home';mustChangePin=false;
+    products=[];history=[];onlineOrders=[];cart={};newYearOffer=null;newYearSelected=false;newYearChecked=false;newYearLoading=false;newYearAccountUid='';newYearSessionUid='';newYearRequest++;selectedCombo=null;recommendation=null;recommendationLoading=false;view='home';mustChangePin=false;
     customerName=''; deliveryName=''; address=''; pinCode=''; city=''; stateName=''; editingDelivery=true; mobile=''; pin=''; step='mobile';
   }
 </script>
@@ -483,7 +490,7 @@
   </nav>
   {#if view==='account'}<section class="page-heading"><div><h1>My profile</h1><p>Your personal details and saved delivery information.</p></div></section>{/if}
   {#if view==='home'}
-    {#if newYearDay&&!newYearChecked}<section class="new-year-teaser" aria-label="New Year special"><strong>New Year · Jan 1</strong><button class="quiet" disabled={newYearLoading} onclick={()=>void checkNewYear()}>{newYearLoading?'Checking…':'See New Year offer'}</button></section>{:else if newYearReady&&newYearOffer}<section class="home-section new-year-banner" aria-label="New Year offer"><strong>New Year special · 1 January only</strong><p>{newYearOffer.productName} · ₹700 online payment</p><p>One FREE gift · FREE home delivery</p><button class="primary" onclick={selectNewYear}>{newYearOffer.reserved?'Resume New Year checkout':'Choose New Year offer'}</button></section>{/if}
+    {#if newYearDay&&!newYearChecked}<section class="new-year-teaser" aria-label="New Year special"><strong>New Year · Jan 1</strong><button class="quiet" disabled={newYearLoading} onclick={()=>void checkNewYear()}>{newYearLoading?'Checking…':'See New Year offer'}</button></section>{:else if newYearReady&&newYearOffer}<section class="new-year-teaser new-year-verified" aria-label="New Year offer"><div><strong>{newYearOffer.productName} · ₹700</strong><small>Jan 1 · One bottle · FREE gift & delivery</small></div><button class="primary" onclick={selectNewYear}>{newYearOffer.reserved?'Resume checkout':'Choose offer'}</button></section>{/if}
     <div class="home-greeting-bar"><div><span class="home-kicker">YOUR WELLWITH STORE</span><strong>Welcome, {customerName.split(' ')[0]}</strong><small>Shop with your personal prices</small></div><button class="primary" onclick={()=>{selectedCategory='All';query='';navigateStore('shop');}}>Shop all →</button></div><button class="home-search-shortcut" onclick={()=>{selectedCategory='All';query='';navigateStore('shop');void tick().then(()=>document.querySelector<HTMLInputElement>('.shop-search')?.focus());}}><span aria-hidden="true">⌕</span> Search for a product <span aria-hidden="true">→</span></button>
     {#if recentlyPurchasedProducts.length>0}
     <section class="home-section home-recent-section">
@@ -554,7 +561,9 @@
         <div class="product-detail-copy">
           <small class="product-detail-category">{selectedProduct.category}</small>
           <h1>{selectedProduct.name}</h1>
-          <div class="product-detail-price">{#if selectedProduct.mrp!=null && selectedProduct.mrp > displayUnitPrice(selectedProduct)}<del>MRP {fmt(selectedProduct.mrp)}</del>{/if}<strong>{fmt(displayUnitPrice(selectedProduct))} <small>/ {selectedProduct.unit}</small></strong><span>{isComboProduct(selectedProduct.id) ? 'Combo price' : selectedProduct.isCustomerPrice ? 'Your price' : 'Selling price'}</span></div>
+          {#if newYearReady&&newYearOffer&&selectedProduct.id===newYearOffer.productId}<section class="new-year-detail" aria-label="New Year product offer"><div><strong>₹700 · New Year offer</strong><small>One bottle · FREE gift · FREE delivery</small><small>Online payment only · ends Jan 1 midnight IST</small></div><button class="primary" onclick={selectNewYear}>{newYearOffer.reserved?'Resume ₹700 checkout':'Buy offer ₹700'}</button></section>{:else if newYearDay&&!newYearChecked&&selectedProduct.sku==='pulp'}<section class="new-year-teaser" aria-label="New Year special"><strong>New Year · Jan 1</strong><button class="quiet" disabled={newYearLoading} onclick={()=>void checkNewYear()}>{newYearLoading?'Checking…':'See New Year offer'}</button></section>{/if}
+          {#if newYearReady&&newYearOffer&&selectedProduct.id===newYearOffer.productId}<strong class="new-year-regular-label">Regular purchase</strong>{/if}
+          <div class="product-detail-price">{#if selectedProduct.mrp!=null && selectedProduct.mrp > displayUnitPrice(selectedProduct)}<del>MRP {fmt(selectedProduct.mrp)}</del>{/if}<strong>{fmt(displayUnitPrice(selectedProduct))} <small>/ {selectedProduct.unit}</small></strong><span>{isComboProduct(selectedProduct.id) ? 'Combo price' : newYearReady&&selectedProduct.id===newYearOffer?.productId?(newYearSelected?'New Year price':'Regular price'):selectedProduct.isCustomerPrice ? 'Your price' : 'Selling price'}</span></div>
           <div class="product-detail-actions">{#if (cart[selectedProduct.id]??0)>0}<div class="quantity"><button onclick={()=>changeQty(selectedProduct.id,-1)} aria-label="Decrease quantity">−</button><b>{cart[selectedProduct.id]}</b><button onclick={()=>changeQty(selectedProduct.id,1)} aria-label="Increase quantity">+</button></div>{:else}<button class="primary" onclick={()=>addProductToCart(selectedProduct.id)}>＋ Add to cart</button>{/if}</div>
           {#if eligibleOffer(selectedProduct)?.tiers.some(t=>t.unitPricePaise<toPaise(selectedProduct!.price))}<section class="quantity-offer-detail" aria-label="Quantity offers"><strong>Buy more, save more</strong>{#each eligibleOffer(selectedProduct)?.tiers??[] as tier (tier.minQuantity)}{#if tier.unitPricePaise<toPaise(selectedProduct.price)}<div><span>{tier.minQuantity}+ units</span><b>{fmt(tier.unitPricePaise/100)} each</b></div>{/if}{/each}{#if quantityQuote(selectedProduct).promotion}<small>Quantity offer applied to your selected quantity.</small>{/if}</section>{/if}
         </div>
@@ -653,7 +662,7 @@
     {#if cartItems.length===0}
       <section class="cart-empty-editorial"><div class="empty-orbit" aria-hidden="true"><span>W</span></div><h2>Your cart is empty</h2><p>Add your favourite products to get started.</p><button class="cart-primary" onclick={()=>navigateStore('shop')}>Browse products <span>→</span></button></section>
     {:else}
-      <div class="cart-count-line"><span>Prices shown in INR</span></div>{#if newYearSelected}<section class="new-year-banner" aria-label="New Year checkout"><strong>One-time New Year offer</strong><p>{#if newYearReady&&newYearOffer}One bottle ₹700 · One FREE gift · FREE home delivery{:else}Offer expired or needs review. No new offer payment can be started.{/if}</p><small>Online payment only. Ends midnight IST, 1 January.</small><button class="quiet" onclick={()=>newYearSelected=false}>Use normal price instead</button></section>{/if}
+      <div class="cart-count-line"><span>Prices shown in INR</span></div>{#if !newYearSelected&&newYearReady&&newYearOffer&&cartItems.length===1&&cartItems[0].id===newYearOffer.productId&&cartQuantity===1}<section class="new-year-teaser new-year-verified" aria-label="New Year cart offer"><div><strong>₹700 · New Year offer</strong><small>FREE gift & delivery · online only</small></div><button class="primary" onclick={selectNewYear}>Use offer ₹700</button></section>{/if}{#if newYearSelected}<section class="new-year-banner" aria-label="New Year checkout"><strong>One-time New Year offer</strong><p>{#if newYearReady&&newYearOffer}One bottle ₹700 · One FREE gift · FREE home delivery{:else}Offer expired or needs review. No new offer payment can be started.{/if}</p><small>Online payment only. Ends midnight IST, 1 January.</small><button class="quiet" onclick={()=>newYearSelected=false}>Use normal price instead</button></section>{/if}
       <div class="checkout-layout cart-editorial-layout"><section class="cart-items cart-editorial-items">
         <div class="cart-section-heading"><h2>Items</h2><span>{cartItems.length} {cartItems.length===1?'product':'products'}</span></div>
         {#each cartItems as p}
@@ -712,7 +721,7 @@
 </div>
 
 <style>
- .new-year-teaser{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:2px 0;padding:0 6px;background:#f3f8eb;border-radius:8px;color:#26391b;font-size:12px}.new-year-teaser button{min-height:44px;padding:3px 7px;font-size:12px;white-space:nowrap}.new-year-banner{padding:14px;margin:10px 0;border:1px solid #b6c59c;border-radius:12px;background:#f3f8eb;color:#26391b}.new-year-banner p{margin:5px 0}.new-year-banner button{margin-top:6px}
+ .new-year-regular-label{display:block;font-size:12px;color:#666;margin-top:9px}.new-year-detail{display:grid;gap:8px;padding:10px;margin:8px 0;border-radius:10px;border:1px solid #b6c59c;background:#f3f8eb;color:#26391b}.new-year-detail strong,.new-year-detail small,.new-year-verified small{display:block}.new-year-detail small,.new-year-verified small{font-size:11px;line-height:1.4}.new-year-detail button{min-height:44px;width:100%}.new-year-verified .primary{font-size:12px;min-height:44px;padding:4px 8px;white-space:nowrap}.new-year-teaser{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:2px 0;padding:0 6px;background:#f3f8eb;border-radius:8px;color:#26391b;font-size:12px}.new-year-teaser button{min-height:44px;padding:3px 7px;font-size:12px;white-space:nowrap}.new-year-banner{padding:14px;margin:10px 0;border:1px solid #b6c59c;border-radius:12px;background:#f3f8eb;color:#26391b}.new-year-banner p{margin:5px 0}.new-year-banner button{margin-top:6px}
  :global(*){box-sizing:border-box}
  :global(body){margin:0;background:#f6f5ef;color:#263426;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
  :global(button),:global(input),:global(textarea){font:inherit}
