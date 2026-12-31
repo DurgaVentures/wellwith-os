@@ -5,7 +5,7 @@ import {FieldValue,type Firestore,type Transaction,type DocumentSnapshot} from '
 import {HttpsError} from 'firebase-functions/v2/https';
 import {issueOwnerSignedChallenge,consumeOwnerSignedChallenge,readOwnerSignedChallengeCurrent,OWNER_SIGNED_CHALLENGE_RELEASE_ENABLED,type OwnerSignedProof} from './ownerSignedChallenge.js';
 import type {PrivateOwnerAuthReader} from './privateOwnerPilotProof.js';
-import {MM_OWNER_PILOT_ENABLED,reviewOwnerPilotTemplate,sealOwnerPilot,sendOwnerPilotCore,matchOwnerPilotCallback,type EventBinding,type PilotScope,type PilotTemplate,type PilotSeal} from './marketingMessagesOwnerPilot.js';
+import {MM_OWNER_PILOT_ENABLED,MM_OWNER_PILOT_RECONCILE_ENABLED,reviewOwnerPilotTemplate,sealOwnerPilot,sendOwnerPilotCore,matchOwnerPilotCallback,type EventBinding,type PilotScope,type PilotTemplate,type PilotSeal} from './marketingMessagesOwnerPilot.js';
 const purpose='marketing_messages_pilot' as const;
 const hash=(x:unknown)=>createHash('sha256').update(JSON.stringify(x)).digest('hex'),sha=(x:string)=>createHash('sha256').update(x).digest('hex');
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -28,7 +28,7 @@ async function requireOwner(db:Firestore,tx:Transaction,uid:string){if(!currentO
 async function eventStillMatches(db:Firestore,tx:Transaction,event:EventBinding|null){return event===null||eventEqual(event,eventBinding(await tx.get(db.doc('exhibitionEvents/'+event.id))));}
 const reviewDigest=(t:PilotTemplate)=>hash(['mm-owner-pilot-template-review-v1',t]);
 function publicAttempt(x:Locked){return {state:x.state,deliveryStatus:x.deliveryStatus??null,providerCode:x.providerCode??null,templateName:x.template.name,expiresAtMs:x.proof.expiresAtMs};}
-export function ownerMarketingPilotAvailable(){return MM_OWNER_PILOT_ENABLED&&OWNER_SIGNED_CHALLENGE_RELEASE_ENABLED;}
+export function ownerMarketingPilotAvailable(){return MM_OWNER_PILOT_ENABLED&&MM_OWNER_PILOT_RECONCILE_ENABLED&&OWNER_SIGNED_CHALLENGE_RELEASE_ENABLED;}
 export async function ownerMarketingPilotReview(db:Firestore,input:Input,selectedId:unknown,eventId:unknown,fetcher:typeof fetch=fetch){
  if(typeof selectedId!=='string'||!/^\d{1,64}$/.test(selectedId))return fail('Select one exact approved marketing template.');
  const event=await db.runTransaction(async tx=>{await requireOwner(db,tx,input.actorUid);return eventId===undefined||eventId===null?null:await readEvent(db,tx,eventId);});

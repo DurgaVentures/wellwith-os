@@ -15,6 +15,8 @@ import {inspectSignedCtwa,writeSignedCtwa} from './ctwaPrepaidRuntime.js';
 import {inspectOwnerPaymentPilotInbound,writeOwnerPaymentPilotInbound} from './ownerPaymentPilot.js';
 import { captureInvoiceProviderStatus } from './invoiceProviderStatus.js';
 import {captureBroadcastProviderStatus} from './exhibitionBroadcastRepository.js';
+import {captureMarketingPilotStatus} from './marketingMessagesOwnerPilotRepository.js';
+import {MM_OWNER_PILOT_RECONCILE_ENABLED} from './marketingMessagesOwnerPilot.js';
 import {BROADCAST_RUNTIME_ENABLED} from './exhibitionBroadcastModel.js';
 import {LINEAR_KEYWORD_EXECUTION_ENABLED,inspectSignedLinearInbound,writeSignedLinearInbound,linearInboundClaimedByOther,type LinearScope} from './linearWorkflowRuntime.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
@@ -192,6 +194,7 @@ export async function storeMessageStatus(phoneNumberId: string, status: Record<s
 
   // Broadcast projection uses its own signed transaction; invoice status and inbox
   // transaction remain unchanged. Disabled until independently approved release.
+  if(MM_OWNER_PILOT_RECONCILE_ENABLED&&linearPhone.value().trim()===phoneNumberId)await db.runTransaction(tx=>captureMarketingPilotStatus(db,tx,signedAccountId,phoneNumberId,status));
   if(BROADCAST_RUNTIME_ENABLED && typeof signedAccountId==='string')await db.runTransaction(tx=>captureBroadcastProviderStatus(db,tx,signedAccountId,phoneNumberId,status));
   if(VISUAL_SIGNED_RECONCILIATION_ENABLED&&linearPhone.value().trim()===phoneNumberId)await db.runTransaction(tx=>captureVisualSignedProviderStatus(db,tx,signedAccountId,phoneNumberId,status));
   await db.runTransaction(async transaction => {

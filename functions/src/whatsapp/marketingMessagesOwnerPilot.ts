@@ -8,7 +8,9 @@ import {readReusableApprovedTemplate} from './reusableBroadcastProvider.js';
 import {readExactBroadcastTemplate} from './exhibitionBroadcastProvider.js';
 import {EXHIBITION_INSTALL_TEMPLATE,exhibitionInstallTemplatePresentation} from './exhibitionInstallTemplateDraft.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
-export const MM_OWNER_PILOT_ENABLED=false;
+export const MM_OWNER_PILOT_ENABLED:boolean=false;
+/** Keep reconciliation enabled after any actual pilot, even if send is paused. */
+export const MM_OWNER_PILOT_RECONCILE_ENABLED:boolean=false;
 const sha=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const meta=(v:unknown):v is string=>typeof v==='string'&&/^\d{1,64}$/.test(v);
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
