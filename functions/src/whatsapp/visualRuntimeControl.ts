@@ -5,6 +5,8 @@ import {getApps} from 'firebase-admin/app';
 import {FieldValue,getFirestore,Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {HttpsError} from 'firebase-functions/v2/https';
 import {readVisualRuntimeManifest,VISUAL_RUNTIME_CAPABILITY,VISUAL_VIDEO_RUNTIME_CAPABILITY} from './automationWorkflowPublication.js';
+import {VISUAL_CRM_RUNTIME_CAPABILITY} from './visualCrmCapability.js';
+import {VISUAL_CRM_INTERNAL_RUNTIME_ENABLED} from './visualCrmRelease.js';
 import {VISUAL_MEDIA_RUNTIME_ENABLED,VISUAL_SIGNED_PLANNING_ENABLED,VISUAL_SIGNED_DISPATCH_ENABLED,VISUAL_SIGNED_RECONCILIATION_ENABLED,VISUAL_OWNER_ACTIVATION_ENABLED} from './visualRuntimeRelease.js';
 type Scope={accountId:string;phoneNumberId:string};
 type Row=Record<string,any>;
@@ -30,7 +32,7 @@ async function selected(db:Firestore,tx:Transaction,uid:string,role:string,s:Sco
  if(!active(a.data(),role))throw denied();const root=r.data(),head=h.data(),v=root?.publicationVersion;
  if(!root||root.scopeKey!==key(s)||!same(root.scope,s)||!integer(v)||v<1||!integer(root.activationEpoch)||root.archived===true||root.deletionLocked===true||!hex(root.publishedDigest)||!integer(root.publishedDraftRevision)||root.publishedDraftRevision<1)throw held('Published configuration unavailable.');
  const pub=(await tx.get(ref.collection('versions').doc('published-'+v))).data(),review=readVisualRuntimeManifest(pub?.graph,pub?.capability,pub?.videoAssets,s);
- if(!pub||pub.kind!=='published_review'||pub.schemaVersion!==1||pub.scopeKey!==key(s)||pub.publicationVersion!==v||pub.sourceDraftRevision!==root.publishedDraftRevision||pub.digest!==root.publishedDigest||![VISUAL_RUNTIME_CAPABILITY,VISUAL_VIDEO_RUNTIME_CAPABILITY].includes(pub.capability)||pub.executionEnabled!==false||pub.publicationEnabled!==false||!review||hash(review.graph)!==pub.digest)throw held('Published configuration integrity needs review.');
+ if(!pub||pub.kind!=='published_review'||pub.schemaVersion!==1||pub.scopeKey!==key(s)||pub.publicationVersion!==v||pub.sourceDraftRevision!==root.publishedDraftRevision||pub.digest!==root.publishedDigest||![VISUAL_RUNTIME_CAPABILITY,VISUAL_VIDEO_RUNTIME_CAPABILITY,VISUAL_CRM_RUNTIME_CAPABILITY].includes(pub.capability)||pub.executionEnabled!==false||pub.publicationEnabled!==false||!review||hash(review.graph)!==pub.digest)throw held('Published configuration integrity needs review.');
  if(pub.capability===VISUAL_VIDEO_RUNTIME_CAPABILITY){if(pub.runtimeDigest!==review.runtimeDigest||root.publishedRuntimeDigest!==review.runtimeDigest)throw held('Published video pin integrity needs review.');}else if(pub.runtimeDigest!==undefined||root.publishedRuntimeDigest!==undefined)throw held('Unexpected video pin.');
  if(head&&(!same(head.scope,s)||head.schema!==1||head.mode!=='visual_graph_v1'||typeof head.enabled!=='boolean'||!integer(head.epoch)||!uuid(head.workflowId)||!integer(head.version)||head.version<1||!hex(head.digest)))throw held('Line runtime state needs review.');
  const isSelected=!!head&&head.workflowId===w,consistent=root.activationState==='active'?isSelected&&head!.enabled===true&&root.activeVersion===head!.version&&root.activationEpoch===head!.epoch&&root.publicationVersion===head!.version&&root.publishedDigest===head!.digest&&root.publishedRuntimeDigest===head!.runtimeDigest:root.activationState==='off'&&root.activeVersion===null&&!(isSelected&&head!.enabled);
@@ -44,6 +46,14 @@ export async function readVisualRuntimeStatus(db:Firestore,uid:string,role:strin
   const {root,head,pub,review,isSelected}=await selected(db,tx,uid,role,s,w);
   if(expectedVersion!==undefined&&(root.publicationVersion!==expectedVersion||pub.digest!==expectedDigest))throw held('Published configuration changed. Reopen review.');
   const reasons:string[]=[];
+  if(pub.capability===VISUAL_CRM_RUNTIME_CAPABILITY){
+   const [legacyCrm,legacyOrder]=await Promise.all([tx.get(db.doc('whatsappWorkflowRuntime/crmLead')),tx.get(db.doc('whatsappWorkflowRuntime/adInquiryEvidence'))]);
+   const off=legacyCrm.exists&&legacyCrm.get('enabled')===false&&legacyOrder.get('enabled')===false&&legacyOrder.get('prepaidEnabled')===false;
+   const configured=isSelected&&head?.enabled===true&&head.executionScope==='crm_internal_only';
+   const activeActor=configured&&(await tx.get(db.doc('users/'+head!.activatedBy))).data();
+   const crmExecutionEnabled=VISUAL_CRM_INTERNAL_RUNTIME_ENABLED&&configured&&off&&!!activeActor&&activeActor.status==='active'&&activeActor.role==='super_admin';
+   return {workflowId:w,publicationVersion:root.publicationVersion,publishedDraftRevision:root.publishedDraftRevision,publishedDigest:pub.digest,lineEpoch:head?.epoch??0,storedState:isSelected&&head?.enabled?'configured_active':'off',lineOccupied:head?.enabled===true,activeVersion:isSelected&&head?.enabled?head.version:null,runtimeEnabled:false,activationAvailable:false,deactivationAvailable:false,crmExecutionEnabled,crmActivationAvailable:role==='super_admin'&&VISUAL_CRM_INTERNAL_RUNTIME_ENABLED&&off&&head?.enabled!==true&&root.draftRevision===root.publishedDraftRevision,crmDeactivationAvailable:role==='super_admin'&&configured,reasons:['Internal CRM only. No customer messages.',...(!off?['Legacy CRM or ordering is not confirmed OFF.']:[]),...(configured&&!crmExecutionEnabled?['Execution held; stop and review current configuration.']:[])]};
+  }
   if(!releaseAvailable())reasons.push('Live runtime release is OFF.');
   reasons.push('Verified owner-recipient provider proof and explicit pilot authorization are not available in this release.');
   reasons.push('Existing WhatsApp/CRM routing must be reviewed before live activation.');
@@ -53,7 +63,8 @@ export async function readVisualRuntimeStatus(db:Firestore,uid:string,role:strin
  });
 }
 const states=new Set(['queued','send_reserved','sending','waiting_reply','ended','held','send_unknown','accepted']);
-const reasonLabels=new Set(['signed_stop','signed_context_changed','send_time_control_changed','attempt_payload_integrity_changed','provider_acceptance_unknown','provider_binding_conflict','signed_provider_failed','runtime_inactive','media_asset_changed','media_upload_context_changed','media_message_context_changed','media_upload_unknown','media_upload_unverified']);
+const internalOutcomes=new Set(['created_assigned','created_unassigned','existing_lead','already_processed','processed','ignored','unsupported_mobile','identity_review_required','sequence_review_required','signed_context_changed']);
+const reasonLabels=new Set(['crm_internal_held','signed_stop','signed_context_changed','send_time_control_changed','attempt_payload_integrity_changed','provider_acceptance_unknown','provider_binding_conflict','signed_provider_failed','runtime_inactive','media_asset_changed','media_upload_context_changed','media_message_context_changed','media_upload_unknown','media_upload_unverified']);
 const nodeId=(x:unknown)=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(x);
 export async function readVisualRunLogs(db:Firestore,uid:string,role:string,s:Scope,w:string,beforeId:string|null){
  check(uid,role,s,w);if(beforeId!==null&&!hex(beforeId))throw invalid();
@@ -63,7 +74,7 @@ export async function readVisualRunLogs(db:Firestore,uid:string,role:string,s:Sc
   const page=await tx.get(query.limit(51)),docs=page.docs.slice(0,50);
   const rows=docs.map(doc=>{
    const d=doc.data();if(!hex(doc.id)||d.schema!==1||d.scopeKey!==key(s)||d.workflowId!==w||!integer(d.version)||d.version<1||!integer(d.epoch)||d.epoch<1||!states.has(d.state)||!nodeId(d.nodeId)||!integer(d.events)||!integer(d.attempts)||!integer(d.accepted)||d.accepted>d.attempts||millis(d.updatedAt)===null||millis(d.createdAt)===null||d.reason!==null&&!reasonLabels.has(d.reason))throw held('Run log integrity needs review.');
-   return {runId:doc.id,publicationVersion:d.version,activationEpoch:d.epoch,state:d.state,lastNodeId:d.nodeId,events:d.events,attempts:d.attempts,accepted:d.accepted,reason:d.reason,startedAtMs:millis(d.createdAt),updatedAtMs:millis(d.updatedAt),currentActivation:head?.enabled===true&&head.workflowId===w&&head.epoch===d.epoch&&releaseAvailable()};
+   return {runId:doc.id,publicationVersion:d.version,activationEpoch:d.epoch,state:d.state,lastNodeId:d.nodeId,events:d.events,attempts:d.attempts,accepted:d.accepted,reason:d.reason,...(typeof d.internalOutcome==='string'&&internalOutcomes.has(d.internalOutcome)?{internalOutcome:d.internalOutcome}:{}),startedAtMs:millis(d.createdAt),updatedAtMs:millis(d.updatedAt),currentActivation:head?.enabled===true&&head.workflowId===w&&head.epoch===d.epoch&&(releaseAvailable()||VISUAL_CRM_INTERNAL_RUNTIME_ENABLED&&head.executionScope==='crm_internal_only')};
   });
   return {workflowId:w,rows,nextBeforeId:page.size>50?docs.at(-1)!.id:null,runtimeEnabled:false};
  });
