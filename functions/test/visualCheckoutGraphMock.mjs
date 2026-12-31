@@ -1,0 +1,19 @@
+import assert from 'node:assert/strict';import {appendFileSync,readFileSync} from 'node:fs';import {defaultAddressForm,buildAddressFlowSchema} from '../lib/whatsapp/visualAddressForm.js';
+if(process.env.VISUAL_OWNER_GRAPH_MOCK!=='1'||process.env.GCLOUD_PROJECT!=='demo-visual-checkout-transport'||!process.env.VISUAL_OWNER_TRACE)throw Error('Synthetic visual address transport only');
+const real=globalThis.fetch,flow='123456789',account='1024692244044681',schema=buildAddressFlowSchema({...defaultAddressForm(),providerFlowId:flow}),cdn=id=>'https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid='+id+'&hash=fixture';
+const trace=()=>{try{return readFileSync(process.env.VISUAL_OWNER_TRACE,'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);}catch{return [];}};
+const rows=()=>[{id:flow,name:'Synthetic address form',status:'PUBLISHED',schema},...trace().filter(x=>x.kind==='create').map(x=>({...x,status:trace().some(p=>p.kind==='publish'&&p.id===x.id)?'PUBLISHED':'DRAFT'}))];
+const add=x=>appendFileSync(process.env.VISUAL_OWNER_TRACE,JSON.stringify(x)+'\n');
+globalThis.fetch=async(input,init)=>{
+ const u=new URL(typeof input==='string'||input instanceof URL?input:input.url);
+ if(u.hostname==='lookaside.fbsbx.com'){const id=u.searchParams.get('mid'),row=rows().find(x=>x.id===id);assert.ok(row);assert.equal(u.href,cdn(id));assert.equal(init?.method,'GET');assert.equal(new Headers(init?.headers).get('Authorization'),null);add({kind:'asset'});return Response.json(trace().some(x=>x.kind==='drift')?{...row.schema,version:'7.2'}:row.schema);}
+ if(u.hostname!=='graph.facebook.com')return real(input,init);
+ assert.equal(u.protocol,'https:');assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer synthetic-fixture');
+ if(u.pathname==='/v27.0/'+account+'/flows'){if(init?.method==='GET')return Response.json({data:rows().map(({id,name,status})=>({id,name,status}))});assert.equal(init?.method,'POST');assert.equal(init.body.get('publish'),'false');assert.equal(init.body.get('categories'),'["OTHER"]');const name=init.body.get('name');assert.match(name,/^WELLWITH_Address_[a-f0-9]{32}$/);assert.ok(!rows().some(x=>x.name===name));const body=JSON.parse(init.body.get('flow_json'));const id=String(223456789+trace().filter(x=>x.kind==='create').length);add({kind:'create',id,name,schema:body});if(trace().some(x=>x.kind==='simulate_lost_create'))throw Error('Synthetic lost create response');return Response.json({id});}
+ const row=rows().find(x=>u.pathname==='/v27.0/'+x.id||u.pathname==='/v27.0/'+x.id+'/assets'||u.pathname==='/v27.0/'+x.id+'/publish');
+ if(row&&u.pathname.endsWith('/publish')){assert.equal(init?.method,'POST');assert.equal(row.status,'DRAFT');add({kind:'publish',id:row.id});if(trace().some(x=>x.kind==='simulate_lost_publish'))throw Error('Synthetic lost publish response');return Response.json({success:true});}
+ if(row&&u.pathname.endsWith('/assets')){assert.equal(init?.method,'GET');return Response.json({data:[{asset_type:'FLOW_JSON',download_url:cdn(row.id)}]});}
+ if(row){assert.equal(init?.method,'GET');return Response.json({id:row.id,name:row.name,status:row.status,json_version:'7.3',whatsapp_business_account:{id:account},validation_errors:[],health_status:{can_send_message:row.status==='PUBLISHED'?'AVAILABLE':'BLOCKED'}});}
+ if(u.pathname==='/v27.0/999/messages'){assert.equal(init?.method,'POST');const wire=JSON.parse(init.body);assert.equal(wire.to,'919000000001');assert.equal(wire.type,'interactive');assert.match(wire.biz_opaque_callback_data,/^ww-visual-v1:[a-f0-9]{64}$/);const count=trace().filter(x=>x.kind==='message').length,wamid='wamid.syntheticVisualAddress'+(count+1);add({kind:'message',wire,wamid});return Response.json({contacts:[{wa_id:wire.to}],messages:[{id:wamid}]});}
+ throw Error('Unexpected blocked provider path '+u.pathname);
+};

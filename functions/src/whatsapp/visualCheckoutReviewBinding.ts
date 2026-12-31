@@ -18,12 +18,12 @@ const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{
 const pos=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0;
 type Run={scope:Scope;workflowId:string;version:number;epoch:number;runId:string;runtimeDigest:string;conversationId:string;waIdHash:string;ownerChallengeId:string;ownerProofDigest:string};
 export type PreparedAddressReview=Run&{schema:1;address:SubmittedAddress;addressDigest:string;customerId:string;leadId:string;expiresAtMs:number};
-export type PrivateQuoteReview=Run&{schema:1;productId:string;quantity:number;paymentMode:CheckoutMode;quoteDigest:string;addressEventId:string;addressDigest:string;confirmNonceHash:string};
+export type PrivateQuoteReview=Run&{schema:1;productId:string;quantity:number;paymentMode:CheckoutMode;customerId:string;leadId:string;expiresAtMs:number;quoteDigest:string;addressEventId:string;addressDigest:string;confirmNonceHash:string};
 const sameRun=(r:Run)=>({scope:r.scope,workflowId:r.workflowId,version:r.version,epoch:r.epoch,runId:r.runId,runtimeDigest:r.runtimeDigest,conversationId:r.conversationId,waIdHash:r.waIdHash,ownerChallengeId:r.ownerChallengeId,ownerProofDigest:r.ownerProofDigest});
 const valid=(r:Run,waId:string)=>r?.scope?.accountId==='1024692244044681'&&/^[1-9]\d{0,31}$/.test(r.scope.phoneNumberId)&&/^91[6-9]\d{9}$/.test(waId)&&r.conversationId===hash(r.scope.phoneNumberId+':'+waId)&&r.waIdHash===hash(waId)&&uuid(r.workflowId)&&pos(r.version)&&pos(r.epoch)&&hex(r.runId)&&hex(r.runtimeDigest)&&hex(r.ownerChallengeId)&&hex(r.ownerProofDigest);
 const money=(p:number)=>'₹'+(p/100).toLocaleString('en-IN',{minimumFractionDigits:p%100?2:0,maximumFractionDigits:2});
 export async function prepareVisualCheckoutReview(db:Firestore,tx:Transaction,input:{run:Run;waId:string;eventId:string;eventAtMs:number;expiresAtMs:number;now:number;address:SubmittedAddress;addressDigest:string;config:unknown}){
- const {run,waId,eventId,eventAtMs,expiresAtMs,now,address}=input,c=parseCheckoutQuote(input.config);
+ const {run,waId,eventId,eventAtMs,expiresAtMs,now}=input,c=parseCheckoutQuote(input.config),raw=input.address,address=raw&&{name:raw.name,address:raw.address,city:raw.city,state:raw.state,pincode:raw.pincode,quantity:raw.quantity,mobile:raw.mobile};
  if(!valid(run,waId)||!hex(eventId)||!pos(eventAtMs)||!pos(now)||eventAtMs>now||now-eventAtMs>300000||!pos(expiresAtMs)||expiresAtMs<=now||expiresAtMs-eventAtMs>15*60000||!c?.productId||!address||digest(address)!==input.addressDigest||address.mobile!==waId.slice(-10)||!Number.isSafeInteger(address.quantity)||address.quantity<1||address.quantity>20)return null;
  const leadLink=(await tx.get(db.doc('whatsappWorkflowLeadLinks/'+hash(address.mobile)))).data(),leadId=leadLink?.leadId;
  if(!id(leadId))return null;const lead=(await tx.get(db.doc('leads/'+leadId))).data(),customerId=lead?.customerId;
@@ -34,7 +34,7 @@ export async function prepareVisualCheckoutReview(db:Firestore,tx:Transaction,in
  const item=q.lines[0],body='Order review / ಆರ್ಡರ್ ಪರಿಶೀಲನೆ\n'+item.name+' × '+item.quantity+'\n'+(q.shippingPaise?'Delivery / ವಿತರಣೆ: '+money(q.shippingPaise)+'\n':'')+'Total / ಒಟ್ಟು: '+money(q.totalPaise)+'\n'+(q.paymentMode==='cod'?'Pay now / ಈಗ ಪಾವತಿ: ₹0\nPay on delivery / ತಲುಪಿದಾಗ ಪಾವತಿ: '+money(q.collectiblePaise):'Online payment / ಆನ್‌ಲೈನ್ ಪಾವತಿ: '+money(q.totalPaise))+'\nDelivery details confirmed / ವಿಳಾಸ ದೃಢೀಕರಿಸಲಾಗಿದೆ';
  if(body.length>1024||/[\x00-\x08\x0b-\x1f\x7f]/.test(body)||body.includes('{{')||body.includes('}}'))return null;
  const provenance=sameRun(run),addressReview:PreparedAddressReview={...provenance,schema:1,address:{name:address.name,address:address.address,city:address.city,state:address.state,pincode:address.pincode,quantity:address.quantity,mobile:address.mobile},addressDigest:input.addressDigest,customerId,leadId,expiresAtMs};
- const quoteReview={...provenance,schema:1 as const,productId:c.productId,quantity:address.quantity,paymentMode:c.paymentMode,quoteDigest:q.quoteDigest,addressEventId:eventId,addressDigest:input.addressDigest};
+ const quoteReview={...provenance,schema:1 as const,productId:c.productId,quantity:address.quantity,paymentMode:c.paymentMode,customerId,leadId,expiresAtMs,quoteDigest:q.quoteDigest,addressEventId:eventId,addressDigest:input.addressDigest};
  return {addressReview,quoteReview,body,buttons:[{id:'confirm_order',title:'Confirm Order'},{id:'edit_address',title:'Edit Address'},{id:'main_menu',title:'Main Menu'}]};
 }
 export function bindVisualCheckoutQuote(review:Omit<PrivateQuoteReview,'confirmNonceHash'>,choices:ChoiceProof[]):PrivateQuoteReview|null{
