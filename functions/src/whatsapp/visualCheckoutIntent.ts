@@ -142,16 +142,16 @@ export async function rehearseVisualCheckoutCapture(db:Firestore,reference:strin
  * No new callable or scheduler; the caller supplies its existing transaction
  * guard for the exact admitted current control event. Financial provenance
  * and immutable current credential/account are independently rechecked. */
-type ContinuationAction={reference:string;jobId:string;messageId:string;scope:Scope;conversationId:string;waId:string;action:'resume'|'switch';currentActivation:CustomerCheckoutActivation};
+type ContinuationAction={reference:string;fingerprint:string;jobId:string;messageId:string;scope:Scope;conversationId:string;waId:string;action:'resume'|'switch';currentActivation:CustomerCheckoutActivation};
 type ContinuationProvider=Pick<VisualCheckoutProvider,'link'>&{cancel(id:string):Promise<unknown>};
 type ContinuationGuard=(tx:Transaction)=>Promise<boolean>;
 type ContinuationResult={state:'pending';reference:string;url:string;totalPaise:number}|{state:'closed_unpaid'|'captured'|'held';reference:string};
 export async function processVisualCheckoutContinuation(db:Firestore,a:ContinuationAction,provider:ContinuationProvider,keyId:string,guard:ContinuationGuard,clock:()=>number=Date.now):Promise<ContinuationResult>{
  const held={state:'held' as const,reference:a.reference};
- if(!customerVisualCheckoutFinancialDb(db)||!validVisualCheckoutReference(a.reference)||!validHash(a.jobId)||!validHash(a.messageId)||!validHash(a.currentActivation?.activationProofDigest)||!['resume','switch'].includes(a.action)||a.conversationId!==hash(a.scope.phoneNumberId+':'+a.waId))return held;
+ if(!customerVisualCheckoutFinancialDb(db)||!validVisualCheckoutReference(a.reference)||!validHash(a.fingerprint)||!validHash(a.jobId)||!validHash(a.messageId)||!validHash(a.currentActivation?.activationProofDigest)||!['resume','switch'].includes(a.action)||a.conversationId!==hash(a.scope.phoneNumberId+':'+a.waId))return held;
  const ref=db.doc(INTENTS+'/'+a.reference),read=async(tx:Transaction)=>{
   const p=(await tx.get(ref)).data() as Intent|undefined;
-  if(!p||!intentOkay(p,a.reference)||p.confirmation.executionScope!==CUSTOMER_CHECKOUT_EXECUTION_SCOPE||!providerKeyMatches(p,keyId)||p.confirmation.conversationId!==a.conversationId||p.confirmation.waId!==a.waId||p.confirmation.scope.accountId!==a.scope.accountId||p.confirmation.scope.phoneNumberId!==a.scope.phoneNumberId||p.merchantAccountId!==a.currentActivation.merchantAccountId||p.keyBindingDigest!==a.currentActivation.keyBindingDigest||!validHash(p.sendWamidHash)||!p.linkId||!p.url||!await immutableCustomerActivation(db,tx,p)||!await guard(tx))return null;
+  if(!p||!intentOkay(p,a.reference)||p.fingerprint!==a.fingerprint||p.confirmation.executionScope!==CUSTOMER_CHECKOUT_EXECUTION_SCOPE||!providerKeyMatches(p,keyId)||p.confirmation.conversationId!==a.conversationId||p.confirmation.waId!==a.waId||p.confirmation.scope.accountId!==a.scope.accountId||p.confirmation.scope.phoneNumberId!==a.scope.phoneNumberId||p.merchantAccountId!==a.currentActivation.merchantAccountId||p.keyBindingDigest!==a.currentActivation.keyBindingDigest||!validHash(p.sendWamidHash)||!p.linkId||!p.url||!await immutableCustomerActivation(db,tx,p)||!await guard(tx))return null;
   const head=(await tx.get(db.doc('automationWorkflowRuntime/'+customerCheckoutScopeKey(a.scope)))).data(),active=await readCurrentCustomerCheckoutActivation(db,tx,a.scope,head,clock());if(!active||active.activationProofDigest!==a.currentActivation.activationProofDigest||active.merchantAccountId!==p.merchantAccountId||active.keyBindingDigest!==p.keyBindingDigest||p.state==='closed_unpaid'&&!await readVerifiedVisualUnpaidClosure(db,tx,p as any))return null;
   return p;
  };

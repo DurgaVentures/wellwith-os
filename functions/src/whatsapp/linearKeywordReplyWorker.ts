@@ -15,7 +15,7 @@ import {onDocumentCreated} from 'firebase-functions/v2/firestore';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 import {LINEAR_KEYWORD_EXECUTION_ENABLED,dispatchLinearKeywordReply} from './linearWorkflowRuntime.js';
 import {sendCtwaServiceReply} from './ctwaReplyWorker.js';
-import {VISUAL_SIGNED_PLANNING_ENABLED,VISUAL_SIGNED_DISPATCH_ENABLED,dispatchVisualSignedReply,dispatchVisualCheckoutJob} from './visualSignedWorkflowRuntime.js';
+import {VISUAL_SIGNED_PLANNING_ENABLED,VISUAL_SIGNED_DISPATCH_ENABLED,dispatchVisualSignedReply,dispatchVisualCheckoutJob,dispatchVisualCheckoutContinuationJob,VISUAL_CHECKOUT_CONTINUATION_CAPABILITY} from './visualSignedWorkflowRuntime.js';
 import {uploadReviewedWorkflowVideo} from './visualWorkflowVideoAsset.js';
 import {dispatchVisualCrmInternal} from './visualCrmRuntime.js';
 import {VISUAL_CRM_RUNTIME_CAPABILITY} from './visualCrmCapability.js';
@@ -27,6 +27,7 @@ export const dispatchQueuedLinearKeywordReply=onDocumentCreated({document:'whats
  if(data?.schema===2&&data.mode==='visual_graph_v1'){
   if(data.internalCapability===VISUAL_CHECKOUT_ACK_CAPABILITY){const line=phone.value().trim();await dispatchVisualCheckoutAcknowledgement(getFirestore(),event.params.jobId,{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:line},token.value());return;}
   if(data.internalCapability===VISUAL_CRM_RUNTIME_CAPABILITY){const line=phone.value().trim();await dispatchVisualCrmInternal(getFirestore(),event.params.jobId,{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:line});return;}
+  if(data.internalCapability===VISUAL_CHECKOUT_CONTINUATION_CAPABILITY){const db=getFirestore();if(data.executionScope!==CUSTOMER_CHECKOUT_EXECUTION_SCOPE||!visualCheckoutCustomerRuntimeAvailable(db))return;const line=phone.value().trim(),scope={accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:line},keyId=razorpayKey.value(),gateway=razorpayVisualCheckoutLinkProvider(keyId,razorpaySecret.value(),fetch);await dispatchVisualCheckoutContinuationJob(db,event.params.jobId,scope,{...gateway,send:({waId,url,totalPaise})=>sendVisualCheckoutPaymentLink(line,waId,url,totalPaise,token.value(),fetch),text:(waId,body)=>sendCtwaServiceReply(line,{messaging_product:'whatsapp',recipient_type:'individual',to:waId,type:'text',text:{body,preview_url:false}},token.value())},keyId);return;}
   if(data.internalCapability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY){const db=getFirestore(),customer=data.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE;if(customer?!visualCheckoutCustomerRuntimeAvailable(db):!visualCheckoutRuntimeAvailable(db))return;if(!customer)assertVisualCheckoutDemoDb(db);const line=phone.value().trim(),scope={accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:line},keyId=customer?razorpayKey.value():'rzp_live_synthetic_fixture',secret=customer?razorpaySecret.value():'synthetic-fixture';const gateway=razorpayVisualCheckoutLinkProvider(keyId,secret,fetch);await dispatchVisualCheckoutJob(db,event.params.jobId,scope,{...gateway,send:({waId,url,totalPaise})=>sendVisualCheckoutPaymentLink(line,waId,url,totalPaise,token.value(),fetch)},Date.now,customer?keyId:undefined);return;}
   if(!VISUAL_OWNER_PILOT_RELEASE_ENABLED&&!visualCheckoutCustomerRuntimeAvailable(getFirestore()))return;
   const line=phone.value().trim(),scope={accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:line};

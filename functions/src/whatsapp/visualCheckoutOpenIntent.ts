@@ -14,18 +14,22 @@ export async function readVerifiedVisualUnpaidClosure(db:Firestore,tx:Transactio
  if(!d||d.schema!==1||d.reference!==v.reference||d.fingerprint!==v.fingerprint||d.linkId!==v.linkId||d.keyBindingDigest!==v.keyBindingDigest||d.merchantAccountId!==v.merchantAccountId||d.totalPaise!==v.quote?.totalPaise||d.expiresAtMs!==v.expiresAtMs||!['expired','cancelled'].includes(d.status)||!Number.isSafeInteger(d.providerTerminalAtMs)||!Number.isSafeInteger(d.verifiedAtMs)||d.providerTerminalAtMs>d.verifiedAtMs+60000||d.status==='expired'&&d.providerTerminalAtMs<d.expiresAtMs||!/^[a-f0-9]{64}$/.test(d.actionJobId)||!/^[a-f0-9]{64}$/.test(d.actionMessageId)||visualUnpaidClosureDigest(d)!==v.unpaidClosureId)return false;
  return true;
 }
-export async function inspectOpenVisualPayment(db:Firestore,tx:Transaction,i:{scope:{accountId:string;phoneNumberId:string};conversationId:string;waId:string;excludeReference?:string}):Promise<OpenPaymentState>{
- if(!/^91[6-9]\d{9}$/.test(i.waId)||i.scope.accountId!=='1024692244044681'||!/^[1-9]\d{0,31}$/.test(i.scope.phoneNumberId)||i.conversationId!==hash(i.scope.phoneNumberId+':'+i.waId))return 'review';
+type OpenPaymentInput={scope:{accountId:string;phoneNumberId:string};conversationId:string;waId:string;excludeReference?:string};
+export type OpenPaymentDetail={state:'clear'|'review'}|{state:'pending';reference:string;fingerprint:string;providerState:string};
+export async function inspectOpenVisualPaymentDetail(db:Firestore,tx:Transaction,i:OpenPaymentInput):Promise<OpenPaymentDetail>{
+ if(!/^91[6-9]\d{9}$/.test(i.waId)||i.scope.accountId!=='1024692244044681'||!/^[1-9]\d{0,31}$/.test(i.scope.phoneNumberId)||i.conversationId!==hash(i.scope.phoneNumberId+':'+i.waId))return {state:'review'};
  const q=await tx.get(db.collection('automationVisualCheckoutIntents').where('confirmation.conversationId','==',i.conversationId).limit(101));
- if(q.size>100)return 'review';
- let pending=0;
- for(const d of q.docs){const v=d.data(),c=v.confirmation;if(v.schema!==1||!/^wwv_[a-f0-9]{30}$/.test(d.id)||v.reference!==d.id||c?.conversationId!==i.conversationId||c.waId!==i.waId||c.scope?.accountId!==i.scope.accountId||c.scope?.phoneNumberId!==i.scope.phoneNumberId)return 'review';if(d.id===i.excludeReference)continue;
-  if(v.state==='closed_unpaid'){if(!await readVerifiedVisualUnpaidClosure(db,tx,v))return 'review';continue;}
-  if(settled.has(v.state)){if(!/^[a-f0-9]{64}$/.test(String(v.captureReceiptId??''))||typeof v.paymentId!=='string'||typeof v.linkId!=='string')return 'review';const receipt=await tx.get(db.doc('whatsappPaymentLinkCaptureReceipts/'+v.captureReceiptId));if(!receipt.exists||receipt.get('reference')!==d.id||receipt.get('outcome')!=='capture_applied'||receipt.get('paymentId')!==v.paymentId||receipt.get('linkId')!==v.linkId)return 'review';continue;}
-  if(!open.has(v.state))return 'review';pending++;
+ if(q.size>100)return {state:'review'};
+ let pending:Extract<OpenPaymentDetail,{state:'pending'}>|null=null;
+ for(const d of q.docs){const v=d.data(),c=v.confirmation;if(v.schema!==1||!/^wwv_[a-f0-9]{30}$/.test(d.id)||v.reference!==d.id||c?.conversationId!==i.conversationId||c.waId!==i.waId||c.scope?.accountId!==i.scope.accountId||c.scope?.phoneNumberId!==i.scope.phoneNumberId)return {state:'review'};if(d.id===i.excludeReference)continue;
+  if(v.state==='closed_unpaid'){if(!await readVerifiedVisualUnpaidClosure(db,tx,v))return {state:'review'};continue;}
+  if(settled.has(v.state)){if(!/^[a-f0-9]{64}$/.test(String(v.captureReceiptId??''))||typeof v.paymentId!=='string'||typeof v.linkId!=='string')return {state:'review'};const receipt=await tx.get(db.doc('whatsappPaymentLinkCaptureReceipts/'+v.captureReceiptId));if(!receipt.exists||receipt.get('reference')!==d.id||receipt.get('outcome')!=='capture_applied'||receipt.get('paymentId')!==v.paymentId||receipt.get('linkId')!==v.linkId)return {state:'review'};continue;}
+  if(!open.has(v.state)||pending||!/^[a-f0-9]{64}$/.test(String(v.fingerprint??'')))return {state:'review'};pending={state:'pending',reference:d.id,fingerprint:v.fingerprint,providerState:v.state};
  }
- return pending===0?'clear':pending===1?'pending':'review';
+ return pending??{state:'clear'};
 }
+
+export async function inspectOpenVisualPayment(db:Firestore,tx:Transaction,i:OpenPaymentInput):Promise<OpenPaymentState>{return (await inspectOpenVisualPaymentDetail(db,tx,i)).state;}
 
 /** A shared deterministic transaction lock serializes confirmation writes
  * across prepaid and COD without relying only on a query phantom check.
