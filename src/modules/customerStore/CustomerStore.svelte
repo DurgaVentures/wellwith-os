@@ -653,7 +653,7 @@
     {#if cartItems.length===0}
       <section class="cart-empty-editorial"><div class="empty-orbit" aria-hidden="true"><span>W</span></div><h2>Your cart is empty</h2><p>Add your favourite products to get started.</p><button class="cart-primary" onclick={()=>navigateStore('shop')}>Browse products <span>→</span></button></section>
     {:else}
-      <div class="cart-count-line"><span>Prices shown in INR</span></div>{#if newYearSelected}<section class="new-year-banner" aria-label="New Year checkout"><strong>One-time New Year offer</strong><p>{#if newYearReady&&newYearOffer}One bottle ₹700 · FREE {newYearOffer.giftName} · FREE home delivery{:else}Offer expired or needs review. No new offer payment can be started.{/if}</p><small>Online payment only. Ends midnight IST, 1 January.</small><button class="quiet" onclick={()=>newYearSelected=false}>Use normal price instead</button></section>{/if}
+      <div class="cart-count-line"><span>Prices shown in INR</span></div>{#if newYearSelected}<section class="new-year-banner" aria-label="New Year checkout"><strong>One-time New Year offer</strong><p>{#if newYearReady&&newYearOffer}One bottle ₹700 · One FREE gift · FREE home delivery{:else}Offer expired or needs review. No new offer payment can be started.{/if}</p><small>Online payment only. Ends midnight IST, 1 January.</small><button class="quiet" onclick={()=>newYearSelected=false}>Use normal price instead</button></section>{/if}
       <div class="checkout-layout cart-editorial-layout"><section class="cart-items cart-editorial-items">
         <div class="cart-section-heading"><h2>Items</h2><span>{cartItems.length} {cartItems.length===1?'product':'products'}</span></div>
         {#each cartItems as p}
