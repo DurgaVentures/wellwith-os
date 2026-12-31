@@ -20,3 +20,11 @@ test('missing branches and incorrect stage mapping are rejected',()=>{
  assert.ok(validateGraph(parseGraph(g)).some(s=>s.includes('matching verified')));
 });
 test('legacy individual order trigger keeps its single next port',()=>{const g=buildOrderLifecycleDraft();g.nodes[0].data.config.to='delivered';assert.deepEqual(ports(g.nodes[0]),['next']);});
+
+test('every existing runtime capability rejects the draft-only lifecycle graph',async()=>{
+ const {reviewVisualRuntime}=await import('../lib/whatsapp/automationWorkflowPublication.js');
+ for(const capability of ['visual_text_buttons_v1','visual_text_buttons_mp4_v2','visual_text_buttons_address_v3','visual_checkout_v1','visual_crm_assign_followup_v1']){
+  const r=reviewVisualRuntime(buildOrderLifecycleDraft(),capability);
+  assert.equal(r.executionEnabled,false); assert.ok(r.issues.length>0,capability);
+ }
+});

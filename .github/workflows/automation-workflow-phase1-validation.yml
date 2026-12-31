@@ -8,6 +8,8 @@ on:
       - 'tests/automation-workflow-*.browser.mjs'
       - 'tests/workflow-editor-stability.browser.mjs'
       - 'functions/test/automationWorkflow*'
+      - 'functions/src/whatsapp/orderLifecycleCanvasModel.ts'
+      - 'functions/test/orderLifecycleCanvasModel.test.mjs'
       - 'firestore.indexes.json'
       - 'package-lock.json'
       - '.github/workflows/automation-workflow-phase1-validation.yml'
@@ -29,7 +31,7 @@ jobs:
       - run: npm run check
       - run: npm --prefix functions install --no-audit --no-fund
       - run: npm --prefix functions run build
-      - run: node --test functions/test/automationWorkflowModel.test.mjs functions/test/automationWorkflowPhase11.test.mjs tests/automation-workflow-index-readiness.test.mjs
+      - run: node --test functions/test/automationWorkflowModel.test.mjs functions/test/automationWorkflowPhase11.test.mjs functions/test/orderLifecycleCanvasModel.test.mjs tests/automation-workflow-index-readiness.test.mjs
       - run: npx firebase emulators:exec --project demo-automation-workflow-phase1 --only firestore "node --test functions/test/automationWorkflowDrafts.emulator.mjs tests/firestore/automation-workflow-phase1.rules.test.js"
       - run: npm install --no-save --no-package-lock playwright-core@1.51.1
       - run: |
