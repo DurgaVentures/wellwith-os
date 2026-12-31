@@ -1,7 +1,7 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
 import {sealBroadcastSnapshot,canApproveCampaign,beginBroadcastAttempt,applyBroadcastHttpOutcome,applySignedBroadcastStatus,broadcastResultCounts,BROADCAST_RUNTIME_ENABLED,BROADCAST_CAMPAIGN_WRITES_ENABLED,BROADCAST_SEND_TTL_MS,validBroadcastSendWindow} from '../lib/whatsapp/exhibitionBroadcastModel.js';
 import {inspectBroadcastTemplateVariables,mapVerifiedBroadcastVariables} from '../lib/whatsapp/exhibitionBroadcastVariables.js';
-import {EXHIBITION_INSTALL_TEMPLATE} from '../lib/whatsapp/exhibitionInstallTemplateDraft.js';
+import {EXHIBITION_INSTALL_TEMPLATE,NEW_YEAR_EXHIBITION_TEMPLATE} from '../lib/whatsapp/exhibitionInstallTemplateDraft.js';
 const now=Date.parse('2026-12-29T06:00:00Z'),r={mobile:'9000000001',customerId:'fixture',eventId:'event',eventRevision:'a'.repeat(64),eventLabel:'Bangalore Jathre',evidenceDigest:['b'.repeat(64)]};
 const input={uid:'owner',requestId:'request1',templateId:'99',templateName:'wellwith_exhibition_app_install_v1',language:'en',templateDigest:'c'.repeat(64),manifestDigest:'d'.repeat(64),accountId:'123',phoneNumberId:'456',now,recipients:[r]};
 const {campaign,rows}=sealBroadcastSnapshot(input);const review={...campaign,state:'review'},approved={...campaign,state:'approved',approvedAtMs:now,sendUntil:now+BROADCAST_SEND_TTL_MS},fresh={rosterDigest:campaign.rosterDigest,manifestDigest:campaign.manifestDigest,templateDigest:campaign.templateDigest};
@@ -44,3 +44,5 @@ test('immutable approved send window differs from review expiry, no missing, ext
  assert.equal(beginBroadcastAttempt(approved,rows[0],true,approved.sendUntil).state,'held');
  for(const c of [{...approved,approvedAtMs:undefined},{...approved,sendUntil:approved.sendUntil+1},{...approved,approvedAtMs:campaign.expiresAt,sendUntil:campaign.expiresAt+BROADCAST_SEND_TTL_MS}])assert.equal(validBroadcastSendWindow(c,now),false);
 });
+
+test('New Year offer maps only the approved exhibition name variable',()=>{const t={...NEW_YEAR_EXHIBITION_TEMPLATE,status:'APPROVED'};assert.equal(inspectBroadcastTemplateVariables(t,'exhibitions_selected').supported,true);assert.equal(inspectBroadcastTemplateVariables({...t,body:t.body+' {{2}}'},'exhibitions_selected').supported,false);assert.equal(inspectBroadcastTemplateVariables(t,'store').supported,false);const m=mapVerifiedBroadcastVariables(t,'exhibitions_all',[{index:1,source:'exhibition_name'}],'Bangalore Jathre');assert.equal(m.ready,true);assert.ok(m.preview.includes('Bangalore Jathre Exhibition'));});

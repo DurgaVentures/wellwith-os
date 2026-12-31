@@ -1,7 +1,7 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
 import {MM_OWNER_PILOT_ENABLED,reviewOwnerPilotTemplate,sealOwnerPilot,pilotWire,verifyOwnerPilotSeal,sendOwnerPilotCore,matchOwnerPilotCallback,pilotOpaque} from '../lib/whatsapp/marketingMessagesOwnerPilot.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID as accountId} from '../lib/whatsapp/templateSync.js';
-import {EXHIBITION_INSTALL_TEMPLATE as install} from '../lib/whatsapp/exhibitionInstallTemplateDraft.js';
+import {EXHIBITION_INSTALL_TEMPLATE as install,NEW_YEAR_EXHIBITION_TEMPLATE as newYear} from '../lib/whatsapp/exhibitionInstallTemplateDraft.js';
 const line='456',recipient='919123456789',now=1800000000000,event={id:'fixture-exhibition',revision:'e'.repeat(64),label:'Synthetic Jatre'};
 const staticTemplate={id:'1001',name:'fixture_mm_test',language:'en',category:'MARKETING',status:'APPROVED',parameter_format:'POSITIONAL',components:[{type:'BODY',text:'Synthetic owner test. No action required.'}]};
 const installTemplate={id:'1002',name:install.name,language:install.language,category:'MARKETING',status:'APPROVED',parameter_format:'POSITIONAL',components:[{type:'BODY',text:install.body,example:{body_text:[[install.example]]}},{type:'BUTTONS',buttons:[{type:'URL',text:install.buttonText,url:install.url}]}]};
@@ -48,4 +48,12 @@ test('verified image pin only for exact install template; strict header media ID
  assert.equal(verifyOwnerPilotSeal({...s,template:{...t,imageBinding:{...imageBinding,generation:'124'}}},recipient,now),false);
  assert.deepEqual(await sendOwnerPilotCore('mock',s,recipient,()=>now,async()=>{throw Error('not reached');},p.fetcher,async()=>({kind:'unknown'})),{kind:'unknown'});assert.equal(p.calls.filter(c=>c.method==='POST').length,0);
  assert.deepEqual(await sendOwnerPilotCore('mock',s,recipient,()=>now,async(_s,id)=>id==='1003',p.fetcher,async()=>({kind:'ready',id:'1003'})),{kind:'accepted',wamid:'wamid.fixture'});assert.equal(p.calls.filter(c=>c.method==='POST').length,1);
+});
+
+test('New Year offer supports exact exhibition variable, required image and only Order Now quick reply',async()=>{
+ const imageBinding={id:'registered-fixture',recordRevision:'d'.repeat(64),generation:'123',sha256:'e'.repeat(64),mimeType:'image/png',size:68,name:'Offer.png'};
+ const offer={id:'1004',name:newYear.name,language:newYear.language,category:'MARKETING',status:'APPROVED',parameter_format:'POSITIONAL',components:[{type:'HEADER',format:'IMAGE'},{type:'BODY',text:newYear.body},{type:'BUTTONS',buttons:[{type:'QUICK_REPLY',text:'Order Now'}]}]};
+ const p=provider({templates:[installTemplate,offer]});await assert.rejects(reviewOwnerPilotTemplate('mock','1004',event,p.fetcher),/template_image_required/);
+ const t=await reviewOwnerPilotTemplate('mock','1004',event,p.fetcher,imageBinding),sealed=seal(t),wire=pilotWire(sealed,recipient,now,'1003');assert.equal(t.kind,'new_year');assert.equal(wire.route,'marketing_messages');assert.deepEqual(wire.payload.template.components,[{type:'header',parameters:[{type:'image',image:{id:'1003'}}]},{type:'body',parameters:[{type:'text',text:event.label}]},{type:'button',sub_type:'quick_reply',index:'0',parameters:[{type:'payload',payload:'new_year_2027_order_now'}]}]);
+ const wrong={...offer,components:[...offer.components.slice(0,2),{type:'BUTTONS',buttons:[{type:'URL',text:'Order Now',url:'https://example.com/'}]}]};await assert.rejects(reviewOwnerPilotTemplate('mock','1004',event,provider({templates:[wrong]}).fetcher,imageBinding));assert.equal(p.calls.filter(c=>c.method==='POST').length,0);
 });

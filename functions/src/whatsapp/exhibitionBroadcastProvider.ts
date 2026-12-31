@@ -1,7 +1,7 @@
 /** Single-post Graph transport; hard OFF by default and never imported from
  * an untrusted callable. Fresh approved exact catalogue is required in worker. */
 import {BROADCAST_RUNTIME_ENABLED,type Campaign,type RecipientRecord} from './exhibitionBroadcastModel.js';
-import {EXHIBITION_INSTALL_TEMPLATE,exhibitionInstallTemplateCatalogReason,exhibitionInstallTemplatePresentation} from './exhibitionInstallTemplateDraft.js';
+import {EXHIBITION_INSTALL_TEMPLATE,exhibitionTemplateDefinition,exhibitionInstallTemplateCatalogReason,exhibitionInstallTemplatePresentation} from './exhibitionInstallTemplateDraft.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 import {createHash} from 'node:crypto';
 import {broadcastImageDigest,type BroadcastImageBinding} from './exhibitionBroadcastImage.js';
@@ -23,22 +23,24 @@ export async function diagnoseBroadcastTemplate(token:string,fetcher=fetch){
  try{const u=new URL(graph+WHATSAPP_BUSINESS_ACCOUNT_ID+'/message_templates');u.searchParams.set('fields','id,name,status,category,language,components,rejected_reason');u.searchParams.set('limit','100');
  const r=await fetcher(u,{headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(20000)});if(!r.ok)return undefined;return describeBroadcastTemplate(await r.json());}catch{return undefined;}
 }
-export async function readExactBroadcastTemplate(token:string,fetcher=fetch){
+export async function readExactBroadcastTemplate(token:string,fetcher=fetch,selectedId?:string){
  if(!token)throw new BroadcastTemplateReadError('provider_not_configured');
- const u=new URL(graph+WHATSAPP_BUSINESS_ACCOUNT_ID+'/message_templates');u.searchParams.set('name',EXHIBITION_INSTALL_TEMPLATE.name);u.searchParams.set('fields','id,name,language,status,category,components,parameter_format');u.searchParams.set('limit','100');
+ const u=new URL(graph+WHATSAPP_BUSINESS_ACCOUNT_ID+'/message_templates');if(selectedId===undefined)u.searchParams.set('name',EXHIBITION_INSTALL_TEMPLATE.name);else if(!/^\d{1,64}$/.test(selectedId))throw new BroadcastTemplateReadError('provider_exact_template_not_unique');u.searchParams.set('fields','id,name,language,status,category,components,parameter_format');u.searchParams.set('limit','100');
  let r:Response;try{r=await fetcher(u,{headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(20000)});}catch{throw new BroadcastTemplateReadError('provider_catalog_connection_failed');}
  if(!r.ok)throw new BroadcastTemplateReadError(r.status===401||r.status===403?'provider_catalog_access_denied':r.status===429?'provider_catalog_rate_limited':r.status>=500?'provider_catalog_temporarily_unavailable':'provider_catalog_request_rejected');
  let catalog:any;try{catalog=await r.json();}catch{throw new BroadcastTemplateReadError('provider_catalog_invalid');}
- const mismatch=exhibitionInstallTemplateCatalogReason(catalog);if(mismatch)throw new BroadcastTemplateReadError(mismatch,describeBroadcastTemplate(catalog));
- const t=catalog.data.find((x:any)=>x.name===EXHIBITION_INSTALL_TEMPLATE.name&&x.language===EXHIBITION_INSTALL_TEMPLATE.language);
+ const selected=selectedId===undefined?EXHIBITION_INSTALL_TEMPLATE.name:Array.isArray(catalog?.data)&&!catalog?.paging?.next?catalog.data.find((x:any)=>x?.id===selectedId)?.name:null;
+ if(!exhibitionTemplateDefinition(selected))throw new BroadcastTemplateReadError('provider_exact_template_not_unique');
+ const mismatch=exhibitionInstallTemplateCatalogReason(catalog,selected);if(mismatch)throw new BroadcastTemplateReadError(mismatch,describeBroadcastTemplate(catalog));
+ const t=catalog.data.find((x:any)=>x.name===selected&&x.language===exhibitionTemplateDefinition(selected)!.language);if(selectedId!==undefined&&t.id!==selectedId)throw new BroadcastTemplateReadError('provider_exact_template_not_unique');
  const templateDigest=createHash('sha256').update(JSON.stringify([t.id,t.name,t.language,t.category,t.status,t.parameter_format??'POSITIONAL',t.components])).digest('hex');
  // Provider approval/example shape is checked above. The selected image is
  // independently verified and bound by the queue. Meta's sample upload
  // handle and example payload are not sent, can rotate, and must not change
  // the identity of the otherwise identical approved message.
- const presentation=exhibitionInstallTemplatePresentation(catalog)!;
+ const presentation=exhibitionInstallTemplatePresentation(catalog,selected)!;
  const semanticTemplateDigest=createHash('sha256').update(JSON.stringify(['approved-template-presentation-v2',String(t.id),t.name,t.language,t.category,t.status,t.parameter_format??'POSITIONAL',t.components.map((p:any)=>p.type),presentation.headerType,presentation.header,presentation.body,presentation.footer,presentation.buttonLabel,presentation.installationUrl])).digest('hex');
- return {catalog,templateId:String(t.id),templateDigest,semanticTemplateDigest};
+ return {catalog,templateId:String(t.id),templateName:String(t.name),language:String(t.language),presentation,templateDigest,semanticTemplateDigest};
 }
 export function templateDigestForCampaign(provider:Awaited<ReturnType<typeof readExactBroadcastTemplate>>,campaign:Campaign){
  const version=(campaign as Campaign&{templateDigestVersion?:number}).templateDigestVersion;
