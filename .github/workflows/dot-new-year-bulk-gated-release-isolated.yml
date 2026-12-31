@@ -1,0 +1,41 @@
+name: Detached gated bulk control activation proof (synthetic only)
+on:
+  push:
+    branches: [dot/new-year-bulk-gated-release-isolated-20270101]
+permissions:
+  contents: read
+jobs:
+  fixed-queue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm --prefix functions install --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: node --test functions/test/customerCrmSegment.test.mjs functions/test/newYearMarketingProvider.test.mjs functions/test/approvedMarketingDescriptor.test.mjs functions/test/exhibitionBroadcastModel.test.mjs
+      - run: npm ci --no-audit --no-fund
+      - run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18496},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/new-year-queue.json
+          ./node_modules/.bin/firebase emulators:exec --config /tmp/new-year-queue.json --project demo-new-year-audience --only firestore "GCLOUD_PROJECT=demo-new-year-audience node --test functions/test/newYearExhibitionAudience.emulator.mjs"
+      - run: |
+          ./node_modules/.bin/firebase emulators:exec --config /tmp/new-year-queue.json --project demo-customer-master-offer --only firestore "GCLOUD_PROJECT=demo-customer-master-offer node --test functions/test/customerMasterOfferAudience.emulator.mjs"
+      - run: |
+          ./node_modules/.bin/firebase emulators:exec --config /tmp/new-year-queue.json --project demo-reusable-broadcast --only firestore "GCLOUD_PROJECT=demo-reusable-broadcast node --test functions/test/reusableBroadcast.emulator.mjs"
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node tests/whatsapp-reviewed-templates.browser.mjs
