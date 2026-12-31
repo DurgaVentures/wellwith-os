@@ -1,0 +1,17 @@
+name: Detached B exact historical scope preflight
+on:
+  push:
+    branches: ['dot/validation-crm-roster-b-scope']
+permissions:
+  contents: read
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test tests/*scope.test.mjs tests/functions-deploy-serial.test.mjs tests/visual-checkout-runtime-closure-audit.test.mjs
