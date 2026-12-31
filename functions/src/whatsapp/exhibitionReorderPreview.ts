@@ -58,7 +58,8 @@ export async function reviewExhibitionReorder(db:Firestore,uid:string,claim:stri
     const grant=grants[i+j].data() as Grant|undefined,receipt=grant?receiptMap.get(grant.receiptId):undefined;
     const permission=reusableGrantValid(grant,receipt,identity,line);
     // Check prior failures independently of grant, not only among eligible rows.
-    const delivery=await reusablePriorDeliveryAllowed(db,tx,previewCampaign,{recipientHash:rh} as RecipientRecord);
+    const guardAllowed=await reusablePriorDeliveryAllowed(db,tx,previewCampaign,{recipientHash:rh} as RecipientRecord);
+    const delivery=guardAllowed&&(!prior||priorExact)&&(!previous||!!exactPrevious&&['delivered','read'].includes(exactPrevious.get('state')));
     if(!delivery)priorDeliveryHeld++;
     if(!permission)permissionHeld++;
     if(!matched)attributionHeld++;
@@ -69,6 +70,6 @@ export async function reviewExhibitionReorder(db:Firestore,uid:string,claim:stri
     return !!candidate;
    }));policyQualified+=checks.filter(Boolean).length;
   }
-  return {state:'reorder_preview',scope:manifest.audience,events:r.events.filter(e=>selected.has(e.id)).map(e=>({name:e.eventName,startDate:e.startDate,endDate:e.endDate})),aliasVerified:!!scope.physical.aliasReview,attributedUnique:byId.size,activeUnique:identities.length,inactiveOrIdentityHeld,permissionHeld,attributionHeld,priorDeliveryHeld,stopOrHistoryHeld,policyQualified,heldAttributed:byId.size-policyQualified,sendEligible:0,overlap,globalUnattributed:manifest.audience==='exhibitions_all'?r.counts.eventAssignmentPending:null,templateVerified:false,...off};
+  return {state:'reorder_preview',scope:manifest.audience,events:r.events.filter(e=>selected.has(e.id)).map(e=>({name:e.eventName,startDate:e.startDate,endDate:e.endDate})),aliasVerified:!!scope.physical.aliasReview,attributedUnique:byId.size,activeUnique:identities.length,inactiveOrIdentityHeld,permissionHeld,attributionHeld,priorDeliveryHeld,stopOrHistoryHeld,policyQualified,heldAttributed:byId.size-policyQualified,sendEligible:0,overlap,globalUnattributed:manifest.audience==='exhibitions_all'?r.counts.eventAssignmentPending:null,...(manifest.audience==='exhibitions_all'?{crmExhibitionRows:r.counts.crmExhibitionRows,uniqueCandidateNumbers:r.counts.uniqueCandidateNumbers,missingMobile:r.counts.missingMobile,invalidMobile:r.counts.invalidMobile,duplicateMobileRows:r.counts.duplicateMobileRows}:{}),templateVerified:false,...off};
  },{readOnly:true});
 }
