@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
+import {reviewManualAssignment,writeChatAssignment,manualAssignmentOwner} from './crmManualAssignmentProjection.js';
 
 const roles=new Set(['super_admin','owner','manager','marketing']);
 const allowed=(p:any)=>p?.status==='active'&&roles.has(p.role);
@@ -28,6 +29,7 @@ export const assignUnassignedCrmLead=onCall({cors:callableCors,region:'asia-sout
       return {assigned:prior.assigned===true,replayed:true};
     }
     const data=l.data(),stamp=FieldValue.serverTimestamp();
+    if(data?.source==='WhatsApp'&&!manualAssignmentOwner(a.data(),String(request.auth?.token?.role??'')))throw new HttpsError('permission-denied','Owner or Super Admin required for WhatsApp ownership changes.');
     // A skip receipt freezes the old no-op outcome across an uncertain reply;
     // it never touches the lead or assignment history.
     if(!data||data.assignedToUid||['converted','lost'].includes(String(data.stage??'new'))){
@@ -35,7 +37,7 @@ export const assignUnassignedCrmLead=onCall({cors:callableCors,region:'asia-sout
       return {assigned:false,replayed:false};
     }
     const person=(await tx.get(staff)).data();
-    if(!person||person.role!=='telecaller'||person.status!=='active')throw new HttpsError('failed-precondition','Selected telecaller is no longer active.');
+    if(!person||person.status!=='active')throw new HttpsError('failed-precondition','Selected caller is no longer active.');
     if(data.createdAt===undefined||data.createdBy===undefined||typeof data.name!=='string'||!data.name.length||typeof data.mobile!=='string'||!/^\d{10}$/.test(data.mobile)||!['new','contacted','follow_up'].includes(data.stage)||typeof data.estimatedValue!=='number'||!Number.isFinite(data.estimatedValue)||data.estimatedValue<0)throw new HttpsError('failed-precondition','Existing lead validation failed. Review the lead.');
     const cid=data.campaignId;
     if(cid!==undefined&&cid!==''){
@@ -43,10 +45,12 @@ export const assignUnassignedCrmLead=onCall({cors:callableCors,region:'asia-sout
       const campaign=(await tx.get(db.collection('marketingCampaigns').doc(cid))).data();
       if(!campaign||data.campaignCode!==(campaign.campaignCode??'')||data.campaignName!==(campaign.name??''))throw new HttpsError('failed-precondition','Existing campaign changed. Review the lead.');
     }
+    const projected=await reviewManualAssignment(db,tx,l.id,data,'',a.data(),String(request.auth?.token?.role??''),person);
     const name=String(person.displayName||person.name||person.email||'Telecaller');
     const actorName=String(a.data()?.displayName||a.data()?.name||'Team member');
     const history=lead.collection('assignmentHistory').doc(receipt.id);
-    tx.update(lead,{assignedToUid:d.assigneeUid,assignedTo:name,lastAssignmentHistoryId:history.id,updatedAt:stamp,updatedBy:uid});
+    tx.update(lead,{assignedToUid:d.assigneeUid,assignedTo:name,lastAssignmentHistoryId:history.id,updatedAt:stamp,updatedBy:uid,...(projected?{assignedAt:stamp,assignmentSource:FieldValue.delete()}:{})});
+    writeChatAssignment(tx,projected,d.assigneeUid,name,history.id,stamp);
     tx.create(history,{previousAssignedToUid:'',previousAssignedTo:'',newAssignedToUid:d.assigneeUid,newAssignedTo:name,reason,changedBy:uid,changedByName:actorName,changedAt:stamp});
     tx.create(receipt,{uid,digest,assigned:true,createdAt:stamp});
     return {assigned:true,replayed:false};

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type {User} from 'firebase/auth';
   import { takeChatSearch } from './callingDesk';
   import { onMount, tick } from 'svelte';
   import { unavailableMessage, displayReceivedMessage, receivedAttachment, sentTemplateDocument, preferredCustomerName } from './messageDisplay';
@@ -11,7 +12,7 @@
   import WhatsAppSalesDesk from './WhatsAppSalesDesk.svelte';
   import { watchTemplateSignal } from './templateSignal';
   import { httpsCallable } from 'firebase/functions';
-  import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
+  import { collection, limit, onSnapshot, orderBy, query,where } from 'firebase/firestore';
   import { app, auth, db, functions } from '../../services/firebase/client';
   import { getMessaging, getToken, deleteToken, isSupported } from 'firebase/messaging';
 
@@ -37,13 +38,13 @@
   }
   async function resolveNumericNames(){
     if(!functions||!mounted||!online||document.hidden||nameLookupRunning||Date.now()<nameLookupRetryAt||!currentUid||auth?.currentUser?.uid!==currentUid)return;
-    const uid=currentUid;
+    const uid=currentUid,role=currentRole;
     const candidates=conversations.filter(c=>!c.customerName.trim()||/^\+?[\d\s-]+$/.test(c.customerName.trim())).filter(c=>!registeredNames[c.id]||registeredNames[c.id].waId!==c.waId||registeredNames[c.id].expires<=Date.now()).slice(0,12);
     if(!candidates.length)return;
     nameLookupRunning=true;nameLookupRetryAt=Date.now()+10000;
     try{
       const result=await httpsCallable(functions,'manageWhatsAppInbox',{timeout:15000})({action:'resolveCustomerNames',conversations:candidates.map(c=>({id:c.id,waId:c.waId}))});
-      if(!mounted||auth?.currentUser?.uid!==uid||currentUid!==uid)return;
+      if(!mounted||auth?.currentUser?.uid!==uid||currentUid!==uid||currentRole!==role)return;
       const entries=(result.data as {names?:{id:string;waId:string;identityStatus:string;name:string}[]}).names??[];
       for(const entry of entries){
         if(!candidates.some(c=>c.id===entry.id&&c.waId===entry.waId))continue;
@@ -123,7 +124,7 @@
     conversationGeneration++;
     unsubscribeThread?.(); unsubscribeThread = null;
     closeSalesDesk(); resetContextWorkspace(); contextOpen=false; contextRequest++; contextLoading=false; contextError=''; noteDraft='';
-    selected = null; messages = []; notes = []; customerContext = null;
+    selected = null; messages = []; notes = []; customerContext = null;draft='';
     threadLive = false; threadSynced = false; threadFailure = ''; threadRetryAt = 0;
     threadLoading = false; followingLatest = true;
   }
@@ -152,6 +153,9 @@
   let staffMembers = $state<StaffMember[]>([]);
   let currentUid = $state('');
   let currentRole = $state('');
+  const ownerInboxView=$derived(['owner','super_admin'].includes(currentRole));
+  const canSeeConversation=(c:Conversation)=>ownerInboxView||!!currentUid&&c.assignedToUid===currentUid;
+  let ownershipPending=$state<{requestId:string;conversationId:string;assigneeUid:string;previousUid:string;previousName:string}|null>(null);
   let salesDeskOpen=$state(false), salesDeskDialog:HTMLDialogElement|undefined=$state();
   const canOpenSalesDesk=$derived(!!currentUid && ['owner','super_admin','manager','telecaller'].includes(currentRole));
   $effect(()=>{if(selected&&canOpenSalesDesk&&online&&(!contextNarrow||contextOpen)&&contextTab==='lead')profileOpen=true;});
@@ -413,10 +417,11 @@
   });
 
   function startRealtimeInbox() {
-    if (!db || unsubscribeInbox) return;
-    const inboxQuery = query(collection(db, 'whatsappConversations'), orderBy('updatedAt', 'desc'), limit(75));
+    if (!db || unsubscribeInbox||!currentUid||!currentRole||auth?.currentUser?.uid!==currentUid) return;
+    const actor=currentUid,role=currentRole,root=collection(db,'whatsappConversations');
+    const inboxQuery=ownerInboxView?query(root,orderBy('updatedAt','desc'),limit(75)):query(root,where('assignedToUid','==',actor),orderBy('updatedAt','desc'),limit(75));
     unsubscribeInbox = onSnapshot(inboxQuery, { includeMetadataChanges: true }, snapshot => {
-      if (!mounted) return;
+      if (!mounted||actor!==currentUid||role!==currentRole||auth?.currentUser?.uid!==actor) return;
       inboxLive = !snapshot.metadata.fromCache;
       if (snapshot.metadata.fromCache) return;
       inboxFailure = ''; inboxSynced = true; inboxRevision++;
@@ -430,10 +435,11 @@
           assignedToUid: String(data.assignedToUid ?? ''), archived: data.archived === true,
           status: String(data.status ?? 'open'), tags: Array.isArray(data.tags) ? data.tags : []
         } as Conversation;
-      });
+      }).filter(canSeeConversation);
+      if(!ownerInboxView)registeredNames=Object.fromEntries(Object.entries(registeredNames).filter(([id])=>conversations.some(c=>c.id===id)));
       if (selected) {
         const latest = conversations.find(item => item.id === selected?.id);
-        if (latest) selected = latest;
+        if (latest) selected = latest;else if(!ownerInboxView)closeConversation();
       }
       loading = false; void resolveNumericNames();
     }, e => {
@@ -450,7 +456,7 @@
     threadLive = false;
     unsubscribeThread?.();
     unsubscribeThread = null;
-    if (!db) return;
+    if (!db||!selected||selected.id!==conversationId||!canSeeConversation(selected)) return;
     const generation = conversationGeneration;
     // Select the newest window, then present it chronologically like a normal chat.
     const messagesQuery = query(collection(db, 'whatsappConversations', conversationId, 'messages'), orderBy('messageAt', 'desc'), limit(100));
@@ -473,11 +479,14 @@
       if (!mounted || selected?.id !== conversationId || generation !== conversationGeneration) return;
       unsubscribeThread = null;
       threadLive = false;
+      if(!ownerInboxView&&String((e as {code?:string})?.code??'').includes('permission-denied')){closeConversation();return;}
       threadRetryAt = Date.now() + LISTENER_RETRY_INTERVAL;
       void syncNow();
     });
   }
   async function loadInbox(background = false) {
+    if(!currentUid||!currentRole||auth?.currentUser?.uid!==currentUid)return;
+    const actor=currentUid,role=currentRole;
     if (!functions) { inboxFailure = 'Unable to sync inbox.'; if (!background) error = 'Firebase Functions is not configured.'; return; }
     if (background && (inboxRequests || inboxLive)) return;
     const request = ++inboxRequest;
@@ -487,15 +496,17 @@
     try {
       const call = httpsCallable(functions, 'manageWhatsAppInbox', { timeout: 15_000 });
       const result = await call({ action: 'list', limit: 75 });
-      if (!mounted || request !== inboxRequest || revision !== inboxRevision) return;
-      conversations = ((result.data as any).conversations ?? []) as Conversation[];
+      if (!mounted || request !== inboxRequest || revision !== inboxRevision||actor!==currentUid||role!==currentRole||auth?.currentUser?.uid!==actor) return;
+      conversations = (((result.data as any).conversations ?? []) as Conversation[]).filter(canSeeConversation);
+      if(!ownerInboxView)registeredNames=Object.fromEntries(Object.entries(registeredNames).filter(([id])=>conversations.some(c=>c.id===id)));
       inboxSynced = true; inboxFailure = ''; void resolveNumericNames();
       if (selected) {
         const latest = conversations.find(item => item.id === selected?.id);
-        if (latest) selected = latest;
+        if (latest) selected = latest;else if(!ownerInboxView)closeConversation();
       }
     } catch (e) {
       if (mounted && request === inboxRequest && revision === inboxRevision && !inboxLive) {
+        if(!ownerInboxView&&String((e as {code?:string})?.code??'').includes('permission-denied')){conversations=[];registeredNames={};closeConversation();}
         inboxFailure = 'Inbox sync failed; automatically retrying.';
         console.warn('WhatsApp inbox refresh failed:', e);
       }
@@ -651,11 +662,13 @@
     } catch (e) { if(selected?.id===conversationId)error = readableError(e, 'Unable to save internal note.'); }
   }
   async function assignConversation(uid: string) {
-    if (!functions || !selected) return;
+    if (!functions || !selected||!ownerInboxView||!uid||auth?.currentUser?.uid!==currentUid) return;
+    const chat=selected,previousUid=chat.assignedToUid??'',previousName=chat.assignedToName??'';if(uid===previousUid)return;
+    if(ownershipPending&&(ownershipPending.conversationId!==chat.id||ownershipPending.assigneeUid!==uid)){error='Verify the previous ownership request before starting another.';return;}
+    const request=ownershipPending??{requestId:crypto.randomUUID(),conversationId:chat.id,assigneeUid:uid,previousUid,previousName};ownershipPending=request;
     try {
-      await httpsCallable(functions, 'manageWhatsAppInbox')({ action: 'assign', conversationId: selected.id, assigneeUid: uid });
-      await loadInbox();
-    } catch (e) { error = readableError(e, 'Unable to assign conversation.'); }
+      await httpsCallable(functions,'manageWhatsAppInbox')({action:'assignOwnership',...request});ownershipPending=null;await loadInbox();
+    }catch(e){const code=String((e as {code?:string})?.code??'');if(code.includes('failed-precondition')||code.includes('permission-denied')||code.includes('invalid-argument'))ownershipPending=null;error=readableError(e,'Unable to assign conversation. Verify or retry the same request.');}
   }
   async function saveTags() {
     if (!functions || !selected) return;
@@ -716,7 +729,7 @@
     return new Date(stamp).toLocaleDateString(undefined, { day: '2-digit', month: 'short' });
   }
   async function openConversation(item: Conversation) {
-    if (!functions) return;
+    if (!functions||!canSeeConversation(item)||auth?.currentUser?.uid!==currentUid) return;
     const changed = selected?.id !== item.id;
     const generation = ++conversationGeneration;
     selected = item; clearNotice(); error = ''; notes = []; selectedTags = item.tags ?? [];
@@ -822,6 +835,7 @@
     contextViewport.addEventListener('change',contextResize);
     function reconnect() {
       online = navigator.onLine;
+      if(!online&&!ownerInboxView){conversations=[];registeredNames={};inboxLive=false;inboxSynced=false;closeConversation();}
       if (online && !document.hidden) { void syncNow(); refreshTemplatesIfOpen(); }
     }
     window.addEventListener('online', reconnect);
@@ -831,24 +845,14 @@
     const templateTimer = window.setInterval(refreshTemplatesIfOpen, TEMPLATE_REFRESH_MS);
     // Prefetch once per mounted inbox, never persist template content to disk.
     if (online) { startTemplateSignal(); void loadWhatsAppTemplates(); }
-    currentUid = auth?.currentUser?.uid ?? '';
-    void auth?.currentUser?.getIdTokenResult().then(token => { currentRole = String(token.claims.role ?? ''); }).catch(() => {});
-    const clock = window.setInterval(() => { now = Date.now(); }, 30000);
-    void loadStaff();
-    startRealtimeInbox();
-    void loadPushStatus();
     const targetConversation = new URL(window.location.href).searchParams.get('whatsappConversation');
-    void loadInbox().then(() => {
-      if (targetConversation) {
-        const target = conversations.find(item => item.id === targetConversation);
-        if (target) void openConversation(target);
-        const url = new URL(window.location.href);
-        url.searchParams.delete('whatsappConversation');
-        window.history.replaceState({}, '', url.toString());
-      }
-    });
+    let deepLinkPending=targetConversation;
+    const applyAuth=async(user:User|null)=>{const uid=user?.uid??'',token=user?await user.getIdTokenResult():null;if(!mounted||(auth?.currentUser?.uid??'')!==uid)return;const role=String(token?.claims.role??'');if(currentUid===uid&&currentRole===role&&unsubscribeInbox)return;unsubscribeInbox?.();unsubscribeInbox=null;inboxRequest++;inboxRevision++;inboxLive=false;inboxSynced=false;conversations=[];registeredNames={};ownershipPending=null;closeConversation();currentUid=uid;currentRole=role;if(!uid||!role)return;await loadInbox();startRealtimeInbox();void loadStaff();void loadPushStatus();if(deepLinkPending){const item=conversations.find(x=>x.id===deepLinkPending);deepLinkPending=null;if(item)void openConversation(item);const url=new URL(window.location.href);url.searchParams.delete('whatsappConversation');window.history.replaceState({},'',url.toString());}};
+    const unsubscribeAuth=auth?.onIdTokenChanged?auth.onIdTokenChanged(user=>void applyAuth(user).catch(()=>{})):null;
+    if(!unsubscribeAuth&&auth?.currentUser)void applyAuth(auth.currentUser).catch(()=>{});
+    const clock = window.setInterval(() => { now = Date.now(); }, 30000);
     return () => {
-      contextViewport.removeEventListener('change',contextResize);
+      unsubscribeAuth?.();contextViewport.removeEventListener('change',contextResize);
       mounted = false; clearNotice(); stopTemplateSignal?.(); stopTemplateSignal = null; conversationGeneration++; inboxRequest++;
       unsubscribeInbox?.(); unsubscribeThread?.(); unsubscribeInbox = null; unsubscribeThread = null;
       window.clearInterval(clock); window.clearInterval(syncTimer); window.clearInterval(templateTimer);
@@ -917,7 +921,7 @@
       {#if !selected}
         <div class="empty-thread"><span>✉</span><strong>Select a conversation</strong><p>Choose a customer on the left to view the message history.</p></div>
       {:else}
-        <div class="thread-head" class:has-sales-desk={canOpenSalesDesk}><button class="mobile-back" type="button" onclick={closeConversation} aria-label="Back to conversations" title="Back to conversations">←</button><div class="thread-identity"><div class="thread-contact"><strong>{conversationName(selected)}</strong>{#if conversationName(selected)!==selected.waId}<small>+{selected.waId}</small>{/if}</div>{@render syncBadge()}</div>{#if canOpenSalesDesk}<button type="button" class="context-trigger sales-desk-trigger" disabled={!online||profileDirty} onclick={()=>void openSalesDesk()} aria-label="Open Sales Desk" title="Open Sales Desk">＋</button>{/if}<button type="button" class="context-trigger" bind:this={contextTrigger} onclick={()=>void openContext()} aria-label="Customer details" title="Customer details" aria-expanded={contextOpen} aria-controls="wa-customer-context"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 20v-2a7 7 0 0 1 14 0v2"/></svg></button><div class="thread-controls"><select class="assignment-select" disabled={currentRole==='cashier'} aria-label="Assign conversation" title={selected.assignedToName||'Unassigned'} value={selected.assignedToUid ?? ''} onchange={(event) => void assignConversation(event.currentTarget.value)}><option value="">Unassigned</option>{#each staffMembers as member}<option value={member.uid}>{member.name}</option>{/each}</select><select class="conversation-status-select" aria-label="Conversation status" value={selected.status??'open'} onchange={(event)=>void setConversationStatus(event.currentTarget.value)}><option value="open">Open</option><option value="pending">Pending</option><option value="resolved">Closed</option></select><span class="window-pill" class:window-expired={windowRemaining(selected) === 0} title="24-hour customer service window">{windowRemaining(selected) ? Math.floor(windowRemaining(selected)/3600000)+'h '+Math.floor(windowRemaining(selected)%3600000/60000)+'m left' : 'Window closed'}</span></div></div>
+        <div class="thread-head" class:has-sales-desk={canOpenSalesDesk}><button class="mobile-back" type="button" onclick={closeConversation} aria-label="Back to conversations" title="Back to conversations">←</button><div class="thread-identity"><div class="thread-contact"><strong>{conversationName(selected)}</strong>{#if conversationName(selected)!==selected.waId}<small>+{selected.waId}</small>{/if}</div>{@render syncBadge()}</div>{#if canOpenSalesDesk}<button type="button" class="context-trigger sales-desk-trigger" disabled={!online||profileDirty} onclick={()=>void openSalesDesk()} aria-label="Open Sales Desk" title="Open Sales Desk">＋</button>{/if}<button type="button" class="context-trigger" bind:this={contextTrigger} onclick={()=>void openContext()} aria-label="Customer details" title="Customer details" aria-expanded={contextOpen} aria-controls="wa-customer-context"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 20v-2a7 7 0 0 1 14 0v2"/></svg></button><div class="thread-controls"><select class="assignment-select" disabled={!ownerInboxView} aria-label="Assign conversation" title={selected.assignedToName||'Unassigned'} value={selected.assignedToUid ?? ''} onchange={(event) => void assignConversation(event.currentTarget.value)}><option value="">Unassigned</option>{#each staffMembers as member}<option value={member.uid}>{member.name}</option>{/each}</select><select class="conversation-status-select" aria-label="Conversation status" value={selected.status??'open'} onchange={(event)=>void setConversationStatus(event.currentTarget.value)}><option value="open">Open</option><option value="pending">Pending</option><option value="resolved">Closed</option></select><span class="window-pill" class:window-expired={windowRemaining(selected) === 0} title="24-hour customer service window">{windowRemaining(selected) ? Math.floor(windowRemaining(selected)/3600000)+'h '+Math.floor(windowRemaining(selected)%3600000/60000)+'m left' : 'Window closed'}</span></div></div>
         <div class="message-viewport">
         <div class="messages" bind:this={messageList} onscroll={trackMessageScroll}>
           {#each messages as message, index (message.id)}

@@ -33,15 +33,12 @@ export async function assignInvoicePermissionScope(db:Firestore,uid:string,conve
  return db.runTransaction(async tx=>{
   const [actorSnap,assigneeSnap,conversationSnap]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(db.doc('users/'+assigneeUid)),tx.get(ref)]);
   const actor=actorSnap.data(),assignee=assigneeSnap.data(),c=conversationSnap.data();
-  if(actor?.status!=='active'||!['super_admin','owner','manager','marketing','telecaller'].includes(actor.role))throw new HttpsError('permission-denied','WhatsApp assignment access denied.');
-  if(assignee?.status!=='active'||!['super_admin','owner','manager','marketing','telecaller'].includes(assignee.role))throw new HttpsError('invalid-argument','Choose an active WhatsApp staff member.');
-  const stamp=FieldValue.serverTimestamp();
-  tx.set(ref,{assignedToUid:assigneeUid,assignedToName:String(assignee.displayName??assignee.name??'WELLWITH Staff'),assignedAt:stamp},{merge:true});
-  if(leadership.has(actor.role)&&assignee.role==='telecaller'&&c&&hex(conversationId)&&typeof c.phoneNumberId==='string'&&typeof c.waId==='string'&&hash(c.phoneNumberId+':'+c.waId)===conversationId){
-   // Client rules default deny this collection. The exact shared timestamp ties
-   // the marker to this assignment, not a later self-assignment to the same UID.
-   tx.set(db.doc('whatsappInvoicePermissionAssignments/'+conversationId),{conversationId,assigneeUid,authorizedByUid:uid,authorizedByRole:actor.role,assignedAt:stamp});
-  }
+  if(actor?.status!=='active'||!leadership.has(actor.role))throw new HttpsError('permission-denied','Authorized invoice leadership required.');
+  if(assignee?.status!=='active'||assignee.role!=='telecaller')throw new HttpsError('invalid-argument','Choose the current active telecaller for invoice permission.');
+  if(!c||c.assignedToUid!==assigneeUid||!hex(conversationId)||typeof c.phoneNumberId!=='string'||typeof c.waId!=='string'||hash(c.phoneNumberId+':'+c.waId)!==conversationId||!(c.assignedAt instanceof Timestamp))throw new HttpsError('failed-precondition','Review the current conversation assignment first.');
+  // Explicit invoice permission grants bind the already-existing ownership
+  // revision. This action never changes or claims conversation ownership.
+  tx.set(db.doc('whatsappInvoicePermissionAssignments/'+conversationId),{conversationId,assigneeUid,authorizedByUid:uid,authorizedByRole:actor.role,assignedAt:c.assignedAt});
   return {assigned:true};
  });
 }

@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore, type Firestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
+import {reviewManualAssignment,writeChatAssignment} from './crmManualAssignmentProjection.js';
 
 // Existing single lead transfer only; bulk and automatic distribution remain unchanged.
 const roles = new Set(['super_admin','owner','manager','marketing']);
@@ -10,12 +11,11 @@ const idOk = (v:unknown):v is string => typeof v === 'string' && v.length > 0 &&
 const sha = (v:string) => createHash('sha256').update(v).digest('hex');
 const nameOf = (u:any) => String(u.displayName || u.name || u.email || 'Telecaller');
 type Target = {id:string;previousUid:string;previousName:string};
-export const reassignSingleCrmLead = onCall({cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'}, async request => {
-  const uid=request.auth?.uid;
+export async function reassignSingleCrmLeadCore(db:Firestore,uid:string,claim:string,input:unknown){
+  const d=input as any;
   if(!uid) throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');
-  const db=getFirestore(), actor=db.collection('users').doc(uid);
+  const actor=db.collection('users').doc(uid);
   if(!permitted((await actor.get()).data())) throw new HttpsError('permission-denied','CRM management access required.');
-  const d=request.data;
   if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).sort().join(',')!=='assigneeUid,mode,reason,requestId,targets'||d.mode!=='single'||!idOk(d.assigneeUid)||typeof d.requestId!=='string'||!/^([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i.test(d.requestId)||typeof d.reason!=='string'||!Array.isArray(d.targets)||d.targets.length!==1) throw new HttpsError('invalid-argument','Invalid transfer request.');
   const reason=d.reason.trim();
   if(d.reason.trim().length<3||reason.length>500) throw new HttpsError('invalid-argument','Transfer reason must fit the existing 3–500 character limit.');
@@ -36,7 +36,7 @@ export const reassignSingleCrmLead = onCall({cors:callableCors,region:'asia-sout
       return {count:p.count,replayed:true};
     }
     const person=staff.data();
-    if(!person||person.status!=='active'||person.role!=='telecaller') throw new HttpsError('failed-precondition','Choose an active telecaller.');
+    if(!person||person.status!=='active') throw new HttpsError('failed-precondition','Choose an active eligible caller.');
     const newName=nameOf(person);
     const campaigns=new Map<string,FirebaseFirestore.DocumentSnapshot>();
     const campaignIds=[...new Set(records.map(r=>r.data()?.campaignId).filter(x=>typeof x==='string'&&x))];
@@ -50,13 +50,16 @@ export const reassignSingleCrmLead = onCall({cors:callableCors,region:'asia-sout
         if(!c||l.campaignCode!==(c.campaignCode??'')||l.campaignName!==(c.name??''))throw new HttpsError('failed-precondition','A selected lead campaign reference changed.');
       }
     });
+    const projected=await Promise.all(records.map((r,i)=>reviewManualAssignment(db,tx,r.id,r.data()!,targets[i].previousUid,who.data(),claim,person)));
     const stamp=FieldValue.serverTimestamp(), changedByName=String(who.data()?.displayName||who.data()?.name||'Team member');
     records.forEach((r,i)=>{
       const t=targets[i], h=r.ref.collection('assignmentHistory').doc(requestDoc.id);
-      tx.update(r.ref,{assignedToUid:d.assigneeUid,assignedTo:newName,lastAssignmentHistoryId:h.id,updatedAt:stamp,updatedBy:uid});
+      tx.update(r.ref,{assignedToUid:d.assigneeUid,assignedTo:newName,lastAssignmentHistoryId:h.id,updatedAt:stamp,updatedBy:uid,...(projected[i]?{assignedAt:stamp,assignmentSource:FieldValue.delete()}:{})});
+      writeChatAssignment(tx,projected[i],d.assigneeUid,newName,h.id,stamp);
       tx.create(h,{previousAssignedToUid:t.previousUid,previousAssignedTo:t.previousName,newAssignedToUid:d.assigneeUid,newAssignedTo:newName,reason,changedBy:uid,changedByName,changedAt:stamp});
     });
     tx.create(requestDoc,{uid,digest,count:records.length,createdAt:stamp});
     return {count:records.length,replayed:false};
   });
-});
+}
+export const reassignSingleCrmLead=onCall({cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'},async request=>reassignSingleCrmLeadCore(getFirestore(),String(request.auth?.uid??''),String(request.auth?.token?.role??''),request.data));

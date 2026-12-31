@@ -21,6 +21,8 @@ import {retrieveSentTemplatePdf} from './sentTemplatePdf.js';
 import { INVOICE_TEMPLATE_NAME, mediaHeaderFormat, bodySlots, readManualMedia, templateBodyParameters, uploadManualTemplateMedia } from './manualTemplateMedia.js';
 import { manualInvoiceAttachment } from './manualInvoiceAttachment.js';
 import { assignInvoicePermissionScope } from './chatInvoicePermission.js';
+import {transferInboxOwnership} from './whatsappConversationOwnership.js';
+import {assertConversationActor,inspectAssignedConversation,readAssignedConversation,verifySameAssignedConversation,ownerConversationVisibility} from './assignedConversationAccess.js';
 import { buildCustomerOrderHistory } from './customerOrderHistory.js';
 
 const REGION = 'asia-south1';
@@ -38,7 +40,7 @@ async function requireWhatsAppStaff(request: any): Promise<{ uid: string; name: 
   if (!uid) throw new HttpsError('unauthenticated', 'Sign in to WELLWITH OS first.');
   const profile = (await getFirestore().collection('users').doc(uid).get()).data();
   const role = String(profile?.role ?? '');
-  if (profile?.status !== 'active' || !STAFF_ROLES.has(role)) {
+  if (profile?.status !== 'active' || !STAFF_ROLES.has(role) || request.auth?.token?.role!==role) {
     throw new HttpsError('permission-denied', 'Your role cannot access the WhatsApp inbox.');
   }
   return { uid, name: String(profile.displayName ?? profile.name ?? 'WELLWITH Staff'), role };
@@ -63,9 +65,9 @@ export const manageWhatsAppInbox = onCall(
     const action = request.data?.action;
     if (action === 'list') {
       const limit = Math.min(100, Math.max(1, Number(request.data?.limit) || 50));
-      const snapshot = await db.collection('whatsappConversations').orderBy('updatedAt', 'desc').limit(limit).get();
+      const snapshot = await db.runTransaction(async tx=>{await assertConversationActor(db,tx,staff);const root=db.collection('whatsappConversations'),q=(ownerConversationVisibility(staff.role)?root:root.where('assignedToUid','==',staff.uid)).orderBy('updatedAt','desc').limit(limit),rows=await tx.get(q);if(ownerConversationVisibility(staff.role))return rows.docs;const allowed=[];for(const row of rows.docs){try{await inspectAssignedConversation(db,tx,staff,{conversationId:row.id});allowed.push(row);}catch(e){if(!(e instanceof HttpsError)||e.code!=='permission-denied')throw e;}}return allowed;},{readOnly:true});
       return {
-        conversations: snapshot.docs.map(doc => {
+        conversations: snapshot.map(doc => {
           const data = doc.data();
           return {
             id: doc.id, waId: String(data.waId ?? ''), phoneNumberId: String(data.phoneNumberId ?? ''),
@@ -81,10 +83,7 @@ export const manageWhatsAppInbox = onCall(
     if (action === 'messages') {
       const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
       const limit = Math.min(100, Math.max(1, Number(request.data?.limit) || 50));
-      const ref = db.collection('whatsappConversations').doc(conversationId);
-      const conversation = await ref.get();
-      if (!conversation.exists) throw new HttpsError('not-found', 'Conversation not found.');
-      const snapshot = await ref.collection('messages').orderBy('messageAt', 'desc').limit(limit).get();
+      const snapshot=await db.runTransaction(async tx=>{const a=await inspectAssignedConversation(db,tx,staff,{conversationId});return tx.get(a.ref.collection('messages').orderBy('messageAt','desc').limit(limit));},{readOnly:true});
       return {
         messages: snapshot.docs.map(doc => {
           const data = doc.data();
@@ -101,15 +100,16 @@ export const manageWhatsAppInbox = onCall(
       if(!Array.isArray(entries)||entries.length<1||entries.length>12||entries.some(x=>!x||typeof x.id!=='string'||! /^[a-f0-9]{64}$/.test(x.id)||typeof x.waId!=='string'||x.waId.length>40))throw new HttpsError('invalid-argument','Invalid conversation name lookup.');
       if(new Set(entries.map(x=>x.id)).size!==entries.length)throw new HttpsError('invalid-argument','Duplicate conversation lookup.');
       const names=await Promise.all(entries.map(async x=>{
-        const identity=await lookupInboxCustomer(db,x.waId,x.id);
+        const guard={conversationId:x.id,waId:x.waId};const access=await readAssignedConversation(db,staff,guard);const identity=await lookupInboxCustomer(db,x.waId,x.id);await verifySameAssignedConversation(db,staff,guard,access.ownershipFingerprint);
         return {id:x.id,waId:x.waId,identityStatus:identity.status,name:identity.customer?String(identity.customer.data()?.name??'').trim().slice(0,120):''};
       }));
       return {names};
     }
     if (action === 'getCustomerContext') {
       const rawPhone = clean(request.data?.waId, 'a customer mobile number', 40);
-      const identity = await lookupInboxCustomer(db, rawPhone, request.data?.conversationId);
-      if (!identity.customer) return { identityStatus: identity.status, customer: null, orders: [], ledger: { outstanding: 0, customerCredit: 0 } };
+      const conversationId=request.data?.conversationId,guard=typeof conversationId==='string'?{conversationId,waId:rawPhone}:null;if(!guard&&!ownerConversationVisibility(staff.role))throw new HttpsError('permission-denied','Open your assigned customer conversation.');const access=guard?await readAssignedConversation(db,staff,guard):null;
+      const identity = await lookupInboxCustomer(db, rawPhone, conversationId);
+      if (!identity.customer){if(guard&&access)await verifySameAssignedConversation(db,staff,guard,access.ownershipFingerprint);return { identityStatus: identity.status, customer: null, orders: [], ledger: { outstanding: 0, customerCredit: 0 } };}
       const customer = identity.customer;
       const matchedCustomer = customer.data()!;
       const customerId = customer.id;
@@ -131,6 +131,7 @@ export const manageWhatsAppInbox = onCall(
       }).sort((a,b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 8);
       const sales = salesSnap.docs.map(doc => doc.data()).filter(data => String(data.status ?? '').toLowerCase() === 'completed');
       const history = bound ? buildCustomerOrderHistory(ordersSnap.docs, salesSnap.docs, reordersSnap?.docs ?? []) : undefined;
+      if(guard&&access)await verifySameAssignedConversation(db,staff,guard,access.ownershipFingerprint);
       return { identityStatus: identity.status, customer: { id: customerId, name: String(matchedCustomer.name ?? ''), mobile: String(matchedCustomer.mobile ?? rawPhone) },
         orders, ...(history ? {history} : {}), ledger: {
           outstanding: sales.reduce((sum, sale) => sum + Math.max(0, Number(sale.balanceDue ?? 0)), 0),
@@ -146,19 +147,19 @@ export const manageWhatsAppInbox = onCall(
     }
     if (action === 'archive') {
       const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
-      await db.collection('whatsappConversations').doc(conversationId).set({
+      await db.runTransaction(async tx=>{const a=await inspectAssignedConversation(db,tx,staff,{conversationId});tx.update(a.ref,{
         archived: request.data?.archived === true, archivedAt: FieldValue.serverTimestamp(),
         archivedByUid: staff.uid
-      }, { merge: true });
+      });});
       return { archived: request.data?.archived === true };
     }
     if (action === 'updateStatus') {
       const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
       const status = clean(request.data?.status, 'a conversation status', 20);
       if (!['open', 'pending', 'resolved'].includes(status)) throw new HttpsError('invalid-argument', 'Choose Open, Pending or Resolved.');
-      await db.collection('whatsappConversations').doc(conversationId).set({
+      await db.runTransaction(async tx=>{const a=await inspectAssignedConversation(db,tx,staff,{conversationId});tx.update(a.ref,{
         status, statusUpdatedAt: FieldValue.serverTimestamp(), statusUpdatedByUid: staff.uid
-      }, { merge: true });
+      });});
       return { status };
     }
     if (action === 'updateTags') {
@@ -168,15 +169,14 @@ export const manageWhatsAppInbox = onCall(
       if (!Array.isArray(tags) || tags.length > 10 || tags.some((tag: unknown) => typeof tag !== 'string' || !allowed.has(tag))) {
         throw new HttpsError('invalid-argument', 'One or more conversation tags are invalid.');
       }
-      await db.collection('whatsappConversations').doc(conversationId).set({
+      await db.runTransaction(async tx=>{const a=await inspectAssignedConversation(db,tx,staff,{conversationId});tx.update(a.ref,{
         tags: [...new Set(tags)], tagsUpdatedAt: FieldValue.serverTimestamp(), tagsUpdatedByUid: staff.uid
-      }, { merge: true });
+      });});
       return { tags: [...new Set(tags)] };
     }
     if (action === 'listInternalNotes') {
       const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
-      const snapshot = await db.collection('whatsappConversations').doc(conversationId)
-        .collection('internalNotes').orderBy('createdAt', 'asc').limit(200).get();
+      const snapshot=await db.runTransaction(async tx=>{const a=await inspectAssignedConversation(db,tx,staff,{conversationId});return tx.get(a.ref.collection('internalNotes').orderBy('createdAt','asc').limit(200));},{readOnly:true});
       return { notes: snapshot.docs.map(doc => {
         const data = doc.data();
         return { id: doc.id, text: String(data.text ?? ''), authorUid: String(data.authorUid ?? ''),
@@ -187,42 +187,40 @@ export const manageWhatsAppInbox = onCall(
     if (action === 'saveInternalNote') {
       const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
       const text = clean(request.data?.text, 'a note', 4000);
-      const conversationRef = db.collection('whatsappConversations').doc(conversationId);
-      if (!(await conversationRef.get()).exists) throw new HttpsError('not-found', 'Conversation not found.');
-      const note = await conversationRef.collection('internalNotes').add({
+      const note=await db.runTransaction(async tx=>{const a=await inspectAssignedConversation(db,tx,staff,{conversationId});const note=a.ref.collection('internalNotes').doc();tx.create(note,{
         text, authorUid: staff.uid, authorName: staff.name,
         createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
-      });
+      });return note;});
       return { id: note.id, saved: true };
     }
     if (action === 'updateInternalNote' || action === 'deleteInternalNote') {
       const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
       const noteId = clean(request.data?.noteId, 'a note ID', 128);
-      const noteRef = db.collection('whatsappConversations').doc(conversationId).collection('internalNotes').doc(noteId);
-      const note = await noteRef.get();
+      return db.runTransaction(async tx=>{const a=await inspectAssignedConversation(db,tx,staff,{conversationId});const noteRef=a.ref.collection('internalNotes').doc(noteId),note=await tx.get(noteRef);
       if (!note.exists) throw new HttpsError('not-found', 'Internal note not found.');
       if (note.data()?.authorUid !== staff.uid && staff.role !== 'super_admin') {
         throw new HttpsError('permission-denied', 'Only the note author or Super Admin can change this note.');
       }
       if (action === 'deleteInternalNote') {
         if(staff.role==='cashier')throw new HttpsError('permission-denied','Cashiers cannot delete WhatsApp notes.');
-        await noteRef.delete();
+        tx.delete(noteRef);
         return { deleted: true };
       }
       const text = clean(request.data?.text, 'a note', 4000);
-      await noteRef.update({ text, editedAt: FieldValue.serverTimestamp(), editedByUid: staff.uid });
-      return { updated: true };
+      tx.update(noteRef,{ text, editedAt: FieldValue.serverTimestamp(), editedByUid: staff.uid });
+      return { updated: true };});
     }
+    if(action==='assignOwnership')return transferInboxOwnership(db,staff,request.data);
     if (action === 'assign') {
       const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
       const assigneeUid = clean(request.data?.assigneeUid, 'a staff member', 128);
-      return await assignInvoicePermissionScope(db,staff.uid,conversationId,assigneeUid);
+      if(!['owner','super_admin','manager'].includes(staff.role))throw new HttpsError('permission-denied','Owner or authorized invoice leadership required.');const a=await readAssignedConversation(db,staff,{conversationId});if(a.conversation?.assignedToUid!==assigneeUid)throw new HttpsError('failed-precondition','Transfer ownership in CRM first. Invoice permission is a separate action.');return await assignInvoicePermissionScope(db,staff.uid,conversationId,assigneeUid);
     }
     if (action === 'markRead') {
       const conversationId = clean(request.data?.conversationId, 'a conversation', 128);
-      await db.collection('whatsappConversations').doc(conversationId).set({
+      await db.runTransaction(async tx=>{const a=await inspectAssignedConversation(db,tx,staff,{conversationId});tx.update(a.ref,{
         unreadCount: 0, lastReadAt: FieldValue.serverTimestamp()
-      }, { merge: true });
+      });});
       return { markedRead: true };
     }
     if (action === 'pushStatus') {
@@ -463,10 +461,11 @@ export const sendApprovedWhatsAppTemplate = onCall(
     const token = ACCESS_TOKEN.value();
     const phoneNumberId = PHONE_NUMBER_ID.value();
     if (!token || !phoneNumberId) throw new HttpsError('failed-precondition', 'WhatsApp Cloud API credentials are not configured.');
+    const db=getFirestore(),conversationId=digest(`${phoneNumberId}:${to}`),guard={conversationId,phoneNumberId,waId:to,allowNewOwnerConversation:true},access=await readAssignedConversation(db,staff,guard);
     if(request.data?.savedImage!==undefined&&request.data?.action!==undefined)throw new HttpsError('invalid-argument','Saved photos are only available for an ordinary approved IMAGE template send.');
     if (request.data?.action === 'listInvoiceAttachments' || request.data?.action === 'queueInvoiceAttachment' || request.data?.action === 'previewInvoiceAttachment' || request.data?.action === 'recordInvoiceChatPermission') {
       if (name !== INVOICE_TEMPLATE_NAME) throw new HttpsError('invalid-argument','Choose the invoice template.');
-      return manualInvoiceAttachment(request.data,phoneNumberId,staff.uid);
+      if(!access.conversation)throw new HttpsError('permission-denied','Open the exact customer conversation.');await verifySameAssignedConversation(db,staff,guard,access.ownershipFingerprint);return manualInvoiceAttachment(request.data,phoneNumberId,staff.uid);
     }
     if (requiresNativePaymentSender(name,null)) throw new HttpsError('failed-precondition','Native Review and Pay needs a verified order. Payment sending is not enabled. No message was sent.');
     const deliveryGate = (await getFirestore().doc('whatsappInvoiceConfig/delivery').get()).data();
@@ -477,6 +476,7 @@ export const sendApprovedWhatsAppTemplate = onCall(
     let uploadedPdf:{mediaId:string;mediaSha256:string}|undefined;
     if(snapshot.media){const uploaded=await uploadManualTemplateMedia(phoneNumberId,token,snapshot.media);components.push({type:'header',parameters:[uploaded]});if(snapshot.media.type==='document'){const mediaId=String((uploaded as Record<string,any>).document?.id??'');if(/^\d{1,40}$/.test(mediaId))uploadedPdf={mediaId,mediaSha256:createHash('sha256').update(snapshot.media.data).digest('hex')};}}
     if(snapshot.bodyParameters.length)components.push({type:'body',parameters:snapshot.bodyParameters});
+    await verifySameAssignedConversation(db,staff,guard,access.ownershipFingerprint);
     let response: Response;
     try {
       response = await fetch(`https://graph.facebook.com/v27.0/${encodeURIComponent(phoneNumberId)}/messages`, {
@@ -491,8 +491,6 @@ export const sendApprovedWhatsAppTemplate = onCall(
     if (!response.ok) throw new HttpsError(response.status>=500?'unavailable':'failed-precondition', response.status>=500?'WhatsApp submission could not be confirmed. Check the conversation before retrying.':String(result?.error?.message ?? 'Approved template could not be sent.'));
     const wamid = String(result?.messages?.[0]?.id ?? '');
     if (!wamid) throw new HttpsError('internal', 'WhatsApp accepted no message ID.');
-    const db = getFirestore();
-    const conversationId = digest(`${phoneNumberId}:${to}`);
     const messageId = digest(`${phoneNumberId}:${wamid}`);
     const conversationRef = db.collection('whatsappConversations').doc(conversationId);
     const now = Timestamp.now();
@@ -534,8 +532,8 @@ export const sendWhatsAppMessage = onCall(
     const conversationId = digest(`${phoneNumberId}:${to}`);
     const db = getFirestore();
     const conversationRef = db.collection('whatsappConversations').doc(conversationId);
-    const conversationSnapshot = await conversationRef.get();
-    const storedInboundAt = conversationSnapshot.data()?.lastInboundAt as Timestamp | undefined;
+    const guard={conversationId,phoneNumberId,waId:to},access=await readAssignedConversation(db,staff,guard);
+    const storedInboundAt = access.conversation?.lastInboundAt as Timestamp | undefined;
     // Reconcile the denormalized conversation field with recent inbound message history.
     // The customer-service window is always anchored to the newest inbound customer message.
     const recentMessages = await conversationRef.collection('messages')
@@ -548,6 +546,7 @@ export const sendWhatsAppMessage = onCall(
     if (!lastInboundAt || Date.now() - lastInboundAt.toMillis() >= 24 * 60 * 60 * 1000) {
       throw new HttpsError('failed-precondition', 'The 24-hour customer-service window has expired. Send an approved WhatsApp template instead.');
     }
+    await verifySameAssignedConversation(db,staff,guard,access.ownershipFingerprint);
     const response = await fetch(`https://graph.facebook.com/v27.0/${encodeURIComponent(phoneNumberId)}/messages`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -588,11 +587,10 @@ export const sendWhatsAppMessage = onCall(
 export const getWhatsAppInboundMedia=onCall(
  {cors:callableCors,region:REGION,serviceAccount:SERVICE_ACCOUNT,secrets:[ACCESS_TOKEN,PHONE_NUMBER_ID],memory:'512MiB',timeoutSeconds:90,concurrency:2},
  async request=>{
-  await requireWhatsAppStaff(request);
+  const staff=await requireWhatsAppStaff(request);
   const phoneId=PHONE_NUMBER_ID.value().trim(),token=ACCESS_TOKEN.value();
   if(!phoneId||!token)throw new HttpsError('failed-precondition','WhatsApp media service is not configured.');
-  if(request.data?.direction==='outbound')return retrieveSentTemplatePdf(getFirestore(),request.data?.conversationId,request.data?.messageId,phoneId,token);
-  const stored=await getBoundInboundMedia(getFirestore(),request.data?.conversationId,request.data?.messageId,phoneId);
-  return retrieveInboundMedia(stored,phoneId,token);
+  const db=getFirestore(),guard={conversationId:request.data?.conversationId,phoneNumberId:phoneId},access=await readAssignedConversation(db,staff,guard);
+  const result=request.data?.direction==='outbound'?await retrieveSentTemplatePdf(db,request.data?.conversationId,request.data?.messageId,phoneId,token):await retrieveInboundMedia(await getBoundInboundMedia(db,request.data?.conversationId,request.data?.messageId,phoneId),phoneId,token);await verifySameAssignedConversation(db,staff,guard,access.ownershipFingerprint);return result;
  }
 );

@@ -1,0 +1,4 @@
+import assert from 'node:assert/strict';import {appendFileSync,readFileSync} from 'node:fs';
+if(process.env.GCLOUD_PROJECT==='demo-whatsapp-assigned-access'&&process.env.ASSIGNED_ACCESS_MOCK==='1'){
+ const real=globalThis.fetch;globalThis.fetch=async(input,init)=>{const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url);if(url.hostname!=='graph.facebook.com')return real(input,init);assert.equal(url.pathname,'/v27.0/999/messages');assert.equal(init?.method,'POST');const x=JSON.parse(init.body);assert.equal(x.type,'text');assert.equal(x.to,'919000000001');assert.equal(x.text.body,'Synthetic staff access check');let n=0;try{n=readFileSync(process.env.ASSIGNED_ACCESS_TRACE,'utf8').trim().split('\n').filter(Boolean).length}catch{}appendFileSync(process.env.ASSIGNED_ACCESS_TRACE,JSON.stringify({to:x.to})+'\n');return Response.json({messages:[{id:'wamid.syntheticAssignedStaff'+(n+1)}]});};
+}
