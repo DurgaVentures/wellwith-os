@@ -1,0 +1,35 @@
+name: Isolated actual New Year website registered transport
+on:
+  push:
+    branches: [dot/validation-new-year-transport]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm run build --prefix functions
+      - name: Synthetic application clock only in compiled emulator files
+        run: |
+          node --input-type=module <<'JS'
+          import {readFileSync,writeFileSync} from 'node:fs';import assert from 'node:assert/strict';
+          const expr="(process.env.GCLOUD_PROJECT==='demo-new-year-store-transport'&&process.env.NEW_YEAR_MOCK==='1'?Date.parse('2026-12-31T18:31:00Z'):Date.now())";
+          const f='functions/lib/customerStore/newYearStoreOffer.js',a=readFileSync(f,'utf8');assert.match(a,/Date\.now\(\)/);writeFileSync(f,a.replaceAll('Date.now()',expr));
+          const r='functions/lib/customerStore/razorpay.js',b=readFileSync(r,'utf8');assert.match(b,/newYearWindow.*Date.now\(\)/);writeFileSync(r,b.replace(/(newYearWindow[^\n]*?)Date\.now\(\)/,'$1'+expr));
+          JS
+      - name: Actual registered auth, order, Razorpay mock and capture
+        run: |
+          printf '%s\n' '127.0.0.1 api.razorpay.com' '::1 api.razorpay.com' | sudo tee -a /etc/hosts >/dev/null
+          getent ahosts api.razorpay.com | awk 'BEGIN{n=0} {n++;if($1!="127.0.0.1"&&$1!="::1") exit 1} END{if(n==0) exit 1}'
+          printf '%s\n' 'RAZORPAY_KEY_ID=rzp_live_synthetic' 'RAZORPAY_KEY_SECRET=synthetic-key-secret' 'RAZORPAY_WEBHOOK_SECRET=synthetic-webhook-secret' 'WHATSAPP_PHONE_NUMBER_ID=999' 'WHATSAPP_ACCESS_TOKEN=synthetic-fixture' 'WHATSAPP_APP_SECRET=synthetic-webhook-secret' 'WHATSAPP_VERIFY_TOKEN=synthetic-token' > functions/.secret.local
+          export GCLOUD_PROJECT=demo-new-year-store-transport NEW_YEAR_MOCK=1 NEW_YEAR_TRACE="$RUNNER_TEMP/new-year-provider-trace.json"
+          export NODE_OPTIONS="--import=file://$PWD/functions/test/newYearStoreOfferMock.mjs"
+          trap 'rm -f functions/.secret.local "$NEW_YEAR_TRACE"' EXIT
+          npx firebase emulators:exec --config firebase.json --project demo-new-year-store-transport --only auth,firestore,functions "node functions/test/newYearStoreOffer.transport.mjs"
