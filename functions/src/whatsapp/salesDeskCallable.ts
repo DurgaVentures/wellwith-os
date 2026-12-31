@@ -37,6 +37,7 @@ export const manageWhatsAppSalesDesk=onCall({
  const d=request.data;
  if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).sort().join(',')!=='action,input'||!d.input||typeof d.input!=='object'||Array.isArray(d.input))throw new HttpsError('invalid-argument','Invalid Sales Desk request.');
  const input=d.input as Record<string,unknown>,db=getFirestore();
+ const currentProfile=(await db.doc('users/'+uid).get()).data();if(!currentProfile||currentProfile.status!=='active'||currentProfile.role!==request.auth?.token?.role)throw new HttpsError('permission-denied','Sales Desk access denied.');
  try {
   if(d.action==='profile'){
    if(Object.keys(input).join(',')!=='conversationId'||!digest(input.conversationId))throw new Error('Invalid Sales Desk request.');
@@ -52,7 +53,8 @@ export const manageWhatsAppSalesDesk=onCall({
    return await db.runTransaction(async tx=>{
     // Never disclose an order by guessed ID; same active actor and conversation scope.
     const profile=(await tx.get(db.doc('users/'+uid))).data();
-    if(profile?.status!=='active'||!['owner','super_admin','manager','telecaller'].includes(profile.role))throw Error('Sales Desk access denied.');
+    if(profile?.status!=='active'||!['owner','super_admin','manager','telecaller','cashier'].includes(profile.role))throw Error('Sales Desk access denied.');
+    await resolveSalesDeskIdentity(db,tx,uid,input.conversationId as string);
     const old=(await tx.get(db.doc('customerReorderOrders/'+orderId))).data();
     if(!old)return {found:false};
     if(old.createdBy!==uid||old.conversationId!==input.conversationId||old.source!=='whatsapp_staff')throw Error('Sales Desk access denied.');

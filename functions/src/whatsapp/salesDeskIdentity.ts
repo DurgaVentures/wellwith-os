@@ -1,10 +1,13 @@
 import {createHash} from 'node:crypto';
-import {FieldValue,type Firestore,type Transaction,type DocumentSnapshot,type DocumentData} from 'firebase-admin/firestore';
+import {FieldValue,Timestamp,type Firestore,type Transaction,type DocumentSnapshot,type DocumentData} from 'firebase-admin/firestore';
 
 import {createWhatsAppCrmLead} from './crmLeadWorkflow.js';
+import {indiaAttendanceClock} from '../hr/attendanceSites.js';
+import type {PresentRoutingDecision} from './attendanceRouting.js';
 
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
-const actorRoles=new Set(['owner','super_admin','manager','telecaller']);
+const actorRoles=new Set(['owner','super_admin','manager','telecaller','cashier']);
+const ownerRole=(r:string)=>r==='owner'||r==='super_admin';
 // Read-only intersection of isWhatsAppStaff() and canReadLead() || isCashier().
 // Never use this role list for Sales Desk profiles, quotations or writes.
 const leadContextReadRoles=new Set(['owner','super_admin','manager','marketing','cashier','telecaller']);
@@ -51,6 +54,7 @@ async function readConversation(db:Firestore,tx:Transaction,uid:string,conversat
  const profile=p.data(),conv=c.data();
  if(profile?.status!=='active'||!(readContext?leadContextReadRoles:actorRoles).has(profile.role))fail('Sales Desk access denied.');
  if(!conv||typeof conv.waId!=='string'||typeof conv.phoneNumberId!=='string'||hash(conv.phoneNumberId+':'+conv.waId)!==conversationId)fail('Conversation unavailable.');
+ if(!ownerRole(profile.role)&&conv.assignedToUid!==uid)fail('Lead not in your assigned queue.');
  const number=mobile(conv.waId);
  if(!number||!(conv.waId===number||conv.waId==='91'+number))fail('Verify WhatsApp identity.');
  return {number,profile,conv};
@@ -62,7 +66,7 @@ async function resolveIdentity(db:Firestore,tx:Transaction,uid:string,conversati
  if(matches.leads.size>1)fail('Multiple CRM leads match this WhatsApp number. Review CRM before continuing.');
  if(matches.leads.size===0)fail('No CRM lead is linked to this WhatsApp number.');
  const lead=[...matches.leads.values()][0],l=lead.data()!;
- if(profile.role==='telecaller'&&l.assignedToUid!==uid)fail('Lead not in your assigned queue.');
+ if(l.source!=='WhatsApp'||!ownerRole(profile.role)&&l.assignedToUid!==uid)fail('Lead not in your assigned queue.');
  if(mobile(l.mobile)!==number)fail('Primary mobile identity needs review.');
  const customer=[...matches.customers.values()][0],customerData=customer?.data();
  if(l.customerId&&l.customerId!==customer?.id)fail('Customer link needs review.');
@@ -71,7 +75,7 @@ async function resolveIdentity(db:Firestore,tx:Transaction,uid:string,conversati
  if(customer){const byCustomer=await tx.get(db.collection('leads').where('customerId','==',customer.id).limit(2));
   if(byCustomer.docs.some(d=>d.id!==lead.id))fail('Customer lead link needs review.');}
  const workflowLink=await tx.get(db.doc('whatsappWorkflowLeadLinks/'+hash(number)));
- if(workflowLink.exists&&workflowLink.data()?.leadId!==lead.id)fail('WhatsApp lead link needs review.');
+ if(workflowLink.exists&&workflowLink.data()?.leadId!==lead.id||!ownerRole(profile.role)&&(!workflowLink.exists||l.whatsappConversationId!==conversationId||conv.crmAssignmentLeadId!==undefined&&conv.crmAssignmentLeadId!==lead.id))fail('WhatsApp lead link needs review.');
  return {lead,customer,number,role:profile.role,conv,workflowLink};
 }
 export async function resolveSalesDeskIdentity(db:Firestore,tx:Transaction,uid:string,conversationId:string){
@@ -116,7 +120,7 @@ async function missingLead(db:Firestore,tx:Transaction,uid:string,conversationId
  if(c&&(c.status!=='active'||mobile(c.mobile)!==number||c.mobileNormalized!==number||generic(c.name)))fail('Customer identity needs review.');
  if(customer&&!(await tx.get(db.collection('leads').where('customerId','==',customer.id).limit(1))).empty)fail('Customer lead link needs review.');
  if((await tx.get(db.doc('whatsappWorkflowLeadLinks/'+hash(number)))).exists)fail('WhatsApp lead link needs review.');
- return {number,role:profile.role,customer};
+ return {number,role:profile.role,customer,conv,profile};
 }
 export async function readSalesDeskIdentity(db:Firestore,uid:string,conversationId:string){
  return db.runTransaction(async tx=>{
@@ -152,7 +156,19 @@ export async function createSalesDeskLead(db:Firestore,uid:string,input:unknown)
   if(details.alternateMobile===m.number)fail('Alternate mobile must be different.');
   if(details.alternateMobile){const a=await lookup(db,tx,details.alternateMobile);if(a.leads.size||a.customers.size)fail('Alternate mobile is already linked to another record.');}
   const {name,...leadDetails}=details;
-  const created=await createWhatsAppCrmLead(db,tx,{actorUid:uid,conversationId,mobile:m.number,name,customerId:m.customer?.id??'',details:leadDetails,...(m.role==='telecaller'?{assignedSelf:uid}:{})});
+  const assignedUid=String(m.conv.assignedToUid??''),grant=(await tx.get(db.doc('whatsappInvoicePermissionAssignments/'+conversationId))).data();let inherited:PresentRoutingDecision|undefined;
+  if(assignedUid){if(!docId(assignedUid))fail('WhatsApp lead link needs review.');const person=(await tx.get(db.doc('users/'+assignedUid))).data();if(person?.status!=='active'||!leadContextReadRoles.has(person.role)||grant&&grant.assigneeUid!==assignedUid)fail('WhatsApp lead link needs review.');inherited={day:indiaAttendanceClock().date,uid:assignedUid,name:String(m.conv.assignedToName||person.displayName||person.name||'Staff').slice(0,200),reason:'assigned'};}
+  else if(grant)fail('WhatsApp lead link needs review.');
+  let defaultUid='',defaultName='';if(!inherited){const route=(await tx.get(db.doc('businessSettings/crmAssignment'))).data();if(route?.enabled===true&&docId(route.defaultAssigneeUid)){const person=(await tx.get(db.doc('users/'+route.defaultAssigneeUid))).data();if(person?.status==='active'&&person.role==='telecaller'){defaultUid=route.defaultAssigneeUid;defaultName=String(person.displayName||person.name||'Telecaller').slice(0,200);}}}
+  const created=await createWhatsAppCrmLead(db,tx,{actorUid:uid,conversationId,mobile:m.number,name,customerId:m.customer?.id??'',details:leadDetails,...(inherited?{attendanceRouting:inherited}:{})});
+  if(inherited?created.assignedToUid!==assignedUid:created.assignedToUid!==defaultUid)fail('CRM changed. Refresh before saving.');
+  if(created.assignedToUid){const leadRef=db.doc('leads/'+created.leadId),chatRef=db.doc('whatsappConversations/'+conversationId),stamp=FieldValue.serverTimestamp(),historyId=r.id,who=String(m.profile.displayName||m.profile.name||'Staff').slice(0,200),assigneeName=inherited?.name??defaultName;
+   // Existing manual ownership and invoice assignment timestamp are preserved.
+   // Default assignment only occurs via the existing canonical creation helper.
+   const assignedAt=inherited&&m.conv.assignedAt instanceof Timestamp?m.conv.assignedAt:inherited?null:stamp;
+   tx.update(leadRef,{lastAssignmentHistoryId:historyId,...(assignedAt?{assignedAt}:{})});
+   tx.update(chatRef,{crmAssignmentLeadId:created.leadId,crmAssignmentHistoryId:historyId,...(!inherited?{assignedToUid:created.assignedToUid,assignedAt:stamp,assignedToName:assigneeName}:!m.conv.assignedToName?{assignedToName:assigneeName}:{})});
+   tx.create(leadRef.collection('assignmentHistory').doc(historyId),{previousAssignedToUid:'',previousAssignedTo:'',newAssignedToUid:created.assignedToUid,newAssignedTo:assigneeName,reason:inherited?'Preserved existing WhatsApp ownership on CRM profile creation':'Existing default assignment on CRM profile creation',changedBy:uid,changedByName:who,changedAt:stamp});}
   tx.create(r,{fingerprint,leadId:created.leadId,createdBy:uid,createdAt:FieldValue.serverTimestamp()});
   return {saved:true,replayed:false};
  });

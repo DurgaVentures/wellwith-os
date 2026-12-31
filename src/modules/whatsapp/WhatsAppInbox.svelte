@@ -157,7 +157,7 @@
   const canSeeConversation=(c:Conversation)=>ownerInboxView||!!currentUid&&c.assignedToUid===currentUid;
   let ownershipPending=$state<{requestId:string;conversationId:string;assigneeUid:string;previousUid:string;previousName:string}|null>(null);
   let salesDeskOpen=$state(false), salesDeskDialog:HTMLDialogElement|undefined=$state();
-  const canOpenSalesDesk=$derived(!!currentUid && ['owner','super_admin','manager','telecaller'].includes(currentRole));
+  const canOpenSalesDesk=$derived(!!currentUid && ['owner','super_admin','manager','telecaller','cashier'].includes(currentRole));
   $effect(()=>{if(selected&&canOpenSalesDesk&&online&&(!contextNarrow||contextOpen)&&contextTab==='lead')profileOpen=true;});
   async function openSalesDesk(){
     if(!canOpenSalesDesk||!selected||!online||profileDirty)return;

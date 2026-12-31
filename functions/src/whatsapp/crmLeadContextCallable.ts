@@ -18,7 +18,8 @@ export const getWhatsAppCrmLeadContext=onCall({
   throw new HttpsError('invalid-argument','Invalid WhatsApp conversation.');
  try{
   const db=getFirestore(),uid=request.auth.uid,role=String(request.auth.token.role??''),line=phone.value().trim();
-  if(data.action==='leadFieldsReadOnly')return {profile:['owner','super_admin','manager','telecaller'].includes(role)?await readLinkedLeadFieldsForOrderReview(db,uid,data.conversationId,line):null};
+  const actor=(await db.doc('users/'+uid).get()).data();if(actor?.status!=='active'||actor.role!==role)throw new HttpsError('permission-denied','Refresh WhatsApp access.');
+  if(data.action==='leadFieldsReadOnly')return {profile:['owner','super_admin','manager','telecaller','cashier'].includes(role)?await readLinkedLeadFieldsForOrderReview(db,uid,data.conversationId,line):null};
   const linked=await readWhatsAppCrmLeadContext(db,uid,data.conversationId,line);
   if(!linked||!crmStatusReadRoles.has(role))return {lead:linked};
   let status;try{const result=await readCrmLeadStatusesCore(db,uid,role,{action:'leadStatuses',leadIds:[linked.leadId]});status=result.rows[0];}catch(e){if(e instanceof HttpsError&&e.code==='permission-denied')return {lead:null};}
@@ -28,7 +29,8 @@ export const getWhatsAppCrmLeadContext=onCall({
   if(!current||current.leadId!==linked.leadId)return {lead:null};
   if(!status||status.stage!==current.stage||status.lastCallOutcome!==current.lastCallOutcome)return {lead:current};
   return {lead:{...current,verifiedStatus:status.status}};
- }catch{
+ }catch(e){
+  if(e instanceof HttpsError&&e.code==='permission-denied')throw e;
   throw new HttpsError('unavailable','CRM link unavailable. Retry.');
  }
 });

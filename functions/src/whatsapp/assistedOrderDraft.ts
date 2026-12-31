@@ -84,8 +84,9 @@ export async function stageAssistedOrderDraft(db:Firestore,uid:string,input:unkn
  return db.runTransaction(async tx=>{
   const [profile,existing]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(ref)]);
   const p=profile.data();
-  if(p?.status!=='active'||!(managers.has(p.role)||p.role==='telecaller'))fail('Sales Desk access denied.');
+  if(p?.status!=='active'||!(managers.has(p.role)||['telecaller','cashier'].includes(p.role)))fail('Sales Desk access denied.');
   if(existing.exists){
+   await resolveSalesDeskIdentity(db,tx,uid,d.conversationId);
    const old=existing.data()!;
    if(old.source!=='whatsapp_staff'||old.createdBy!==uid||old.intentFingerprint!==fingerprint)fail('Order request already used with different details.');
    return {orderId,status:String(old.status),total:Number(old.total),replayed:true};
