@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {createHash} from 'node:crypto';
+import {initializeApp,deleteApp} from 'firebase-admin/app';
+import {getFirestore,Timestamp} from 'firebase-admin/firestore';
+import {readCrmReportingCore,setCrmLeadDispositionCore} from '../lib/crm/crmReportingCallable.js';
+import {verifiedCrmAdAcquisition} from '../lib/crm/crmAcquisitionEvidence.js';
+const hash=v=>createHash('sha256').update(v).digest('hex');
+const project=process.env.GCLOUD_PROJECT||'demo-crm-reporting';
+const app=initializeApp({projectId:project});
+const db=getFirestore(app);
+const tm=Timestamp.fromMillis(Date.parse('2026-12-29T04:30:00Z'));
+const now=Date.parse('2026-12-30T12:00:00Z');
+const opts={activityDay:'2026-12-29',cohortStart:'2026-12-29',cohortEnd:'2026-12-29',assigneeUid:'',includeCohort:true,includeMeta:false};
+const owner='owner-test',staff='staff-test',other='other-test';
+const req='035d1508-becd-4917-bbc6-57e71a903118';
+test('exact signed acquisition cannot be inferred from mobile, other run/message or returning contact',()=>{
+ const phoneNumberId='1234',waId='919876543210',wamid='wamid.Synthetic',conversationId=hash(phoneNumberId+':'+waId),messageId=hash(phoneNumberId+':'+wamid);
+ const message={phoneNumberId,waId,wamid,direction:'inbound',adInquiryEvidenceId:messageId,messageAt:tm};
+ const evidence={schemaVersion:1,source:'signed_whatsapp_webhook',messageId,conversationId,phoneNumberId,waIdHash:hash(waId),firstEverInbound:true,adReferralMatched:true,kind:'order_text',adId:'123456',clickHash:hash('synthetic click'),accountId:'948979444888034',eventAtMs:tm.toMillis()};
+ assert.equal(verifiedCrmAdAcquisition(message,evidence,conversationId,messageId)?.adId,'123456');
+ assert.equal(verifiedCrmAdAcquisition(message,{...evidence,firstEverInbound:false},conversationId,messageId),null);
+ assert.equal(verifiedCrmAdAcquisition(message,{...evidence,messageId:hash('other')},conversationId,messageId),null);
+ assert.equal(verifiedCrmAdAcquisition({...message,adInquiryEvidenceId:''},evidence,conversationId,messageId),null);
+});
+test('real Firestore report scopes immutable activity and exact sale, cold replay and role denial',async()=>{
+ await Promise.all([db.doc('users/'+owner).set({status:'active',role:'owner'}),db.doc('users/'+staff).set({status:'active',role:'telecaller'}),db.doc('users/'+other).set({status:'active',role:'telecaller'}),db.doc('leads/L1').set({name:'Synthetic one',leadNo:'LD-1',source:'WhatsApp',customerId:'C1',whatsappConversationId:'CON1',assignedToUid:staff,assignedTo:'Staff',stage:'new',createdAt:tm,callCount:2,lastCallActivityId:'a2'}),db.doc('leads/L2').set({name:'Synthetic two',leadNo:'LD-2',source:'Exhibition',assignedToUid:other,stage:'new',createdAt:tm,callCount:0}), db.doc('leads/L3').set({name:'Synthetic three',leadNo:'LD-3',source:'WhatsApp',customerId:'C3',whatsappConversationId:'CON3',assignedToUid:staff,stage:'new',createdAt:tm,callCount:0}),db.doc('leads/L4').set({name:'Synthetic four',leadNo:'LD-4',source:'WhatsApp',customerId:'C4',whatsappConversationId:'CON4',assignedToUid:staff,stage:'new',createdAt:tm,callCount:0}),db.doc('leads/L5').set({name:'Synthetic five',leadNo:'LD-5',source:'WhatsApp',assignedToUid:staff,stage:'converted',createdAt:tm,callCount:0})]);
+ await Promise.all([db.doc('leads/L1/activities/a1').set({type:'call',createdAt:tm,createdBy:staff,createdByName:'Staff',outcome:'no_answer',provider:'manual',connectedReported:false,talkDurationSeconds:0}),db.doc('leads/L1/activities/a2').set({type:'call',createdAt:Timestamp.fromMillis(tm.toMillis()+1000),createdBy:staff,createdByName:'Staff',outcome:'no_answer',provider:'manual',connectedReported:false,talkDurationSeconds:0}),db.doc('leads/L2/activities/other').set({type:'call',createdAt:tm,createdBy:other,outcome:'answered'}),db.doc('leads/ARCHIVED/activities/other').set({type:'call',createdAt:tm,createdBy:staff,outcome:'answered'}),db.doc('sales/S1').set({status:'completed',channel:'online',source:'crm',sourceLeadNo:'LD-1',sourceLeadAttributionCapturedAt:tm,sourceLeadId:'L1',sourceLeadAssignedToUid:staff,total:749,createdAt:tm}),db.doc('sales/S2').set({status:'cancelled',channel:'online',sourceLeadId:'L1',total:749,createdAt:tm})]);
+ const orders=[{id:'wa_035d1508-becd-4917-bbc6-57e71a903118',leadId:'L3',customerId:'C3',conversationId:'CON3',status:'accepted'},{id:'wa_a35d1508-becd-4917-bbc6-57e71a903118',leadId:'L4',customerId:'C4',conversationId:'CON4',status:'pending_review'}];
+ await Promise.all(orders.map(({id,...fields})=>db.doc('customerReorderOrders/'+id).set({...fields,source:'whatsapp_staff',channel:'customer_reorder_store',reviewedAt:tm,reviewedBy:owner})));
+ const report=await readCrmReportingCore(db,owner,'owner',opts,now);
+ assert.equal(report.callCount,2);assert.equal(report.hourly[0].attempts,2);assert.equal(report.hourly[0].manualTalkSeconds,0);
+ assert.equal(report.excludedArchivedOrNonWhatsAppActivityCount,2);assert.equal(report.cohort.total,4);assert.equal(report.cohort.won,2);assert.equal(report.cohort.wonRatio,0.5);assert.equal(report.cohort.confirmedRequests,1);assert.equal(report.cohort.completedInvoices,1);assert.equal(report.cohort.distributions.find(v=>v.status==='won')?.count,2);assert.equal(report.cohort.distributions.find(v=>v.status==='fresh')?.count,1);assert.equal(report.cohort.distributions.find(v=>v.status==='unknown')?.count,1);
+ assert.equal(report.cohort.sources.reduce((n,v)=>n+v.completedInvoices,0),1);assert.equal(report.cohort.sources.find(v=>v.completedInvoices===1).grossPaise,74900);assert.equal(report.cohort.sources.find(v=>v.completedInvoices===1).spendPaise,null);
+ await assert.rejects(()=>readCrmReportingCore(db,staff,'telecaller',opts,now),/authorization/);
+ const mine=await readCrmReportingCore(db,staff,'telecaller',{...opts,includeCohort:false},now);assert.equal(mine.callCount,2);assert.equal(mine.cohort,null);
+ await assert.rejects(()=>setCrmLeadDispositionCore(db,other,'telecaller',{leadId:'L1',expectedStage:'new',expectedVersion:0,value:'cold',reason:'Synthetic explicit reason',requestId:req}),/authorization/);
+ const payload={leadId:'L4',expectedStage:'new',expectedVersion:0,value:'cold',reason:'Synthetic explicit reason',requestId:req};
+ assert.equal((await setCrmLeadDispositionCore(db,staff,'telecaller',payload)).replayed,false);assert.equal((await setCrmLeadDispositionCore(db,staff,'telecaller',payload)).replayed,true);
+ const updated=await readCrmReportingCore(db,owner,'owner',opts,now);assert.equal(updated.cohort.distributions.find(v=>v.status==='cold')?.count,1);
+ assert.equal((await db.doc('leads/L4').get()).get('stage'),'new');
+ const verifiedOnly=await readCrmReportingCore(db,owner,'owner',{...opts,sourceFilter:'meta_verified'},now);assert.equal(verifiedOnly.cohort.total,0);
+});
+test.after(async()=>deleteApp(app));
+

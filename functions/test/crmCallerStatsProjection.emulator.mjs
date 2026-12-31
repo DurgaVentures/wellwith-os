@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {initializeApp,deleteApp} from 'firebase-admin/app';
+import {getFirestore,Timestamp} from 'firebase-admin/firestore';
+import {callerContribution,reconcileCallerStatSource} from '../lib/crm/crmCallerStatsProjection.js';
+const app=initializeApp({projectId:process.env.GCLOUD_PROJECT||'demo-crm-caller-stats'}),db=getFirestore(app);
+const at=Timestamp.fromMillis(Date.parse('2026-12-29T04:30:00Z'));
+test('immutable full-path activity receipts are unique, replay no addition, manual unknown remains unknown',async()=>{
+ const a='leads/L/activities/A',b='leads/L/activities/B';
+ await db.doc('leads/L').set({source:'WhatsApp',leadNo:'LD-1',stage:'new'});
+ await db.doc(a).set({type:'call',createdAt:at,createdBy:'S',outcome:'answered',provider:'manual',connectedReported:true,talkDurationSeconds:45});
+ await db.doc(b).set({type:'call',createdAt:at,createdBy:'S',outcome:'callback'});
+ assert.equal((await reconcileCallerStatSource(db,'activity',a)).changed,true);
+ await Promise.all([reconcileCallerStatSource(db,'activity',a),reconcileCallerStatSource(db,'activity',a),reconcileCallerStatSource(db,'activity',b)]);
+ const stats=await db.collection('crmCallerStats').get();assert.equal(stats.size,1);const value=stats.docs[0].data();assert.equal(value.total.attempts,2);assert.equal(value.total.reportedConnected,1);assert.equal(value.total.manualTalkSeconds,45);assert.equal(value.total.unknownTalkAttempts,1);assert.equal(value.hours['10'].attempts,2);
+ assert.equal((await db.collection('crmCallerStatContributions').get()).size,2);assert.equal((await db.collection('crmCallerStatContributionRevisions').get()).size,2);
+});
+test('same sale ID corrected/cancelled reverses prior amount, no duplicate, no unlinked sales',async()=>{
+ await db.doc('leads/L').set({stage:'converted',source:'WhatsApp',leadNo:'LD-1'});
+ const sale='sales/S1',other='sales/S2';
+ await db.doc(sale).set({status:'completed',channel:'online',source:'crm',sourceLeadNo:'LD-1',sourceLeadAttributionCapturedAt:at,sourceLeadId:'L',sourceLeadAssignedToUid:'S',createdAt:at,total:749});
+ await db.doc(other).set({status:'completed',channel:'online',source:'crm',sourceLeadNo:'LD-2',sourceLeadAttributionCapturedAt:at,sourceLeadId:'MISSING',sourceLeadAssignedToUid:'S',createdAt:at,total:999});
+ await Promise.all([reconcileCallerStatSource(db,'sale',sale),reconcileCallerStatSource(db,'sale',sale),reconcileCallerStatSource(db,'sale',other)]);
+ let v=(await db.collection('crmCallerStats').get()).docs[0].data();assert.equal(v.total.orders,1);assert.equal(v.total.grossPaise,74900);
+ await db.doc(sale).update({total:650});await reconcileCallerStatSource(db,'sale',sale);
+ v=(await db.collection('crmCallerStats').get()).docs[0].data();assert.equal(v.total.orders,1);assert.equal(v.total.grossPaise,65000);
+ await db.doc(sale).update({status:'cancelled'});await reconcileCallerStatSource(db,'sale',sale);await reconcileCallerStatSource(db,'sale',sale);
+ v=(await db.collection('crmCallerStats').get()).docs[0].data();assert.equal(v.total.orders,0);assert.equal(v.total.grossPaise,0);assert.equal(v.total.attempts,2);
+});
+test('invalid amount not recorded as known revenue',()=>{const c=callerContribution('sale','sales/test',{status:'completed',channel:'online',source:'crm',sourceLeadNo:'LD-1',sourceLeadAttributionCapturedAt:at,sourceLeadId:'L',createdAt:at,total:null});assert.equal(c.counts.orders,1);assert.equal(c.counts.unknownGrossOrders,1);assert.equal(c.counts.grossPaise,0);});
+test('archived non-WhatsApp activity descendants never contribute; parent deletion reverses on source recheck',async()=>{
+ const orphan='leads/ARCHIVED/activities/c1',non='leads/POS/activities/c2';
+ await db.doc('leads/POS').set({source:'POS Exhibition',leadNo:'POS-1'});
+ for(const path of [orphan,non])await db.doc(path).set({type:'call',createdAt:at,createdBy:'S',outcome:'interested'});
+ for(const path of [orphan,non])assert.equal((await reconcileCallerStatSource(db,'activity',path)).changed,false);
+ assert.equal((await db.collection('crmCallerStats').get()).docs[0].get('total.attempts'),2);
+ await db.doc('leads/L').delete();
+ await reconcileCallerStatSource(db,'activity','leads/L/activities/A');
+ assert.equal((await db.collection('crmCallerStats').get()).docs[0].get('total.attempts'),1);
+});
+test.after(async()=>deleteApp(app));
