@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {initializeApp} from 'firebase-admin/app';
+import {getFirestore} from 'firebase-admin/firestore';
+import {readVisualCheckoutCommitLock,writeVisualCheckoutCommitLock,inspectOpenVisualPayment} from '../lib/whatsapp/visualCheckoutOpenIntent.js';
+import {buildVisualCheckoutLinkRequest} from '../lib/whatsapp/visualCheckoutProvider.js';
+assert.equal(process.env.GCLOUD_PROJECT,'demo-visual-checkout-customer-transport');
+assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8080');
+const db=getFirestore(initializeApp({projectId:process.env.GCLOUD_PROJECT}));
+const hash=s=>createHash('sha256').update(s).digest('hex'),scope={accountId:'1024692244044681',phoneNumberId:'999'},waId='919876543210',conversationId=hash(scope.phoneNumberId+':'+waId);
+const i={scope,waId,conversationId,runId:hash('first-run')},confirmationDigest=hash('first-confirm'),reference='wwv_'+'a'.repeat(30);
+const lref=db.doc('automationVisualCheckoutOpenLocks/'+conversationId),iref=db.doc('automationVisualCheckoutIntents/'+reference);
+const e={reference,totalPaise:74900,createdAtMs:1800000000000,expiresAtMs:1800000000000+6*3600000};
+assert.throws(()=>buildVisualCheckoutLinkRequest(e));assert.equal(buildVisualCheckoutLinkRequest({...e,expiryPolicy:'customer_6h_v1'}).expire_by,e.expiresAtMs/1000);
+assert.throws(()=>buildVisualCheckoutLinkRequest({...e,expiryPolicy:'customer_6h_v1',expiresAtMs:e.expiresAtMs+1000}));
+const r=await Promise.all([db.runTransaction(async tx=>{const lock=await readVisualCheckoutCommitLock(db,tx,i);if(!lock)return false;tx.create(iref,{schema:1,reference,confirmation:{...i},state:'sent'});writeVisualCheckoutCommitLock(tx,lock,{mode:'prepaid',reference,confirmationDigest});return true;}),db.runTransaction(async tx=>{const lock=await readVisualCheckoutCommitLock(db,tx,i);if(!lock)return false;const orderId='wac_'+confirmationDigest;tx.create(db.doc('customerStoreOrders/'+orderId),{source:'whatsapp_visual_full_cod_checkout',visualCheckout:{confirmationDigest,runId:i.runId,confirmationMessageId:'wamid.fixture',signedQuoteDigest:hash('quote')}});tx.create(db.doc('automationVisualCodConfirmationReceipts/'+confirmationDigest),{source:'signed_visual_cod_confirmation',orderId,confirmationDigest,confirmationMessageId:'wamid.fixture',signedQuoteDigest:hash('quote')});writeVisualCheckoutCommitLock(tx,lock,{mode:'cod',orderId,confirmationDigest});return true;})]);
+assert.equal(r.filter(Boolean).length,1);
+assert.equal((await lref.get()).get('runId'),i.runId);
+assert.equal(await db.runTransaction(tx=>readVisualCheckoutCommitLock(db,tx,i)),null);
+if(r[0]){
+ assert.equal(await db.runTransaction(tx=>inspectOpenVisualPayment(db,tx,i)),'pending');
+ assert.equal(await db.runTransaction(tx=>readVisualCheckoutCommitLock(db,tx,{...i,runId:hash('new-run')})),null);
+ const captureReceiptId=hash('capture-proof');
+ await iref.update({state:'captured',captureReceiptId,paymentId:'pay_fixture',linkId:'plink_fixture'});
+ assert.equal(await db.runTransaction(tx=>readVisualCheckoutCommitLock(db,tx,{...i,runId:hash('new-run')})),null);
+ await db.doc('whatsappPaymentLinkCaptureReceipts/'+captureReceiptId).create({reference,outcome:'capture_applied',paymentId:'pay_fixture',linkId:'plink_fixture'});
+}
+assert.ok(await db.runTransaction(tx=>readVisualCheckoutCommitLock(db,tx,{...i,runId:hash('new-run')})));
+const wa2='919876543211',cid2=hash(scope.phoneNumberId+':'+wa2),old='wwv_'+'b'.repeat(30),input2={scope,waId:wa2,conversationId:cid2,runId:hash('migrated-new-run')};
+await db.doc('automationVisualCheckoutIntents/'+old).create({schema:1,reference:old,confirmation:{...input2,runId:hash('migrated-old-run')},state:'sent'});
+assert.equal(await db.runTransaction(tx=>readVisualCheckoutCommitLock(db,tx,input2)),null);
+console.log('Concurrent prepaid/COD, pending old intent migration, captured receipt and exact six-hour policy verified.');
