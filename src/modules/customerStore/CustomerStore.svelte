@@ -52,7 +52,9 @@
   let pushTicketId=$state('');
   let orderFilter = $state<'all'|'processing'|'dispatched'|'delivered'|'history'>('all');
   type NewYearOffer={offerId:string;productId:string;productName:string;includeOneFreeNewYearGift:true;amountPaise:number;endsAtMs:number;available:boolean;reserved:boolean;reviewRequired?:boolean};
-  let newYearOffer=$state<NewYearOffer|null>(null),newYearSelected=$state(false),offerClock=$state(Date.now());
+  let newYearOffer=$state<NewYearOffer|null>(null),newYearSelected=$state(false),offerClock=$state(Date.now()),newYearChecked=$state(false),newYearLoading=$state(false);
+  const newYearDay=$derived(offerClock>=Date.parse('2026-12-31T18:30:00Z')&&offerClock<Date.parse('2027-01-01T18:30:00Z'));
+  async function checkNewYear(){if(!functions||!newYearDay||newYearLoading)return;newYearLoading=true;try{const result=await httpsCallable(functions,'createCustomerCheckoutOrder')({action:'newYearSummary'});newYearOffer=(result.data as {newYearOffer:NewYearOffer|null}).newYearOffer??null;newYearChecked=true;}catch{error='Could not check the New Year offer. Please try again.';}finally{newYearLoading=false;}}
   const newYearReady=$derived(!!newYearOffer&&offerClock<newYearOffer.endsAtMs&&(newYearOffer.available||newYearOffer.reserved));
   onMount(()=>{const timer=setInterval(()=>{offerClock=Date.now();},1000);return ()=>clearInterval(timer);});
   let cart = $state<Record<string, number>>({});
@@ -210,7 +212,7 @@
     const data=result.data as {customer:{name:string;mobile:string;shippingAddress:string;city:string;state:string;pincode:string};products:Product[];history:History[];orders?:OnlineOrder[];recentlyPurchasedProductIds?:string[]};
     customerName=data.customer.name; mobile=data.customer.mobile??''; deliveryName=data.customer.name; address=data.customer.shippingAddress??''; pinCode=data.customer.pincode??''; city=data.customer.city??''; stateName=data.customer.state??'';
     editingDelivery = !(deliveryName.trim().length>=2 && address.trim().length>=8 && /^\d{6}$/.test(pinCode) && !!city.trim() && !!stateName.trim());
-    if(Date.now()>=Date.parse('2026-12-31T18:30:00Z')&&Date.now()<Date.parse('2027-01-01T18:30:00Z')){try{const result=await httpsCallable(functions,'createCustomerCheckoutOrder')({action:'newYearSummary'});newYearOffer=(result.data as {newYearOffer:NewYearOffer|null}).newYearOffer??null;}catch{newYearOffer=null;}}else if(!newYearSelected)newYearOffer=null;
+    if(!newYearSelected){newYearOffer=null;newYearChecked=false;}
     products=data.products; history=data.history; onlineOrders=data.orders??[]; recentlyPurchasedProductIds=data.recentlyPurchasedProductIds??[];
     const url=new URL(window.location.href),pushView=url.searchParams.get('storeView'),recordId=url.searchParams.get('recordId')??'';
     if(pushView==='orders'||pushView==='tickets'){
@@ -395,7 +397,7 @@
             const payment=verified.data as {verified:boolean;orderId:string;total:number};
             if (!payment.verified) throw new Error('Payment confirmation is pending. Please contact WELLWITH before trying again.');
             notice=`Payment received — ${fmt(payment.total)}. Your order is awaiting WELLWITH staff stock verification.`;
-            cart={};newYearSelected=false;
+            cart={};newYearSelected=false;newYearChecked=false;
             selectedCombo=null;
             await loadStore();
             view='orders';
@@ -415,7 +417,7 @@
     try { try{await disableStorePush();}catch{/* Local notification binding is cleared even when offline. */} if(auth) await signOut(auth); }
     catch(e) { error=e instanceof Error?e.message:'Unable to sign out. Please try again.'; return; }
     finally { busy=false; }
-    products=[];history=[];onlineOrders=[];cart={};newYearOffer=null;newYearSelected=false;selectedCombo=null;recommendation=null;recommendationLoading=false;view='home';mustChangePin=false;
+    products=[];history=[];onlineOrders=[];cart={};newYearOffer=null;newYearSelected=false;newYearChecked=false;selectedCombo=null;recommendation=null;recommendationLoading=false;view='home';mustChangePin=false;
     customerName=''; deliveryName=''; address=''; pinCode=''; city=''; stateName=''; editingDelivery=true; mobile=''; pin=''; step='mobile';
   }
 </script>
@@ -481,7 +483,7 @@
   </nav>
   {#if view==='account'}<section class="page-heading"><div><h1>My profile</h1><p>Your personal details and saved delivery information.</p></div></section>{/if}
   {#if view==='home'}
-    {#if newYearReady&&newYearOffer}<section class="home-section new-year-banner" aria-label="New Year offer"><strong>New Year special · 1 January only</strong><p>{newYearOffer.productName} · ₹700 online payment</p><p>One FREE gift · FREE home delivery</p><button class="primary" onclick={selectNewYear}>{newYearOffer.reserved?'Resume New Year checkout':'Choose New Year offer'}</button></section>{/if}
+    {#if newYearDay&&!newYearChecked}<section class="home-section new-year-banner" aria-label="New Year special"><strong>New Year special · 1 January only</strong><p>Check today's one-time offer.</p><button class="primary" disabled={newYearLoading} onclick={()=>void checkNewYear()}>{newYearLoading?'Checking…':'See New Year offer'}</button></section>{:else if newYearReady&&newYearOffer}<section class="home-section new-year-banner" aria-label="New Year offer"><strong>New Year special · 1 January only</strong><p>{newYearOffer.productName} · ₹700 online payment</p><p>One FREE gift · FREE home delivery</p><button class="primary" onclick={selectNewYear}>{newYearOffer.reserved?'Resume New Year checkout':'Choose New Year offer'}</button></section>{/if}
     <div class="home-greeting-bar"><div><span class="home-kicker">YOUR WELLWITH STORE</span><strong>Welcome, {customerName.split(' ')[0]}</strong><small>Shop with your personal prices</small></div><button class="primary" onclick={()=>{selectedCategory='All';query='';navigateStore('shop');}}>Shop all →</button></div><button class="home-search-shortcut" onclick={()=>{selectedCategory='All';query='';navigateStore('shop');void tick().then(()=>document.querySelector<HTMLInputElement>('.shop-search')?.focus());}}><span aria-hidden="true">⌕</span> Search for a product <span aria-hidden="true">→</span></button>
     {#if recentlyPurchasedProducts.length>0}
     <section class="home-section home-recent-section">
