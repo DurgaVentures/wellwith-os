@@ -2,9 +2,9 @@ import {channelWarehouse,canonicalWarehousePair} from '../inventory/channelWareh
 import { FieldValue, getFirestore, type DocumentData, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
-import {fullCodAcceptanceProjection,verifyFullCodReceipt,readFullCodCollection} from '../whatsapp/visualFullCodModel.js';
+import {fullCodAcceptanceProjection,readFullCodCollection} from '../whatsapp/visualFullCodModel.js';
 import {visualCheckoutDemoDb} from '../whatsapp/visualCheckoutIntent.js';
-import {allowVisualFullCodStaffDemo} from '../whatsapp/visualFullCodStaffRelease.js';
+import {allowVisualFullCodStaff,verifyStaffFullCodReceipt} from '../whatsapp/visualFullCodStaffRelease.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -16,13 +16,13 @@ export const manageOnlineOrders = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
   request=>{const db=getFirestore();return manageOnlineOrdersCore(request,db,allowVisualFullCodStaffDemo(db));}
 );
-/** Demo-only extension of existing staff queue; no registered COD switch. */
+/** Isolated fixture of the exact registered staff queue. */
 export async function rehearseFullCodStaffQueue(db:Firestore,request:CallableRequest<any>){if(db!==visualCheckoutDemoDb())throw new HttpsError('failed-precondition','COD staff queue is not released.');return manageOnlineOrdersCore(request,db,true);}
 async function inspectCod(db:Firestore,tx:Transaction,orderId:string,o:DocumentData){
  const key=o.visualCheckout?.confirmationDigest;if(typeof key!=='string'||!/^[a-f0-9]{64}$/.test(key))throw new HttpsError('failed-precondition','COD receipt invalid.');
- verifyFullCodReceipt(orderId,o,(await tx.get(db.doc('automationVisualCodConfirmationReceipts/'+key))).data());fullCodAcceptanceProjection({...o,status:'cod_pending_stock_check'},Math.round(Number(o.total)*100));return readFullCodCollection(db,tx,orderId,o);
+ verifyStaffFullCodReceipt(orderId,o,(await tx.get(db.doc('automationVisualCodConfirmationReceipts/'+key))).data());fullCodAcceptanceProjection({...o,status:'cod_pending_stock_check'},Math.round(Number(o.total)*100));return readFullCodCollection(db,tx,orderId,o);
 }
-async function manageOnlineOrdersCore(request:CallableRequest<any>,db:Firestore,allowDemoCod:boolean){
+async function manageOnlineOrdersCore(request:CallableRequest<any>,db:Firestore,allowStaffCod:boolean){
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError('unauthenticated', 'Sign in to WELLWITH OS first.');
     const profile = (await db.collection('users').doc(uid).get()).data();
@@ -32,8 +32,8 @@ async function manageOnlineOrdersCore(request:CallableRequest<any>,db:Firestore,
     const action = String(request.data?.action ?? '');
     if (action === 'list') {
       const snapshot = await db.collection('customerStoreOrders').where('payment.status', '==', 'captured').limit(100).get();
-      const codSnapshot=allowDemoCod?await db.collection('customerStoreOrders').where('payment.status','==','awaiting_collection').limit(100).get():null;
-      const records=await Promise.all([...snapshot.docs,...(codSnapshot?.docs??[])].map(async doc=>{const o=doc.data();if(o.payment?.status==='awaiting_collection'){if(!allowDemoCod||o.source!=='whatsapp_visual_full_cod_checkout')return null;try{return await db.runTransaction(async tx=>{const latest=await tx.get(doc.ref),current=latest.data();if(!current)return null;const evidence=await inspectCod(db,tx,doc.id,current);return {doc,o:current,evidence};});}catch{return null;}}return {doc,o,evidence:null};}));
+      const codSnapshot=allowStaffCod?await db.collection('customerStoreOrders').where('payment.status','==','awaiting_collection').limit(100).get():null;
+      const records=await Promise.all([...snapshot.docs,...(codSnapshot?.docs??[])].map(async doc=>{const o=doc.data();if(o.source==='whatsapp_visual_full_cod_checkout'||o.payment?.status==='awaiting_collection'){if(!allowStaffCod||o.source!=='whatsapp_visual_full_cod_checkout'||o.payment?.status!=='awaiting_collection')return null;try{return await db.runTransaction(async tx=>{const latest=await tx.get(doc.ref),current=latest.data();if(!current)return null;const evidence=await inspectCod(db,tx,doc.id,current);return {doc,o:current,evidence};});}catch{return null;}}return {doc,o,evidence:null};}));
       const orders = records.filter(r=>r!==null).map(({doc,o,evidence}) => {
         return {
           id:doc.id, customerId:String(o.customerId ?? ''), customerName:String(o.customerName ?? ''),
@@ -61,7 +61,7 @@ async function manageOnlineOrdersCore(request:CallableRequest<any>,db:Firestore,
       const initialSnap = await orderRef.get();
       if (!initialSnap.exists) throw new HttpsError('not-found', 'Online order not found.');
       const initial = initialSnap.data()!;
-      const cod=allowDemoCod&&initial.source==='whatsapp_visual_full_cod_checkout';
+      const cod=allowStaffCod&&initial.source==='whatsapp_visual_full_cod_checkout';
       if(cod){const evidence=await db.runTransaction(tx=>inspectCod(db,tx,orderId,initial));if(evidence.state!=='awaiting_collection'||initial.status!=='accepted')throw new HttpsError('failed-precondition','COD procurement requires exact unpaid accepted order.');}
       if (!cod&&(initial.payment?.provider !== 'razorpay' || initial.payment?.status !== 'captured' || initial.status !== 'accepted')) throw new HttpsError('failed-precondition', 'Only accepted, paid online orders can be fulfilled from procurement.');
       const saleId = String(initial.saleId ?? '');
@@ -110,7 +110,7 @@ async function manageOnlineOrdersCore(request:CallableRequest<any>,db:Firestore,
       const status = String(request.data?.status ?? '');
       const note = typeof request.data?.staffNote === 'string' ? request.data.staffNote.trim().slice(0,500) : '';
       const transitions: Record<string,string[]> = {
-        paid_pending_stock_check:['rejected','contact_customer'], contact_customer:['rejected'], ...(allowDemoCod?{cod_pending_stock_check:['rejected']}:{}),
+        paid_pending_stock_check:['rejected','contact_customer'], contact_customer:['rejected'], ...(allowStaffCod?{cod_pending_stock_check:['rejected']}:{}),
         accepted:['ready_to_pack'], ready_to_pack:['packed'], packed:['dispatched'], dispatched:['delivered']
       };
       if (!orderId || orderId.includes('/') || !Object.values(transitions).some(values => values.includes(status))) throw new HttpsError('invalid-argument', 'Choose a valid online order and next status.');
@@ -120,7 +120,7 @@ async function manageOnlineOrdersCore(request:CallableRequest<any>,db:Firestore,
         const [orderSnap, dispatchSnap] = await Promise.all([tx.get(orderRef),tx.get(dispatchRef)]);
         if (!orderSnap.exists) throw new HttpsError('not-found', 'Online order not found.');
         const order = orderSnap.data()!;
-        const cod=allowDemoCod&&order.source==='whatsapp_visual_full_cod_checkout';
+        const cod=allowStaffCod&&order.source==='whatsapp_visual_full_cod_checkout';
         if(cod){const evidence=await inspectCod(db,tx,orderId,order);if(evidence.state!=='awaiting_collection'&&!(status==='delivered'&&evidence.state==='verified_receipt'))throw new HttpsError('failed-precondition','COD collection or RTO requires finance review before changing fulfilment.');if(order.status!=='cod_pending_stock_check'&&(!dispatchSnap.exists||!order.invoiceNo||dispatchSnap.get('sourceOrderId')!==orderId||dispatchSnap.get('invoiceNo')!==order.invoiceNo||Number(dispatchSnap.get('codAmount'))!==Number(order.total)))throw new HttpsError('failed-precondition','COD dispatch collectible does not match invoice.');}
         if (!cod&&(order.payment?.provider !== 'razorpay' || order.payment?.status !== 'captured')) throw new HttpsError('failed-precondition', 'Only Razorpay-captured online orders can be updated.');
         const current = String(order.status ?? 'paid_pending_stock_check');

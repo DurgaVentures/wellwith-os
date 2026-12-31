@@ -3,9 +3,9 @@ import { FieldValue, getFirestore, type DocumentData, type DocumentReference, ty
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
 import {validPromotion} from './quantityPricing.js';
-import {fullCodAcceptanceProjection,verifyFullCodReceipt} from '../whatsapp/visualFullCodModel.js';
+import {fullCodAcceptanceProjection} from '../whatsapp/visualFullCodModel.js';
 import {visualCheckoutDemoDb} from '../whatsapp/visualCheckoutIntent.js';
-import {allowVisualFullCodStaffDemo} from '../whatsapp/visualFullCodStaffRelease.js';
+import {allowVisualFullCodStaff,verifyStaffFullCodReceipt} from '../whatsapp/visualFullCodStaffRelease.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -38,13 +38,13 @@ export const acceptPaidOnlineOrder = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
   request => {const db=getFirestore();return acceptOnlineOrderCore(request,db,allowVisualFullCodStaffDemo(db));}
 );
-/** Existing production callable remains captured-only. The isolated demo
+/** Registered staff capability is restricted to exact signed COD receipts. The isolated demo
  * uses this exact stock/invoice transaction, never production activation. */
 export async function rehearseFullCodOnlineAcceptance(db:Firestore,request:CallableRequest<any>){
  if(db!==visualCheckoutDemoDb())throw new HttpsError('failed-precondition','COD acceptance is not released.');
  return acceptOnlineOrderCore(request,db,true);
 }
-async function acceptOnlineOrderCore(request:CallableRequest<any>,db:Firestore,allowDemoCod:boolean){
+async function acceptOnlineOrderCore(request:CallableRequest<any>,db:Firestore,allowStaffCod:boolean){
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError('unauthenticated', 'Sign in to WELLWITH OS first.');
     const profile = (await db.collection('users').doc(uid).get()).data();
@@ -59,9 +59,9 @@ async function acceptOnlineOrderCore(request:CallableRequest<any>,db:Firestore,a
     const orderSnap = await orderRef.get();
     if (!orderSnap.exists) throw new HttpsError('not-found', 'Online order not found.');
     const order = orderSnap.data()!;
-    const cod=allowDemoCod&&order.source==='whatsapp_visual_full_cod_checkout';
+    const cod=allowStaffCod&&order.source==='whatsapp_visual_full_cod_checkout';
     const receiptFor=(o:DocumentData)=>{const key=o.visualCheckout?.confirmationDigest;if(typeof key!=='string'||!/^[a-f0-9]{64}$/.test(key))throw new HttpsError('failed-precondition','COD confirmation receipt is invalid.');return db.collection('automationVisualCodConfirmationReceipts').doc(key);};
-    if(cod){verifyFullCodReceipt(orderId,order,(await receiptFor(order).get()).data());if(order.status!=='accepted')fullCodAcceptanceProjection(order,Math.round(Number(order.total)*100));}
+    if(cod){if(!['cod_pending_stock_check','accepted'].includes(order.status))throw new HttpsError('failed-precondition','Only a new or already accepted exact COD order is eligible.');verifyStaffFullCodReceipt(orderId,order,(await receiptFor(order).get()).data());fullCodAcceptanceProjection({...order,status:'cod_pending_stock_check'},Math.round(Number(order.total)*100));}
     if (!cod&&(order.payment?.provider !== 'razorpay' || order.payment?.status !== 'captured' ||
         order.status !== 'paid_pending_stock_check')) {
       if (order.invoiceNo && order.saleId && order.status === 'accepted') {
@@ -121,7 +121,7 @@ async function acceptOnlineOrderCore(request:CallableRequest<any>,db:Firestore,a
       ]);
       if (!freshOrder.exists) throw new HttpsError('not-found', 'Online order no longer exists.');
       const current = freshOrder.data()!;
-      if(cod)verifyFullCodReceipt(orderId,current,(await tx.get(receiptFor(current))).data());
+      if(cod)verifyStaffFullCodReceipt(orderId,current,(await tx.get(receiptFor(current))).data());
       if (current.status === 'accepted' && current.invoiceNo && current.saleId) return;
       if(cod)fullCodAcceptanceProjection(current,Math.round(Number(current.total)*100));
       if (!cod&&(current.status !== 'paid_pending_stock_check' || current.payment?.status !== 'captured')) {

@@ -4,12 +4,15 @@ import {createHash,randomUUID} from 'node:crypto';
 import {initializeApp,deleteApp} from 'firebase-admin/app';
 import {getFirestore,Timestamp} from 'firebase-admin/firestore';
 import {getAuth} from 'firebase-admin/auth';
+import {productionVisualFullCodStaffAllowed} from '../lib/whatsapp/visualFullCodStaffRelease.js';
 import {fullCodOrderId,fullCodUnpaidPayment,fullCodImmutableOrderDigest} from '../lib/whatsapp/visualFullCodModel.js';
 const project='demo-visual-checkout-transport';assert.equal(process.env.GCLOUD_PROJECT,project);assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8080');assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST,'127.0.0.1:9099');assert.equal(process.env.VISUAL_CHECKOUT_SYNTHETIC_COD_STAFF,'1');
 const app=initializeApp({projectId:project},'cod-staff-test'),db=getFirestore(app),auth=getAuth(app),root='http://127.0.0.1:5001/'+project+'/asia-south1/',hash=x=>createHash('sha256').update(x).digest('hex'),stamp=Timestamp.now();
 async function identity(uid,role){await auth.createUser({uid,email:uid+'@example.test'});await auth.setCustomUserClaims(uid,{role});await db.doc('users/'+uid).set({role,status:'active'});const custom=await auth.createCustomToken(uid),r=await fetch('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=fake',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:custom,returnSecureToken:true})});assert.ok(r.ok);return (await r.json()).idToken;}
 async function call(token,name,data){const r=await fetch(root+name,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({data})});return {status:r.status,body:await r.json()};}
 try{
+ assert.equal(productionVisualFullCodStaffAllowed({GCLOUD_PROJECT:'wellwithosnew'},'wellwithosnew',true),true);
+ for(const [env,p,bound] of [[{GCLOUD_PROJECT:'wrong'},'wellwithosnew',true],[{GCLOUD_PROJECT:'wellwithosnew',FUNCTIONS_EMULATOR:'true'},'wellwithosnew',true],[{GCLOUD_PROJECT:'wellwithosnew',FIRESTORE_EMULATOR_HOST:'127.0.0.1:8080'},'wellwithosnew',true],[{GCLOUD_PROJECT:'wellwithosnew',FIREBASE_AUTH_EMULATOR_HOST:'127.0.0.1:9099'},'wellwithosnew',true],[{GCLOUD_PROJECT:'wellwithosnew'},'other',true],[{GCLOUD_PROJECT:'wellwithosnew'},'wellwithosnew',false]])assert.equal(productionVisualFullCodStaffAllowed(env,p,bound),false);
  const owner=await identity('synthetic-owner','owner'),tele=await identity('synthetic-telecaller','telecaller');
  const customerId='fixture-customer',confirmationDigest=hash('synthetic-cod-confirmation'),orderId=fullCodOrderId(confirmationDigest),quoteDigest=hash('synthetic-canonical-quote'),messageId=hash('synthetic-signed-msg');
  await db.doc('customers/'+customerId).set({name:'Synthetic Customer',mobile:'9000000001',mobileNormalized:'9000000001',type:'retail',status:'active'});
@@ -17,6 +20,15 @@ try{
  const batch={productId:'p',status:'active',remainingQty:2,batchNo:'synthetic',expiryDate:'2031-12-31',receivedDate:'2026-12-01',warehouseType:'online',warehouseId:'online'};await db.doc('posStockBatches/cod-batch').set(batch);await db.doc('inventoryBatches/cod-batch').set(batch);
  const o={customerId,customerName:'Synthetic Customer',customerMobile:'9000000001',deliveryName:'Synthetic Customer',deliveryAddress:'Synthetic road street, Mangalore, Karnataka, 575002',deliveryAddressLine:'Synthetic road street',deliveryCity:'Mangalore',deliveryState:'Karnataka',deliveryPincode:'575002',items:[{productId:'p',sku:'pulp',name:'Synthetic Pulp',quantity:1,unitPrice:849,lineTotal:849,gstRate:5,hsn:'1234',pricingBasis:'cod_mrp'}],combo:null,subtotal:849,deliveryCharge:0,total:849,currency:'INR',status:'cod_pending_stock_check',source:'whatsapp_visual_full_cod_checkout',payment:fullCodUnpaidPayment(84900),visualCheckout:{confirmationDigest,quoteDigest,signedQuoteDigest:quoteDigest,confirmationMessageId:messageId,workflowId:'fixture-workflow',runId:hash('run'),leadId:'fixture-lead'},createdAt:stamp,updatedAt:stamp};
  const orderRef=db.doc('customerStoreOrders/'+orderId);await orderRef.set(o);await db.doc('automationVisualCodConfirmationReceipts/'+confirmationDigest).set({schema:1,source:'signed_visual_cod_confirmation',orderId,confirmationDigest,confirmationMessageId:messageId,quoteDigest,signedQuoteDigest:quoteDigest,immutableOrderDigest:fullCodImmutableOrderDigest(o),createdAt:stamp});
+ // All are synthetic malformed or unsupported records, explicitly not verified COD.
+ const invalidIds=[];
+ for(const [kind,extra,receiptPatch] of [['legacy',{source:'customer_store'},null],['missing',{},null],['wrong-signed',{}, {signedQuoteDigest:hash('other quote')}],['wrong-order',{}, {immutableOrderDigest:hash('other order')}],['captured-visual',{payment:{provider:'razorpay',method:'card',status:'captured',paidPaise:84900},status:'paid_pending_stock_check'},{}]]){
+   const key=hash('invalid-'+kind),id=fullCodOrderId(key),record={...o,...extra,visualCheckout:{...o.visualCheckout,confirmationDigest:key}};
+   invalidIds.push(id);await db.doc('customerStoreOrders/'+id).set(record);
+   if(receiptPatch)await db.doc('automationVisualCodConfirmationReceipts/'+key).set({schema:1,source:'signed_visual_cod_confirmation',orderId:id,confirmationDigest:key,confirmationMessageId:messageId,quoteDigest,signedQuoteDigest:quoteDigest,immutableOrderDigest:fullCodImmutableOrderDigest(record),createdAt:stamp,...receiptPatch});
+   assert.notEqual((await call(owner,'acceptPaidOnlineOrder',{orderId:id})).status,200,kind);
+ }
+ const badRows=await call(owner,'manageOnlineOrders',{action:'list'});assert.equal(badRows.status,200);assert.ok(badRows.body.result.orders.every(x=>!invalidIds.includes(x.id)));assert.equal((await db.collection('sales').get()).size,0);assert.equal((await db.doc('posStockBatches/cod-batch').get()).get('remainingQty'),2);
  const list=async()=>{const r=await call(owner,'manageOnlineOrders',{action:'list'});assert.equal(r.status,200);return r.body.result.orders.find(x=>x.id===orderId);};
  assert.equal((await call(tele,'manageOnlineOrders',{action:'list'})).status,403);assert.equal((await call(tele,'acceptPaidOnlineOrder',{orderId})).status,403);
  let row=await list();assert.equal(row.orderType,'unpaid_cod_online_order');assert.equal(row.codCollectible,849);assert.equal(row.codReceived,0);
