@@ -69,3 +69,18 @@ export const razorpayOwnerVerificationProvider=(key:string,secret:string,fetcher
  * No fallback text or automatic resend. */
 export function paymentLinkCtaPayload(waId:string,url:string){if(!/^91[6-9]\d{9}$/.test(waId)||!safePaymentLinkUrl(url))throw Error('Invalid payment message scope');return {messaging_product:'whatsapp',recipient_type:'individual',to:waId,type:'interactive',interactive:{type:'cta_url',body:{text:'ನೀವು confirm ಮಾಡಿದ WELLWITH order amount: ₹749.\nPayment verified ಆದ ನಂತರ order update ನೀಡುತ್ತೇವೆ.'},action:{name:'cta_url',parameters:{display_text:'Pay Now',url}}}};}
 export async function sendSecurePaymentLink(line:string,waId:string,url:string,token:string,fetcher:typeof fetch=fetch){if(!/^\d{1,64}$/.test(line)||!token)throw Error('Invalid payment message scope');const r=await boundedJson(await fetcher('https://graph.facebook.com/v27.0/'+line+'/messages',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(paymentLinkCtaPayload(waId,url)),redirect:'error',signal:AbortSignal.timeout(7000)}));if(!Array.isArray(r?.contacts)||r.contacts.length!==1||r.contacts[0]?.wa_id!==waId||!Array.isArray(r.messages)||r.messages.length!==1||typeof r.messages[0]?.id!=='string'||! /^wamid\.[A-Za-z0-9._=+-]{1,500}$/.test(r.messages[0].id))throw Error('Send outcome unknown');return r.messages[0].id as string;}
+
+/** Product-neutral reviewed protocol, separately invoked from legacy Pulp and
+ * INR1 verification. Fetch adapter is explicit; no default network caller. */
+export const razorpayVisualCheckoutLinkProvider=(key:string,secret:string,fetcher:typeof fetch)=>makeRazorpayLinkProvider(key,secret,'visual_checkout',fetcher);
+export function visualCheckoutCtaPayload(waId:string,url:string,totalPaise:number){
+ if(!/^91[6-9]\d{9}$/.test(waId)||!safePaymentLinkUrl(url)||!Number.isSafeInteger(totalPaise)||totalPaise<100||totalPaise>100000000)throw Error('Invalid reviewed payment message scope or price');
+ const amount=new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',minimumFractionDigits:totalPaise%100?2:0,maximumFractionDigits:2}).format(totalPaise/100);
+ return {messaging_product:'whatsapp',recipient_type:'individual',to:waId,type:'interactive',interactive:{type:'cta_url',body:{text:'Your confirmed WELLWITH order: '+amount+'. Payment verified ಆದ ನಂತರ order update ನೀಡುತ್ತೇವೆ.'},action:{name:'cta_url',parameters:{display_text:'Pay Now',url}}}};
+}
+export async function sendVisualCheckoutPaymentLink(line:string,waId:string,url:string,totalPaise:number,token:string,fetcher:typeof fetch){
+ if(!/^\d{1,64}$/.test(line)||!token)throw Error('Invalid payment message scope');
+ const r=await boundedJson(await fetcher('https://graph.facebook.com/v27.0/'+line+'/messages',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(visualCheckoutCtaPayload(waId,url,totalPaise)),redirect:'error',signal:AbortSignal.timeout(7000)}));
+ if(!Array.isArray(r?.contacts)||r.contacts.length!==1||r.contacts[0]?.wa_id!==waId||!Array.isArray(r.messages)||r.messages.length!==1||typeof r.messages[0]?.id!=='string'||!/^wamid\.[A-Za-z0-9._=+-]{1,500}$/.test(r.messages[0].id))throw Error('Send outcome unknown');
+ return {contacts:[{wa_id:waId}],messages:[{id:r.messages[0].id as string}]};
+}

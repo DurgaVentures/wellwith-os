@@ -5,14 +5,14 @@
 import {FieldValue,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {hash,validHash,id,numeric,millis,failLink} from './paymentLinkQuote.js';
 import {checkoutDigest} from './visualCheckoutQuote.js';
-import {visualCheckoutDemoDb,type VisualCheckoutConfirmation} from './visualCheckoutIntent.js';
+import {assertVisualCheckoutDemoDb,type VisualCheckoutConfirmation} from './visualCheckoutIntent.js';
 import {quoteVisualFullCod,verifyFullCodQuote,fullCodUnpaidPayment,fullCodOrderId,fullCodImmutableOrderDigest,type VisualFullCodQuoteInput} from './visualFullCodModel.js';
 import {readAutomationControl,automationRevisionAllowed} from './conversationAutomationControl.js';
 import {inspectVisualCheckoutConfirmation,validVisualCheckoutConfirmation} from './visualCheckoutSignedProof.js';
 import type {PrivateOwnerAuthReader} from './privateOwnerPilotProof.js';
 const confirmationDigest=(c:VisualCheckoutConfirmation)=>checkoutDigest(['visual-full-cod-confirmation-v1',c.scope,c.workflowId,c.version,c.epoch,c.runId,c.conversationId,c.outboundWamid,c.quoteDigest]);
 export async function rehearseVisualFullCodConfirmation(db:Firestore,tx:Transaction,c:VisualCheckoutConfirmation,now:number,auth:PrivateOwnerAuthReader){
- if(db!==visualCheckoutDemoDb()||!validVisualCheckoutConfirmation(c))failLink('COD rehearsal requires the exact isolated emulator.');
+ assertVisualCheckoutDemoDb(db);if(!validVisualCheckoutConfirmation(c))failLink('COD rehearsal requires the exact signed confirmation.');
  const confirmation=confirmationDigest(c),orderId=fullCodOrderId(confirmation),orderRef=db.doc('customerStoreOrders/'+orderId),receiptRef=db.doc('automationVisualCodConfirmationReceipts/'+confirmation);
  const [previous,receipt]=await Promise.all([tx.get(orderRef),tx.get(receiptRef)]);
  if(previous.exists||receipt.exists){if(!previous.exists||!receipt.exists||receipt.get('orderId')!==orderId||receipt.get('confirmationMessageId')!==c.messageId||receipt.get('quoteDigest')!==c.quoteDigest||previous.get('visualCheckout.confirmationDigest')!==confirmation||previous.get('source')!=='whatsapp_visual_full_cod_checkout')failLink('COD confirmation already used or inconsistent.');return {orderId,replayed:true};}

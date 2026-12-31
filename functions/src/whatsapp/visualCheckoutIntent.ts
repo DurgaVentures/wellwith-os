@@ -25,7 +25,15 @@ export function visualCheckoutDemoDb(){
  if(!demo){const name='visual-checkout-synthetic';if(getApps().some(x=>x.name===name))failLink('Unexpected existing demo app.');demo=getFirestore(initializeApp({projectId:'demo-wa-visual-checkout'},name));demo.settings({host:'127.0.0.1:18571',ssl:false});}
  return demo;
 }
-function demoOnly(db:Firestore){if(db!==visualCheckoutDemoDb())failLink('Visual checkout runtime is not released.');}
+/** Only named foundation fixture or exact registered loopback worker transport.
+ * No release switch, no general emulator/production fallback. */
+export function assertVisualCheckoutDemoDb(db:Firestore){
+ if(process.env.GCLOUD_PROJECT==='demo-wa-visual-checkout'&&process.env.FIRESTORE_EMULATOR_HOST==='127.0.0.1:18571'&&db===visualCheckoutDemoDb())return;
+ const project='demo-visual-checkout-transport',app=getApps().find(x=>x.name==='[DEFAULT]');
+ if(process.env.GCLOUD_PROJECT===project&&(!process.env.GOOGLE_CLOUD_PROJECT||process.env.GOOGLE_CLOUD_PROJECT===project)&&process.env.FUNCTIONS_EMULATOR==='true'&&process.env.FIRESTORE_EMULATOR_HOST==='127.0.0.1:8080'&&process.env.FIREBASE_AUTH_EMULATOR_HOST==='127.0.0.1:9099'&&app&&(!app.options.projectId||app.options.projectId===project)&&getFirestore(app)===db)return;
+ failLink('Visual checkout runtime is not released.');
+}
+const demoOnly=assertVisualCheckoutDemoDb;
 const confirmationDigest=(c:VisualCheckoutConfirmation)=>checkoutDigest(['visual-checkout-confirmation-v2',c.scope,c.workflowId,c.version,c.epoch,c.runId,c.conversationId,c.outboundWamid,c.quoteDigest]);
 export async function reserveVisualCheckoutInTransaction(db:Firestore,tx:Transaction,c:VisualCheckoutConfirmation,now:number,auth:PrivateOwnerAuthReader){
  demoOnly(db);if(!validVisualCheckoutConfirmation(c))failLink('Invalid checkout confirmation.');

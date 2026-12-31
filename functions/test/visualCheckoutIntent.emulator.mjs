@@ -5,7 +5,7 @@ import {Timestamp} from 'firebase-admin/firestore';
 const {visualCheckoutDemoDb,reserveVisualCheckoutInTransaction,rehearseVisualCheckoutPipeline,rehearseVisualCheckoutCapture}=await import('../lib/whatsapp/visualCheckoutIntent.js');
 const {quoteVisualCheckout}=await import('../lib/whatsapp/visualCheckoutQuote.js');
 const {reviewVisualCodDeposit,codDepositSplit}=await import('../lib/whatsapp/visualCodDepositReview.js');
-const {buildVisualCheckoutLinkRequest,buildPaymentLinkRequest,buildOwnerVerificationRequest,validVisualCheckoutReference}=await import('../lib/whatsapp/paymentLinkProvider.js');
+const {buildVisualCheckoutLinkRequest,buildPaymentLinkRequest,buildOwnerVerificationRequest,validVisualCheckoutReference,razorpayVisualCheckoutLinkProvider,visualCheckoutCtaPayload,sendVisualCheckoutPaymentLink}=await import('../lib/whatsapp/paymentLinkProvider.js');
 const db=visualCheckoutDemoDb();after(()=>db.terminate());const hash=x=>createHash('sha256').update(x).digest('hex'),digest=x=>hash(JSON.stringify(x)),stamp=n=>Timestamp.fromMillis(n),now=Math.floor(Date.now()/1000)*1000,secret='synthetic-hmac-secret',merchant='acc_synthetic';
 const set=(p,x)=>db.doc(p).set(x);const owners=new Map();const authReader={getUser:async uid=>{if(!owners.has(uid))throw Error('Unknown synthetic owner');return {uid,disabled:false,phoneNumber:'+'+owners.get(uid),providerData:[]};},getUserByPhoneNumber:async phone=>{const pair=[...owners].find(x=>'+'+x[1]===phone);if(!pair)throw Object.assign(Error('No owner'),{code:'auth/user-not-found'});return {uid:pair[0],disabled:false,phoneNumber:phone,providerData:[]};}};
  const {visualOwnerProofDigest}=await import('../lib/whatsapp/visualOwnerPilotModel.js');
@@ -13,7 +13,7 @@ const set=(p,x)=>db.doc(p).set(x);const owners=new Map();const authReader={getUs
 await set('users/owner',{role:'owner',status:'active'});await set('products/p',{status:'active',sku:'pulp',name:'Synthetic Pulp',hsnCode:'1234',onlinePrice:749,minimumOnlinePrice:700,mrp:849,gstRate:5});
 let count=0;
 async function fixture({returning=false}={}){
- const n=++count,scope={accountId:'1024692244044681',phoneNumberId:'23456'+n},waId='9190000000'+String(n).padStart(2,'0'),customerId='buyer-'+n,leadId='lead-'+n,cid=hash(scope.phoneNumberId+':'+waId),workflowId=randomUUID(),runId=hash('run'+n),graphDigest=hash('graph'+n),runtimeDigest=hash('runtime'+n),providerProofDigest=hash('provider'+n),sc=digest(['automation-authoring-v1',scope.accountId,scope.phoneNumberId]);
+ const n=++count,scope={accountId:'1024692244044681',phoneNumberId:'23456'+n},waId='9190000000'+String(n).padStart(2,'0'),customerId='buyer-'+n,leadId='lead-'+n,cid=hash(scope.phoneNumberId+':'+waId),workflowId=randomUUID(),runId=hash('run'+n),graphDigest=hash('graph'+n),runtimeDigest=hash('runtime'+n),jobId=hash('checkout-job'+n),providerProofDigest=hash('provider'+n),sc=digest(['automation-authoring-v1',scope.accountId,scope.phoneNumberId]);
  const address={name:'Synthetic Customer',address:'Synthetic road address',city:'Mangalore',state:'Karnataka',pincode:'575002'},signedAddress={...address,quantity:1,mobile:waId.slice(-10)},addressDigest=digest(signedAddress),addressWamid='wamid.address'+n,addressEventId=hash(scope.phoneNumberId+':'+addressWamid),outboundWamid='wamid.review'+n,sourceWamid='wamid.confirm'+n,messageId=hash(scope.phoneNumberId+':'+sourceWamid),eventAtMs=now-1000,nonce='confirmNonce'+n,nonceHash=hash(nonce);
  const ownerUid='signed-owner-'+n;owners.set(ownerUid,waId);await set('users/'+ownerUid,{role:'super_admin',status:'active',phone:waId.slice(-10)});const ownerSnap=await db.doc('users/'+ownerUid).get(),ownerRevision=hash(ownerSnap.id+':'+ownerSnap.updateTime.seconds+':'+ownerSnap.updateTime.nanoseconds);
  const challengeId=hash('signed-challenge-'+n),challengeWamid='wamid.challenge'+n,sourceMessageId=hash(scope.phoneNumberId+':'+challengeWamid),challengeText='WW OWNER VERIFY '+n.toString(16).padStart(32,'0'),consumedAtMs=now-100000,expiresAtMs=consumedAtMs+15*60000,sourceAtMs=consumedAtMs-2000;
@@ -34,9 +34,9 @@ async function fixture({returning=false}={}){
   set('automationWorkflows/'+workflowId,{scopeKey:sc,scope,activationState:'active',activeVersion:1,activationEpoch:1,publishedDigest:graphDigest,publishedRuntimeDigest:runtimeDigest,publishedDraftRevision:1}),
   set('automationWorkflows/'+workflowId+'/versions/published-1',{kind:'published_review',capability:'visual_checkout_v1',scopeKey:sc,publicationVersion:1,digest:graphDigest,runtimeDigest,sourceDraftRevision:1,createdBy:ownerUid}),
   set('automationVisualCheckoutProviderProofs/'+sc,{schema:1,protocol:'visual_checkout_v1',scope,workflowId,version:1,epoch:1,reviewed:true,merchantAccountId:merchant,providerProofDigest}),
-  set('automationVisualWorkflowSessions/'+cid,{...base,lastInboundId:messageId,lastInboundAtMs:eventAtMs,expiresAtMs:now+600000}),
+  set('automationVisualWorkflowSessions/'+cid,{...base,state:'awaiting_checkout',pendingJobId:jobId,lastInboundId:messageId,lastInboundAtMs:eventAtMs,expiresAtMs:now+600000}),
   set('automationVisualWorkflowClaims/'+addressEventId,{schema:2,mode:'visual_graph_v1',source:'signed_whatsapp_webhook',...base,messageId:addressEventId,eventAtMs:now-3000,sourceEvidence:{kind:'address_form',addressDigest},addressReview:{schema:1,...base,address:signedAddress,addressDigest,customerId,leadId,expiresAtMs:now+600000}}),
-  set('automationVisualWorkflowClaims/'+messageId,{schema:2,mode:'visual_graph_v1',source:'signed_whatsapp_webhook',...base,messageId,eventAtMs,sourceEvidence:{kind:'button',contextWamid:outboundWamid,nonceHash}}),
+  set('automationVisualWorkflowClaims/'+messageId,{schema:2,mode:'visual_graph_v1',source:'signed_whatsapp_webhook',...base,state:'queued',jobId,messageId,eventAtMs,sourceEvidence:{kind:'button',contextWamid:outboundWamid,nonceHash}}),
   set('whatsappConversations/'+cid+'/messages/'+messageId,{direction:'inbound',phoneNumberId:scope.phoneNumberId,waId,wamid:sourceWamid,type:'interactive',content:{replyId:nonce},messageAt:stamp(eventAtMs),visualWorkflowClaimId:messageId,visualOwnerPilotEvidenceId:messageId,automationControlRevision:0}),
   set('whatsappConversations/'+cid+'/messages/'+hash(scope.phoneNumberId+':'+outboundWamid),{direction:'outbound',phoneNumberId:scope.phoneNumberId,waId,wamid:outboundWamid,messageAt:stamp(now-2000),status:'sent'})
  ]);
@@ -90,4 +90,13 @@ test('same owner proof is not Razorpay review; no raw address in accepted quote;
  const source=db.doc('whatsappConversations/'+f.c.conversationId+'/messages/'+f.c.messageId);await source.update({automationSuppressed:true});await assert.rejects(reserve(f.c));await source.update({automationSuppressed:false});
  const accepted=db.doc('whatsappLinearWorkflowAccepted/'+hash(f.c.scope.phoneNumberId+':'+f.c.outboundWamid));await accepted.update({'quoteReview.quoteInput':f.input});await assert.rejects(reserve(f.c));const original=(await accepted.get()).data();delete original.quoteReview.quoteInput;await accepted.set(original);
  const actor=db.doc('users/'+current.activatedBy);await actor.update({role:'owner'});await assert.rejects(reserve(f.c));
+});
+
+test('product-neutral reviewed CTA and provider use explicit synthetic fetch and exact current amount',async()=>{
+ const waId='919000000001',url='https://rzp.io/rzp/synthetic',expected={reference:'wwv_'+ 'a'.repeat(30),totalPaise:72925,createdAtMs:now,expiresAtMs:now+600000};
+ const cta=visualCheckoutCtaPayload(waId,url,72925);assert.match(cta.interactive.body.text,/₹729\.25/);assert.doesNotMatch(cta.interactive.body.text,/₹749/);assert.throws(()=>visualCheckoutCtaPayload(waId,'https://wrong.invalid/pay',72925));assert.throws(()=>visualCheckoutCtaPayload(waId,url,0));
+ const seen=[],fetcher=async(u,opt)=>{seen.push({u:String(u),opt});return new Response(JSON.stringify({contacts:[{wa_id:waId}],messages:[{id:'wamid.synthetic'}]}),{status:200});};
+ const p=razorpayVisualCheckoutLinkProvider('rzp_live_fixture','synthetic-secret',fetcher);await p.create(expected);assert.match(seen[0].u,/api\.razorpay\.com\/v1\/payment_links$/);assert.equal(JSON.parse(seen[0].opt.body).amount,72925);assert.equal(JSON.parse(seen[0].opt.body).reference_id,expected.reference);
+ const response=await sendVisualCheckoutPaymentLink('12345',waId,url,72925,'synthetic-token',fetcher);assert.equal(response.messages[0].id,'wamid.synthetic');assert.equal(JSON.parse(seen[1].opt.body).interactive.body.text,cta.interactive.body.text);
+ await assert.rejects(sendVisualCheckoutPaymentLink('12345',waId,url,72925,'synthetic-token',async()=>new Response(JSON.stringify({contacts:[{wa_id:'919000000002'}],messages:[{id:'wamid.synthetic'}]}),{status:200})));
 });
