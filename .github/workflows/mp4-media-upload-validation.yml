@@ -1,0 +1,54 @@
+name: Private MP4 library validation
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'functions/src/whatsapp/media.ts'
+      - 'functions/src/whatsapp/whatsappImageUpload.ts'
+      - 'functions/test/whatsappVideoUpload.transport.mjs'
+      - 'src/modules/whatsapp/WhatsAppMediaLibrary.svelte'
+      - 'tests/whatsapp-reviewed-templates.browser.mjs'
+      - 'tests/whatsapp-mp4-upload-scope.test.mjs'
+      - '.github/workflows/mp4-media-upload-validation.yml'
+      - 'scripts/functions-deploy-reviewed-scope.json'
+permissions:
+  contents: read
+jobs:
+  transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: |
+          printf '%s\n' '{"functions":{"source":"functions","codebase":"default","runtime":"nodejs22"},"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"storage":{"rules":"storage.rules"},"emulators":{"auth":{"host":"127.0.0.1","port":9099},"functions":{"host":"127.0.0.1","port":5001},"firestore":{"host":"127.0.0.1","port":8080},"storage":{"host":"127.0.0.1","port":9199},"ui":{"enabled":false},"singleProjectMode":true}}' > .video-upload-emulator.json
+          printf 'WHATSAPP_ACCESS_TOKEN=synthetic-not-real\nWHATSAPP_PHONE_NUMBER_ID=999000111\n' > functions/.secret.local
+          ./node_modules/.bin/firebase emulators:exec --config .video-upload-emulator.json --project demo-whatsapp-video-upload --only auth,firestore,storage,functions "GCLOUD_PROJECT=demo-whatsapp-video-upload node functions/test/whatsappVideoUpload.transport.mjs"
+      - run: |
+          printf '%s\n' '{"storage":{"rules":"storage.rules"},"emulators":{"firestore":{"host":"127.0.0.1","port":18711},"storage":{"host":"127.0.0.1","port":18710},"ui":{"enabled":false},"singleProjectMode":false}}' > .media-upload-emulator.json
+          ./node_modules/.bin/firebase emulators:exec --config .media-upload-emulator.json --project demo-whatsapp-image-upload --only firestore,storage "GCLOUD_PROJECT=demo-whatsapp-image-upload node --test functions/test/whatsappImageUpload.emulator.mjs"
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: npm run check
+      - run: node --test tests/functions-deploy-serial.test.mjs tests/whatsapp-mp4-upload-scope.test.mjs
+      - run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node tests/whatsapp-reviewed-templates.browser.mjs
