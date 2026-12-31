@@ -3,7 +3,7 @@
  import {httpsCallable} from 'firebase/functions';
  import {auth,functions} from '../../services/firebase/client';
  import {toRichInteractive,emptyInteractive,dynamicVariables,previewDynamic,interactiveIssues,type InteractiveConfig,type Header} from '../../../functions/src/whatsapp/automationInteractiveModel';
- let {config,actorUid,onChange}:{config:Record<string,unknown>;actorUid:string;onChange:(config:Record<string,unknown>)=>void}=$props();
+ let {config,actorUid,accessReady=true,onChange}:{config:Record<string,unknown>;actorUid:string;accessReady?:boolean;onChange:(config:Record<string,unknown>)=>void}=$props();
  let value=$derived(toRichInteractive(config));
  let media=$state<Array<{id:string;name:string;mimeType:string}>>([]),loading=$state(false),error=$state(''),search=$state(''),target=$state<'body'|'footer'|'header'>('body'),bodyInput=$state<HTMLTextAreaElement>(),mounted=true;
  let rows=$derived(value.sections.reduce((n,s)=>n+s.rows.length,0));
@@ -22,8 +22,8 @@
  function removeSection(id:string){if(value.sections.length<=1||!window.confirm('Remove this section and its draft connections?'))return;change({sections:value.sections.filter(s=>s.id!==id)});}
  function removeRow(section:string,id:string){const s=value.sections.find(x=>x.id===section);if(!s||s.rows.length<=1||!window.confirm('Remove this option and its draft connection?'))return;change({sections:value.sections.map(x=>x.id===section?{...x,rows:x.rows.filter(r=>r.id!==id)}:x)});}
  async function loadMedia(){
-  if(loading||!functions||auth?.currentUser?.uid!==actorUid)return;loading=true;error='';
-  try{const r=await httpsCallable(functions,'manageWhatsAppMedia')({action:'list'});if(!mounted||auth?.currentUser?.uid!==actorUid)return;const d=r.data as {media?:Array<{id:string;name:string;mimeType:string}>};media=(d.media??[]).filter(x=>typeof x.id==='string'&&typeof x.mimeType==='string');}catch{if(mounted)error='Could not load saved media.';}finally{if(mounted)loading=false;}
+  if(loading||!accessReady||!functions||auth?.currentUser?.uid!==actorUid)return;loading=true;error='';
+  try{const r=await httpsCallable(functions,'manageWhatsAppMedia')({action:'list'});if(!mounted||!accessReady||auth?.currentUser?.uid!==actorUid)return;const d=r.data as {media?:Array<{id:string;name:string;mimeType:string}>};media=(d.media??[]).filter(x=>typeof x.id==='string'&&typeof x.mimeType==='string');}catch{if(mounted)error='Could not load saved media.';}finally{if(mounted)loading=false;}
  }
  function matchesMedia(m:{mimeType:string}){return value.header.kind==='document'?/^(application\/pdf|application\/msword|application\/vnd\.|text\/plain)/.test(m.mimeType):m.mimeType.startsWith(value.header.kind+'/');}
  async function insertVariable(key:string){
@@ -40,7 +40,7 @@
  <div class="segments"><button class:chosen={value.format==='buttons'} onclick={()=>setFormat('buttons')}>Reply buttons</button><button class:chosen={value.format==='list'} onclick={()=>setFormat('list')}>List message</button></div>
  <label>Header<select aria-label="Header" value={value.header.kind} onchange={e=>header(e.currentTarget.value as Header['kind'])}><option value="none">None</option><option value="text">Text</option>{#if value.format==='buttons'}<option value="image">Image</option><option value="video">Video</option><option value="document">Document</option>{/if}</select></label>
  {#if value.header.kind==='text'}<label>Header text · {value.header.text.length}/60<input maxlength="60" value={value.header.text} oninput={e=>change({header:{...value.header,text:e.currentTarget.value}})}/></label>
- {:else if value.header.kind!=='none'}<button disabled={loading} onclick={()=>void loadMedia()}>{loading?'Loading…':'Choose saved media'}</button><label>Saved file<select aria-label="Saved file" value={value.header.mediaId} onchange={e=>change({header:{...value.header,mediaId:e.currentTarget.value}})}><option value="">Select saved media</option>{#if value.header.mediaId&&!media.some(m=>m.id===value.header.mediaId)}<option value={value.header.mediaId}>Saved reference</option>{/if}{#each media.filter(matchesMedia) as m}<option value={m.id}>{m.name}</option>{/each}</select></label>{/if}
+ {:else if value.header.kind!=='none'}<button disabled={loading||!accessReady} onclick={()=>void loadMedia()}>{loading?'Loading…':'Choose saved media'}</button><label>Saved file<select aria-label="Saved file" value={value.header.mediaId} onchange={e=>change({header:{...value.header,mediaId:e.currentTarget.value}})}><option value="">Select saved media</option>{#if value.header.mediaId&&!media.some(m=>m.id===value.header.mediaId)}<option value={value.header.mediaId}>Saved reference</option>{/if}{#each media.filter(matchesMedia) as m}<option value={m.id}>{m.name}</option>{/each}</select></label>{/if}
  <label>Message body · {value.body.length}/1024<textarea bind:this={bodyInput} rows="4" maxlength="1024" value={value.body} oninput={e=>change({body:e.currentTarget.value})}></textarea></label>
  <label>Footer · {value.footer.length}/60<input maxlength="60" value={value.footer} oninput={e=>change({footer:e.currentTarget.value})}/></label>
  <label>Product master reference (draft only)<input maxlength="150" value={value.productId} oninput={e=>change({productId:e.currentTarget.value})}/></label>

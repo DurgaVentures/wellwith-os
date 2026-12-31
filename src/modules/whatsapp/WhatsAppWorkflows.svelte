@@ -49,6 +49,7 @@
   let runtime=$state<Runtime|null>(null), runtimeError=$state(''), activating=$state(false), activationPending=$state<Activation|null>(null), confirmedDefinition=$state('');
   let runtimeLoading=$state(false), runtimeCheckedAt=$state('');
   let runtimeMounted=true, runtimeGeneration=0;
+  let studioAuthorizedUid=$state(''),studioAccessReady=$state(false);
   let runtimeActorUid=$state(''),pendingActivationUid=$state(''),enableRoutingMode=$state<RoutingMode>('legacy_default');
   const activeRoutingMode=$derived(runtime?.routingMode==='present_round_robin'?'present_round_robin':'legacy_default');
   const policyLabel=(mode:RoutingMode)=>mode==='present_round_robin'?'Present telecallers only':'Default assignment';
@@ -150,7 +151,7 @@
         resumeSharedActiveId=editor&&!pending&&runtime?.enabled===true&&runtime.draftId===id?id:'';
         if(runtimeActorUid&&editor&&!resumeSharedActiveId)editorSessions.set(runtimeActorUid,{id,revision,definition:cloned(definition),sample:cloned(sample),confirmedDefinition,pending:pending?cloned(pending):null});
         editor=false;advancedOpen=false;definition=empty();sample={kind:'message_received',value:'',template:'',windowOpen:true,consent:false,existingLead:false};id='';revision=0;confirmedDefinition='';pending=null;preview=null;visualSelected='trigger';drafts=[];templates=[];templatesLoaded=false;templateLoading=false;templateError='';catalogueHasMore=false;saving=false;testing=false;ready=false;loading=!!next;hasMore=false;error='';notice='';review=null;reviewId='';inspecting='';reviewError='';
-        runtimeGeneration++;runtimeActorUid=next;runtime=null;runtimeCheckedAt='';runtimeError='';runtimeLoading=false;
+        studioAuthorizedUid='';studioAccessReady=false;runtimeGeneration++;runtimeActorUid=next;runtime=null;runtimeCheckedAt='';runtimeError='';runtimeLoading=false;
         activationPending=null;pendingActivationUid='';activating=false;enableRoutingMode='legacy_default';
         if(next){if(legacyMode)void load();void loadRuntime();}
       }
@@ -168,13 +169,13 @@
   async function loadRuntime(){
     const uid=runtimeActorUid,generation=runtimeGeneration;
     if(runtimeLoading||!uid||auth?.currentUser?.uid!==uid)return;
-    runtimeLoading=true;runtimeError='';
+    runtimeLoading=true;runtimeError='';if(!legacyMode)studioAccessReady=false;
     const current=()=>runtimeMounted&&generation===runtimeGeneration&&runtimeActorUid===uid&&auth?.currentUser?.uid===uid;
     try{
       const status=await runtimeCall({action:'status'});
-      if(current()){runtime=status;runtimeCheckedAt=new Date().toISOString();}
+      if(current()){runtime=status;runtimeCheckedAt=new Date().toISOString();studioAccessReady=status.canReviewIdentity===true;studioAuthorizedUid=studioAccessReady?uid:'';}
     }catch{
-      if(current()){runtime=null;runtimeCheckedAt='';runtimeError='Could not read live CRM workflow status. Retry before enabling.';}
+      if(current()){runtime=null;runtimeCheckedAt='';runtimeError='Could not read live CRM workflow status. Retry before enabling.';studioAccessReady=false;const code=String((e as {code?:string})?.code??'');if(/permission-denied|unauthenticated/.test(code))studioAuthorizedUid='';}
     }finally{if(current()){runtimeLoading=false;resumeSharedActive();}}
   }
   async function changeActivation(action:Activation['action'],mode?:RoutingMode){
@@ -285,8 +286,8 @@
 <section class="wa-wf-workflows" aria-label="WhatsApp workflows">
   {#if !legacyMode}
     <h3 class="wa-wf-main-heading">Workflows</h3>
-    {#if runtimeLoading}<p role="status">Verifying workflow access…</p>
-    {:else if verifiedOwner}{#key runtimeActorUid}<AutomationWorkflowStudio actorUid={runtimeActorUid}/>{/key}
+    {#if studioAuthorizedUid&&studioAuthorizedUid===runtimeActorUid}{#key runtimeActorUid}<AutomationWorkflowStudio actorUid={runtimeActorUid} accessReady={studioAccessReady} onRetryAccess={()=>void loadRuntime()}/>{/key}
+    {:else if runtimeLoading}<p role="status">Verifying workflow access…</p>
     {:else if runtimeError}<p class="wa-wf-message wa-wf-error" role="alert">Workflow access could not be verified.</p><button class="wa-wf-secondary" onclick={()=>void loadRuntime()}>Retry access check</button>
     {:else}<p class="wa-wf-message" role="status">Owner or super administrator access required.</p>{/if}
   {:else}
