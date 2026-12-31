@@ -5,7 +5,7 @@
  import {auth,functions} from '../../services/firebase/client';
  import {lifecycleStages,reviewedLifecycleRows,type LifecycleReviewRow} from './orderLifecycleReviewModel';
  let {actorUid}:{actorUid:string}=$props();
- type Status={version:number;automationEnabled:boolean;mappingEnabled:boolean;canvasActive?:boolean;configuredStages:string[]};
+ type Status={version:number;automationEnabled:boolean;mappingEnabled:boolean;canvasActive?:boolean;canvasControlled?:boolean;configuredStages:string[]};
  type Review={version:number;reviewedAtMs:number;reviewToken:string;rows:LifecycleReviewRow[];automationEnabled:false};
  type Save={action:'save';confirmed:true;expectedVersion:number;reviewedAtMs:number;reviewToken:string};
  let status=$state<Status|null>(null),review=$state<Review|null>(null),pending=$state<Save|null>(null),busy=$state<'status'|'review'|'save'|''>(''),error=$state(''),notice=$state('');
@@ -41,7 +41,7 @@
 </script>
 <section aria-label="Order update automation" class="lifecycle">
  <header><div><strong>Order updates</strong><small>WhatsApp · five genuine order stages</small></div><span class="off">{status?.canvasActive?'CANVAS':status?.automationEnabled?'ON':'OFF'}</span></header>
- {#if status}<small>{status.canvasActive?'Controlled by the visual workflow canvas; legacy automation is off.':status.mappingEnabled?'Automatic updates enabled':status.version>0?`Saved mapping · ${status.configuredStages.length}/5 stages`:'No saved mapping'}</small>{:else if busy==='status'}<small>Checking saved mapping…</small>{:else}<small>Saved mapping not checked</small>{/if}
+ {#if status}<small>{status.canvasControlled?'Controlled by the visual workflow canvas; legacy automation is off.':status.mappingEnabled?'Automatic updates enabled':status.version>0?`Saved mapping · ${status.configuredStages.length}/5 stages`:'No saved mapping'}</small>{:else if busy==='status'}<small>Checking saved mapping…</small>{:else}<small>Saved mapping not checked</small>{/if}
  <ol>{#each lifecycleStages as stage (stage.stage)}
    {@const row=review?.rows.find(r=>r.stage===stage.stage)}
    <li><span>{stage.label}</span><span class:matched={row?.state==='matched'}>{busy==='review'?'Checking…':row?label(row.state):status?.configuredStages.includes(stage.stage)?(status?.automationEnabled?'Saved · ON':'Saved · OFF'):'Not checked'}</span></li>
@@ -53,7 +53,7 @@
   {#if pending||review&&count>0}<button type="button" class="save" disabled={!!busy} onclick={()=>void saveMapping()}>{busy==='save'?'Saving…':pending?'Retry exact save':`Save ${count} reviewed mapping${count===1?'':'s'}`}</button>{/if}
   {#if !status&&busy!== 'status'}<button type="button" disabled={!!busy||!!pending} onclick={()=>void loadStatus()}>Check saved mapping</button>{/if}
  </div>
- {#if status?.configuredStages.length===5&&!status?.canvasActive}{#key status.version}<OrderServiceActivationControl {actorUid} version={status.version} onChanged={()=>void loadStatus()}/>{/key}{/if}
+ {#if status?.configuredStages.length===5&&!status?.canvasControlled}{#key status.version}<OrderServiceActivationControl {actorUid} version={status.version} onChanged={()=>void loadStatus()}/>{/key}{/if}
  <small>Only exact approved text is mapped. Alternate dispatch templates/photos need review. Saving a mapping never sends messages.</small>
 </section>
 <style>

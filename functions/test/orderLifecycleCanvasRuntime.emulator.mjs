@@ -47,8 +47,10 @@ test('one immutable lifecycle canvas gates the existing order-service worker; no
  const call=(i,role='owner')=>manageOrderServiceActivation(db,actor,role,i,scope,async()=>live,()=>now-1500);
  const request={action:'canvasReview',workflowId,expectedRevision:1,expectedDigest:digest};
  await assert.rejects(()=>call(request,'cashier'));await assert.rejects(()=>call({...request,expectedDigest:'f'.repeat(64)}));
- const review=await call(request);assert.equal(review.legacyEnabled,false);assert.equal(review.canvasActive,false);assert.equal((await act.get()).exists,false);
- const enable={...request,action:'canvasEnable',confirmed:true,expectedVersion:review.mappingVersion,expectedGeneration:review.generation,reviewToken:review.reviewToken,reviewedAtMs:review.reviewedAtMs};
+ let review=await call(request);assert.equal(review.legacyEnabled,false);assert.equal(review.canvasActive,false);assert.equal((await act.get()).exists,false);
+ const makeEnable=review=>({...request,action:'canvasEnable',confirmed:true,expectedVersion:review.mappingVersion,expectedGeneration:review.generation,reviewToken:review.reviewToken,reviewedAtMs:review.reviewedAtMs});
+ await root.update({updatedAt:Timestamp.now()});await assert.rejects(()=>call(makeEnable(review)));assert.equal((await act.get()).exists,false);
+ review=await call(request);const enable=makeEnable(review);
  const enabled=await call(enable);assert.equal(enabled.canvasActive,true);assert.equal((await call(enable)).replayed,true);assert.equal((await call({action:'status'})).automationEnabled,false);assert.equal((await call({action:'status'})).canvasActive,true);
  const legacyMapping=await manageOrderServiceMapping(db,actor,'owner',{action:'status'},scope,async()=>{throw Error('status must not call provider');});assert.equal(legacyMapping.automationEnabled,false);assert.equal(legacyMapping.canvasActive,true);assert.equal(legacyMapping.mappingEnabled,true);
  await assert.rejects(()=>call({action:'review'}));await assert.rejects(()=>call({action:'pause',confirmed:true,expectedGeneration:enabled.generation}));
@@ -61,6 +63,8 @@ test('one immutable lifecycle canvas gates the existing order-service worker; no
  await snapshot.ref.update({graphDigest:'f'.repeat(64)});assert.equal((await dispatch(event)).reason,'canvas_activation_unverified');assert.equal(reads,0);await snapshot.ref.update({graphDigest:digest});
  const out=await Promise.all([dispatch(event),dispatch(event)]);assert.equal(out.filter(x=>x.state==='accepted').length,1);assert.equal(posts,1);assert.equal((await dispatch(event)).reason,'duplicate');
  const receipt=(await db.collection('whatsappOrderServiceOutbox').get()).docs[0];assert.equal(receipt.get('activationMode'),'visual_order_lifecycle_v1');assert.equal(receipt.get('workflowId'),workflowId);assert.equal(receipt.get('graphDigest'),digest);assert.equal(receipt.get('draftRevision'),1);
- const paused=await call({action:'canvasPause',workflowId,expectedGeneration:enabled.generation,confirmed:true});assert.equal(paused.canvasActive,false);assert.equal((await root.get()).get('orderLifecycleActiveGeneration'),undefined);assert.equal((await call({action:'status'})).automationEnabled,false);
- const count=reads;assert.equal((await dispatch(eventFor('ready_to_pack','packed'))).reason,'off');assert.equal(reads,count);assert.equal(posts,1);
+ const next=eventFor('ready_to_pack','packed');next.after={...next.after,saleId};await orderRef.set(next.after);await db.doc('dispatchOrders/'+saleId).update({status:'packed'});
+ const raceProvider={read:provider.read,post:async(x,guard)=>{const paused=await call({action:'canvasPause',workflowId,expectedGeneration:enabled.generation,confirmed:true});assert.equal(paused.canvasActive,false);return postReviewedOrderServiceDelivery('fixture-token',x,guard,async()=>{posts++;throw Error('unexpected provider POST after pause');});}};
+ assert.equal((await dispatchFutureOrderService(db,next,scope,raceProvider,()=>now)).state,'held');assert.equal((await root.get()).get('orderLifecycleActiveGeneration'),undefined);assert.equal((await call({action:'status'})).automationEnabled,false);await assert.rejects(()=>call({action:'review'}));
+ const count=reads;assert.equal((await dispatch(next)).reason,'duplicate');assert.equal(reads,count);assert.equal(posts,1);
 });

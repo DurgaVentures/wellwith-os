@@ -43,7 +43,7 @@ export async function manageOrderServiceActivation(db:Firestore,uid:string,role:
   if(r?.exists){const p=r.data();if(p?.actorUid!==uid||p.expectedGeneration!==input.expectedGeneration||p.expectedVersion!==input.expectedVersion||p.reviewedAtMs!==input.reviewedAtMs)return fail('Activation receipt requires review.');return {aa,cc,gg,ee,state,replayed:true};}
   return {aa,cc,gg,ee,state,replayed:false};
  },{readOnly:true});
- if(action==='status'||first.replayed){const {canvasActive,...legacy}=first.state;return {...legacy,enabled:legacy.enabled&&!canvasActive,...(canvasActive?{canvasActive:true}:{}),replayed:first.replayed,automationEnabled:legacy.enabled&&!canvasActive,eligibleScope:'future_verified_prepaid_orders'};}
+ if(action==='status'||first.replayed){const {canvasActive,...legacy}=first.state;return {...legacy,enabled:legacy.enabled&&!canvasActive,...(canvasActive?{canvasActive:true}:{}),...(first.gg.get('activationMode')===ORDER_LIFECYCLE_CANVAS_MODE?{canvasControlled:true}:{}),replayed:first.replayed,automationEnabled:legacy.enabled&&!canvasActive,eligibleScope:'future_verified_prepaid_orders'};}
  if(action==='pause')return db.runTransaction(async tx=>{
   const [aa,cc,gg]=await tx.getAll(a,c,g);if(!actorOk(aa,role))return deny();const s=configuration(cc,gg,scope);
   if(!s.enabled&&s.generation===input.expectedGeneration+1&&gg.data()?.pausedGeneration===input.expectedGeneration)return {...s,automationEnabled:false,replayed:true};
@@ -53,6 +53,7 @@ export async function manageOrderServiceActivation(db:Firestore,uid:string,role:
   // Enrollment and STOP intake remain available so a pause cannot lose withdrawal.
   return {...s,enabled:false,generation,automationEnabled:false};
  });
+ if(first.gg.get('activationMode')===ORDER_LIFECYCLE_CANVAS_MODE)return fail('Legacy order automation is retired. Use the saved lifecycle canvas.');
  if(first.state.enabled||first.state.configuredStages.length!==5||first.state.version<1)return fail('Save all five exact approved templates while paused first.');
  const start=clock();if(action==='enable'&&(first.state.version!==input.expectedVersion||first.state.generation!==input.expectedGeneration||input.reviewedAtMs>start||start-input.reviewedAtMs>300000))return fail('Review expired or configuration changed.');
  let provider:Evidence;try{provider=await readProvider();}catch{return fail('Current approved templates or WhatsApp line could not be verified.');}
