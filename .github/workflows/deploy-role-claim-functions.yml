@@ -102,7 +102,7 @@ jobs:
         run: node scripts/deploy-functions-serial.mjs plan
 
       - name: Authenticate to Google Cloud with Workload Identity Federation
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.deploy-plan.outputs.mode == 'scoped' && steps.deploy-plan.outputs.review_kind != 'reviewed_storefront_offer_history_pin_noop'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.deploy-plan.outputs.mode == 'scoped' && steps.deploy-plan.outputs.review_kind != 'reviewed_storefront_offer_history_pin_noop' && steps.deploy-plan.outputs.review_kind != 'reviewed_new_year_store_discovery_noop'
         uses: google-github-actions/auth@v2
         with:
           project_id: wellwithosnew
