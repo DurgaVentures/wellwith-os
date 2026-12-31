@@ -137,6 +137,19 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,
  if(i.claimedByOther||i.conversation?.ctwaTracked&&!current.ownerVerified&&!current.customerProof||stopRows.some(r=>r.exists)||!automationEventAllowed(control,at)||at<=h.enabledAtMs||i.message.context!==undefined&&i.message.context===null)return null;
  const priorAt=i.conversation?.lastInboundAt;
  if(i.conversation&&(!(priorAt instanceof Timestamp)||priorAt.toMillis()>=at))return null;
+ // A killed worker may have left an initial welcome upload reservation with
+ // no external message attempt. Only a genuinely NEW ordinary signed inbound
+ // can abandon that exact old media-only attempt; never replay it.
+ if(c&&current.customerProof&&c.state==='awaiting_send'&&initialCustomerEvidence(i.message as Row)){
+  const retired=await inspectStaleInitialMediaReservation(db,tx,c,i,h,at);
+  if(retired){
+   const {job,attemptId}=retired,reason='media_reservation_abandoned';
+   add(jobPath(job.jobId),{state:'held',holdReason:reason,updatedAt:stamp()},false,true);
+   add(attemptPath(attemptId),{state:'held',holdReason:reason,updatedAt:stamp()},false,true);
+   add(runPath(job.workflowId,job.runId),runProjection(job,'held',reason),false,true);
+   c=undefined;
+  }
+ }
  let formEvidence:Row|undefined,signedAddress:SubmittedAddress|undefined,acceptedCheckout:Row|undefined;let entry:{mode:'initial'}|{mode:'reply';nodeId:string;sourceHandle:string}={mode:'initial'},startedAtMs=at,expiresAtMs=current.ownerVerified?Math.min(at+DAY,h.expiresAtMs):at+DAY,hops=0,runId=digest([VISUAL_ADAPTER_MODE,cid,h.version,h.epoch,i.messageId]);
  if(c){
   if(!sameSession(c,h,i)||at<=c.lastInboundAtMs||c.state==='awaiting_send'||c.state==='held'||c.state==='send_unknown')return null;
@@ -295,6 +308,27 @@ const mediaSeal=(a:SealedVisualMediaReservation)=>digest(['visual-mp4-reservatio
 function mediaMatches(a:SealedVisualMediaReservation,j:Row,p:Row|undefined){
  try{const exact=makeMediaReservation(j,a.attemptId);
  return !!p&&!!exact&&reviewedVisualBase(a)&&mediaSeal(exact)===mediaSeal(a)&&workflowVideoDigest(a.mediaBinding)===a.mediaBindingDigest&&p.schema===2&&p.mode===VISUAL_ADAPTER_MODE&&p.jobId===a.jobId&&p.attemptId===a.attemptId&&same(p.scope,a.scope)&&p.waIdHash===hash(a.waId)&&p.conversationId===a.conversationId&&p.payloadDigest===a.payloadDigest&&p.runtimeDigest===a.runtimeDigest&&p.mediaBindingDigest===a.mediaBindingDigest&&p.mediaReservationSeal===mediaSeal(a)&&j.jobId===a.jobId&&j.attemptId===a.attemptId&&j.payloadDigest===a.payloadDigest&&j.runtimeDigest===a.runtimeDigest&&j.mediaBindingDigest===a.mediaBindingDigest&&j.mediaReservationSeal===mediaSeal(a)&&j.reservedAtMs===p.reservedAtMs;}catch{return false;}
+}
+/** Read-only proof for retiring an abandoned initial MP4 reservation. The
+ * worker timeout is 60 seconds; require 180 seconds from last media reservation/
+ * upload start, and exact durable no-message-attempt state on both records.
+ * A new inbound creates a new run; no old upload or send is resumed. */
+const STALE_INITIAL_MEDIA_GRACE_MS=180000;
+async function inspectStaleInitialMediaReservation(db:Firestore,tx:Transaction,c:Row,i:Input,h:Row,at:number){
+ if(c.state!=='awaiting_send'||c.waiting!==null||!same(c.scope,i.scope)||c.conversationId!==i.conversationId||c.waIdHash!==hash(i.waId)||c.workflowId!==h.workflowId||c.executionScope!==CUSTOMER_CHECKOUT_EXECUTION_SCOPE||!pos(c.epoch)||c.epoch>h.epoch||!hex(c.pendingJobId)||!hex(c.lastInboundId)||!pos(c.lastInboundAtMs)||at<=c.lastInboundAtMs||!hex(c.runId)||!hex(c.runtimeDigest)||!hex(c.customerActivationProofDigest))return null;
+ const j=(await tx.get(db.doc(jobPath(c.pendingJobId)))).data();
+ if(!j||j.schema!==2||j.mode!==VISUAL_ADAPTER_MODE||j.executionScope!==CUSTOMER_CHECKOUT_EXECUTION_SCOPE||j.entry?.mode!=='initial'||j.crmIntakeCompleted!==true||j.workflowId!==c.workflowId||j.version!==c.version||j.epoch!==c.epoch||j.runtimeDigest!==c.runtimeDigest||j.customerActivationProofDigest!==c.customerActivationProofDigest||j.conversationId!==c.conversationId||j.waId!==i.waId||j.runId!==c.runId||j.messageId!==c.lastInboundId||j.eventAtMs!==c.lastInboundAtMs||j.jobId!==c.pendingJobId||!hex(j.attemptId)||!['media_reserved','media_uploading'].includes(j.state)||j.providerAttemptStarted===true||j.providerAttemptAtMs!==undefined||j.outboundWamid!==undefined||j.providerMediaId!==undefined||j.sendPayloadDigest!==undefined||j.reservationSeal!==undefined||!pos(j.reservedAtMs))return null;
+ const p=(await tx.get(db.doc(attemptPath(j.attemptId)))).data();
+ if(!p||p.state!==j.state||p.providerAttemptStarted===true||p.providerAttemptAtMs!==undefined||p.outboundWamid!==undefined||p.providerMediaId!==undefined||p.sendPayloadDigest!==undefined||p.reservationSeal!==undefined)return null;
+ let last=j.reservedAtMs;
+ if(j.state==='media_uploading'){
+  if(j.mediaUploadStarted!==true||p.mediaUploadStarted!==true||!pos(j.mediaUploadAtMs)||j.mediaUploadAtMs!==p.mediaUploadAtMs||j.mediaUploadAtMs<j.reservedAtMs)return null;
+  last=j.mediaUploadAtMs;
+ }else if(j.mediaUploadStarted===true||p.mediaUploadStarted===true||j.mediaUploadAtMs!==undefined||p.mediaUploadAtMs!==undefined)return null;
+ if(i.now-last<STALE_INITIAL_MEDIA_GRACE_MS||at<=last)return null;
+ const a=makeMediaReservation(j,j.attemptId);
+ if(!a||!mediaMatches(a,j,p)||!await customerAttemptProven(db,tx,j))return null;
+ return {job:j,attemptId:j.attemptId};
 }
 async function mediaControl(db:Firestore,tx:Transaction,j:Row,a:SealedVisualMediaReservation,now:number,ownerAuth?:PrivateOwnerAuthReader){
  const sr=db.doc(sessionPath(j.conversationId)),[sess,conv,record,claim,inbound,...stopRows]=await Promise.all([tx.get(sr),tx.get(db.doc(conversationPath(j.conversationId))),tx.get(db.doc('whatsappMedia/'+a.mediaBinding.id)),tx.get(db.doc(claimPath(j.messageId))),tx.get(db.doc(conversationPath(j.conversationId)+'/messages/'+j.messageId)),...stops(j.conversationId).map(z=>tx.get(db.doc(z)))]),c=sess.data(),cd=conv.data(),current=await activeGraph(db,tx,a.scope,now,ownerAuth,j.waId),control=await readAutomationControl(db,tx,j.conversationId);
