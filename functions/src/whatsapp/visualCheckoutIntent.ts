@@ -170,7 +170,7 @@ export async function processVisualCheckoutContinuation(db:Firestore,a:Continuat
  const before=await inspect(initial);if(!before)return held;
  if(before.state==='closed_unpaid')return commitClosed(initial,before);
  if(a.action==='resume'){
-  if(initial.state!=='sent'||before.shortUrl!==initial.url)return held;
+  if(initial.state!=='sent'||before.shortUrl!==initial.url||clock()>=initial.expiresAtMs)return held;
   return db.runTransaction(async tx=>{const current=await read(tx);if(!current)return held;if(current.state==='captured')return {state:'captured',reference:a.reference};return current.state==='sent'&&current.fingerprint===initial.fingerprint&&current.url===before.shortUrl?{state:'pending',reference:a.reference,url:before.shortUrl,totalPaise:current.quote.totalPaise}:held;});
  }
  if(initial.state!=='sent')return held; // uncertain cancellation: GET above only.
