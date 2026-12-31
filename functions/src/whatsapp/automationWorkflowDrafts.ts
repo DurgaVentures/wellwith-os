@@ -1,3 +1,4 @@
+import {readVisualRunDiagnostics} from './visualRunDiagnostics.js';
 import {manageVisualCustomerCheckoutRuntime} from './visualCheckoutCustomerExecution.js';
 import {manageVisualCheckoutMerchantReview} from './visualCheckoutMerchantReadiness.js';
 import {readProductPricePin} from './visualCheckoutProductPrice.js';
@@ -50,6 +51,7 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   const products=rows.docs.slice(0,100).flatMap(d=>{const name=d.get('name'),sku=d.get('sku');return /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(d.id)&&typeof name==='string'&&name.trim()&&name.length<=250&&typeof sku==='string'&&sku.length<=100?[{id:d.id,name,sku}]:[];});
   return {products,nextAfterId:rows.size>100?rows.docs[99].id:null,executionEnabled:false};
  }
+ if(i?.action==='runDiagnostics')return readVisualRunDiagnostics(db,uid,role,scope,i);
  if(i?.action==='list'){
   if(!exact(i,['action'])&&!(exact(i,['action','beforeId'])&&uuid(i.beforeId)))throw invalid();
   let q=root.where('scopeKey','==',scopeKey).orderBy('updatedAt','desc');
