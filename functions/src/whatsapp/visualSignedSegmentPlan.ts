@@ -42,7 +42,7 @@ export function planVisualSegment(input:unknown,entry:{mode:'initial'}|{mode:'re
   if(k===CHECKOUT_CONFIRM_KIND){const config=parseCheckoutConfirm(c);if(runtime?.capability!==VISUAL_CHECKOUT_RUNTIME_CAPABILITY||outbound||entry.mode!=='reply'||entry.sourceHandle!=='button:confirm_order'||!config)return null;checkoutCommit={nodeId:node.id,paymentMode:config.paymentMode};node=next(node,'next');continue;}
   if(k==='whatsapp.interactive'||k==='whatsapp.reply_text'){
    if(outbound)return null;
-   const body=k==='whatsapp.interactive'&&c.productId!==''?runtime?.capability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY&&runtime.productPrice?.productId===c.productId?renderPinnedProductBody(c.body,runtime.productPrice):null:c.body;if(!body)return null;
+   const body=k==='whatsapp.interactive'&&c.productId!==''?runtime?.capability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY&&runtime.productPrice&&runtime.productPrice.productId===c.productId?renderPinnedProductBody(c.body,runtime.productPrice):null:c.body;if(!body)return null;
    outbound={action:k==='whatsapp.interactive'?'buttons':'text',nodeId:node.id,body,buttons:k==='whatsapp.interactive'?c.buttons.map((x:Choice)=>({id:x.id,title:x.title})):[]};
    if(k==='whatsapp.interactive'){if(c.header?.kind==='video'){const binding=runtime?.videoAssets.find(a=>a.nodeId===node!.id)?.binding;if(!binding||binding.id!==c.header.mediaId)return null;outbound.videoBinding=binding;}awaitingReply=true;break;}node=next(node,'next');continue;
   }
