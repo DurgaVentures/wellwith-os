@@ -1,0 +1,35 @@
+name: Detached combined active workflow
+on:
+  push:
+    branches: ['dot/validation-combined-active-workflow']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci --no-audit --no-fund
+      - run: npm --prefix functions install --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: npm run check
+      - run: node --test tests/active-workflow-canvas-scope.test.mjs
+      - run: GCLOUD_PROJECT=demo-automation-workflow-phase1 npx firebase emulators:exec --project demo-automation-workflow-phase1 --only firestore "node --test functions/test/activeWorkflowCanvas.emulator.mjs"
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          node tests/automation-workflow-phase1.browser.mjs
+          node tests/automation-workflow-phase11.browser.mjs
+          node tests/workflow-editor-stability.browser.mjs
+          node tests/automation-workflow-management.browser.mjs
+          node tests/visual-checkout-customer.browser.mjs
