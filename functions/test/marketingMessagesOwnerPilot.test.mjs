@@ -1,5 +1,6 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
 import {MM_OWNER_PILOT_ENABLED,reviewOwnerPilotTemplate,sealOwnerPilot,pilotWire,verifyOwnerPilotSeal,sendOwnerPilotCore,matchOwnerPilotCallback,pilotOpaque} from '../lib/whatsapp/marketingMessagesOwnerPilot.js';
+import {readExactBroadcastTemplate,diagnoseBroadcastTemplate} from '../lib/whatsapp/exhibitionBroadcastProvider.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID as accountId} from '../lib/whatsapp/templateSync.js';
 import {EXHIBITION_INSTALL_TEMPLATE as install,NEW_YEAR_EXHIBITION_TEMPLATE as newYear} from '../lib/whatsapp/exhibitionInstallTemplateDraft.js';
 const line='456',recipient='919123456789',now=1800000000000,event={id:'fixture-exhibition',revision:'e'.repeat(64),label:'Synthetic Jatre'};
@@ -56,4 +57,24 @@ test('New Year offer supports exact exhibition variable, required image and only
  const p=provider({templates:[installTemplate,offer]});await assert.rejects(reviewOwnerPilotTemplate('mock','1004',event,p.fetcher),/template_image_required/);
  const t=await reviewOwnerPilotTemplate('mock','1004',event,p.fetcher,imageBinding),sealed=seal(t),wire=pilotWire(sealed,recipient,now,'1003');assert.equal(t.kind,'new_year');assert.equal(wire.route,'marketing_messages');assert.deepEqual(wire.payload.template.components,[{type:'header',parameters:[{type:'image',image:{id:'1003'}}]},{type:'body',parameters:[{type:'text',text:event.label}]},{type:'button',sub_type:'quick_reply',index:'0',parameters:[{type:'payload',payload:'new_year_2027_order_now'}]}]);
  const wrong={...offer,components:[...offer.components.slice(0,2),{type:'BUTTONS',buttons:[{type:'URL',text:'Order Now',url:'https://example.com/'}]}]};await assert.rejects(reviewOwnerPilotTemplate('mock','1004',event,provider({templates:[wrong]}).fetcher,imageBinding));assert.equal(p.calls.filter(c=>c.method==='POST').length,0);
+});
+
+test('New Year static Order Now website URL stays provider-defined, never creates quick-reply or URL parameters',async()=>{
+ const imageBinding={id:'registered-fixture',recordRevision:'d'.repeat(64),generation:'123',sha256:'e'.repeat(64),mimeType:'image/png',size:68,name:'Offer.png'};
+ const offer={id:'1004',name:newYear.name,language:newYear.language,category:'MARKETING',status:'APPROVED',parameter_format:'POSITIONAL',components:[{type:'HEADER',format:'IMAGE'},{type:'BODY',text:newYear.body},{type:'FOOTER',text:'WELLWITH | New Year Special 2027'},{type:'BUTTONS',buttons:[]}]};
+ const withButton=button=>({...offer,components:[...offer.components.slice(0,3),{type:'BUTTONS',buttons:[button]}]});
+ for(const url of ['https://store.wellwithkarnataka.in/','https://store.wellwithkarnataka.in/?install=1']){
+  const p=provider({templates:[installTemplate,withButton({type:'URL',text:'Order Now',url})]});
+  const actual=await readExactBroadcastTemplate('mock',p.fetcher,'1004');assert.equal(actual.templateName,newYear.name);assert.equal(actual.presentation.installationUrl,url);assert.equal(actual.presentation.buttonLabel,'Order Now');
+  const t=await reviewOwnerPilotTemplate('mock','1004',event,p.fetcher,imageBinding);assert.equal(t.button.url,url);
+  const wire=pilotWire(seal(t),recipient,now,'1003');assert.equal(wire.route,'marketing_messages');assert.equal(wire.payload.product_policy,'STRICT');assert.deepEqual(wire.payload.template.components,[{type:'header',parameters:[{type:'image',image:{id:'1003'}}]},{type:'body',parameters:[{type:'text',text:event.label}]}]);
+  const diagnostic=await diagnoseBroadcastTemplate('mock',p.fetcher,'1004');assert.equal(diagnostic.selectedTemplateName,newYear.name);assert.equal(diagnostic.buttonLabel,'Order Now');assert.equal(diagnostic.exactStaticDestinationMatches,true);assert.equal(diagnostic.websiteRootMatches,url.endsWith('/'));
+  assert.equal(p.calls.filter(x=>x.method==='POST').length,0);
+ }
+ for(const button of [{type:'URL',text:'Install Now',url:install.url},{type:'URL',text:'Order Now',url:'https://other.example/'},{type:'URL',text:'Order Now',url:'https://store.wellwithkarnataka.in/?install=1&x=2'},{type:'URL',text:'Order Now',url:'https://store.wellwithkarnataka.in/{{1}}',example:['x']},{type:'URL',text:'Order Now',url:'https://store.wellwithkarnataka.in/#offer'},{type:'PHONE_NUMBER',text:'Order Now',phone_number:'+911234567890'}]){
+  const p=provider({templates:[installTemplate,withButton(button)]});
+  await assert.rejects(readExactBroadcastTemplate('mock',p.fetcher,'1004'),e=>e.reason==='provider_template_order_button_mismatch'&&e.diagnostic.selectedTemplateName===newYear.name&&e.diagnostic.buttonLabel===button.text&&e.diagnostic.buttonType===button.type);
+  const old=await diagnoseBroadcastTemplate('mock',p.fetcher,'1002');assert.equal(old.selectedTemplateName,install.name);assert.equal(old.buttonLabel,'Install App');assert.equal(old.installQueryMatches,true);
+  assert.equal(p.calls.filter(x=>x.method==='POST').length,0);
+ }
 });

@@ -11,7 +11,7 @@ export const EXHIBITION_INSTALL_TEMPLATE={
  buttonText:'Install App',
  url:'https://store.wellwithkarnataka.in/?install=1'
 } as const;
-export const NEW_YEAR_EXHIBITION_TEMPLATE={name:'new_year_2027_exhibition_offer',category:'MARKETING',language:'en',body:"🎉 *Happy New Year 2027!*\nಹೊಸ ವರ್ಷದ ಹಾರ್ದಿಕ ಶುಭಾಶಯಗಳು!\n\nThank you for purchasing from WELLWITH at the *{{1}} Exhibition*.\n\nAs a special New Year gift to our valued customers, we bring you an exclusive offer!\n\n🍊 *Sea Buckthorn Juice – 300 ml*\n\n🔥 *Just ₹700*\n🎁 *One FREE Product*\n🚚 *FREE Home Delivery*\n\nನಮ್ಮ ಪ್ರೀತಿಯ ಗ್ರಾಹಕರಿಗಾಗಿ ಹೊಸ ವರ್ಷದ ವಿಶೇಷ ಕೊಡುಗೆ!\n\nಕೇವಲ ₹700ಕ್ಕೆ ಸೀ ಬಕ್ಥಾರ್ನ್ ಜ್ಯೂಸ್, ಜೊತೆಗೆ ಒಂದು ಉಚಿತ ಉತ್ಪನ್ನ ಹಾಗೂ ಉಚಿತ ಮನೆ ವಿತರಣೆ.\n\n*Exclusive one-time New Year offer!*\n\nOrder now and begin 2027 with WELLWITH.",buttonText:'Order Now',url:''} as const;
+export const NEW_YEAR_EXHIBITION_TEMPLATE={name:'new_year_2027_exhibition_offer',category:'MARKETING',language:'en',body:"🎉 *Happy New Year 2027!*\nಹೊಸ ವರ್ಷದ ಹಾರ್ದಿಕ ಶುಭಾಶಯಗಳು!\n\nThank you for purchasing from WELLWITH at the *{{1}} Exhibition*.\n\nAs a special New Year gift to our valued customers, we bring you an exclusive offer!\n\n🍊 *Sea Buckthorn Juice – 300 ml*\n\n🔥 *Just ₹700*\n🎁 *One FREE Product*\n🚚 *FREE Home Delivery*\n\nನಮ್ಮ ಪ್ರೀತಿಯ ಗ್ರಾಹಕರಿಗಾಗಿ ಹೊಸ ವರ್ಷದ ವಿಶೇಷ ಕೊಡುಗೆ!\n\nಕೇವಲ ₹700ಕ್ಕೆ ಸೀ ಬಕ್ಥಾರ್ನ್ ಜ್ಯೂಸ್, ಜೊತೆಗೆ ಒಂದು ಉಚಿತ ಉತ್ಪನ್ನ ಹಾಗೂ ಉಚಿತ ಮನೆ ವಿತರಣೆ.\n\n*Exclusive one-time New Year offer!*\n\nOrder now and begin 2027 with WELLWITH.",buttonText:'Order Now',url:'',websiteUrls:['https://store.wellwithkarnataka.in/','https://store.wellwithkarnataka.in/?install=1'] as const} as const;
 export const exhibitionTemplateDefinition=(name:unknown)=>name===EXHIBITION_INSTALL_TEMPLATE.name?EXHIBITION_INSTALL_TEMPLATE:name===NEW_YEAR_EXHIBITION_TEMPLATE.name?NEW_YEAR_EXHIBITION_TEMPLATE:null;
 const exactLabel=(v:unknown):v is string=>typeof v==='string'&&v.trim()===v&&v.length>=1&&v.length<=120&&!/[\r\n\t{}]/.test(v);
 /** Synthetic review payload only. Fixed static URL button, approved category
@@ -42,7 +42,15 @@ export function exhibitionInstallTemplateCatalogReason(result:unknown,name:strin
  if(footer&&(!onlyKeys(footer,['type','text'])||!staticText(footer.text)))return 'provider_static_text_footer_required';
  const body=x.components.find((p:any)=>p?.type==='BODY'),buttonPart=x.components.find((p:any)=>p?.type==='BUTTONS'),buttons=buttonPart?.buttons;
  if(!onlyKeys(body,['type','text','example'])||body?.text!==t.body)return 'provider_template_body_mismatch';
- if(t.name===NEW_YEAR_EXHIBITION_TEMPLATE.name){return onlyKeys(buttonPart,['type','buttons'])&&Array.isArray(buttons)&&buttons.length===1&&onlyKeys(buttons[0],['type','text'])&&buttons[0]?.type==='QUICK_REPLY'&&buttons[0]?.text===t.buttonText?null:'provider_template_order_button_mismatch';}
+ if(t.name===NEW_YEAR_EXHIBITION_TEMPLATE.name){
+  if(!onlyKeys(buttonPart,['type','buttons'])||!Array.isArray(buttons)||buttons.length!==1||buttons[0]?.text!==t.buttonText)return 'provider_template_order_button_mismatch';
+  const b=buttons[0];
+  // Preserve the prior exact quick-reply owner-test shape. A static Order Now
+  // website button has no dynamic parameters and must use only an exact known URL.
+  if(b.type==='QUICK_REPLY'&&onlyKeys(b,['type','text']))return null;
+  if(b.type==='URL'&&onlyKeys(b,['type','text','url'])&&NEW_YEAR_EXHIBITION_TEMPLATE.websiteUrls.some(url=>b.url===url))return null;
+  return 'provider_template_order_button_mismatch';
+ }
  if(!onlyKeys(buttonPart,['type','buttons'])||!Array.isArray(buttons)||buttons.length!==1||!onlyKeys(buttons[0],['type','text','url'])||buttons[0]?.type!=='URL'||![t.buttonText,'Install Now'].includes(buttons[0]?.text)||buttons[0]?.url!==t.url)return 'provider_template_install_button_mismatch';
  return null;
 }
@@ -63,8 +71,8 @@ export function verifiedExhibitionInstallTemplateCatalog(result:unknown){return 
 export function exhibitionInstallTemplatePresentation(result:unknown,name:string=EXHIBITION_INSTALL_TEMPLATE.name){
  if(exhibitionInstallTemplateCatalogReason(result,name)!==null)return null;
  const t=exhibitionTemplateDefinition(name)!,x=(result as {data:any[]}).data.find(p=>p?.name===t.name&&p.language===t.language),parts=x.components as any[];
- const headerPart=parts.find(p=>p.type==='HEADER'),header=headerPart?.text??'',footer=parts.find(p=>p.type==='FOOTER')?.text??'',buttonLabel=parts.find(p=>p.type==='BUTTONS').buttons[0].text as string;
- return {header:String(header),headerType:(headerPart?.format==='IMAGE'?'image':header?'text':'none') as 'image'|'text'|'none',body:t.body,footer:String(footer),buttonLabel,installationUrl:t.url,expanded:!!headerPart||!!footer||buttonLabel!==t.buttonText};
+ const headerPart=parts.find(p=>p.type==='HEADER'),header=headerPart?.text??'',footer=parts.find(p=>p.type==='FOOTER')?.text??'',button=parts.find(p=>p.type==='BUTTONS').buttons[0],buttonLabel=button.text as string;
+ return {header:String(header),headerType:(headerPart?.format==='IMAGE'?'image':header?'text':'none') as 'image'|'text'|'none',body:t.body,footer:String(footer),buttonLabel,installationUrl:button.type==='URL'?String(button.url):'',expanded:!!headerPart||!!footer||buttonLabel!==t.buttonText};
 }
 /** Preview from the exact selected canonical event's label only, not typed
  * audience data. Never a provider request or marketing grant. */
