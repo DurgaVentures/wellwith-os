@@ -269,12 +269,21 @@ export async function processIncomingCrmLead(db:Firestore,conversationId:string,
 export function isExactPrivateGraphCrmExclusion(m:FirebaseFirestore.DocumentData|undefined,conversationId:string,messageId:string){
  return !!m&&m.direction==='inbound'&&m.type==='button'&&typeof m.content?.payload==='string'&&/^wg1_[a-f0-9]{32}$/.test(m.content.payload)&&typeof m.phoneNumberId==='string'&&/^[1-9]\d{0,39}$/.test(m.phoneNumberId)&&typeof m.waId==='string'&&/^91[6-9]\d{9}$/.test(m.waId)&&typeof m.wamid==='string'&&/^wamid\.[A-Za-z0-9._=+-]{1,500}$/.test(m.wamid)&&hash(m.phoneNumberId+':'+m.waId)===conversationId&&hash(m.phoneNumberId+':'+m.wamid)===messageId&&m.adInquiryEvidenceId===undefined&&m.orderServiceConsentEvidenceId===undefined&&m.linearWorkflowEvidenceId===undefined&&((m.privateGraphPilotEvidenceId===messageId&&m.privateGraphPilotHeldEvidenceId===undefined)||(m.privateGraphPilotHeldEvidenceId===messageId&&m.privateGraphPilotEvidenceId===undefined));
 }
+/** Exact server-signed owner verification or visual pilot marker. No ordinary
+ * customer text, other automation evidence or malformed context is excluded. */
+export function isExactVisualOwnerCrmExclusion(m:FirebaseFirestore.DocumentData|undefined,conversationId:string,messageId:string){
+ if(!m||m.direction!=='inbound'||typeof m.phoneNumberId!=='string'||!/^[1-9]\d{0,31}$/.test(m.phoneNumberId)||typeof m.waId!=='string'||!/^91[6-9]\d{9}$/.test(m.waId)||typeof m.wamid!=='string'||!/^wamid\.[A-Za-z0-9._=+-]{1,500}$/.test(m.wamid)||hash(m.phoneNumberId+':'+m.waId)!==conversationId||hash(m.phoneNumberId+':'+m.wamid)!==messageId||['adInquiryEvidenceId','orderServiceConsentEvidenceId','linearWorkflowEvidenceId','ownerPaymentPilotEvidenceId','privateGraphPilotEvidenceId','privateGraphPilotHeldEvidenceId','visualCrmEvidenceId'].some(k=>m[k]!==undefined))return false;
+ const challenge=m.type==='text'&&typeof m.content?.text==='string'&&/^WW OWNER VERIFY [a-f0-9]{32}$/.test(m.content.text)&&typeof m.ownerSignedChallengeId==='string'&&/^[a-f0-9]{64}$/.test(m.ownerSignedChallengeId)&&m.ownerVerificationCommand===true&&m.automationSuppressed===true&&m.visualWorkflowClaimId===undefined&&m.visualOwnerPilotEvidenceId===undefined;
+ const visual=(m.type==='text'||m.type==='interactive')&&m.visualOwnerPilotEvidenceId===messageId&&m.visualWorkflowClaimId===messageId&&m.ownerSignedChallengeId===undefined&&m.ownerVerificationCommand===undefined;
+ return challenge||visual;
+}
 const phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
 export const captureWhatsAppCrmLead=onDocumentCreated({document:'whatsappConversations/{conversationId}/messages/{messageId}',region:'asia-south1',serviceAccount:runtimeAccount,secrets:[phone,...linkRefreshSecrets],retry:true},async event=>{
  // Exact owner verification messages are server-marked only by the signed webhook.
  const source=event.data?.data(),id=event.params.messageId;
  if(source?.ownerPaymentPilotEvidenceId===id)return;
  if(isExactPrivateGraphCrmExclusion(source,event.params.conversationId,id))return;
+ if(isExactVisualOwnerCrmExclusion(source,event.params.conversationId,id))return;
  const db=getFirestore(),conversationId=event.params.conversationId,messageId=event.params.messageId,line=phone.value().trim(),signed=event.data?.data()?.adInquiryEvidenceId===messageId;
  const allowed=!!source&&source.direction==='inbound'&&source.automationSuppressed!==true&&await db.runTransaction(async tx=>automationRevisionAllowed(await readAutomationControl(db,tx,conversationId),source.automationControlRevision,source.messageAt?.toMillis?.()));
  const generic=signed&&allowed?await prepareGenericWelcome(db,conversationId,messageId,line):'ignored';

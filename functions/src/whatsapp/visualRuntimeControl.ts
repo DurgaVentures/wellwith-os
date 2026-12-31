@@ -1,6 +1,10 @@
 /** Owner-only readiness and history reads; transition core is emulator-only.
  * No real activation/deactivation route or provider access in this release. */
 import {createHash} from 'node:crypto';
+import {issueOwnerSignedChallenge,consumeOwnerSignedChallenge,type OwnerSignedProof} from './ownerSignedChallenge.js';
+import type {PrivateOwnerAuthReader} from './privateOwnerPilotProof.js';
+import {visualOwnerProofDigest} from './visualOwnerPilotModel.js';
+import {VISUAL_OWNER_PILOT_RELEASE_ENABLED} from './visualOwnerPilotRelease.js';
 import {getApps} from 'firebase-admin/app';
 import {FieldValue,getFirestore,Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {HttpsError} from 'firebase-functions/v2/https';
@@ -39,27 +43,19 @@ async function selected(db:Firestore,tx:Transaction,uid:string,role:string,s:Sco
  if(!consistent)throw held('Runtime state changed or needs review.');
  return {ref,headRef,root,head,pub,review,isSelected};
 }
-const releaseAvailable=()=>VISUAL_SIGNED_PLANNING_ENABLED&&VISUAL_SIGNED_DISPATCH_ENABLED&&VISUAL_SIGNED_RECONCILIATION_ENABLED&&VISUAL_OWNER_ACTIVATION_ENABLED;
+const releaseAvailable=()=>VISUAL_OWNER_PILOT_RELEASE_ENABLED;
 export async function readVisualRuntimeStatus(db:Firestore,uid:string,role:string,s:Scope,w:string,expectedVersion?:number,expectedDigest?:string){
  check(uid,role,s,w);if(expectedVersion!==undefined&&(!integer(expectedVersion)||expectedVersion<1||!hex(expectedDigest)))throw invalid();
  return db.runTransaction(async tx=>{
   const {root,head,pub,review,isSelected}=await selected(db,tx,uid,role,s,w);
   if(expectedVersion!==undefined&&(root.publicationVersion!==expectedVersion||pub.digest!==expectedDigest))throw held('Published configuration changed. Reopen review.');
   const reasons:string[]=[];
-  if(pub.capability===VISUAL_CRM_RUNTIME_CAPABILITY){
-   const [legacyCrm,legacyOrder]=await Promise.all([tx.get(db.doc('whatsappWorkflowRuntime/crmLead')),tx.get(db.doc('whatsappWorkflowRuntime/adInquiryEvidence'))]);
-   const off=legacyCrm.exists&&legacyCrm.get('enabled')===false&&legacyOrder.get('enabled')===false&&legacyOrder.get('prepaidEnabled')===false;
-   const configured=isSelected&&head?.enabled===true&&head.executionScope==='crm_internal_only';
-   const activeActor=configured&&(await tx.get(db.doc('users/'+head!.activatedBy))).data();
-   const crmExecutionEnabled=VISUAL_CRM_INTERNAL_RUNTIME_ENABLED&&configured&&off&&!!activeActor&&activeActor.status==='active'&&activeActor.role==='super_admin';
-   return {workflowId:w,publicationVersion:root.publicationVersion,publishedDraftRevision:root.publishedDraftRevision,publishedDigest:pub.digest,lineEpoch:head?.epoch??0,storedState:isSelected&&head?.enabled?'configured_active':'off',lineOccupied:head?.enabled===true,activeVersion:isSelected&&head?.enabled?head.version:null,runtimeEnabled:false,activationAvailable:false,deactivationAvailable:false,crmExecutionEnabled,crmActivationAvailable:role==='super_admin'&&VISUAL_CRM_INTERNAL_RUNTIME_ENABLED&&off&&head?.enabled!==true&&root.draftRevision===root.publishedDraftRevision,crmDeactivationAvailable:role==='super_admin'&&configured,reasons:['Internal CRM only. No customer messages.',...(!off?['Legacy CRM or ordering is not confirmed OFF.']:[]),...(configured&&!crmExecutionEnabled?['Execution held; stop and review current configuration.']:[])]};
-  }
-  if(!releaseAvailable())reasons.push('Live runtime release is OFF.');
-  reasons.push('Verified owner-recipient provider proof and explicit pilot authorization are not available in this release.');
-  reasons.push('Existing WhatsApp/CRM routing must be reviewed before live activation.');
-  if(head?.enabled===true&&!isSelected)reasons.push('Another workflow already holds this WhatsApp line.');
-  if(pub.capability===VISUAL_VIDEO_RUNTIME_CAPABILITY&&!VISUAL_MEDIA_RUNTIME_ENABLED)reasons.push('Video header runtime release is OFF.');
-  return {workflowId:w,publicationVersion:root.publicationVersion,publishedDraftRevision:root.publishedDraftRevision,publishedDigest:pub.digest,...(pub.runtimeDigest?{publishedRuntimeDigest:pub.runtimeDigest}:{}),lineEpoch:head?.epoch??0,storedState:isSelected&&head?.enabled?'configured_active':'off',lineOccupied:head?.enabled===true,activeVersion:isSelected&&head?.enabled?head.version:null,runtimeEnabled:false,activationAvailable:false,deactivationAvailable:false,reasons};
+  const ownerTest=role==='super_admin'&&releaseAvailable();
+  const activeOwnerTest=isSelected&&head?.enabled===true&&head.executionScope==='single_verified_owner'&&hex(head.ownerChallengeId);
+  if(!ownerTest)reasons.push('Verified owner-only test is unavailable.');
+  if(activeOwnerTest)reasons.push('Only the exact verified owner may use this temporary test. Stop it explicitly before another workflow.');
+  if(head?.enabled===true&&!isSelected)reasons.push('Another workflow already holds this WhatsApp line. Stop it explicitly before testing.');
+  return {workflowId:w,publicationVersion:root.publicationVersion,publishedDraftRevision:root.publishedDraftRevision,publishedDigest:pub.digest,...(pub.runtimeDigest?{publishedRuntimeDigest:pub.runtimeDigest}:{}),lineEpoch:head?.epoch??0,storedState:isSelected&&head?.enabled?'configured_active':'off',lineOccupied:head?.enabled===true,activeVersion:isSelected&&head?.enabled?head.version:null,runtimeEnabled:false,activationAvailable:false,deactivationAvailable:false,ownerTestAvailable:ownerTest&&head?.enabled!==true&&root.draftRevision===root.publishedDraftRevision,ownerTestStopAvailable:role==='super_admin'&&activeOwnerTest,ownerTestExpiresAtMs:activeOwnerTest?head.expiresAtMs??null:null,ownerTestState:activeOwnerTest?(head.expiresAtMs>Date.now()?'armed':'expired'):'off',reasons};
  });
 }
 const states=new Set(['queued','send_reserved','sending','waiting_reply','ended','held','send_unknown','accepted']);
@@ -74,7 +70,7 @@ export async function readVisualRunLogs(db:Firestore,uid:string,role:string,s:Sc
   const page=await tx.get(query.limit(51)),docs=page.docs.slice(0,50);
   const rows=docs.map(doc=>{
    const d=doc.data();if(!hex(doc.id)||d.schema!==1||d.scopeKey!==key(s)||d.workflowId!==w||!integer(d.version)||d.version<1||!integer(d.epoch)||d.epoch<1||!states.has(d.state)||!nodeId(d.nodeId)||!integer(d.events)||!integer(d.attempts)||!integer(d.accepted)||d.accepted>d.attempts||millis(d.updatedAt)===null||millis(d.createdAt)===null||d.reason!==null&&!reasonLabels.has(d.reason))throw held('Run log integrity needs review.');
-   return {runId:doc.id,publicationVersion:d.version,activationEpoch:d.epoch,state:d.state,lastNodeId:d.nodeId,events:d.events,attempts:d.attempts,accepted:d.accepted,reason:d.reason,...(typeof d.internalOutcome==='string'&&internalOutcomes.has(d.internalOutcome)?{internalOutcome:d.internalOutcome}:{}),startedAtMs:millis(d.createdAt),updatedAtMs:millis(d.updatedAt),currentActivation:head?.enabled===true&&head.workflowId===w&&head.epoch===d.epoch&&(releaseAvailable()||VISUAL_CRM_INTERNAL_RUNTIME_ENABLED&&head.executionScope==='crm_internal_only')};
+   return {runId:doc.id,publicationVersion:d.version,activationEpoch:d.epoch,state:d.state,lastNodeId:d.nodeId,events:d.events,attempts:d.attempts,accepted:d.accepted,reason:d.reason,...(typeof d.internalOutcome==='string'&&internalOutcomes.has(d.internalOutcome)?{internalOutcome:d.internalOutcome}:{}),startedAtMs:millis(d.createdAt),updatedAtMs:millis(d.updatedAt),currentActivation:head?.enabled===true&&head.workflowId===w&&head.epoch===d.epoch&&(releaseAvailable()&&head.executionScope==='single_verified_owner'||VISUAL_CRM_INTERNAL_RUNTIME_ENABLED&&head.executionScope==='crm_internal_only')};
   });
   return {workflowId:w,rows,nextBeforeId:page.size>50?docs.at(-1)!.id:null,runtimeEnabled:false};
  });
@@ -101,8 +97,72 @@ async function transitionCore(db:Firestore,uid:string,role:string,s:Scope,i:Tran
   tx.create(receipt,{fingerprint,result,createdAt:stamp,actorUid:uid});return {...result,replayed:false};
  });
 }
+type OwnerTestInput={action:'issueOwnerTest'|'startOwnerTest'|'stopOwnerTest';workflowId:string;requestId:string;expectedEpoch:number;expectedVersion:number;expectedDigest:string;expectedRuntimeDigest?:string;challengeId?:string;confirmed?:true};
+function ownerInput(i:OwnerTestInput){
+ if(!i||typeof i!=='object'||Array.isArray(i))return false;
+ const keys=['action','workflowId','requestId','expectedEpoch','expectedVersion','expectedDigest',...(Object.hasOwn(i,'expectedRuntimeDigest')?['expectedRuntimeDigest']:[]),...(i.action==='startOwnerTest'?['challengeId','confirmed']:i.action==='stopOwnerTest'?['confirmed']:[])];
+ return !!i&&['issueOwnerTest','startOwnerTest','stopOwnerTest'].includes(i.action)&&Object.keys(i).length===keys.length&&keys.every(k=>Object.hasOwn(i,k))&&uuid(i.workflowId)&&uuid(i.requestId)&&integer(i.expectedEpoch)&&integer(i.expectedVersion)&&i.expectedVersion>0&&hex(i.expectedDigest)&&(!Object.hasOwn(i,'expectedRuntimeDigest')||hex(i.expectedRuntimeDigest))&&(i.action!=='startOwnerTest'||hex(i.challengeId)&&i.confirmed===true)&&(i.action!=='stopOwnerTest'||i.confirmed===true);
+}
+async function ownerTestCore(db:Firestore,uid:string,role:string,scope:Scope,i:OwnerTestInput,auth:PrivateOwnerAuthReader,now:number,allow:boolean,allowMedia:boolean){
+ if(role!=='super_admin')throw denied();
+ if(!ownerInput(i)||!Number.isSafeInteger(now)||now<=0)throw invalid();
+ check(uid,role,scope,i.workflowId);
+ if(i.action!=='stopOwnerTest'&&!allow)throw held('Owner test release is OFF.');
+ const purpose='visual_workflow_pilot' as const;
+ const fingerprint=hash(['visual-owner-test-v1',key(scope),uid,i.action,i.workflowId,i.expectedEpoch,i.expectedVersion,i.expectedDigest,i.expectedRuntimeDigest??null,i.challengeId??null]);
+ return db.runTransaction(async tx=>{
+  const {ref,headRef,root,head,pub,isSelected}=await selected(db,tx,uid,role,scope,i.workflowId);
+  const resultRef=ref.collection('receipts').doc(hash([uid,i.requestId])),prior=await tx.get(resultRef);
+  if(prior.exists){
+   if(prior.get('fingerprint')!==fingerprint)throw held('Request ID already used.');
+   if(i.action==='issueOwnerTest')throw held('A verification code was already issued. Wait for expiry if you no longer have the code.');
+   return {...prior.get('result'),replayed:true};
+  }
+  if(pub.capability===VISUAL_CRM_RUNTIME_CAPABILITY)throw held('This is an internal CRM workflow; use its separate Activate or Stop controls.');
+  if(root.publicationVersion!==i.expectedVersion||pub.digest!==i.expectedDigest||pub.runtimeDigest!==i.expectedRuntimeDigest||(head?.epoch??0)!==i.expectedEpoch||i.expectedEpoch>=999998)throw held('Exact published configuration or line state changed.');
+  if(i.action==='stopOwnerTest'){
+   if(!isSelected||head?.enabled!==true||head.executionScope!=='single_verified_owner'||!hex(head.ownerChallengeId)||root.activationState!=='active')throw held('No active owner test to stop.');
+   const epoch=i.expectedEpoch+1,stamp=FieldValue.serverTimestamp();
+   const cid=head.ownerProof?.conversationId;
+   const session=hex(cid)?await tx.get(db.doc('automationVisualWorkflowSessions/'+cid)):null,cur=session?.data();
+   if(cur&&cur.workflowId===i.workflowId&&cur.epoch===i.expectedEpoch&&cur.state==='waiting_reply'&&!cur.pendingJobId)tx.update(session!.ref,{state:'held',waiting:null,holdReason:'runtime_inactive',updatedAt:stamp});
+   const result={workflowId:i.workflowId,epoch,storedState:'off',ownerTestState:'off',runtimeEnabled:false};
+   tx.set(headRef,{schema:1,mode:'visual_graph_v1',scope,workflowId:i.workflowId,version:i.expectedVersion,digest:i.expectedDigest,...(pub.runtimeDigest?{runtimeDigest:pub.runtimeDigest}:{}),epoch,enabled:false,disabledAtMs:now,disabledBy:uid,updatedAt:stamp});
+   tx.update(ref,{activationEpoch:epoch,activationState:'off',activeVersion:null,activationOwnerTest:FieldValue.delete(),updatedAt:stamp,updatedBy:uid});
+   tx.create(resultRef,{fingerprint,result,createdAt:stamp,actorUid:uid});return {...result,replayed:false};
+  }
+  if(head?.enabled===true||root.activationState!=='off'||root.activeVersion!==null||root.draftRevision!==root.publishedDraftRevision)throw held('Publish current saved configuration and stop any previous test before starting.');
+  if(pub.capability===VISUAL_VIDEO_RUNTIME_CAPABILITY&&!allowMedia)throw held('Video test runtime is OFF.');
+  if(i.action==='issueOwnerTest'){
+   const previous=(await tx.get(db.doc('whatsappOwnerSignedChallengeSlots/'+hash(['owner-signed-challenge-v1',scope.accountId,scope.phoneNumberId])))).data();
+   if(previous?.purpose==='marketing_messages_pilot'&&previous.state==='consumed'){
+    if(!hex(previous.challengeId))throw held('Previous owner test needs review.');
+    const mm=(await tx.get(db.doc('whatsappMarketingOwnerPilotAttempts/'+hash(['mm-owner-attempt-v1',scope.accountId,scope.phoneNumberId,previous.challengeId])))).data();
+    if(!mm||!['accepted','held','rejected','failed'].includes(mm.state))throw held('Previous Marketing Messages owner attempt is pending or unknown. Review it before another test.');
+   }
+   const issued=await issueOwnerSignedChallenge(db,tx,{scope,actorUid:uid,purpose,now,auth});
+   const challengeRef=ref.collection('ownerTestReviews').doc(issued.challengeId);
+   // The random challenge code is returned once, never stored as plaintext.
+   tx.create(challengeRef,{schema:1,workflowId:i.workflowId,ownerUid:uid,scope,expectedEpoch:i.expectedEpoch,expectedVersion:i.expectedVersion,expectedDigest:i.expectedDigest,...(pub.runtimeDigest?{expectedRuntimeDigest:pub.runtimeDigest}:{}),expiresAtMs:issued.expiresAtMs,createdAt:FieldValue.serverTimestamp()});
+   tx.create(resultRef,{fingerprint,challengeId:issued.challengeId,createdAt:FieldValue.serverTimestamp(),actorUid:uid});
+   return {...issued,workflowId:i.workflowId,runtimeEnabled:false};
+  }
+  const challengeRef=ref.collection('ownerTestReviews').doc(i.challengeId!),review=(await tx.get(challengeRef)).data();
+  if(!review||review.schema!==1||review.workflowId!==i.workflowId||review.ownerUid!==uid||!same(review.scope,scope)||review.expectedEpoch!==i.expectedEpoch||review.expectedVersion!==i.expectedVersion||review.expectedDigest!==i.expectedDigest||review.expectedRuntimeDigest!==i.expectedRuntimeDigest||review.expiresAtMs<=now||review.usedAtMs!==undefined)throw held('Exact configuration verification expired or changed.');
+  const proof:OwnerSignedProof=await consumeOwnerSignedChallenge(db,tx,{scope,actorUid:uid,purpose,now,auth,challengeId:i.challengeId!});
+  const epoch=i.expectedEpoch+1,stamp=FieldValue.serverTimestamp();
+  const result={workflowId:i.workflowId,epoch,storedState:'configured_active',ownerTestState:'armed',expiresAtMs:proof.expiresAtMs,runtimeEnabled:false};
+  tx.set(headRef,{schema:1,mode:'visual_graph_v1',scope,workflowId:i.workflowId,version:i.expectedVersion,digest:i.expectedDigest,...(pub.runtimeDigest?{runtimeDigest:pub.runtimeDigest}:{}),epoch,enabled:true,executionScope:'single_verified_owner',recipientHash:proof.recipientHash,ownerChallengeId:proof.challengeId,ownerProof:proof,providerProofDigest:visualOwnerProofDigest(proof),expiresAtMs:proof.expiresAtMs,activatedBy:uid,enabledAtMs:now,updatedAt:stamp});
+  tx.update(ref,{activationEpoch:epoch,activationState:'active',activeVersion:i.expectedVersion,activationOwnerTest:true,updatedAt:stamp,updatedBy:uid});
+  tx.update(challengeRef,{usedAtMs:now,updatedAt:stamp});
+  tx.create(resultRef,{fingerprint,result,createdAt:stamp,actorUid:uid});return {...result,replayed:false};
+ });
+}
+export function manageVisualOwnerTest(db:Firestore,uid:string,role:string,scope:Scope,input:OwnerTestInput,auth:PrivateOwnerAuthReader){
+ return ownerTestCore(db,uid,role,scope,input,auth,Date.now(),releaseAvailable(),releaseAvailable());
+}
 export function visualRuntimeControlEmulatorHarness(db:Firestore){
- const project='demo-visual-runtime-control',app=getApps().find(a=>a.name==='visual-runtime-control-test'&&a.options.projectId===project);
- if(!app||getFirestore(app)!==db||process.env.GCLOUD_PROJECT!==project||process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:18566')throw held('Isolated runtime-control emulator only.');
- return {transition:(uid:string,role:string,s:Scope,i:Transition,now:number,proof?:SyntheticProof)=>transitionCore(db,uid,role,s,i,now,proof)};
+ const project=process.env.GCLOUD_PROJECT,config=project==='demo-visual-runtime-control'?{name:'visual-runtime-control-test',host:'127.0.0.1:18566'}:project==='demo-visual-signed-planner'?{name:'visual-signed-test',host:'127.0.0.1:18565'}:null,app=config&&getApps().find(a=>a.name===config.name&&a.options.projectId===project);
+ if(!config||!app||getFirestore(app)!==db||process.env.FIRESTORE_EMULATOR_HOST!==config.host)throw held('Isolated runtime-control emulator only.');
+ return {ownerTest:(uid:string,role:string,s:Scope,i:OwnerTestInput,now:number,auth:PrivateOwnerAuthReader)=>ownerTestCore(db,uid,role,s,i,auth,now,true,true),transition:(uid:string,role:string,s:Scope,i:Transition,now:number,proof?:SyntheticProof)=>transitionCore(db,uid,role,s,i,now,proof)};
 }
