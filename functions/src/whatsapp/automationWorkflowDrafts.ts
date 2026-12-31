@@ -64,6 +64,9 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
  }
  if(!['get','getActiveCanvas','save','saveFromActive','history','restore','setArchived','reviewPublication','publish','runtimeStatus','reviewActivation','runLogs','activateCrmWorkflow','stopCrmWorkflow','issueOwnerTest','startOwnerTest','stopOwnerTest','activateCustomerCheckout','stopCustomerCheckout'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
  const ref=root.doc(i.workflowId);
+ if(['activateCustomerCheckout','activateCrmWorkflow','issueOwnerTest','startOwnerTest'].includes(i.action)){
+  await db.runTransaction(async tx=>{const [a,r]=await tx.getAll(actor,ref);if(!active(a.data(),role))throw denied();if(r.exists&&r.get('scopeKey')===scopeKey&&r.get('derivedFromWorkflowId')!==undefined)throw held('Next-version draft requires a reviewed replacement of the active workflow; generic activation is unavailable.');},{readOnly:true});
+ }
  const off=(r:any)=>r.exists&&r.get('scopeKey')===scopeKey&&r.get('activationState')==='off'&&r.get('activeVersion')===null&&Number.isSafeInteger(r.get('activationEpoch'))&&r.get('activationEpoch')>=0&&r.get('activationEpoch')<1000000&&r.get('deletionLocked')!==true&&Number.isSafeInteger(r.get('publicationVersion'))&&r.get('publicationVersion')>=0&&r.get('publicationVersion')<1000000;
  if(['issueOwnerTest','startOwnerTest','stopOwnerTest'].includes(i.action))return manageVisualOwnerTest(db,uid,role,scope,i,getAuth());
  if(i.action==='activateCustomerCheckout'||i.action==='stopCustomerCheckout'){if(!merchantKeyAccess)throw held('Checkout credentials unavailable.');return manageVisualCustomerCheckoutRuntime(db,uid,role,scope,i,merchantKeyAccess());}
