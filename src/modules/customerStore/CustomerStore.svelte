@@ -51,10 +51,10 @@
   let expandedInvoice = $state<string | null>(null);
   let pushTicketId=$state('');
   let orderFilter = $state<'all'|'processing'|'dispatched'|'delivered'|'history'>('all');
-  type NewYearOffer={offerId:string;productId:string;productName:string;giftId:string;giftName:string;amountPaise:number;endsAtMs:number;available:boolean;reserved:boolean};
+  type NewYearOffer={offerId:string;productId:string;productName:string;giftId:string;giftName:string;amountPaise:number;endsAtMs:number;available:boolean;reserved:boolean;reviewRequired?:boolean};
   let newYearOffer=$state<NewYearOffer|null>(null),newYearSelected=$state(false),offerClock=$state(Date.now());
   const newYearReady=$derived(!!newYearOffer&&offerClock<newYearOffer.endsAtMs&&(newYearOffer.available||newYearOffer.reserved));
-  onMount(()=>{const timer=setInterval(()=>{offerClock=Date.now();if(newYearOffer&&offerClock>=newYearOffer.endsAtMs){newYearSelected=false;newYearOffer=null;}},1000);return ()=>clearInterval(timer);});
+  onMount(()=>{const timer=setInterval(()=>{offerClock=Date.now();},1000);return ()=>clearInterval(timer);});
   let cart = $state<Record<string, number>>({});
   let recommendation = $state<Recommendation | null>(null);
   let selectedCombo = $state<SelectedCombo | null>(null);
@@ -104,7 +104,7 @@
   const eligibleOffer=(p:Product)=>!isComboProduct(p.id)?activeOffer(p.quantityOffer,indiaOfferDate(),toPaise(p.minimumOnlinePrice)):null;
   const quantityQuote=(p:Product,qty=cart[p.id]??1)=>quantityPrice(toPaise(p.price),toPaise(p.minimumOnlinePrice),Math.max(1,qty),eligibleOffer(p));
   const nextOffer=(p:Product)=>eligibleOffer(p)?.tiers.find(t=>t.minQuantity>(cart[p.id]??1)&&t.unitPricePaise<toPaise(p.price));
-  const cartUnitPrice = (p:Product) => newYearSelected&&newYearReady&&p.id===newYearOffer?.productId?700:isComboProduct(p.id) ? Number(p.minimumOnlinePrice ?? 0) : quantityQuote(p).promotion?quantityQuote(p).unitPricePaise/100:p.price;
+  const cartUnitPrice = (p:Product) => newYearSelected&&p.id===newYearOffer?.productId?700:isComboProduct(p.id) ? Number(p.minimumOnlinePrice ?? 0) : quantityQuote(p).promotion?quantityQuote(p).unitPricePaise/100:p.price;
   const displayUnitPrice = cartUnitPrice;
   const totalPaise=$derived(cartItems.reduce((sum,p)=>sum+Math.round(cartUnitPrice(p)*100)*(cart[p.id]??0),0));
   const total=$derived(totalPaise/100);
@@ -210,7 +210,7 @@
     const data=result.data as {customer:{name:string;mobile:string;shippingAddress:string;city:string;state:string;pincode:string};products:Product[];history:History[];orders?:OnlineOrder[];recentlyPurchasedProductIds?:string[]};
     customerName=data.customer.name; mobile=data.customer.mobile??''; deliveryName=data.customer.name; address=data.customer.shippingAddress??''; pinCode=data.customer.pincode??''; city=data.customer.city??''; stateName=data.customer.state??'';
     editingDelivery = !(deliveryName.trim().length>=2 && address.trim().length>=8 && /^\d{6}$/.test(pinCode) && !!city.trim() && !!stateName.trim());
-    if(Date.now()>=Date.parse('2026-12-31T18:30:00Z')&&Date.now()<Date.parse('2027-01-01T18:30:00Z')){try{const result=await httpsCallable(functions,'createCustomerCheckoutOrder')({action:'newYearSummary'});newYearOffer=(result.data as {newYearOffer:NewYearOffer|null}).newYearOffer??null;}catch{newYearOffer=null;}}else newYearOffer=null;if(!newYearOffer)newYearSelected=false;
+    if(Date.now()>=Date.parse('2026-12-31T18:30:00Z')&&Date.now()<Date.parse('2027-01-01T18:30:00Z')){try{const result=await httpsCallable(functions,'createCustomerCheckoutOrder')({action:'newYearSummary'});newYearOffer=(result.data as {newYearOffer:NewYearOffer|null}).newYearOffer??null;}catch{newYearOffer=null;}}else if(!newYearSelected)newYearOffer=null;
     products=data.products; history=data.history; onlineOrders=data.orders??[]; recentlyPurchasedProductIds=data.recentlyPurchasedProductIds??[];
     const url=new URL(window.location.href),pushView=url.searchParams.get('storeView'),recordId=url.searchParams.get('recordId')??'';
     if(pushView==='orders'||pushView==='tickets'){
@@ -240,7 +240,7 @@
   }
   function selectNewYear(){if(!newYearReady||!newYearOffer)return;if(cartItems.length&&!(cartItems.length===1&&cartItems[0].id===newYearOffer.productId&&cart[newYearOffer.productId]===1)){error='Please finish or clear your existing cart before choosing the separate New Year offer.';return;}if(!products.some(p=>p.id===newYearOffer?.productId)){error='Offer product is unavailable.';return;}selectedCombo=null;cart={[newYearOffer.productId]:1};newYearSelected=true;error='';navigateStore('cart');}
   function changeQty(id:string,delta:number) {
-    if(newYearSelected)newYearSelected=false;
+    if(newYearSelected){if(id===newYearOffer?.productId&&delta<0){newYearSelected=false;}else{error='This offer is for one bottle only. Choose normal pricing to change your cart.';return;}}
     const next=Math.max(0,Math.min(50,(cart[id]??0)+delta));
     cart={...cart,[id]:next};
     if (next === 0 && selectedCombo && [selectedCombo.triggerProductId, selectedCombo.recommendedProductId].includes(id)) selectedCombo = null;
@@ -364,6 +364,7 @@
   async function placeOrder() {
     error='';notice='';
     if (!functions) return;
+    if(newYearSelected&&!newYearReady){error='The New Year offer has expired or needs review. Choose normal pricing to continue at the regular price.';return;}
     if (cartItems.length===0) {error='Add at least one product to your cart.';return;}
     if (deliveryName.trim().length<2) {error='Enter the recipient name.';return;}
     if (address.trim().length<8) {error='Enter a complete delivery address.';return;}
@@ -650,7 +651,7 @@
     {#if cartItems.length===0}
       <section class="cart-empty-editorial"><div class="empty-orbit" aria-hidden="true"><span>W</span></div><h2>Your cart is empty</h2><p>Add your favourite products to get started.</p><button class="cart-primary" onclick={()=>navigateStore('shop')}>Browse products <span>→</span></button></section>
     {:else}
-      <div class="cart-count-line"><span>Prices shown in INR</span></div>{#if newYearSelected&&newYearReady&&newYearOffer}<section class="new-year-banner" aria-label="New Year checkout"><strong>One-time New Year offer</strong><p>One bottle ₹700 · FREE {newYearOffer.giftName} · FREE home delivery</p><small>Online payment only. Ends midnight IST, 1 January.</small><button class="quiet" onclick={()=>newYearSelected=false}>Use normal price instead</button></section>{/if}
+      <div class="cart-count-line"><span>Prices shown in INR</span></div>{#if newYearSelected}<section class="new-year-banner" aria-label="New Year checkout"><strong>One-time New Year offer</strong><p>{#if newYearReady&&newYearOffer}One bottle ₹700 · FREE {newYearOffer.giftName} · FREE home delivery{:else}Offer expired or needs review. No new offer payment can be started.{/if}</p><small>Online payment only. Ends midnight IST, 1 January.</small><button class="quiet" onclick={()=>newYearSelected=false}>Use normal price instead</button></section>{/if}
       <div class="checkout-layout cart-editorial-layout"><section class="cart-items cart-editorial-items">
         <div class="cart-section-heading"><h2>Items</h2><span>{cartItems.length} {cartItems.length===1?'product':'products'}</span></div>
         {#each cartItems as p}
