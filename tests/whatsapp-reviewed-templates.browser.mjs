@@ -6,7 +6,8 @@ import {EXHIBITION_INSTALL_TEMPLATE} from '../functions/src/whatsapp/exhibitionI
 import {REVIEWED_ORDER_TEMPLATES} from '../functions/src/whatsapp/reviewedOrderTemplates.ts';
 const fixture=`const httpsCallable=(_:unknown,name:string)=>async(data:any)=>{
  const w=window as any;w.__calls.push({name,data});if(name!=='manageWhatsAppTemplates')throw Error('Unexpected callable');
- if(data.action==='list')return {data:{templates:w.__templates}};
+ if(data.action==='list')return {data:{templates:w.__templates,canCreateMedia:true,catalogueHasMore:false}};
+ if(data.action==='createMedia'){if(data.category!=='MARKETING'||data.sample?.format!=='IMAGE'||data.urlButton?.label!=='Shop & Reorder'||data.urlButton?.url!=='https://store.wellwithkarnataka.in/'||data.reviewedMedia!==true)throw Error('Incorrect reviewed CTA');w.__templates.push({id:'fixture-cta',name:data.name,status:'PENDING',category:data.category,language:data.language,body:data.body});return {data:{submitted:true}};}
  if(data.action==='create'){
    w.__templates.push({id:String(w.__templates.length+1),name:data.name,category:data.category,language:data.language,body:data.body,status:'PENDING',rejectedReason:''});
    if(w.__fail){w.__fail=false;throw Error('Synthetic unknown outcome; refresh');}
@@ -62,7 +63,14 @@ try{for(const width of [320,390,768,1280]){
  assert.equal(creates.length,6);
  assert.deepEqual(creates.slice(0,-1),REVIEWED_ORDER_TEMPLATES.map(s=>({action:'create',name:s.name,category:'UTILITY',language:'en',body:s.body,reviewedOrderTemplate:true})));
  assert.deepEqual(creates.at(-1),{action:'create',name:'manual_fixture',category:'UTILITY',language:'en',body:'Synthetic custom template'});
- await p.close();console.log(width+'px: all five exact presets, review, duplicate guard, lost response and original custom form');
+ await p.getByRole('button',{name:'＋ Create',exact:true}).click();
+ await p.getByLabel('Template name').fill('wellwith_newyear_reorder_v2');await p.getByLabel('Category',{exact:true}).selectOption('MARKETING');await p.getByLabel('Message body').fill('Synthetic approved New Year text');await p.getByLabel('Media header').selectOption('IMAGE');
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XnYQAAAAASUVORK5CYII=','base64');
+ await p.locator('input[type=file]').setInputFiles({name:'Synthetic.png',mimeType:'image/png',buffer:png});
+ const label=p.getByLabel('Website button label (optional)',{exact:true});await label.fill('Shop & Reorder');assert.equal(await p.getByLabel('Website button URL',{exact:true}).inputValue(),'https://store.wellwithkarnataka.in/');
+ const reviewed=p.getByRole('checkbox',{name:/reviewed the exact sample and text/});await reviewed.check();assert.equal(await submit.isEnabled(),true);await label.fill('Change');assert.equal(await reviewed.isChecked(),false);assert.equal(await submit.isDisabled(),true);await label.fill('Shop & Reorder');await reviewed.check();await submit.click();await p.getByText('Template submitted to Meta for approval.',{exact:true}).waitFor();
+ const mediaCreates=await p.evaluate(()=>window.__calls.filter(c=>c.data.action==='createMedia').map(c=>c.data));assert.equal(mediaCreates.length,1);assert.deepEqual(mediaCreates[0].urlButton,{label:'Shop & Reorder',url:'https://store.wellwithkarnataka.in/'});assert.equal(mediaCreates[0].sample.format,'IMAGE');assert.equal(mediaCreates[0].sample.base64,png.toString('base64'));
+ await p.close();console.log(width+'px: all five exact presets, review, duplicate guard, lost response, original custom form and static IMAGE CTA review');
 }}finally{await browser.close();await vite.close();}
 
 // Separate fixture preserves the original minimal db/functions-only client
