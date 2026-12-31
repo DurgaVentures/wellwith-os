@@ -37,6 +37,7 @@ export function digestBroadcastRecipients(rows:RecipientRecord[]){
 }
 /** Binds the actual one-post route and immutable reviewed message components
  * before the shared receipt is written. Excludes delivery state for reconciliation. */
+export const newYearSampleInvitationId=(line:string)=>hash(line+':new_year_2027:sample-once');
 export function newYearBroadcastAttemptSeal(c:Campaign,r:RecipientRecord){
  if(!c||!r||c.audienceKind!=='exhibition_marketing_v2'||c.transport!=='marketing_messages'||!c.newYearOffer||!['sample','all'].includes(c.newYearMode??'')||c.newYearMode==='sample'&&c.count!==1||c.templateName!=='new_year_2027_exhibition_offer'||c.language!=='en'||!r.newYearBinding||r.listBinding||!hex(r.attemptId))return null;
  const x=c as Campaign&{imageBinding?:{id:string;recordRevision:string;generation:string;sha256:string;mimeType:string;size:number;name:string};providerImageId?:string;providerImageUploadState?:string;templateDigestVersion?:number},b=x.imageBinding;

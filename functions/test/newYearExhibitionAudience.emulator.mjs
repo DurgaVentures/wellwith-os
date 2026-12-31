@@ -90,6 +90,7 @@ test('same dormant queue: exact one eligible sample, strict route and once-only,
   const full=await reviewNewYearQueueCore(db,uid,claim,line,{...i,mode:'all',requestId:'fixture-full'},provider,reader,offerClock);assert.equal(full.state,'review_required');
   const event=g.events.find(x=>x.id==='e'),physical={eventId:event.id,eventRevision:event.revision,sourceLocation:'Fixture paper',batchReference:'fixture-offer',captureStartDate:'2026-12-05',captureEndDate:'2026-12-13',exactScopeText:NEW_YEAR_ONE_TIME_SCOPE};
   const f={...i,mode:'all',requestId:'fixture-full-one-time',physicalSources:[physical]};
+  assert.equal((await reviewNewYearQueueCore(db,uid,claim,line,{...f,mode:'sample',requestId:'fixture-second-sample'},provider,reader,offerClock)).state,'review_required');
   const fr=await reviewNewYearQueueCore(db,uid,claim,line,f,provider,reader,offerClock);assert.equal(fr.state,'new_year_campaign_review');assert.equal(fr.count,1);
   const fs=await stageNewYearQueueCore(db,uid,claim,line,f,provider,{...fr,confirmed:true},reader,true,offerClock);
   await approveNewYearQueueCore(db,uid,claim,line,fs.id,provider,{...fr,confirmed:true},reader,true,offerClock);
