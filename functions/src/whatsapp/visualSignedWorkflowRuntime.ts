@@ -193,6 +193,29 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,
    }
   }
  }
+ // One exact stale-card hint per current accepted prompt. It does not
+ // consume the current waiting cursor and never executes an old choice.
+ if(c&&current.customerProof&&sameSession(c,h,i)&&c.state==='waiting_reply'&&c.controlRevision===control.revision&&at>c.lastInboundAtMs&&i.message.type==='interactive'&&i.message.interactive?.type==='button_reply'&&wmDifferent(i.message.context?.id,c.waiting?.outboundWamid)){
+  const oldBinding=(await tx.get(db.doc(bindingPath(i.phoneNumberId,i.message.context.id)))).data(),origin=oldBinding&&hex(oldBinding.jobId)?(await tx.get(db.doc(jobPath(oldBinding.jobId)))).data():null;
+  if(oldBinding&&origin&&origin.state==='accepted'&&oldBinding.runId===c.runId&&oldBinding.workflowId===c.workflowId&&oldBinding.epoch===c.epoch&&oldBinding.version===c.version&&oldBinding.conversationId===cid&&origin.runId===c.runId&&origin.nodeId===oldBinding.nodeId&&origin.outboundWamid===oldBinding.outboundWamid&&pos(origin.eventAtMs)&&hex(origin.messageId)&&origin.eventAtMs<c.lastInboundAtMs){
+   const oldCursor={...c,nodeId:oldBinding.nodeId,waiting:oldBinding,pendingJobId:null,lastInboundId:origin.messageId,lastInboundAtMs:origin.eventAtMs,hops:origin.ordinal};
+   const chosen=resolveVisualReply(i,oldCursor as any,oldBinding as any,identity(h,i,c.runId,oldBinding.nodeId));
+   if(chosen&&await inspectPriorEpochPrecheckoutWait(db,tx,oldCursor,i,h,at,true)&&await inspectPriorEpochPrecheckoutWait(db,tx,c,i,h,at,true)){
+    const source={kind:'button',contextWamid:oldBinding.outboundWamid,nonceHash:hash(String(i.message.interactive?.button_reply?.id))},fields={runtimeDigest:h.runtimeDigest,executionScope:CUSTOMER_CHECKOUT_EXECUTION_SCOPE,customerActivationProofDigest:current.customerProof.activationProofDigest},hintFor=c.waiting.jobId;
+    if(c.staleHintFor===hintFor&&hex(c.staleHintJobId)){
+     add(claimPath(i.messageId),{...baseEvidence,...fields,state:'stale_hint_ignored',runId:c.runId,jobId:c.staleHintJobId,hintFor,sourceEvidence:source});
+     add(sessionPath(cid),{staleHintLatestEventId:i.messageId,staleHintLatestAtMs:at,updatedAt:stamp()},false,true);
+    }else{
+     const ident=identity(h,i,c.runId,c.nodeId),id=visualJobId(ident,i.messageId,c.hops),entry={mode:'reply',nodeId:oldBinding.nodeId,sourceHandle:chosen.sourceHandle},payloadDigest=digest(['visual-stale-hint-v1',ident,i.messageId,hintFor,source]);
+     if((await tx.get(db.doc(jobPath(id)))).exists)return null;
+     add(jobPath(id),{...ident,...fields,schema:2,mode:VISUAL_ADAPTER_MODE,internalCapability:'visual_stale_hint_v1',state:'queued',digest:h.digest,jobId:id,waId:i.waId,messageId:i.messageId,eventAtMs:at,entry,controlRevision:control.revision,hintFor,payloadDigest,createdAt:stamp()});
+     add(claimPath(i.messageId),{...baseEvidence,...fields,state:'queued',jobId:id,runId:c.runId,entry,payloadDigest,hintFor,sourceEvidence:source});
+     add(sessionPath(cid),{staleHintFor:hintFor,staleHintJobId:id,staleHintLatestEventId:i.messageId,staleHintLatestAtMs:at,updatedAt:stamp()},false,true);
+    }
+    return {claimId:i.messageId,writes,customerCheckout:true};
+   }
+  }
+ }
  if(c&&current.customerProof&&sameSession(c,h,i)&&c.state==='waiting_reply'&&c.waiting?.pendingCheckout&&initialCustomerEvidence(i.message as Row)&&await inspectOpenVisualPayment(db,tx,{scope:i.scope,conversationId:cid,waId:i.waId})!=='clear')c=undefined;
  let pendingCheckout:OpenPaymentDetail|undefined,pendingMenu=false,pendingChoice:{reference:string;fingerprint:string;action:'resume'|'switch'|'menu';contextWamid:string;nonceHash:string}|undefined;
  let formEvidence:Row|undefined,signedAddress:SubmittedAddress|undefined,acceptedFormBinding:Row|undefined,acceptedCheckout:Row|undefined;let entry:{mode:'initial'}|{mode:'reply';nodeId:string;sourceHandle:string}={mode:'initial'},startedAtMs=at,expiresAtMs=current.ownerVerified?Math.min(at+DAY,h.expiresAtMs):at+DAY,hops=0,runId=digest([VISUAL_ADAPTER_MODE,cid,h.version,h.epoch,i.messageId]);
@@ -440,6 +463,7 @@ function pendingControlPlan(step:NonNullable<ReturnType<typeof planVisualSegment
  const body=actionable?'You already have a payment link. Changing payment closes the unpaid link after verification. / ನಿಮ್ಮ ಹಿಂದಿನ ಪಾವತಿ ಲಿಂಕ್ ಇದೆ. ಪಾವತಿ ಬದಲಿಸುವ ಮೊದಲು ಪರಿಶೀಲಿಸುತ್ತೇವೆ.':'Our team needs to review your earlier payment. No new payment or order has been created. / ನಿಮ್ಮ ಹಿಂದಿನ ಪಾವತಿಯನ್ನು ನಮ್ಮ ತಂಡ ಪರಿಶೀಲಿಸುತ್ತದೆ.';
  return {hops:step.hops,outbound:{action:actionable?'buttons':'text',nodeId:step.outbound?.nodeId??step.checkoutCommit?.nodeId??fallbackNode,body,buttons},terminal:actionable?null:'handoff',awaitingReply:actionable};
 }
+const wmDifferent=(a:unknown,b:unknown)=>wamid(a)&&wamid(b)&&a!==b;
 const safeServicePlan=(step:Row)=>!!step?.outbound&&['text','buttons'].includes(step.outbound.action)&&!step.checkoutCommit&&!step.outbound.checkoutQuoteConfig&&!step.outbound.quoteReview&&!step.outbound.videoBinding;
 const safeServiceChoice=(j:Row)=>safeServicePlan(j.step)&&j.internalCapability===undefined&&j.checkoutConfirmation===undefined&&j.checkoutQuoteFallback!==true&&j.pendingCheckout===undefined&&j.pendingMenu!==true;
 async function exactServiceContext(db:Firestore,tx:Transaction,j:Row,c:Row|undefined,cd:Row|undefined){
@@ -597,6 +621,23 @@ type MediaDispatch={reader?:VideoObjectReader;upload:(binding:WorkflowVideoBindi
  * Availability is hard OFF outside the exact isolated registered transport.
  * No generic provider use and no second queue. */
 type CheckoutProvider=Parameters<typeof rehearseVisualCheckoutPipeline>[2];
+export const VISUAL_STALE_HINT_CAPABILITY='visual_stale_hint_v1';
+const staleHintBody='Please use the latest options in this chat. / ದಯವಿಟ್ಟು ಇತ್ತೀಚಿನ ಆಯ್ಕೆಗಳನ್ನು ಬಳಸಿ.';
+export async function dispatchVisualStaleHintJob(db:Firestore,id:string,scope:Scope,sender:(waId:string,body:string)=>Promise<string>,clock:()=>number=Date.now){
+ if(!visualCheckoutCustomerRuntimeAvailable(db)||!hex(id)||!scopeOk(scope))return false;const auth=registeredOwnerAuth();if(!auth)return false;const ref=db.doc(jobPath(id));
+ let reserved:Row|null=null;try{reserved=await db.runTransaction(async tx=>{
+  const j=(await tx.get(ref)).data();if(!j||j.schema!==2||j.mode!==VISUAL_ADAPTER_MODE||j.internalCapability!==VISUAL_STALE_HINT_CAPABILITY||j.state!=='queued'||j.jobId!==id||!hex(j.hintFor)||!same(j.scope,scope)||!wa(j.waId)||!hex(j.messageId)||!hex(j.conversationId))return null;
+  const now=clock(),current=await activeGraph(db,tx,scope,now,auth,j.waId),[sess,claim,msg,conv,...stopRows]=await Promise.all([tx.get(db.doc(sessionPath(j.conversationId))),tx.get(db.doc(claimPath(j.messageId))),tx.get(db.doc(conversationPath(j.conversationId)+'/messages/'+j.messageId)),tx.get(db.doc(conversationPath(j.conversationId))),...stops(j.conversationId).map(x=>tx.get(db.doc(x)))]),c=sess.data(),q=claim.data(),m=msg.data(),cd=conv.data(),control=await readAutomationControl(db,tx,j.conversationId);
+  if(!current?.customerProof||current.head.workflowId!==j.workflowId||current.head.version!==j.version||current.head.epoch!==j.epoch||current.head.runtimeDigest!==j.runtimeDigest||current.head.digest!==j.digest||!c||c.state!=='waiting_reply'||c.pendingJobId||c.runId!==j.runId||c.waiting?.jobId!==j.hintFor||c.staleHintFor!==j.hintFor||c.staleHintJobId!==id||c.controlRevision!==j.controlRevision||!hex(c.staleHintLatestEventId)||!pos(c.staleHintLatestAtMs)||now<j.eventAtMs||now-j.eventAtMs>=DAY||now>=c.expiresAtMs||stopRows.some(x=>x.exists)||!automationRevisionAllowed(control,j.controlRevision,j.eventAtMs)||!cd||cd.waId!==j.waId||cd.phoneNumberId!==scope.phoneNumberId||!(cd.lastInboundAt instanceof Timestamp)||cd.lastInboundAt.toMillis()!==c.staleHintLatestAtMs||cd.lastInboundMessageId!==c.staleHintLatestEventId||!await currentAttemptBound(db,tx,current,j,q,m)||!q?.sourceEvidence||!wamid(q.sourceEvidence.contextWamid)||!hex(q.sourceEvidence.nonceHash)||q.hintFor!==j.hintFor||m?.content?.replyId===undefined||hash(m.content.replyId)!==q.sourceEvidence.nonceHash||digest(['visual-stale-hint-v1',identity(current.head,{scope,conversationId:j.conversationId,waId:j.waId} as Input,j.runId,j.nodeId),j.messageId,j.hintFor,q.sourceEvidence])!==j.payloadDigest)return null;
+  const [old,oldMsg]=await Promise.all([tx.get(db.doc(bindingPath(scope.phoneNumberId,q.sourceEvidence.contextWamid))),tx.get(db.doc(conversationPath(j.conversationId)+'/messages/'+hash(scope.phoneNumberId+':'+q.sourceEvidence.contextWamid)))]),b=old.data(),o=oldMsg.data();
+  if(!b||b.schema!==2||b.mode!==VISUAL_ADAPTER_MODE||!customerBound(j,b)||b.runId!==j.runId||b.workflowId!==j.workflowId||b.version!==j.version||b.epoch!==j.epoch||b.conversationId!==j.conversationId||b.waIdHash!==hash(j.waId)||b.nodeId!==j.entry?.nodeId||b.outboundWamid!==q.sourceEvidence.contextWamid||b.outboundWamid===c.waiting.outboundWamid||!Array.isArray(b.choices)||!b.choices.some((x:Row)=>x.nonceHash===q.sourceEvidence.nonceHash&&'button:'+x.choiceId===j.entry.sourceHandle)||!o||o.direction!=='outbound'||o.wamid!==b.outboundWamid||o.visualWorkflowJobId!==b.jobId||o.waId!==j.waId||o.phoneNumberId!==scope.phoneNumberId||!['sent','delivered','read'].includes(o.status)||!await inspectPriorEpochPrecheckoutWait(db,tx,c,{scope,conversationId:j.conversationId,waId:j.waId,phoneNumberId:scope.phoneNumberId} as Input,current.head,c.staleHintLatestAtMs,true))return null;
+  if(c.staleHintLatestEventId!==j.messageId){const [a,z]=await Promise.all([tx.get(db.doc(claimPath(c.staleHintLatestEventId))),tx.get(db.doc(conversationPath(j.conversationId)+'/messages/'+c.staleHintLatestEventId))]),e=a.data(),v=z.data();if(!e||e.state!=='stale_hint_ignored'||e.source!=='signed_whatsapp_webhook'||e.jobId!==id||e.hintFor!==j.hintFor||e.runId!==j.runId||e.eventAtMs!==c.staleHintLatestAtMs||e.customerActivationProofDigest!==j.customerActivationProofDigest||!v||v.direction!=='inbound'||v.visualWorkflowClaimId!==c.staleHintLatestEventId||v.visualCustomerCheckoutEvidenceId!==c.staleHintLatestEventId||v.automationSuppressed===true||v.waId!==j.waId||v.phoneNumberId!==scope.phoneNumberId||!(v.messageAt instanceof Timestamp)||v.messageAt.toMillis()!==c.staleHintLatestAtMs)return null;}
+  tx.update(ref,{state:'send_reserved',providerAttemptStarted:true,providerAttemptAtMs:now,updatedAt:stamp()});return j;
+ });}catch{return false;}
+ if(!reserved){await db.runTransaction(async tx=>{const j=(await tx.get(ref)).data();if(j?.state==='queued'&&j.internalCapability===VISUAL_STALE_HINT_CAPABILITY)tx.update(ref,{state:'held',holdReason:'current_context_changed',updatedAt:stamp()});});return false;}
+ const j=reserved;let outbound:string|null=null;try{const v=await sender(j.waId,staleHintBody);if(wamid(v))outbound=v;}catch{/* uncertain never retry */}
+ return db.runTransaction(async tx=>{const current=(await tx.get(ref)).data(),cr=db.doc(conversationPath(j.conversationId)),chat=(await tx.get(cr)).data(),mr=outbound?db.doc(conversationPath(j.conversationId)+'/messages/'+hash(scope.phoneNumberId+':'+outbound)):null,existing=mr?await tx.get(mr):null;if(!current||current.state!=='send_reserved'||current.payloadDigest!==j.payloadDigest)return false;const accepted=!!outbound&&!existing?.exists;tx.update(ref,{state:accepted?'completed':'send_unknown',...(accepted?{outboundWamid:outbound}:{}),updatedAt:stamp()});if(accepted&&mr)tx.create(mr,{wamid:outbound,direction:'outbound',type:'text',content:{type:'text',text:staleHintBody},status:'sent',phoneNumberId:scope.phoneNumberId,waId:j.waId,messageAt:Timestamp.fromMillis(clock()),visualWorkflowJobId:id,createdAt:stamp()});if(accepted&&chat&&(!(chat.lastMessageAt instanceof Timestamp)||chat.lastMessageAt.toMillis()<=clock()))tx.update(cr,{lastMessageAt:Timestamp.fromMillis(clock()),lastMessagePreview:staleHintBody,lastMessageDirection:'outbound',updatedAt:stamp()});return accepted;});
+}
 export const VISUAL_CHECKOUT_CONTINUATION_CAPABILITY='visual_checkout_continuation_v1';
 /** Existing outbox worker. A new exact signed control event may produce one
  * response only; an accepted CTA is never automatically sent a second time. */
