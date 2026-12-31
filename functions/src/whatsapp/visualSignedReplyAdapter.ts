@@ -19,7 +19,7 @@ export type Choice={id:string;title:string};
 export type ChoiceProof={choiceId:string;nonceHash:string};
 export type WaitIdentity=Identity&{jobId:string;outboundWamid:string;acceptedAtMs:number;choices:ChoiceProof[]};
 export type Cursor=Identity&{waiting:WaitIdentity;lastInboundId:string;lastInboundAtMs:number;startedAtMs:number;expiresAtMs:number;hops:number};
-export type SignedIngress={scope:Scope;accountId:unknown;phoneNumberId:string;waId:string;wamid:string;messageId:string;conversationId:string;message:{from?:unknown;id?:unknown;timestamp?:unknown;type?:unknown;context?:{id?:unknown};interactive?:{type?:unknown;button_reply?:{id?:unknown;title?:unknown}}};now:number};
+export type SignedIngress={scope:Scope;accountId:unknown;phoneNumberId:string;waId:string;wamid:string;messageId:string;conversationId:string;message:{from?:unknown;id?:unknown;timestamp?:unknown;type?:unknown;context?:{id?:unknown};interactive?:{type?:unknown;button_reply?:{id?:unknown;title?:unknown};nfm_reply?:{name?:unknown;response_json?:unknown}}};now:number};
 const DAY=86400000,FRESH=300000;
 const same=(a:Scope,b:Scope)=>!!a&&!!b&&a.accountId===b.accountId&&a.phoneNumberId===b.phoneNumberId;
 const scopeOk=(v:Scope)=>v?.accountId==='1024692244044681'&&numericId(v.phoneNumberId);

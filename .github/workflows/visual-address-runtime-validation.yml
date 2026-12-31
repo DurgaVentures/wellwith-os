@@ -1,0 +1,68 @@
+name: Verified owner native address form
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'functions/src/whatsapp/automationAddressFormModel.ts'
+      - 'functions/src/whatsapp/automationWorkflowModel.ts'
+      - 'functions/src/whatsapp/automationWorkflowPublication.ts'
+      - 'functions/src/whatsapp/automationWorkflowDrafts.ts'
+      - 'functions/src/whatsapp/automationAuthoringSimulation.ts'
+      - 'functions/src/whatsapp/visualAddress*'
+      - 'functions/src/whatsapp/visualSigned*'
+      - 'functions/src/whatsapp/visualServiceReplyProvider.ts'
+      - 'functions/src/whatsapp/visualRuntimeControl.ts'
+      - 'functions/src/whatsapp/linearKeywordReplyWorker.ts'
+      - 'functions/src/whatsapp/messageContent.ts'
+      - 'functions/test/visualAddress*'
+      - 'src/modules/whatsapp/AutomationAddressFormEditor.svelte'
+      - 'src/modules/whatsapp/AutomationWorkflowStudio.svelte'
+      - 'src/modules/whatsapp/AutomationNodeInspector.svelte'
+      - 'src/modules/whatsapp/AutomationSimulationPanel.svelte'
+      - 'tests/visual-address*'
+      - '.github/workflows/visual-address-runtime-validation.yml'
+permissions:
+  contents: read
+jobs:
+  pure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm run build --prefix functions
+      - run: npm run check
+      - run: node --test functions/test/visualAddressForm.test.mjs functions/test/visualAddressFlowAsset.test.mjs functions/test/visualSignedReplyAdapter.test.mjs functions/test/visualRuntimeControl.test.mjs
+      - run: node --test tests/visual-address-runtime-scope.test.mjs
+      - run: node --test tests/visual-owner-pilot-scope.test.mjs tests/visual-crm-internal-scope.test.mjs tests/mm-owner-pilot-scope.test.mjs
+      - name: Actual registered Auth/HMAC/Firestore/worker with blocked provider domains and synthetic mock
+        run: |
+          printf '%s\n' '127.0.0.1 graph.facebook.com' '127.0.0.1 lookaside.fbsbx.com' | sudo tee -a /etc/hosts >/dev/null
+          getent hosts graph.facebook.com | grep -q '^127.0.0.1 '
+          getent hosts lookaside.fbsbx.com | grep -q '^127.0.0.1 '
+          printf '%s\n' 'WHATSAPP_PHONE_NUMBER_ID=999' 'WHATSAPP_ACCESS_TOKEN=synthetic-fixture' 'WHATSAPP_APP_SECRET=synthetic-webhook-secret' 'WHATSAPP_VERIFY_TOKEN=synthetic-verify-token' > functions/.secret.local
+          export GCLOUD_PROJECT=demo-visual-address-transport VISUAL_OWNER_GRAPH_MOCK=1 VISUAL_OWNER_TRACE="$RUNNER_TEMP/visual-address-trace.jsonl"
+          export NODE_OPTIONS="--import=file://$PWD/functions/test/visualAddressGraphMock.mjs"
+          trap 'rm -f functions/.secret.local "$VISUAL_OWNER_TRACE"' EXIT
+          npx firebase emulators:exec --config firebase.json --project demo-visual-address-transport --only auth,firestore,functions "node functions/test/visualAddressRuntime.transport.mjs"
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/visual-address-form.browser.mjs

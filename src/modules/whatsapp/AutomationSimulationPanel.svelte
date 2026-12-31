@@ -1,5 +1,6 @@
 <script lang="ts">
  import {simulateAuthoringGraph,type SyntheticSample,type SyntheticTrace} from '../../../functions/src/whatsapp/automationAuthoringSimulation';
+ import {ADDRESS_FLOW_KIND,ADDRESS_FORM_PORT} from '../../../functions/src/whatsapp/automationAddressFormModel';
  import {interactivePorts} from '../../../functions/src/whatsapp/automationInteractiveModel';
  import type {WorkflowGraph} from '../../../functions/src/whatsapp/automationWorkflowModel';
  let {graph,onResult}:{graph:WorkflowGraph;onResult:(rows:SyntheticTrace[],issues:string[],durationMs:number)=>void}=$props();
@@ -12,8 +13,8 @@
  <label>Sample lead stage<select aria-label="Sample lead stage" bind:value={leadStage}><option value="new">Fresh</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option><option value="converted">Won</option><option value="lost">Lost</option></select></label>
  <label>Sample tags<input bind:value={tags} placeholder="vip, reorder" maxlength="200"/></label>
  <label>Sample order amount (paise)<input type="number" min="0" max="1000000000" step="1" bind:value={orderTotalPaise}/></label>
- {#each graph.nodes.filter(n=>n.data.kind==='whatsapp.interactive') as n(n.id)}
-  <label>Sample response to {n.id}<select aria-label={'Sample response to '+n.id} value={replies[n.id]??''} onchange={e=>replies={...replies,[n.id]:e.currentTarget.value}}><option value="">Wait for reply</option>{#each interactivePorts(n.data.config) as p(p.id)}<option value={p.id}>{p.label}</option>{/each}</select></label>
+ {#each graph.nodes.filter(n=>['whatsapp.interactive',ADDRESS_FLOW_KIND].includes(n.data.kind)) as n(n.id)}
+  <label>Sample response to {n.id}<select aria-label={'Sample response to '+n.id} value={replies[n.id]??''} onchange={e=>replies={...replies,[n.id]:e.currentTarget.value}}><option value="">Wait for reply</option>{#if n.data.kind===ADDRESS_FLOW_KIND}<option value={ADDRESS_FORM_PORT}>Submit sample address</option>{:else}{#each interactivePorts(n.data.config) as p(p.id)}<option value={p.id}>{p.label}</option>{/each}{/if}</select></label>
  {/each}
  <button onclick={run}>Run synthetic path</button>
 </section>
