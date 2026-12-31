@@ -6,6 +6,8 @@ on:
       - 'functions/src/whatsapp/visualSigned*'
       - 'functions/src/whatsapp/visualRuntime*'
       - 'functions/src/whatsapp/visualServiceReplyProvider.ts'
+      - 'functions/src/whatsapp/visualWorkflowVideoAsset.ts'
+      - 'functions/src/whatsapp/automationWorkflowPublication.ts'
       - 'functions/src/whatsapp/whatsappServiceTransport.ts'
       - 'functions/src/whatsapp/ctwaReplyWorker.ts'
       - 'functions/src/whatsapp/linearKeywordReplyWorker.ts'
@@ -14,6 +16,7 @@ on:
       - 'functions/test/visualSigned*'
       - 'functions/test/visualRuntime*'
       - 'functions/test/visualServiceReplyProvider.test.mjs'
+      - 'functions/test/visualWorkflowVideoAsset*'
       - '.github/workflows/visual-signed-planner-validation.yml'
 permissions:
   contents: read
@@ -32,7 +35,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm --prefix functions install --no-audit --no-fund
       - run: npm --prefix functions run build
-      - run: node --test functions/test/visualSignedReplyAdapter.test.mjs functions/test/visualServiceReplyProvider.test.mjs functions/test/visualRuntimeControl.test.mjs
+      - run: node --test functions/test/visualSignedReplyAdapter.test.mjs functions/test/visualServiceReplyProvider.test.mjs functions/test/visualRuntimeControl.test.mjs functions/test/visualWorkflowVideoAsset.test.mjs
       - run: |
           printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18565},"ui":{"enabled":false},"singleProjectMode":true}}' > .visual-signed-ci.json
           trap 'rm -f .visual-signed-ci.json' EXIT
@@ -41,3 +44,7 @@ jobs:
           printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18566},"ui":{"enabled":false},"singleProjectMode":true}}' > .visual-control-ci.json
           trap 'rm -f .visual-control-ci.json' EXIT
           npx firebase emulators:exec --config .visual-control-ci.json --project demo-visual-runtime-control --only firestore "GCLOUD_PROJECT=demo-visual-runtime-control node --test functions/test/visualRuntimeControl.emulator.mjs"
+      - run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18567},"ui":{"enabled":false},"singleProjectMode":true}}' > .visual-video-ci.json
+          trap 'rm -f .visual-video-ci.json' EXIT
+          npx firebase emulators:exec --config .visual-video-ci.json --project demo-visual-video-asset --only firestore "GCLOUD_PROJECT=demo-visual-video-asset node --test functions/test/visualWorkflowVideoAsset.emulator.mjs"
