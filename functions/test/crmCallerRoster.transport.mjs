@@ -29,5 +29,6 @@ try{
  await chat.ref.update({assignedToUid:'conflicting'});assert.notEqual((await call(admin,'reassignSingleCrmLead',next)).status,200);assert.equal((await lead.ref.get()).get('assignedToUid'),'owner');
  // Linked chat assignment cannot silently diverge through invoice assignment helper.
  await chat.ref.update({assignedToUid:'owner'});assert.notEqual((await call(admin,'manageWhatsAppInbox',{action:'assign',conversationId:cid,assigneeUid:'super-admin'})).status,200);assert.equal((await chat.ref.get()).get('assignedToUid'),'owner');
+ const review=await call(owner,'manageCrmAutomation',{action:'assignmentAudit'});assert.equal(review.status,200);assert.equal(review.body.result.complete,true);assert.equal(review.body.result.counts.matchedAssigned,1);assert.equal(review.body.result.counts.whatsappLeads,1);assert.equal(review.body.result.counts.conflictingAssigned,0);assert.ok(!JSON.stringify(review.body.result).includes(mobile));assert.equal((await call(cashier,'manageCrmAutomation',{action:'assignmentAudit'})).status,403);
  console.log('Registered roster+canonical transfer: role, CAS, one atomic lead/chat/history, stale/conflict/legacy grant held; no provider.');
 }finally{await db.terminate();await deleteApp(app);}

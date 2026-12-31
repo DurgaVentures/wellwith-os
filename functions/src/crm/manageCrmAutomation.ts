@@ -4,6 +4,7 @@ import {onCall,HttpsError} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
 import {CRM_AUTOMATION_SETTINGS,CRM_INDEX_REVISION,crmAutomationConfig} from './crmAutomationConfig.js';
 import {configuredProductReorderDays} from '../products/productReorderPolicy.js';
+import {auditCrmChatAssignmentDrift} from '../whatsapp/crmChatAssignmentAudit.js';
 import {parseCallerRoster,activeCallerRole} from './crmCallerRoster.js';
 import {CRM_OPEN_STAGES} from './crmTelecallingSchema.js';
 const runtime='wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -36,6 +37,7 @@ async function probeIndexes(db:Firestore,uid:string){
 export const manageCrmAutomation=onCall({cors:callableCors,region:'asia-south1',serviceAccount:runtime},async request=>{
  const uid=request.auth?.uid,role=String(request.auth?.token?.role??'');if(!uid)throw new HttpsError('unauthenticated','Sign in first.');
  const db=getFirestore(),profile=db.doc('users/'+uid),ref=db.doc(CRM_AUTOMATION_SETTINGS),check=async()=>{if(!owner((await profile.get()).data(),role))throw new HttpsError('permission-denied','Owner or Super Admin required.');};await check();const i=request.data??{};
+ if(i.action==='assignmentAudit'){if(Object.keys(i).join(',')!=='action')throw new HttpsError('invalid-argument','Invalid assignment audit.');return db.runTransaction(tx=>auditCrmChatAssignmentDrift(db,tx,uid,role));}
  if(i.action==='callerRosterStatus'){
   if(Object.keys(i).join(',')!=='action')throw new HttpsError('invalid-argument','Invalid caller roster request.');
   const [settings,staff]=await Promise.all([ref.get(),db.collection('users').where('status','==','active').limit(201).get()]);await check();
