@@ -7,6 +7,7 @@ import { priceCustomerCart } from './checkoutPricing.js';
 import {handleWhatsAppPaymentLinkEvent,linkCaptureSecrets} from '../whatsapp/paymentLinkRuntime.js';
 import {handleOwnerVerificationEvent} from '../whatsapp/paymentLinkOwnerLiveVerification.js';
 import {handleVisualCheckoutPaymentEvent,isVisualCheckoutPaymentEvent} from '../whatsapp/visualCheckoutCaptureRoute.js';
+import {reserveNewYearOrder,settleNewYearGateway,verifyNewYearCapture,captureNewYearLocks,NEW_YEAR_END,newYearWindow} from './newYearStoreOffer.js';
 import {capturedPaymentAction,canRecordFailedPayment} from './orderStatusRegressionGuard.js';
 
 const REGION = 'asia-south1';
@@ -63,6 +64,14 @@ export const createCustomerCheckoutOrder = onCall(
     if (!Array.isArray(input) || input.length < 1 || input.length > 30) throw new HttpsError('invalid-argument', 'Your cart must contain 1–30 products.');
     if (addressLine.length < 8 || addressLine.length > 400 || !city || !state || !/^\d{6}$/.test(pincode)) throw new HttpsError('invalid-argument', 'Enter a complete address with PIN code, city and state.');
 
+    if(request.data?.offerId==='new_year_2027'){
+      if(request.data?.comboSelection||request.data?.paymentMode==='cod')throw new HttpsError('invalid-argument','New Year offer is online payment only.');
+      const db=getFirestore(),r=await reserveNewYearOrder(db,customerId,{items:input,expectedAmountPaise:request.data?.expectedAmountPaise,addressLine,city,state,pincode,deliveryName});
+      let gatewayOrderId=r.existingGatewayOrderId;
+      if(!newYearWindow(Date.now()))throw new HttpsError('failed-precondition','New Year offer expired.');
+      if(!gatewayOrderId){const gateway=await api('orders','POST',{amount:70000,currency:'INR',receipt:r.orderId,notes:{internalOrderId:r.orderId,customerId,offerId:'new_year_2027'}});await settleNewYearGateway(db,r.orderId,r.proof.digest,gateway);gatewayOrderId=String(gateway.id);}
+      return {internalOrderId:r.orderId,razorpayOrderId:gatewayOrderId,amount:70000,currency:'INR',keyId:keyId.value(),customerName:r.customerName,customerMobile:r.customerMobile,offerExpiresAtMs:NEW_YEAR_END};
+    }
     const quantities = new Map<string, number>();
     for (const item of input) {
       if (!item || typeof item.productId !== 'string' || !item.productId || item.productId.includes('/') ||
@@ -166,6 +175,8 @@ export const verifyCustomerCheckoutPayment = onCall(
       const action=capturedPaymentAction(current,{orderId:gatewayOrderId,paymentId,amount:Number(payment.amount),currency:String(payment.currency),status:String(payment.status)});
       if(action==='already_captured')return String(current.status);
       if(action!=='apply')throw new HttpsError('failed-precondition','Order payment or status changed. Contact WELLWITH before retrying payment.');
+      const promoLocks=await verifyNewYearCapture(db,tx,internalId,current,payment);
+      captureNewYearLocks(tx,promoLocks,paymentId);
       tx.update(customerRef, {
         shippingAddress: String(latest.data()?.deliveryAddressLine ?? ''),
         city: String(latest.data()?.deliveryCity ?? ''),
@@ -176,7 +187,7 @@ export const verifyCustomerCheckoutPayment = onCall(
       tx.update(ref, {
         status: 'paid_pending_stock_check',
         payment: { provider: 'razorpay', orderId: gatewayOrderId, paymentId, status: 'captured', method: String(payment.method ?? ''), verifiedAt: FieldValue.serverTimestamp() },
-        paidAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
+        ...(promoLocks?{newYearCaptureAtMs:Number(payment.created_at)*1000}:{}),paidAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
       });
       return 'paid_pending_stock_check';
     });
@@ -200,10 +211,12 @@ export async function recordVerifiedRazorpayWebhookEvent(eventId:string,name:str
       if (name === 'payment.captured') {
         const action=capturedPaymentAction(order,{orderId:String(payment.order_id),paymentId:String(payment.id),amount:Number(payment.amount),currency:String(payment.currency),status:String(payment.status)});
         if(action==='apply'){
+          let promoLocks;try{promoLocks=await verifyNewYearCapture(db,tx,orderRef.id,order,payment);}catch{tx.create(eventRef,{event:name,outcome:'capture_review_required',receivedAt:FieldValue.serverTimestamp()});return;}
+          captureNewYearLocks(tx,promoLocks,String(payment.id));
           tx.update(orderRef, {
             status: 'paid_pending_stock_check',
             payment: { provider: 'razorpay', orderId: String(payment.order_id), paymentId: String(payment.id), status: 'captured', method: String(payment.method ?? ''), verifiedAt: FieldValue.serverTimestamp() },
-            paidAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
+            ...(promoLocks?{newYearCaptureAtMs:Number(payment.created_at)*1000}:{}),paidAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
           });
           outcome='capture_applied';
         }else outcome=action==='already_captured'?'capture_already_recorded':'capture_review_required';

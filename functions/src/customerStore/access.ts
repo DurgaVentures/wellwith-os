@@ -5,6 +5,7 @@ import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
 import {mergePreviousRetailPrices} from './previousPurchasePricing.js';
 import {activeOffer,indiaOfferDate,repeatPurchaseUnitPrice,toPaise} from './quantityPricing.js';
+import {manageNewYearOffer,newYearOfferSummary} from './newYearStoreOffer.js';
 import {manageQuantityOffers,normalizedQuantityOffers,QUANTITY_CONFIG} from './quantityOfferAdmin.js';
 import {historicalReorderProductId} from './historyReorder.js';
 import {readEnrollmentFence,revokeEnrollmentFence} from '../whatsapp/orderEnrollmentFence.js';
@@ -661,7 +662,7 @@ export const getCustomerStoreData = onCall(
           ? [customer.acquisitionEventName, customer.acquisitionEventCity].filter(Boolean).join(' · ')
           : ''
       },
-      products, history, orders: onlineOrders, recentlyPurchasedProductIds
+      products, history, orders: onlineOrders, recentlyPurchasedProductIds, newYearOffer:await newYearOfferSummary(db,customerId)
     };
   }
 );
@@ -796,6 +797,7 @@ export const manageSalesRecommendations = onCall(
     }
 
     const action = String(request.data?.action ?? '');
+    if(action==='newYearReview'||action==='newYearSave')return manageNewYearOffer(db,uid,request.data);
     if(action==='quantityList'||action==='quantitySave')return manageQuantityOffers(db,uid,request.data);
     if (action === 'list') {
       const snapshot = await db.collection('salesRecommendations').limit(100).get();

@@ -51,6 +51,10 @@
   let expandedInvoice = $state<string | null>(null);
   let pushTicketId=$state('');
   let orderFilter = $state<'all'|'processing'|'dispatched'|'delivered'|'history'>('all');
+  type NewYearOffer={offerId:string;productId:string;productName:string;giftId:string;giftName:string;amountPaise:number;endsAtMs:number;available:boolean;reserved:boolean};
+  let newYearOffer=$state<NewYearOffer|null>(null),newYearSelected=$state(false),offerClock=$state(Date.now());
+  const newYearReady=$derived(!!newYearOffer&&offerClock<newYearOffer.endsAtMs&&(newYearOffer.available||newYearOffer.reserved));
+  onMount(()=>{const timer=setInterval(()=>{offerClock=Date.now();if(newYearOffer&&offerClock>=newYearOffer.endsAtMs){newYearSelected=false;newYearOffer=null;}},1000);return ()=>clearInterval(timer);});
   let cart = $state<Record<string, number>>({});
   let recommendation = $state<Recommendation | null>(null);
   let selectedCombo = $state<SelectedCombo | null>(null);
@@ -100,7 +104,7 @@
   const eligibleOffer=(p:Product)=>!isComboProduct(p.id)?activeOffer(p.quantityOffer,indiaOfferDate(),toPaise(p.minimumOnlinePrice)):null;
   const quantityQuote=(p:Product,qty=cart[p.id]??1)=>quantityPrice(toPaise(p.price),toPaise(p.minimumOnlinePrice),Math.max(1,qty),eligibleOffer(p));
   const nextOffer=(p:Product)=>eligibleOffer(p)?.tiers.find(t=>t.minQuantity>(cart[p.id]??1)&&t.unitPricePaise<toPaise(p.price));
-  const cartUnitPrice = (p:Product) => isComboProduct(p.id) ? Number(p.minimumOnlinePrice ?? 0) : quantityQuote(p).promotion?quantityQuote(p).unitPricePaise/100:p.price;
+  const cartUnitPrice = (p:Product) => newYearSelected&&newYearReady&&p.id===newYearOffer?.productId?700:isComboProduct(p.id) ? Number(p.minimumOnlinePrice ?? 0) : quantityQuote(p).promotion?quantityQuote(p).unitPricePaise/100:p.price;
   const displayUnitPrice = cartUnitPrice;
   const totalPaise=$derived(cartItems.reduce((sum,p)=>sum+Math.round(cartUnitPrice(p)*100)*(cart[p.id]??0),0));
   const total=$derived(totalPaise/100);
@@ -203,9 +207,10 @@
     try {
     const call=httpsCallable(functions,'getCustomerStoreData');
     const result=await call({});
-    const data=result.data as {customer:{name:string;mobile:string;shippingAddress:string;city:string;state:string;pincode:string};products:Product[];history:History[];orders?:OnlineOrder[];recentlyPurchasedProductIds?:string[]};
+    const data=result.data as {customer:{name:string;mobile:string;shippingAddress:string;city:string;state:string;pincode:string};products:Product[];history:History[];orders?:OnlineOrder[];recentlyPurchasedProductIds?:string[];newYearOffer?:NewYearOffer|null};
     customerName=data.customer.name; mobile=data.customer.mobile??''; deliveryName=data.customer.name; address=data.customer.shippingAddress??''; pinCode=data.customer.pincode??''; city=data.customer.city??''; stateName=data.customer.state??'';
     editingDelivery = !(deliveryName.trim().length>=2 && address.trim().length>=8 && /^\d{6}$/.test(pinCode) && !!city.trim() && !!stateName.trim());
+    newYearOffer=data.newYearOffer??null;if(!newYearOffer)newYearSelected=false;
     products=data.products; history=data.history; onlineOrders=data.orders??[]; recentlyPurchasedProductIds=data.recentlyPurchasedProductIds??[];
     const url=new URL(window.location.href),pushView=url.searchParams.get('storeView'),recordId=url.searchParams.get('recordId')??'';
     if(pushView==='orders'||pushView==='tickets'){
@@ -233,7 +238,9 @@
     } catch(e) {error=e instanceof Error?e.message:'Unable to change PIN.';}
     finally {busy=false;}
   }
+  function selectNewYear(){if(!newYearReady||!newYearOffer)return;if(cartItems.length&&!(cartItems.length===1&&cartItems[0].id===newYearOffer.productId&&cart[newYearOffer.productId]===1)){error='Please finish or clear your existing cart before choosing the separate New Year offer.';return;}if(!products.some(p=>p.id===newYearOffer?.productId)){error='Offer product is unavailable.';return;}selectedCombo=null;cart={[newYearOffer.productId]:1};newYearSelected=true;error='';navigateStore('cart');}
   function changeQty(id:string,delta:number) {
+    if(newYearSelected)newYearSelected=false;
     const next=Math.max(0,Math.min(50,(cart[id]??0)+delta));
     cart={...cart,[id]:next};
     if (next === 0 && selectedCombo && [selectedCombo.triggerProductId, selectedCombo.recommendedProductId].includes(id)) selectedCombo = null;
@@ -365,12 +372,12 @@
     try {
       await loadRazorpay();
       const create=httpsCallable(functions,'createCustomerCheckoutOrder');
-      const result=await create({items:cartItems.map(p=>({productId:p.id,quantity:cart[p.id]})),comboSelection:selectedCombo,expectedAmountPaise:totalPaise,addressLine:address.trim(),city:city.trim(),state:stateName.trim(),pincode:pinCode,deliveryName:deliveryName.trim()});
-      const order=result.data as {internalOrderId:string;razorpayOrderId:string;amount:number;currency:string;keyId:string;customerName:string;customerMobile:string};
+      const result=await create({...(newYearSelected?{offerId:'new_year_2027',paymentMode:'prepaid'}:{}),items:cartItems.map(p=>({productId:p.id,quantity:cart[p.id]})),comboSelection:selectedCombo,expectedAmountPaise:totalPaise,addressLine:address.trim(),city:city.trim(),state:stateName.trim(),pincode:pinCode,deliveryName:deliveryName.trim()});
+      const order=result.data as {internalOrderId:string;razorpayOrderId:string;amount:number;currency:string;keyId:string;customerName:string;customerMobile:string;offerExpiresAtMs?:number};
       const Razorpay=getRazorpay();
       if (!Razorpay) throw new Error('Razorpay Checkout did not initialize. Please try again.');
       const checkout=new Razorpay({
-        key:order.keyId, order_id:order.razorpayOrderId, amount:order.amount, currency:order.currency,
+        key:order.keyId, order_id:order.razorpayOrderId, amount:order.amount, currency:order.currency,...(order.offerExpiresAtMs?{timeout:Math.max(1,Math.floor((order.offerExpiresAtMs-Date.now())/1000))}:{}),
         name:'WELLWITH', description:'WELLWITH online purchase', image:'',
         prefill:{name:order.customerName,contact:order.customerMobile},
         notes:{internalOrderId:order.internalOrderId},
@@ -387,7 +394,7 @@
             const payment=verified.data as {verified:boolean;orderId:string;total:number};
             if (!payment.verified) throw new Error('Payment confirmation is pending. Please contact WELLWITH before trying again.');
             notice=`Payment received — ${fmt(payment.total)}. Your order is awaiting WELLWITH staff stock verification.`;
-            cart={};
+            cart={};newYearSelected=false;
             selectedCombo=null;
             await loadStore();
             view='orders';
@@ -407,7 +414,7 @@
     try { try{await disableStorePush();}catch{/* Local notification binding is cleared even when offline. */} if(auth) await signOut(auth); }
     catch(e) { error=e instanceof Error?e.message:'Unable to sign out. Please try again.'; return; }
     finally { busy=false; }
-    products=[];history=[];onlineOrders=[];cart={};selectedCombo=null;recommendation=null;recommendationLoading=false;view='home';mustChangePin=false;
+    products=[];history=[];onlineOrders=[];cart={};newYearOffer=null;newYearSelected=false;selectedCombo=null;recommendation=null;recommendationLoading=false;view='home';mustChangePin=false;
     customerName=''; deliveryName=''; address=''; pinCode=''; city=''; stateName=''; editingDelivery=true; mobile=''; pin=''; step='mobile';
   }
 </script>
@@ -473,6 +480,7 @@
   </nav>
   {#if view==='account'}<section class="page-heading"><div><h1>My profile</h1><p>Your personal details and saved delivery information.</p></div></section>{/if}
   {#if view==='home'}
+    {#if newYearReady&&newYearOffer}<section class="home-section new-year-banner" aria-label="New Year offer"><strong>New Year special · 1 January only</strong><p>{newYearOffer.productName} · ₹700 online payment</p><p>FREE {newYearOffer.giftName} · FREE home delivery</p><button class="primary" onclick={selectNewYear}>{newYearOffer.reserved?'Resume New Year checkout':'Choose New Year offer'}</button></section>{/if}
     <div class="home-greeting-bar"><div><span class="home-kicker">YOUR WELLWITH STORE</span><strong>Welcome, {customerName.split(' ')[0]}</strong><small>Shop with your personal prices</small></div><button class="primary" onclick={()=>{selectedCategory='All';query='';navigateStore('shop');}}>Shop all →</button></div><button class="home-search-shortcut" onclick={()=>{selectedCategory='All';query='';navigateStore('shop');void tick().then(()=>document.querySelector<HTMLInputElement>('.shop-search')?.focus());}}><span aria-hidden="true">⌕</span> Search for a product <span aria-hidden="true">→</span></button>
     {#if recentlyPurchasedProducts.length>0}
     <section class="home-section home-recent-section">
@@ -642,7 +650,7 @@
     {#if cartItems.length===0}
       <section class="cart-empty-editorial"><div class="empty-orbit" aria-hidden="true"><span>W</span></div><h2>Your cart is empty</h2><p>Add your favourite products to get started.</p><button class="cart-primary" onclick={()=>navigateStore('shop')}>Browse products <span>→</span></button></section>
     {:else}
-      <div class="cart-count-line"><span>Prices shown in INR</span></div>
+      <div class="cart-count-line"><span>Prices shown in INR</span></div>{#if newYearSelected&&newYearReady&&newYearOffer}<section class="new-year-banner" aria-label="New Year checkout"><strong>One-time New Year offer</strong><p>One bottle ₹700 · FREE {newYearOffer.giftName} · FREE home delivery</p><small>Online payment only. Ends midnight IST, 1 January.</small><button class="quiet" onclick={()=>newYearSelected=false}>Use normal price instead</button></section>{/if}
       <div class="checkout-layout cart-editorial-layout"><section class="cart-items cart-editorial-items">
         <div class="cart-section-heading"><h2>Items</h2><span>{cartItems.length} {cartItems.length===1?'product':'products'}</span></div>
         {#each cartItems as p}
@@ -701,6 +709,7 @@
 </div>
 
 <style>
+ .new-year-banner{padding:14px;margin:10px 0;border:1px solid #b6c59c;border-radius:12px;background:#f3f8eb;color:#26391b}.new-year-banner p{margin:5px 0}.new-year-banner button{margin-top:6px}
  :global(*){box-sizing:border-box}
  :global(body){margin:0;background:#f6f5ef;color:#263426;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
  :global(button),:global(input),:global(textarea){font:inherit}

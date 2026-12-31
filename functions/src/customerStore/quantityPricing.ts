@@ -52,7 +52,7 @@ export function validPromotion(item:Record<string,unknown>):QuantityPromotion|nu
 export function repeatPurchaseUnitPrice(item:Record<string,unknown>,trustedOnline:boolean):number{
  const promo=trustedOnline?validPromotion(item):null;
  if(promo)return promo.baseUnitPricePaise/100;
- if(trustedOnline&&item.pricingBasis==='quantity_offer')return 0;
+ if(trustedOnline&&['quantity_offer','new_year_2027'].includes(String(item.pricingBasis)))return 0;
  const raw=Number(item.unitPrice??0);
  return String(item.saleUnit??'pack')==='piece'?raw*Math.max(1,Number(item.piecesPerPack??1)):raw;
 }
