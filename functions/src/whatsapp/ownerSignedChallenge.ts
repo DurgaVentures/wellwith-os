@@ -13,7 +13,7 @@ type Scope=PrivateOwnerScope;
 type Identity={scope:Scope;actorUid:string;purpose:OwnerChallengePurpose;now:number;auth:PrivateOwnerAuthReader};
 export type OwnerSignedProof={schema:1;challengeId:string;purpose:OwnerChallengePurpose;scope:Scope;ownerUid:string;ownerRevision:string;recipientHash:string;conversationId:string;sourceMessageId:string;sourceAtMs:number;automationRevision:number;consumedAtMs:number;expiresAtMs:number};
 // Dormant until dedicated owner review/arm and send-time guards are integrated.
-export const OWNER_SIGNED_CHALLENGE_RELEASE_ENABLED:boolean=false;
+export const OWNER_SIGNED_CHALLENGE_RELEASE_ENABLED:boolean=true;
 const TTL=5*60000, PILOT=15*60000, fresh=5*60000;
 const sha=(s:string)=>createHash('sha256').update(s).digest('hex'),hash=(v:unknown)=>sha(JSON.stringify(v));
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);

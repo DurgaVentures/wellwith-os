@@ -61,8 +61,9 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
     ]);
     if (existingMessage.exists) return false;
     const automation=await readAutomationControl(db,transaction,conversationId),automationAllowed=automationEventAllowed(automation,messageAt.toMillis());
-    const challengeCommand=OWNER_SIGNED_CHALLENGE_RELEASE_ENABLED&&!!linearSignedScope&&isOwnerSignedChallengeText(message);
-    const ownerChallenge=challengeCommand&&linearSignedScope?await inspectSignedOwnerChallenge(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,now:Date.now(),claimedByOther:false}):null;
+    const challengeCandidate=OWNER_SIGNED_CHALLENGE_RELEASE_ENABLED&&!!linearSignedScope&&isOwnerSignedChallengeText(message);
+    const ownerChallenge=challengeCandidate&&linearSignedScope?await inspectSignedOwnerChallenge(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,now:Date.now(),claimedByOther:false}):null;
+    const challengeCommand=!!ownerChallenge;
     const ownerPilot=challengeCommand?null:await inspectOwnerPaymentPilotInbound(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,conversationId,messageId,wamid,message,atMs:messageAt.toMillis(),now:Date.now()});
     const orderConsent=challengeCommand||ownerPilot?null:await inspectReleasedOrderServiceInbound(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,messageId,conversationId,message,now:Date.now()},{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId});
     const orderControl=isOrderServicePermissionInbound(message)||isOrderServiceSpecificWithdrawal(message);

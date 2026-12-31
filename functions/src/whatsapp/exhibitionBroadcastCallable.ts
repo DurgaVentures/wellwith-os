@@ -45,8 +45,8 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
   const input={scope:{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:BROADCAST_LINE.value()},actorUid:uid,auth:getAuth(),token:BROADCAST_TOKEN.value()};
   if(i.action==='ownerMarketingPilotStatus')return i.challengeId?checked(readMarketingPilotAttempt(db,input,i.challengeId)):{sendEnabled:ownerMarketingPilotAvailable()};
   if(i.action==='ownerMarketingPilotIssue')return checked(issueMarketingPilotChallenge(db,input,Date.now()));
-  if(i.action==='ownerMarketingPilotReview')try{return await checked(ownerMarketingPilotReview(db,input,i.templateId,i.eventId));}catch(e){if(e instanceof HttpsError)throw e;const message=e instanceof Error?e.message:'';throw new HttpsError('failed-precondition',message==='template_image_required'?'This approved template requires an image header. Select an approved text-only template for this test.':'The exact approved marketing template is not supported for this test.');}
-  return executeMarketingPilot(db,input,{challengeId:i.challengeId,templateId:i.templateId,eventId:i.eventId,reviewDigest:i.reviewDigest,authorizeOneOwnNumber:i.authorizeOneOwnNumber});
+  if(i.action==='ownerMarketingPilotReview')try{return await checked(ownerMarketingPilotReview(db,input,i.templateId,i.eventId,fetch,i.imageId));}catch(e){if(e instanceof HttpsError)throw e;const message=e instanceof Error?e.message:'';throw new HttpsError('failed-precondition',message==='template_image_required'?'This approved template requires an image header. Choose a registered saved image for this test.':'The exact approved marketing template is not supported for this test.');}
+  return executeMarketingPilot(db,input,{challengeId:i.challengeId,templateId:i.templateId,eventId:i.eventId,imageId:i.imageId,reviewDigest:i.reviewDigest,authorizeOneOwnNumber:i.authorizeOneOwnNumber});
  }
  if(i.action==='reusableStatus')return {enabled:REUSABLE_MARKETING_ENABLED,scope:'wellwith_reorder_offers_whatsapp_v1',sendEnabled:false};
  if(i.action==='reusablePaperRoster')return checked(reusablePaperRosterPage(db,uid,claim,BROADCAST_LINE.value(),i.list,i.page));
