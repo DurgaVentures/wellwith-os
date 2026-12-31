@@ -1,0 +1,37 @@
+name: Isolated visual checkout complete
+on:
+  push:
+    branches: [dot/isolated-visual-checkout-complete]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm run build --prefix functions
+      - run: npm run check
+      - run: node --test tests/visual-checkout-runtime-closure-audit.test.mjs
+      - run: node --test functions/test/visualCheckoutAuthoring.test.mjs functions/test/visualCheckoutProductPrice.test.mjs functions/test/visualAddressForm.test.mjs functions/test/visualRuntimeControl.test.mjs
+      - run: |
+          export GCLOUD_PROJECT=demo-visual-checkout-authoring
+          npx firebase emulators:exec --config firebase.json --project demo-visual-checkout-authoring --only firestore "node --test functions/test/visualCheckoutCatalogue.emulator.mjs functions/test/visualCheckoutReviewBinding.emulator.mjs"
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/visual-checkout-authoring.browser.mjs
+      - name: Registered signed native form and live quote mock
+        run: |
+          printf '%s\n' '127.0.0.1 graph.facebook.com' '127.0.0.1 lookaside.fbsbx.com' '::1 graph.facebook.com' '::1 lookaside.fbsbx.com' '127.0.0.1 api.razorpay.com' '::1 api.razorpay.com' | sudo tee -a /etc/hosts >/dev/null
+          for host in graph.facebook.com lookaside.fbsbx.com api.razorpay.com; do getent ahosts "$host" | awk 'BEGIN{n=0} {n++;if($1!="127.0.0.1"&&$1!="::1") exit 1} END{if(n==0) exit 1}'; done
+          printf '%s\n' 'WHATSAPP_PHONE_NUMBER_ID=999' 'WHATSAPP_ACCESS_TOKEN=synthetic-fixture' 'WHATSAPP_APP_SECRET=synthetic-webhook-secret' 'WHATSAPP_VERIFY_TOKEN=synthetic-verify-token' 'RAZORPAY_WEBHOOK_SECRET=synthetic-razorpay-secret' 'RAZORPAY_KEY_ID=rzp_live_synthetic_fixture' 'RAZORPAY_KEY_SECRET=synthetic-fixture' > functions/.secret.local
+          export GCLOUD_PROJECT=demo-visual-checkout-transport VISUAL_OWNER_GRAPH_MOCK=1 VISUAL_OWNER_TRACE="$RUNNER_TEMP/visual-checkout-trace.jsonl"
+          export NODE_OPTIONS="--import=file://$PWD/functions/test/visualCheckoutGraphMock.mjs"
+          trap 'rm -f functions/.secret.local "$VISUAL_OWNER_TRACE"' EXIT
+          for mode in prepaid cod drift quote_drift; do rm -f "$VISUAL_OWNER_TRACE"; export CHECKOUT_TEST_MODE="$mode"; npx firebase emulators:exec --config firebase.json --project demo-visual-checkout-transport --only auth,firestore,functions,storage "node functions/test/visualCheckoutQuote.transport.mjs"; done
