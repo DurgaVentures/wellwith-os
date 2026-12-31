@@ -38,7 +38,7 @@ function blocked(reason:Reason, leads:FirebaseFirestore.DocumentData[]=[]){
 }
 
 // One read-only decision path for both the inbound transaction and owner recheck.
-async function inspectIdentity(db:Firestore,tx:FirebaseFirestore.Transaction,mobile:string){
+export async function inspectIdentity(db:Firestore,tx:FirebaseFirestore.Transaction,mobile:string){
   const linked=await tx.get(db.collection(links).doc(hash(mobile)));
   if(linked.exists){
    const leadId=linked.data()?.leadId;
