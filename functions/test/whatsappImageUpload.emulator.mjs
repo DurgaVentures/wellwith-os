@@ -95,3 +95,31 @@ test('registered IMAGE template send and creation use exact private saved bytes 
  const result=await submit();assert.equal(result.submitted,true);assert.equal(result.status,'PENDING');assert.equal(posts,3);
  assert.equal((await db.collection('whatsappMedia').get()).size,2);mock.mock.restore();
 });
+
+test('registered Marketing IMAGE template supports one static shop CTA; malformed, foreign role and unknown outcomes stay held',async t=>{
+ process.env.WHATSAPP_ACCESS_TOKEN='synthetic-only';process.env.WHATSAPP_PHONE_NUMBER_ID='999000111';
+ const row=(await db.collection('whatsappMedia').where('name','==','Phone.png').get()).docs[0];assert(row);const p=await readBroadcastImagePreview(db,row.id);
+ const body='ನಮಸ್ಕಾರ! ಹೊಸ ವರ್ಷದ ಶುಭಾಶಯಗಳು! 🌿\n\nHappy New Year! 🎉\nWELLWITH Karnataka app ಮತ್ತು ವೆಬ್‌ಸೈಟ್ ಮೂಲಕ ಈಗ ಮರುಆರ್ಡರ್ ಮಾಡಿ.',urlButton={label:'Shop & Reorder',url:'https://store.wellwithkarnataka.in/'};
+ const draft={action:'createMedia',name:'wellwith_newyear_reorder_v2',category:'MARKETING',language:'en',body,reviewedMedia:true,bodyExamples:[],sample:{format:'IMAGE',savedImage:{mediaId:row.id,digest:p.digest}},urlButton};
+ let posts=0,gets=0,failPost=false;const originalFetch=globalThis.fetch;
+ const mock=t.mock.method(globalThis,'fetch',async(url,init)=>{
+  const u=new URL(String(url));if(['localhost','127.0.0.1'].includes(u.hostname))return originalFetch(url,init);assert.equal(u.origin,'https://graph.facebook.com');
+  if(init?.method!=='POST'){gets++;if(u.pathname.endsWith('/me/permissions'))return new Response(JSON.stringify({data:[{permission:'whatsapp_business_management',status:'granted'}]}));if(u.pathname.endsWith('/message_templates'))return new Response(JSON.stringify({data:[]}));return new Response(JSON.stringify({id:u.pathname.split('/').at(-1)}));}
+  posts++;if(u.pathname.endsWith('/uploads')){assert.equal(u.searchParams.get('file_type'),'image/png');return new Response(JSON.stringify({id:'upload:cta_fixture'}));}
+  if(u.pathname.includes('/upload:')){assert.deepEqual(Buffer.from(init.body),png);return new Response(JSON.stringify({h:'synthetic_cta_handle'}));}
+  assert.ok(u.pathname.endsWith('/message_templates'));assert.deepEqual(JSON.parse(init.body).components,[{type:'HEADER',format:'IMAGE',example:{header_handle:['synthetic_cta_handle']}},{type:'BODY',text:body},{type:'BUTTONS',buttons:[{type:'URL',text:urlButton.label,url:urlButton.url}]}]);
+  if(failPost)throw Error('synthetic lost response');return new Response(JSON.stringify({id:'123456789456'}));
+ });
+ const submit=(d=draft,uid='owner-fixture')=>manageWhatsAppTemplates.run({auth:{uid},data:d});
+ for(const bad of [{...draft,category:'UTILITY'},{...draft,action:'create'},{...draft,urlButton:{...urlButton,url:'https://example.test/' }},{...draft,urlButton:{...urlButton,url:'https://store.wellwithkarnataka.in/{{1}}'}},{...draft,urlButton:{...urlButton,label:'Shop {{1}}'}},{...draft,urlButton:{...urlButton,label:'x'.repeat(26)}},{...draft,urlButton:{...urlButton,extra:1}},{...draft,urlButton:[urlButton]},{...draft,sample:{format:'VIDEO',savedImage:draft.sample.savedImage}}])await assert.rejects(()=>submit(bad),{code:'invalid-argument'});
+ for(const uid of ['cashier-fixture','manager-fixture','hr-fixture','inactive-fixture'])await assert.rejects(()=>submit(draft,uid),{code:'permission-denied'});
+ assert.equal(posts,0);assert.equal(gets,0);
+ const a=await submit();assert.equal(a.submitted,true);assert.equal(posts,3);
+ await assert.rejects(()=>submit(),/already attempted/);assert.equal(posts,3);
+ failPost=true;const unknown={...draft,name:'synthetic_unknown_cta'};
+ await assert.rejects(()=>submit(unknown),/not confirmed/);assert.equal(posts,6);
+ await assert.rejects(()=>submit(unknown),/already attempted/);assert.equal(posts,6);
+ await assert.rejects(()=>submit({...unknown,urlButton:{...urlButton,label:'Different CTA'}}),/already attempted/);assert.equal(posts,6);
+ const snapshots=(await db.collection('whatsappMediaTemplateSubmissions').get()).docs;assert.ok(snapshots.some(d=>d.get('name')==='wellwith_newyear_reorder_v2'&&d.get('state')==='pending'));assert.ok(snapshots.some(d=>d.get('name')==='synthetic_unknown_cta'&&d.get('state')==='post_unconfirmed'));
+ mock.mock.restore();
+});
