@@ -58,4 +58,4 @@ jobs:
           export GCLOUD_PROJECT=demo-visual-checkout-customer-transport VISUAL_OWNER_GRAPH_MOCK=1 VISUAL_OWNER_TRACE="$RUNNER_TEMP/visual-customer-checkout-trace.jsonl"
           export NODE_OPTIONS="--import=file://$PWD/functions/test/visualCheckoutCustomerMock.mjs"
           trap 'rm -f functions/.secret.local "$VISUAL_OWNER_TRACE"' EXIT
-          for mode in prepaid_new cod_new prepaid_new_existing_lead cod_new_existing_lead; do rm -f "$VISUAL_OWNER_TRACE"; export CHECKOUT_TEST_MODE="$mode"; npx firebase emulators:exec --config firebase.json --project demo-visual-checkout-customer-transport --only auth,firestore,functions,storage "node functions/test/visualCheckoutCustomer.transport.mjs"; done
+          for mode in prepaid_new cod_new prepaid_new_existing_lead cod_new_existing_lead prior_epoch_wait_new menu_context_recovery_new recovery_new cash_existing_new; do rm -f "$VISUAL_OWNER_TRACE"; export CHECKOUT_TEST_MODE="$mode"; npx firebase emulators:exec --config firebase.json --project demo-visual-checkout-customer-transport --only auth,firestore,functions,storage "node functions/test/visualCheckoutCustomer.transport.mjs"; done
