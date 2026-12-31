@@ -111,6 +111,15 @@ export async function readOwnerSignedChallengeCurrent(db:Firestore,tx:Transactio
   const [slot,receipt,ctx,source]=await Promise.all([tx.get(db.doc(slotPath(scope))),tx.get(db.doc(receiptPath(p.challengeId))),safeContext(db,tx,scope,o.conversationId,o.recipient,now,p),tx.get(db.doc('whatsappConversations/'+o.conversationId+'/messages/'+p.sourceMessageId))]);
   const s=slot.data(),r=receipt.data(),m=source.data();
   if(!s||s.challengeId!==p.challengeId||s.state!=='consumed'||s.expiresAtMs!==p.expiresAtMs||s.ownerUid!==p.ownerUid||s.purpose!==purpose||!r||r.proofDigest!==proofDigest(p)||!r.proof||proofDigest(r.proof)!==r.proofDigest||!ctx||ctx.control.revision!==p.automationRevision||!automationEventAllowed(ctx.control,p.sourceAtMs)||!m||m.ownerSignedChallengeId!==p.challengeId||m.direction!=='inbound'||m.type!=='text'||m.phoneNumberId!==scope.phoneNumberId||m.waId!==o.recipient||!wamid(m.wamid)||sha(scope.phoneNumberId+':'+m.wamid)!==source.id||!(m.messageAt instanceof Timestamp)||m.messageAt.toMillis()!==p.sourceAtMs||typeof m.content?.text!=='string'||sha(m.content.text)!==s.nonceHash)return null;
+  if(purpose==='marketing_messages_pilot'){
+   // The exact nonce must remain the current message for this one-shot test.
+   // A same-second signed STOP or manual activity may share lastInboundAt;
+   // a single-field range with limit(2) detects another message without a
+   // composite index or requiring the owner's complete historical inbox.
+   if(!(ctx.conversation?.lastInboundAt instanceof Timestamp)||ctx.conversation.lastInboundAt.toMillis()!==p.sourceAtMs||ctx.conversation.lastMessageDirection!=='inbound')return null;
+   const current=await tx.get(db.collection('whatsappConversations/'+o.conversationId+'/messages').where('messageAt','>=',Timestamp.fromMillis(p.sourceAtMs)).limit(2));
+   if(current.size!==1||current.docs[0].id!==p.sourceMessageId)return null;
+  }
   return {recipient:o.recipient,conversationId:o.conversationId};
  }catch{return null;}
 }

@@ -38,7 +38,7 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
  const i=request.data??{};
  if(i.action==='marketingTransportStatus'){
   const status=await checked(readMarketingMessagesOnboarding(BROADCAST_TOKEN.value(),BROADCAST_LINE.value()));
-  return {...status,releaseEnabled:MM_MARKETING_RELEASE_ENABLED,ownerPilotEnabled:claim==='super_admin'&&ownerMarketingPilotAvailable(),sendEnabled:false};
+  return {...status,releaseEnabled:MM_MARKETING_RELEASE_ENABLED,...(claim==='super_admin'?{ownerPilotEnabled:ownerMarketingPilotAvailable()}:{}),sendEnabled:false};
  }
  if(['ownerMarketingPilotReview','ownerMarketingPilotIssue','ownerMarketingPilotSend','ownerMarketingPilotStatus'].includes(i.action)){
   if(claim!=='super_admin')throw new HttpsError('permission-denied','Active Super Admin only.');

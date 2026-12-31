@@ -55,6 +55,11 @@ test('actual Firestore/Auth emulator, signed nonce, exact one attempt concurrenc
  assert.equal(await db.runTransaction(tx=>captureMarketingPilotStatus(db,tx,accountId,g.scope.phoneNumberId,cb)),true);assert.equal((await readMarketingPilotAttempt(db,g.input,rr.challengeId)).deliveryStatus,'read');
  const h=await fixture(),stop=db.doc('whatsappAdStops/'+h.cid),m=provider(h,{beforeLine:()=>stop.set({stop:true})}),rh=await request(h,m);
  assert.equal((await executeMarketingPilotCore(db,h.input,rh,()=>h.now,m.fetcher,()=>true)).state,'held');assert.equal(m.posts.length,0);
+ // A raw signed-inbox STOP with the same provider-second as the nonce can be
+ // present without a projected STOP doc when legacy CTWA is OFF.
+ const raw=await fixture(),rawWamid='wamid.sameSecondStop',rawId=sha(raw.scope.phoneNumberId+':'+rawWamid);
+ const rawProvider=provider(raw,{beforeLine:()=>db.doc('whatsappConversations/'+raw.cid+'/messages/'+rawId).set({direction:'inbound',type:'text',waId:raw.recipient,phoneNumberId:raw.scope.phoneNumberId,wamid:rawWamid,messageAt:Timestamp.fromMillis(raw.at),content:{text:'STOP MARKETING'}})}),rawRequest=await request(raw,rawProvider);
+ assert.equal((await executeMarketingPilotCore(db,raw.input,rawRequest,()=>raw.now,rawProvider.fetcher,()=>true)).state,'held');assert.equal(rawProvider.posts.length,0);assert.equal((await db.doc('whatsappAdStops/'+raw.cid).get()).exists,false);
 
  const uploadCatalog={id:'1002',name:install.name,language:install.language,category:'MARKETING',status:'APPROVED',parameter_format:'POSITIONAL',components:[{type:'HEADER',format:'IMAGE'},{type:'BODY',text:install.body,example:{body_text:[[install.example]]}},{type:'BUTTONS',buttons:[{type:'URL',text:install.buttonText,url:install.url}]}]};
  const imageBytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XnYQAAAAASUVORK5CYII=','base64');
