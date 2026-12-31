@@ -1,3 +1,4 @@
+import {enqueueVisualCheckoutAcknowledgement} from './visualCheckoutAcknowledgement.js';
 /** Isolated signed COD confirmation rehearsal: no Razorpay and no live
  * order, invoice, dispatch or provider calls. The visual worker remains the
  * sole signed evidence writer. Release must consolidate shared proof guard
@@ -20,5 +21,6 @@ export async function rehearseVisualFullCodConfirmation(db:Firestore,tx:Transact
  const stamp=FieldValue.serverTimestamp(),a=q.address;
  const order={customerId:q.customerId,customerName:a.name,customerMobile:c.waId.slice(-10),deliveryName:a.name,deliveryAddress:[a.addressLine1,a.addressLine2??'',a.city,a.state,a.pincode].filter(Boolean).join(', '),deliveryAddressLine:[a.addressLine1,a.addressLine2??''].filter(Boolean).join(' '),deliveryCity:a.city,deliveryState:a.state,deliveryPincode:a.pincode,items:q.lines.map(x=>({productId:x.productId,sku:x.sku,name:x.name,quantity:x.quantity,unitPrice:x.unitPaise/100,lineTotal:x.linePaise/100,gstRate:x.gstRate,hsn:x.hsn,pricingBasis:x.pricingBasis})),combo:null,subtotal:q.subtotalPaise/100,deliveryCharge:q.shippingPaise/100,total:q.totalPaise/100,currency:'INR',status:'cod_pending_stock_check',source:'whatsapp_visual_full_cod_checkout',payment:fullCodUnpaidPayment(q.totalPaise),visualCheckout:{...(customerActivation?{executionScope:customerActivation.executionScope,customerActivationProofDigest:customerActivation.activationProofDigest}:{}),confirmationDigest:confirmation,quoteDigest:q.quoteDigest,signedQuoteDigest:c.quoteDigest,...(adoptionProof?{adoptionReceiptId:adoptionProof.receiptId}:{}),confirmationMessageId:c.messageId,workflowId:c.workflowId,runId:c.runId,leadId:q.leadId},createdAt:stamp,updatedAt:stamp};tx.create(orderRef,order);
  tx.create(receiptRef,{schema:1,source:'signed_visual_cod_confirmation',orderId,confirmationDigest:confirmation,confirmationMessageId:c.messageId,quoteDigest:q.quoteDigest,signedQuoteDigest:c.quoteDigest,...(customerActivation?{executionScope:customerActivation.executionScope,customerActivationProofDigest:customerActivation.activationProofDigest}:{}),...(adoptionProof?{adoptionReceiptId:adoptionProof.receiptId}:{}),immutableOrderDigest:fullCodImmutableOrderDigest(order),createdAt:stamp});
+ enqueueVisualCheckoutAcknowledgement(db,tx,c,customerActivation,orderId,'cod',receiptRef.id,q.totalPaise);
  return {orderId,replayed:false};
 }
