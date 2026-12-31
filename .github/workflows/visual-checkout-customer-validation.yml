@@ -46,7 +46,7 @@ jobs:
       - run: npm install --prefix functions --no-audit --no-fund
       - run: npm run build --prefix functions
       - run: npm run check
-      - run: node --test tests/visual-checkout-customer-scope.test.mjs tests/visual-address-runtime-scope.test.mjs tests/visual-checkout-config-review-scope.test.mjs tests/visual-checkout-runtime-closure-audit.test.mjs tests/visual-crm-internal-scope.test.mjs tests/visual-checkout-authoring-scope.test.mjs tests/visual-checkout-merchant-scope.test.mjs tests/visual-checkout-capture-scope.test.mjs
+      - run: node --test tests/visual-checkout-customer-scope.test.mjs functions/test/visualRuntimeControl.test.mjs functions/test/visualServiceReplyProvider.test.mjs tests/visual-address-mmg-recovery-scope.test.mjs tests/visual-address-runtime-scope.test.mjs tests/visual-checkout-config-review-scope.test.mjs tests/visual-checkout-runtime-closure-audit.test.mjs tests/visual-crm-internal-scope.test.mjs tests/visual-checkout-authoring-scope.test.mjs tests/visual-checkout-merchant-scope.test.mjs tests/visual-checkout-capture-scope.test.mjs
       - run: node --test functions/test/visualCheckoutProductPrice.test.mjs functions/test/visualCheckoutIntakePrefix.test.mjs
       - run: npm install --no-save --no-package-lock playwright-core@1.51.1
       - run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/visual-checkout-customer.browser.mjs
