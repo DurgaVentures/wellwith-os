@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 export function messageContent(message: Record<string, any>): Record<string, unknown> {
   const type = String(message.type ?? 'unknown');
   if (type === 'unsupported' || type === 'unknown') {
@@ -13,6 +14,8 @@ export function messageContent(message: Record<string, any>): Record<string, unk
   if (type === 'text') return { type, text: String(message.text?.body ?? '').slice(0, 4096) };
   if (type === 'button') return { type, text: String(message.button?.text ?? '').slice(0, 1024), payload: String(message.button?.payload ?? '').slice(0, 1024) };
   if (type === 'interactive') {
+    // Never persist raw native form JSON, address, or token in the shared chat timeline.
+    const native=message.interactive?.nfm_reply;if(message.interactive?.type==='nfm_reply'){const raw=native?.response_json;return {type,text:'Form submitted',...(native?.name==='flow'&&typeof raw==='string'&&raw.length<=4096?{flowResponseDigest:createHash('sha256').update(raw).digest('hex')}:{})};}
     const reply = message.interactive?.button_reply ?? message.interactive?.list_reply ?? {};
     return { type, text: String(reply.title ?? '').slice(0, 1024), replyId: String(reply.id ?? '').slice(0, 256) };
   }

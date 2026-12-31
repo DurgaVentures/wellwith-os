@@ -1,3 +1,5 @@
+import {visualAddressRuntimeAvailable} from './visualAddressRelease.js';
+import {listPublishedAddressFlowCandidates} from './visualAddressFlowAsset.js';
 /** Owner-only authoring and exact scoped controls. No direct provider send. */
 import {getAuth} from 'firebase-admin/auth';
 import {createHash} from 'node:crypto';
@@ -7,11 +9,11 @@ import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 import {parseGraph,validateGraph,simulateGraph} from './automationWorkflowModel.js';
-import {reviewVisualWorkflowPublication,publishVisualWorkflowReview} from './automationWorkflowPublication.js';
+import {reviewVisualWorkflowPublication,publishVisualWorkflowReview,VISUAL_ADDRESS_RUNTIME_CAPABILITY} from './automationWorkflowPublication.js';
 import {manageVisualCrmRuntime} from './visualCrmRuntime.js';
 import {VISUAL_CRM_RUNTIME_CAPABILITY} from './visualCrmCapability.js';
 import {readVisualRuntimeStatus,readVisualRunLogs,manageVisualOwnerTest} from './visualRuntimeControl.js';
-const phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
+const phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID'),waToken=defineSecret('WHATSAPP_ACCESS_TOKEN');
 type Scope={accountId:string;phoneNumberId:string};
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const exact=(v:any,k:string[])=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(a=>Object.hasOwn(v,a));
@@ -20,11 +22,12 @@ const active=(d:any,r:string)=>d?.status==='active'&&d.role===r&&['owner','super
 const denied=()=>new HttpsError('permission-denied','Verified active Owner or Super Admin required.');
 const invalid=()=>new HttpsError('invalid-argument','Invalid workflow draft request.');
 const held=(message:string)=>new HttpsError('failed-precondition',message);
-export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role:string,scope:Scope,input:unknown){
+export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role:string,scope:Scope,input:unknown,providerAccess?:()=>string){
  if(!uid||uid.includes('/')||uid.length>128||!['owner','super_admin'].includes(role))throw denied();
  if(scope.accountId!==WHATSAPP_BUSINESS_ACCOUNT_ID||!/^[1-9]\d{0,31}$/.test(scope.phoneNumberId))throw held('WhatsApp account setup needs review.');
  const scopeKey=hash(['automation-authoring-v1',scope.accountId,scope.phoneNumberId]),i=input as any,actor=db.doc('users/'+uid),root=db.collection('automationWorkflows');
  if(!active((await actor.get()).data(),role))throw denied();
+ if(i?.action==='listAddressForms'){if(!exact(i,['action'])||role!=='super_admin'||!visualAddressRuntimeAvailable()||!providerAccess)throw held('Native form connection is not available.');let result;try{result=await listPublishedAddressFlowCandidates(scope.accountId,providerAccess());}catch{throw held('Published native form catalogue is unavailable.');}if(!active((await actor.get()).data(),role))throw denied();return {...result,executionEnabled:false};}
  if(i?.action==='list'){
   if(!exact(i,['action'])&&!(exact(i,['action','beforeId'])&&uuid(i.beforeId)))throw invalid();
   let q=root.where('scopeKey','==',scopeKey).orderBy('updatedAt','desc');
@@ -47,13 +50,13 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
  if(i.action==='runLogs'){if(!exact(i,['action','workflowId','beforeId']))throw invalid();return readVisualRunLogs(db,uid,role,scope,i.workflowId,i.beforeId);}
  if(i.action==='reviewPublication'){
   if(!exact(i,['action','workflowId','expectedRevision']))throw invalid();
-  return reviewVisualWorkflowPublication(db,uid,role,scope,i.workflowId,i.expectedRevision);
+  return reviewVisualWorkflowPublication(db,uid,role,scope,i.workflowId,i.expectedRevision,undefined,providerAccess);
  }
  if(i.action==='publish'){
-  const video=Object.hasOwn(i,'expectedRuntimeDigest'),crm=Object.hasOwn(i,'expectedCapability');
-  if(!exact(i,['action','workflowId','requestId','expectedRevision','expectedDigest','expectedPublicationVersion','confirmed',...(video?['expectedRuntimeDigest']:[]),...(crm?['expectedCapability']:[])])||crm&&(video||i.expectedCapability!==VISUAL_CRM_RUNTIME_CAPABILITY)||i.confirmed!==true||video&&(typeof i.expectedRuntimeDigest!=='string'||!/^[a-f0-9]{64}$/.test(i.expectedRuntimeDigest)))throw invalid();
+  const video=Object.hasOwn(i,'expectedRuntimeDigest'),cap=Object.hasOwn(i,'expectedCapability'),crm=i.expectedCapability===VISUAL_CRM_RUNTIME_CAPABILITY,address=i.expectedCapability===VISUAL_ADDRESS_RUNTIME_CAPABILITY;
+  if(!exact(i,['action','workflowId','requestId','expectedRevision','expectedDigest','expectedPublicationVersion','confirmed',...(video?['expectedRuntimeDigest']:[]),...(cap?['expectedCapability']:[])])||cap&&!crm&&!address||crm&&video||address&&!video||i.confirmed!==true||video&&(typeof i.expectedRuntimeDigest!=='string'||!/^[a-f0-9]{64}$/.test(i.expectedRuntimeDigest)))throw invalid();
   try{await root.where('scopeKey','==',scopeKey).orderBy('updatedAt','desc').limit(1).get();}catch{throw held('Workflow draft storage or index is not ready.');}
-  return publishVisualWorkflowReview(db,uid,role,scope,{workflowId:i.workflowId,requestId:i.requestId,expectedRevision:i.expectedRevision,expectedDigest:i.expectedDigest,expectedPublicationVersion:i.expectedPublicationVersion,...(video?{expectedRuntimeDigest:i.expectedRuntimeDigest}:{}),...(crm?{expectedCapability:VISUAL_CRM_RUNTIME_CAPABILITY}:{})});
+  return publishVisualWorkflowReview(db,uid,role,scope,{workflowId:i.workflowId,requestId:i.requestId,expectedRevision:i.expectedRevision,expectedDigest:i.expectedDigest,expectedPublicationVersion:i.expectedPublicationVersion,...(video?{expectedRuntimeDigest:i.expectedRuntimeDigest}:{}),...(cap?{expectedCapability:crm?VISUAL_CRM_RUNTIME_CAPABILITY:VISUAL_ADDRESS_RUNTIME_CAPABILITY}:{})},undefined,providerAccess);
  }
  if(i.action==='setArchived'){
   if(!exact(i,['action','workflowId','requestId','expectedRevision','expectedArchived','archived'])||!uuid(i.requestId)||!Number.isSafeInteger(i.expectedRevision)||i.expectedRevision<1||typeof i.archived!=='boolean'||typeof i.expectedArchived!=='boolean'||i.archived===i.expectedArchived)throw invalid();
@@ -103,4 +106,4 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   return {id:ref.id,draftRevision:revision,executionEnabled:false,replayed:false};
  });
 }
-export const manageAutomationWorkflowDrafts=onCall({region:'asia-south1',cors:callableCors,serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com',secrets:[phone]},req=>{if(!req.auth?.uid)throw new HttpsError('unauthenticated','Sign in first.');return manageAutomationWorkflowDraft(getFirestore(),req.auth.uid,String(req.auth.token.role??''),{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:phone.value().trim()},req.data);});
+export const manageAutomationWorkflowDrafts=onCall({region:'asia-south1',cors:callableCors,serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com',secrets:[phone,waToken]},req=>{if(!req.auth?.uid)throw new HttpsError('unauthenticated','Sign in first.');return manageAutomationWorkflowDraft(getFirestore(),req.auth.uid,String(req.auth.token.role??''),{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:phone.value().trim()},req.data,()=>waToken.value());});

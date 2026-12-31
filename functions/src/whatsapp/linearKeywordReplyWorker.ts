@@ -1,6 +1,7 @@
 /** Real provider adapter for one reserved ordinary text response, private activation OFF
  * by default. Existing CTWA sender verifies bounded response recipient and
  * WAMID; no independent messaging implementation or payment/CRM effects. */
+import {attestAddressFlowAsset} from './visualAddressFlowAsset.js';
 import {getFirestore} from 'firebase-admin/firestore';
 import {defineSecret} from 'firebase-functions/params';
 import {onDocumentCreated} from 'firebase-functions/v2/firestore';
@@ -20,7 +21,7 @@ export const dispatchQueuedLinearKeywordReply=onDocumentCreated({document:'whats
   if(data.internalCapability===VISUAL_CRM_RUNTIME_CAPABILITY){const line=phone.value().trim();await dispatchVisualCrmInternal(getFirestore(),event.params.jobId,{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:line});return;}
   if(!VISUAL_OWNER_PILOT_RELEASE_ENABLED)return;
   const line=phone.value().trim(),scope={accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:line};
-  await dispatchVisualSignedReply(getFirestore(),event.params.jobId,scope,a=>sendVisualReviewedServiceReply(line,a,token.value()),Date.now,{upload:(binding,bytes)=>uploadReviewedWorkflowVideo(scope,binding,bytes,token.value())});return;
+  await dispatchVisualSignedReply(getFirestore(),event.params.jobId,scope,a=>sendVisualReviewedServiceReply(line,a,token.value()),Date.now,{upload:(binding,bytes)=>uploadReviewedWorkflowVideo(scope,binding,bytes,token.value())},{verify:(config,binding)=>attestAddressFlowAsset({accountId:scope.accountId,flowId:binding.flowId,config,access:token.value(),expected:binding})});return;
  }
  if(!LINEAR_KEYWORD_EXECUTION_ENABLED)return;
  const line=phone.value().trim(),scope={accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:line};

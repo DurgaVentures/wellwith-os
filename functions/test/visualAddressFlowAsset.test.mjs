@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {attestAddressFlowAsset,canonicalAddressFlowDigest} from '../lib/whatsapp/visualAddressFlowAsset.js';
 import {defaultAddressForm,buildAddressFlowSchema,addressFormConfigDigest} from '../lib/whatsapp/visualAddressForm.js';
-const config=defaultAddressForm(),schema=buildAddressFlowSchema(config),accountId='1024692244044681',flowId='234567890',access='synthetic-fixture-token',input={accountId,flowId,config,access};
+const config={...defaultAddressForm(),providerFlowId:'234567890'},schema=buildAddressFlowSchema(config),accountId='1024692244044681',flowId='234567890',access='synthetic-fixture-token',input={accountId,flowId,config,access};
 const meta={id:flowId,status:'PUBLISHED',json_version:'7.3',whatsapp_business_account:{id:accountId},validation_errors:[],health_status:{can_send_message:'AVAILABLE'}};
 const assets={data:[{asset_type:'FLOW_JSON',download_url:'https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=mock&ext=123&hash=fixture'}]};
 const expected={accountId,flowId,schemaDigest:canonicalAddressFlowDigest(schema),configDigest:addressFormConfigDigest(config),screen:'DELIVERY_ADDRESS'};

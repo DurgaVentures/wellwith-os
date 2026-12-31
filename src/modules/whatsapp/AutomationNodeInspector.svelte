@@ -19,7 +19,7 @@
 <aside class="inspector" aria-label="Node inspector">
  <div class="title"><span>{node.type}</span><strong>{selection}</strong><small>Configuration only; not a live action.</small></div>
  {#if error}<p role="alert">{error}</p>{/if}
- {#if kind==='whatsapp.interactive'}<AutomationInteractiveMessageEditor config={c} {actorUid} {accessReady} {onChange}/>{:else if kind===ADDRESS_FLOW_KIND}<AutomationAddressFormEditor config={c} {onChange}/>{:else}
+ {#if kind==='whatsapp.interactive'}<AutomationInteractiveMessageEditor config={c} {actorUid} {accessReady} {onChange}/>{:else if kind===ADDRESS_FLOW_KIND}<AutomationAddressFormEditor config={c} {onChange} {actorUid} {accessReady}/>{:else}
  {#each Object.entries(c) as [key,value]}
   {#if key==='header'}
    {@const header=value as {kind:string;mediaId:string}}

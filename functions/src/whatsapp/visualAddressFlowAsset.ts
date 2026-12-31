@@ -28,7 +28,7 @@ const get=async(url:string,fetcher:typeof fetch,token?:string)=>boundedJson(awai
 export async function attestAddressFlowAsset(input:{accountId:string;flowId:string;config:unknown;access:string;expected?:AddressFlowAsset},fetcher:typeof fetch=fetch):Promise<AddressFlowAsset>{
  try{
  const config=parseAddressFormConfig(input.config),schema=buildAddressFlowSchema(config),configDigest=addressFormConfigDigest(config),schemaDigest=canonicalAddressFlowDigest(schema);
- if(!config||!schema||!configDigest||!schemaDigest||input.accountId!==waba||!numeric(input.flowId)||typeof input.access!=='string'||!input.access||input.access.length>4096)throw fail();
+ if(!config||config.providerFlowId!==input.flowId||!schema||!configDigest||!schemaDigest||input.accountId!==waba||!numeric(input.flowId)||typeof input.access!=='string'||!input.access||input.access.length>4096)throw fail();
  const wanted:AddressFlowAsset={accountId:waba,flowId:input.flowId,schemaDigest,configDigest,screen:ADDRESS_FLOW_SCREEN};
  if(input.expected&&(!hex(input.expected.schemaDigest)||Object.keys(input.expected).length!==5||input.expected.accountId!==wanted.accountId||input.expected.flowId!==wanted.flowId||input.expected.schemaDigest!==wanted.schemaDigest||input.expected.configDigest!==wanted.configDigest||input.expected.screen!==wanted.screen))throw fail();
  const meta=await get(base+input.flowId+'?fields=id,status,validation_errors,json_version,whatsapp_business_account,endpoint_uri,data_api_version,health_status',fetcher,input.access);
@@ -40,3 +40,7 @@ export async function attestAddressFlowAsset(input:{accountId:string;flowId:stri
  return wanted;
  }catch{throw fail();}
 }
+
+/** Explicit owner picker only. A listed name/ID is not a binding; the exact form
+ * is independently attested when reviewing/publishing the graph. */
+export async function listPublishedAddressFlowCandidates(accountId:string,access:string,fetcher:typeof fetch=fetch){try{if(accountId!==waba||typeof access!=='string'||!access||access.length>4096)throw fail();const result=await get(base+accountId+'/flows?fields=id,name,status&limit=25',fetcher,access);if(!Array.isArray(result?.data)||result.data.length>25||result.data.some((v:any)=>!numeric(v?.id)||typeof v.name!=='string'||v.name.length<1||v.name.length>100||typeof v.status!=='string')||new Set(result.data.map((v:any)=>v.id)).size!==result.data.length)throw fail();return {forms:result.data.filter((v:any)=>v.status==='PUBLISHED').map((v:any)=>({id:v.id,name:v.name})),hasMore:typeof result.paging?.next==='string'};}catch{throw fail();}}

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {ADDRESS_FORM_PORT,ADDRESS_FLOW_SCREEN,defaultAddressForm,parseAddressFormConfig,addressFormConfigDigest,buildAddressFlowSchema,buildAddressFlowMessage,resolveAddressFormReply} from '../lib/whatsapp/visualAddressForm.js';
 const hash=s=>createHash('sha256').update(s).digest('hex');
-const c=defaultAddressForm(),scope={accountId:'1024692244044681',phoneNumberId:'123456789'},waId='919000000000';
+const c={...defaultAddressForm(),providerFlowId:'987654321'},scope={accountId:'1024692244044681',phoneNumberId:'123456789'},waId='919000000000';
 const schema=()=>buildAddressFlowSchema(c);
 const asset={accountId:scope.accountId,flowId:'987654321',schemaDigest:hash(JSON.stringify(schema())),configDigest:addressFormConfigDigest(c),screen:ADDRESS_FLOW_SCREEN};
 const n='a'.repeat(48),now=1760000005000,t=1760000000000;
