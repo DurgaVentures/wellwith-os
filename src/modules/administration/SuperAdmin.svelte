@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import OwnSuperAdminPhone from './OwnSuperAdminPhone.svelte';
   import RecordPager from '../shared/RecordPager.svelte';
   import QrCodeManager from './QrCodeManager.svelte';
   import { onAuthStateChanged, type User } from 'firebase/auth';
@@ -554,6 +555,7 @@
     <nav class="sa-tabs centre-subnav" aria-label="Integration tools"><button class:active={activeTab==='integrations'} aria-pressed={activeTab==='integrations'} onclick={()=>openTab('integrations')} disabled={saving||profileRetryLocked}>Connections</button><button class:active={activeTab==='qr'} aria-pressed={activeTab==='qr'} onclick={()=>openTab('qr')} disabled={saving||profileRetryLocked}>QR manager</button></nav>
   {/if}
   {#if activeTab === 'users'}
+    {#key actorUid}<OwnSuperAdminPhone {actorUid} disabled={saving||profileRetryLocked}/>{/key}
     <section class="panel sa-panel">
       <div class="sa-panel-head"><div><h2>User profiles</h2><p>Only profile records linked to a Firebase Authentication UID are shown.</p></div><span class="muted">{filteredUsers.length} shown</span></div>
       <div class="sa-filters">
