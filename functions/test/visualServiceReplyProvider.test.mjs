@@ -29,7 +29,7 @@ test('shared transport accepts only 1 verified recipient and WAMID, bounded JSON
  }
 });
 
-test('complete reverse import closure is exactly the six reviewed registered exports',async()=>{
+test('historical MP4 helper closure includes the exact subsequent private media uploader after #736',async()=>{
  const {readFileSync,readdirSync}=await import('node:fs'),{resolve,dirname,relative}=await import('node:path'),{fileURLToPath}=await import('node:url');
  const root=fileURLToPath(new URL('../src/',import.meta.url)),all=[];
  const walk=dir=>{for(const entry of readdirSync(dir,{withFileTypes:true})){const p=resolve(dir,entry.name);if(entry.isDirectory())walk(p);else if(entry.name.endsWith('.ts'))all.push(p);}};walk(root);
@@ -37,5 +37,5 @@ test('complete reverse import closure is exactly the six reviewed registered exp
  const changed=new Set(['whatsapp/automationWorkflowDrafts.ts','whatsapp/automationWorkflowPublication.ts','whatsapp/linearKeywordReplyWorker.ts','whatsapp/visualRuntimeControl.ts','whatsapp/visualRuntimeRelease.ts','whatsapp/visualServiceReplyProvider.ts','whatsapp/visualSignedSegmentPlan.ts','whatsapp/visualSignedWorkflowRuntime.ts','whatsapp/visualWorkflowVideoAsset.ts','whatsapp/whatsappServiceTransport.ts'].map(p=>resolve(root,p)));
  let grew=true;while(grew){grew=false;for(const [p,s] of map){if(changed.has(p)||relative(root,p)==='index.ts')continue;for(const m of s.matchAll(/(?:from\s+|import\s*\(\s*)['"](\.[^'"]+)['"]/g)){const dest=resolve(dirname(p),m[1].replace(/\.js$/,'.ts'));if(changed.has(dest)){changed.add(p);grew=true;break;}}}}
  const registered=[...changed].flatMap(p=>[...(map.get(p)??'').matchAll(/export\s+const\s+(\w+)\s*=\s*on(?:Call|Request|DocumentCreated|DocumentUpdated|DocumentWritten)\s*\(/g)].map(m=>m[1])).sort();
- assert.deepEqual(registered,['dispatchQueuedCtwaReply','dispatchQueuedLinearKeywordReply','dispatchQueuedPrivateGraphReply','manageAutomationWorkflowDrafts','manageWhatsAppPrivateGraphPilot','whatsappWebhook'].sort());
+ assert.match(map.get(resolve(root,'whatsapp/whatsappImageUpload.ts')), /import \{mp4Envelope\} from '\.\/visualWorkflowVideoAsset\.js'/);assert.deepEqual(registered,['dispatchQueuedCtwaReply','dispatchQueuedLinearKeywordReply','dispatchQueuedPrivateGraphReply','manageAutomationWorkflowDrafts','manageWhatsAppMedia','manageWhatsAppPrivateGraphPilot','whatsappWebhook'].sort());
 });

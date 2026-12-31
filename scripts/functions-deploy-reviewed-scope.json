@@ -18,6 +18,7 @@
     "functions/test/visualCheckoutCatalogue.emulator.mjs",
     "functions/test/visualCheckoutCatalogue.transport.mjs",
     "functions/test/visualCheckoutProductPrice.test.mjs",
+    "functions/test/visualServiceReplyProvider.test.mjs",
     "scripts/deploy-functions-serial.mjs",
     "scripts/functions-deploy-reviewed-scope.json",
     "src/modules/whatsapp/AutomationCheckoutEditor.svelte",
@@ -49,9 +50,10 @@
     "tests/visual-checkout-authoring-scope.test.mjs": "f3f9aa3c111d49de0ac012da30eb3cc28eee4a7b",
     "functions/test/visualCheckoutCatalogue.transport.mjs": "a4777f8085810f66a87cc23be16aea079c9e12f3",
     ".github/workflows/visual-checkout-authoring-validation.yml": "6806d6c77b997dd922f28efbc23269857e03c39e",
-    "scripts/deploy-functions-serial.mjs": "628cd409d7f3b87e23f4c99a7ab5c81b67ad12ed",
+    "scripts/deploy-functions-serial.mjs": "d9a5218c68591f29c5672c430c04312497dd4753",
     ".github/workflows/deploy-role-claim-functions.yml": "d4c5752da1c5ed888947fda8d47f7d347b96744c",
-    "tests/functions-deploy-serial.test.mjs": "0964023d71e077bd75bcf9a72fa2a1d787e8331a"
+    "tests/functions-deploy-serial.test.mjs": "0964023d71e077bd75bcf9a72fa2a1d787e8331a",
+    "functions/test/visualServiceReplyProvider.test.mjs": "d3fb2ca9641d29771b4a7e3a596165fd3b610611"
   },
   "unchangedBlobs": {
     "functions/src/index.ts": "f7e84e19a6658492e75addc45b9fb7d257cf2337",
