@@ -1,3 +1,4 @@
+import {readNewYearSampleDeliveryState} from './newYearSampleDeliveryProof.js';
 import {customerCrmSegment} from '../customerLists/customerCrmSegment.js';
 /** Customer Master New Year adapter. Uses the existing strict MM provider,
  * bounded image/line lease and shared durable attempt worker. Release OFF. */
@@ -41,13 +42,14 @@ const publicReview=(x:NonNullable<Awaited<ReturnType<typeof prepare>>>)=>({state
 export async function reviewCustomerMasterCompleteCore(db:Firestore,uid:string,claim:string,line:string,i:CustomerMasterQueueInput,p:ApprovedTemplateDescriptor,reader:ImageObjectReader=readBroadcastImageObject,offerClock:()=>number=Date.now){
  const result=await db.runTransaction(async tx=>{const a=await readCustomerMasterOfferAudienceCore(db,tx,uid,claim,line,i.requestId,offerClock());let x:Awaited<ReturnType<typeof prepare>>=null;
   if(a.rows.length>0&&a.rows.length<=400)try{x=await prepare(db,tx,uid,claim,line,i,p,reader,Date.now(),offerClock(),a);}catch(e){if(!(e instanceof HttpsError)||e.code!=='failed-precondition')throw e;}
-  return {...a.summary,...(a.rows.length>400?{queueHoldReason:'exact_cohort_partition_required'}:{}),...(x?{queueReview:publicReview(x),imageReady:true}:{}),descriptor:p};
+  const sampleDelivery=a.summary.offerDigest?await readNewYearSampleDeliveryState(db,tx,line,a.summary.offerDigest):'held';return {...a.summary,sampleDelivery,...(a.rows.length>400?{queueHoldReason:'exact_cohort_partition_required'}:{}),...(x?{queueReview:publicReview(x),imageReady:true}:{}),descriptor:p};
  },{readOnly:true});if(!owner((await db.doc('users/'+uid).get()).data(),claim))throw new HttpsError('permission-denied','Owner authorization changed.');return result;
 }
 export async function stageCustomerMasterQueueCore(db:Firestore,uid:string,claim:string,line:string,i:CustomerMasterQueueInput,p:ApprovedTemplateDescriptor,review:NewYearQueueReview,reader:ImageObjectReader=readBroadcastImageObject,allow=false,offerClock:()=>number=Date.now){
  if(!allow)return {state:'release_disabled',sendEnabled:false};if(!exactInput(i,p,line)||!hex(review?.digest)||review.confirmed!==true)fail('Exact current campaign review required.');
  const ref=db.doc('whatsappBroadcastCampaigns/'+rawHash(uid+':'+i.requestId));
  return db.runTransaction(async tx=>{const [actor,old]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(ref)]);if(!owner(actor.data(),claim))throw new HttpsError('permission-denied','Owner authorization changed.');
+  if(await readNewYearSampleDeliveryState(db,tx,line,review.offerDigest)!=='verified')return fail('The one sample is awaiting signed delivery. Bulk remains held.');
   if(old.exists){if(old.get('createdBy')!==uid||old.get('audienceKind')!=='customer_marketing_v2'||old.get('reviewDigest')!==review.digest||old.get('count')!==review.count||old.get('templateDigest')!==review.templateDigest||old.get('newYearOffer.offerDigest')!==review.offerDigest)fail('Request already used.');return {state:old.get('state'),id:ref.id,count:review.count,duplicate:true};}
   const x=await prepare(db,tx,uid,claim,line,i,p,reader,Date.now(),offerClock());if(!x||!match(x,review))return fail('Campaign review changed.');
   tx.create(ref,{...x.campaign,state:'review',reviewDigest:x.digest,templatePresentation:x.descriptor,sealedAt:FieldValue.serverTimestamp()});for(const r of x.rows)tx.create(ref.collection('recipients').doc(r.recipientId),r);return {state:'review',id:ref.id,count:x.rows.length,duplicate:false};});
@@ -57,6 +59,7 @@ export async function approveCustomerMasterQueueCore(db:Firestore,uid:string,cla
  const ref=db.doc('whatsappBroadcastCampaigns/'+campaignId);
  return db.runTransaction(async tx=>{const [actor,h,rows]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(ref),tx.get(ref.collection('recipients').limit(401))]);const c=h.data() as Head;
   if(!owner(actor.data(),claim)||c?.audienceKind!=='customer_marketing_v2'||c.transport!==MARKETING_MESSAGES_TRANSPORT||c.newYearMode!=='all'||c.newYearInput?.mode!=='all'||c.createdBy!==uid||c.phoneNumberId!==line||h.get('reviewDigest')!==review.digest||c.count!==review.count||c.templateDigest!==review.templateDigest||c.newYearOffer?.offerDigest!==review.offerDigest)throw new HttpsError('permission-denied','Exact campaign required.');
+  if(await readNewYearSampleDeliveryState(db,tx,line,review.offerDigest)!=='verified')return fail('The one sample is awaiting signed delivery. Bulk remains held.');
   if(c.state==='approved')return {state:'approved',id:campaignId,duplicate:true};const x=await prepare(db,tx,uid,claim,line,c.newYearInput,p,reader,Date.now(),offerClock()),now=Date.now();
   if(!x||!match(x,review)||!canApproveCampaign(c,rows.docs.map(d=>d.data() as RecipientRecord),x.campaign,uid,now,true))fail('Campaign review changed or expired.');
   tx.update(ref,{state:'approved',approvedBy:uid,approvedAt:FieldValue.serverTimestamp(),approvedAtMs:now,sendUntil:now+BROADCAST_SEND_TTL_MS});return {state:'approved',id:campaignId,duplicate:false};});
