@@ -1,3 +1,4 @@
+import {newYearOfferRecipientKeys} from './newYearOfferRecipientLock.js';
 /** Exact New Year campaign uses the existing private broadcast queue, lease and
  * attempt/status receipt. All exported entry points remain OFF until release;
  * test-only cores do not have a registered callable or production schedule.
@@ -123,8 +124,9 @@ export async function verifyNewYearRecipient(db:Firestore,tx:Transaction,c:Head,
  }else return false;
  if(r.state==='sending'){
   const sample=c.newYearMode==='sample'?db.doc('whatsappBroadcastInvitationAttempts/'+newYearSampleInvitationId(c.phoneNumberId)):null;
-  const [saved,guard,once,attempt,sampleOnce]=await Promise.all([tx.get(ref.collection('recipients').doc(r.recipientId)),tx.get(db.doc('whatsappReusableMarketingDeliveryGuards/'+rawHash(c.phoneNumberId+':'+r.recipientHash))),tx.get(db.doc(oncePath(c,r))),tx.get(db.doc('whatsappBroadcastAttempts/'+r.attemptId)),sample?tx.get(sample):Promise.resolve(null)]);
-  if(saved.get('state')!=='sending'||saved.get('attemptId')!==r.attemptId||digestBroadcastRecipients([saved.data() as RecipientRecord])!==digestBroadcastRecipients([r])||[guard,once,...(sampleOnce?[sampleOnce]:[])].some(x=>x.get('campaignId')!==c.id||x.get('recipientId')!==r.recipientId||x.get('attemptId')!==r.attemptId)||attempt.get('campaignId')!==c.id||attempt.get('recipientId')!==r.recipientId||attempt.get('recipientHash')!==r.recipientHash||attempt.get('transport')!==MARKETING_MESSAGES_TRANSPORT||attempt.get('newYearOfferDigest')!==c.newYearOffer?.offerDigest||attempt.get('recipientSeal')!==digestBroadcastRecipients([r])||!attempt.get('attemptSeal')||attempt.get('attemptSeal')!==newYearBroadcastAttemptSeal(head.data() as Campaign,r))return false;
+  const [commonKey]=newYearOfferRecipientKeys(c.phoneNumberId,r.recipientHash);
+  const [saved,guard,once,common,attempt,sampleOnce]=await Promise.all([tx.get(ref.collection('recipients').doc(r.recipientId)),tx.get(db.doc('whatsappReusableMarketingDeliveryGuards/'+rawHash(c.phoneNumberId+':'+r.recipientHash))),tx.get(db.doc(oncePath(c,r))),tx.get(db.doc('whatsappBroadcastInvitationAttempts/'+commonKey)),tx.get(db.doc('whatsappBroadcastAttempts/'+r.attemptId)),sample?tx.get(sample):Promise.resolve(null)]);
+  if(saved.get('state')!=='sending'||saved.get('attemptId')!==r.attemptId||digestBroadcastRecipients([saved.data() as RecipientRecord])!==digestBroadcastRecipients([r])||[guard,once,common,...(sampleOnce?[sampleOnce]:[])].some(x=>x.get('campaignId')!==c.id||x.get('recipientId')!==r.recipientId||x.get('attemptId')!==r.attemptId)||common.get('offerId')!=='new_year_2027'||common.get('phoneNumberId')!==c.phoneNumberId||common.get('recipientHash')!==r.recipientHash||attempt.get('campaignId')!==c.id||attempt.get('recipientId')!==r.recipientId||attempt.get('recipientHash')!==r.recipientHash||attempt.get('transport')!==MARKETING_MESSAGES_TRANSPORT||attempt.get('newYearOfferDigest')!==c.newYearOffer?.offerDigest||attempt.get('recipientSeal')!==digestBroadcastRecipients([r])||!attempt.get('attemptSeal')||attempt.get('attemptSeal')!==newYearBroadcastAttemptSeal(head.data() as Campaign,r))return false;
  }
  return true;
 }

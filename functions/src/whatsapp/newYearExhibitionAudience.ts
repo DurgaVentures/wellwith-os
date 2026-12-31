@@ -1,3 +1,4 @@
+import {newYearOfferRecipientAlreadyAttempted} from './newYearOfferRecipientLock.js';
 /** Exact New Year exhibition audience review. Read-only; never reuses app-link permission.
  * Existing paper receipts are only eligible when their actual one-time offer wording
  * was separately recorded and the exact current proof still matches.
@@ -98,8 +99,8 @@ export async function readNewYearExhibitionAudienceCore(db:Firestore,tx:Transact
    }}}
    if(!permission)return {held:'permissionHeld' as const,candidate};
    const prior={id:rawHash(uid+':'+input.requestId),phoneNumberId:line} as Campaign,r={recipientHash:rawHash('91'+m.mobile)} as RecipientRecord;
-   const already=await tx.get(db.doc('whatsappBroadcastInvitationAttempts/'+rawHash(line+':new_year_2027_exhibition_offer:en:'+r.recipientHash)));
-   if(already.exists||!await reusablePriorDeliveryAllowed(db,tx,prior,r))return {held:'providerHeld' as const,candidate};
+   const already=await newYearOfferRecipientAlreadyAttempted(db,tx,line,r.recipientHash);
+   if(already||!await reusablePriorDeliveryAllowed(db,tx,prior,r))return {held:'providerHeld' as const,candidate};
    const eventLabel=eventMap.get(m.eventId)?.eventName;if(typeof eventLabel!=='string'||!eventLabel.trim()||eventLabel.length>120||/[\r\n\t{}]/.test(eventLabel))return {held:'identityHeld' as const,candidate};
    return {row:{member:m,eventLabel,customerRevision:revision(profile),purchase,permission,suppressionDigest:check.currentProfileEvidenceDigest},candidate};
   }));
