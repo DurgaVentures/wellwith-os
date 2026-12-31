@@ -485,6 +485,10 @@
   </section></div>
  {:else}
   {#snippet signedInContent()}
+  {#snippet newYearDiscovery(p:Product, compact=false)}
+    <div class="new-year-discovery-price"><strong>₹700 <small>/ {p.unit}</small></strong><small>Jan 1 · prepaid only</small></div>
+    <button class={compact?'home-add-button':'quick-add'} aria-label={"View New Year offer for "+p.name} onclick={()=>openProduct(p)}>{newYearOffer?.reserved?'Resume offer':'View offer'}</button>
+  {/snippet}
   <nav class="store-secondary-menu" aria-label="More store options"><button class:active={view==='health'} onclick={()=>navigateStore('health')}>Shop by concern</button><button class:active={view==='learn'} onclick={()=>navigateStore('learn')}>Learn</button><button class:active={view==='tickets'} onclick={()=>navigateStore('tickets')}>Support</button></nav>
   <nav class="main-nav" aria-label="Customer menu">
     <button class:active={view==='home'} onclick={()=>navigateStore('home')}>Home</button>
@@ -498,7 +502,7 @@
   </nav>
   {#if view==='account'}<section class="page-heading"><div><h1>My profile</h1><p>Your personal details and saved delivery information.</p></div></section>{/if}
   {#if view==='home'}
-    {#if newYearDay&&!newYearChecked}<section class="new-year-teaser" aria-label="New Year special"><strong>New Year · Jan 1</strong><button class="quiet" disabled={newYearLoading} onclick={()=>void checkNewYear()}>{newYearLoading?'Checking…':'See New Year offer'}</button></section>{:else if newYearReady&&newYearOffer}<section class="new-year-teaser new-year-verified" aria-label="New Year offer"><div><strong>{newYearOffer.productName} · ₹700 each</strong><small>Jan 1 · FREE gift & delivery</small></div><button class="primary" onclick={()=>requestNewYear()}>{newYearOffer.reserved?'Resume checkout':'Choose offer'}</button></section>{/if}{#if newYearHint}<p class="offer-hint" role="status">{newYearHint}</p>{/if}
+    {#if newYearHint}<p class="offer-hint" role="status">{newYearHint}</p>{/if}
     <div class="home-greeting-bar"><div><span class="home-kicker">YOUR WELLWITH STORE</span><strong>Welcome, {customerName.split(' ')[0]}</strong><small>Shop with your personal prices</small></div><button class="primary" onclick={()=>{selectedCategory='All';query='';navigateStore('shop');}}>Shop all →</button></div><button class="home-search-shortcut" onclick={()=>{selectedCategory='All';query='';navigateStore('shop');void tick().then(()=>document.querySelector<HTMLInputElement>('.shop-search')?.focus());}}><span aria-hidden="true">⌕</span> Search for a product <span aria-hidden="true">→</span></button>
     {#if recentlyPurchasedProducts.length>0}
     <section class="home-section home-recent-section">
@@ -506,8 +510,9 @@
         <div class="home-product-rail" id="home-buy-again-rail" role="region" aria-label="Recently purchased products" bind:this={homeRail} onscroll={syncHomeRail}>{#each recentlyPurchasedProducts as p}<article class="home-product-card">
           <button class="home-product-image" onclick={()=>openProduct(p)} aria-label={"View "+p.name}>{#if p.imageUrl}<img src={p.imageUrl} alt={p.name} loading="lazy"/>{:else}<span class="home-product-placeholder">W</span>{/if}</button>
           <div class="home-product-details"><small title={p.category}>{p.category}</small><button class="home-product-name" title={p.name} onclick={()=>openProduct(p)}>{p.name}</button>
+            {#if newYearReady&&newYearOffer?.productId===p.id}{@render newYearDiscovery(p,true)}{:else}
             <div class="home-product-price"><strong>{fmt(displayUnitPrice(p))}</strong><span>/ {p.unit}</span>{#if p.mrp!=null && p.mrp > displayUnitPrice(p)}<del>MRP {fmt(p.mrp)}</del>{/if}</div>
-            {#if (cart[p.id]??0)>0}<div class="quantity compact-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label={"Decrease "+p.name}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label={"Increase "+p.name}>+</button></div>{:else}<button class="home-add-button" aria-label={"Add "+p.name+" to cart"} onclick={()=>addProductToCart(p.id)}>＋ Add</button>{/if}
+            {#if (cart[p.id]??0)>0}<div class="quantity compact-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label={"Decrease "+p.name}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label={"Increase "+p.name}>+</button></div>{:else}<button class="home-add-button" aria-label={"Add "+p.name+" to cart"} onclick={()=>addProductToCart(p.id)}>＋ Add</button>{/if}{/if}
           </div>
         </article>{/each}</div>
     </section>
@@ -532,7 +537,7 @@
         {#if healthFilteredProducts.length}
           <div class="product-grid">{#each healthFilteredProducts as p}<article class="product-card compact-product">
             <button class="product-visual-link" onclick={()=>openProduct(p)} aria-label={"View "+p.name}>{#if p.imageUrl}<img src={p.imageUrl} alt={p.name} loading="lazy"/>{:else}<div class="product-placeholder">W</div>{/if}</button>
-            <small>{p.category}</small><button class="product-title-link" onclick={()=>openProduct(p)}>{p.name}</button><div class="product-price-row"><strong>{fmt(displayUnitPrice(p))} <small>/ {p.unit}</small></strong></div>{#if (cart[p.id]??0)>0}<div class="quantity compact-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label={"Decrease "+p.name}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label={"Increase "+p.name}>+</button></div>{:else}<button class="quick-add" onclick={()=>addProductToCart(p.id)}>＋ Add</button>{/if}
+            <small>{p.category}</small><button class="product-title-link" onclick={()=>openProduct(p)}>{p.name}</button>{#if newYearReady&&newYearOffer?.productId===p.id}{@render newYearDiscovery(p)}{:else}<div class="product-price-row"><strong>{fmt(displayUnitPrice(p))} <small>/ {p.unit}</small></strong></div>{#if (cart[p.id]??0)>0}<div class="quantity compact-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label={"Decrease "+p.name}>−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label={"Increase "+p.name}>+</button></div>{:else}<button class="quick-add" onclick={()=>addProductToCart(p.id)}>＋ Add</button>{/if}{/if}
           </article>{/each}</div>
         {:else}
           <div class="health-no-results"><strong>No products have been approved and tagged for this topic yet.</strong><p>Please browse the full catalogue or contact WELLWITH support. We will not show an unverified product match.</p><button onclick={()=>navigateStore('shop')}>Browse all products</button></div>
@@ -552,12 +557,12 @@
     <section class="catalog">
       {#if filtered.length===0}<div class="shop-empty"><strong>No products found</strong><span>Try another search or category.</span><button onclick={()=>{query='';selectedCategory='All';}}>Clear filters</button></div>{:else}<div class="product-grid">{#each filtered as p}<article class="product-card compact-product">
         <button class="product-visual-link" onclick={()=>openProduct(p)} aria-label={"View "+p.name}>{#if p.imageUrl}<img src={p.imageUrl} alt={p.name} loading="lazy"/>{:else}<div class="product-placeholder">W</div>{/if}</button>
-        <small>{p.category}</small><button class="product-title-link" onclick={()=>openProduct(p)}>{p.name}</button><div class="product-price-row">{#if p.mrp!=null && p.mrp > displayUnitPrice(p)}<del>MRP {fmt(p.mrp)}</del>{/if}<strong><span>{isComboProduct(p.id) ? 'Combo price' : quantityQuote(p).promotion?'Quantity offer':p.isCustomerPrice ? 'Your price' : 'Selling price'}</span> {fmt(displayUnitPrice(p))} <small>/ {p.unit}</small></strong></div>{#if nextOffer(p)}<span class="quantity-offer-badge">Buy {nextOffer(p)?.minQuantity}+ · {fmt((nextOffer(p)?.unitPricePaise??0)/100)} each</span>{:else if quantityQuote(p).promotion}<span class="quantity-offer-badge">Quantity offer applied</span>{/if}
+        <small>{p.category}</small><button class="product-title-link" onclick={()=>openProduct(p)}>{p.name}</button>{#if newYearReady&&newYearOffer?.productId===p.id}{@render newYearDiscovery(p)}{:else}<div class="product-price-row">{#if p.mrp!=null && p.mrp > displayUnitPrice(p)}<del>MRP {fmt(p.mrp)}</del>{/if}<strong><span>{isComboProduct(p.id) ? 'Combo price' : quantityQuote(p).promotion?'Quantity offer':p.isCustomerPrice ? 'Your price' : 'Selling price'}</span> {fmt(displayUnitPrice(p))} <small>/ {p.unit}</small></strong></div>{#if nextOffer(p)}<span class="quantity-offer-badge">Buy {nextOffer(p)?.minQuantity}+ · {fmt((nextOffer(p)?.unitPricePaise??0)/100)} each</span>{:else if quantityQuote(p).promotion}<span class="quantity-offer-badge">Quantity offer applied</span>{/if}
         {#if (cart[p.id]??0)>0}
           <div class="quantity compact-quantity"><button onclick={()=>changeQty(p.id,-1)} aria-label="Decrease quantity">−</button><b>{cart[p.id]}</b><button onclick={()=>changeQty(p.id,1)} aria-label="Increase quantity">+</button></div>
         {:else}
           <button class="quick-add" onclick={()=>addProductToCart(p.id)}>＋ Add</button>
-        {/if}
+        {/if}{/if}
       </article>{/each}</div>{/if}
     </section>
     
@@ -1511,5 +1516,11 @@
  .orders-shop-button{min-height:44px}
  @media(min-width:900px){.orders-list-premium{grid-template-columns:repeat(2,minmax(0,1fr))}}
  @media(max-width:760px){.orders-overview>div{padding:6px;gap:2px}.orders-overview small{font-size:11px}.orders-overview span{font-size:10px}.orders-overview strong{font-size:21px}.premium-progress{grid-template-columns:repeat(4,minmax(0,1fr))}.premium-order-reference>strong{font-size:14px}}
+ .new-year-discovery-price{display:grid;gap:1px;min-width:0;line-height:1.2;color:var(--store-primary)}
+ .new-year-discovery-price>strong{font-size:clamp(15px,2vw,19px);font-weight:800;overflow-wrap:anywhere}
+ .new-year-discovery-price small{font-size:11px;color:var(--store-muted);overflow-wrap:anywhere}
+ .new-year-discovery-price>small{font-weight:650}
+ .home-product-details .new-year-discovery-price{gap:0}
+ .home-product-details .new-year-discovery-price>strong{font-size:16px}
 </style>
 
