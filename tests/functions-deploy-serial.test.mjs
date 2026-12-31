@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync,readdirSync} from 'node:fs';
+import {resolve,dirname,relative} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {classifyReviewedScope,reviewedEvent,requireScopedAutomaticMode,deploymentBatches,deploySerial,verifyFunctionOutput} from '../scripts/deploy-functions-serial.mjs';
 const workflow=readFileSync(new URL('../.github/workflows/deploy-role-claim-functions.yml',import.meta.url),'utf8');
@@ -107,4 +109,18 @@ test('exact internal CRM current scope, worker before webhook before owner activ
  for(const p of Object.keys(blobs))assert.equal(classifyReviewedScope({...e,blobs:{...blobs,[p]:'0'.repeat(40)}}),'full',p);
  for(const p of ['firestore.rules','firestore.indexes.json','functions/src/whatsapp/marketingMessagesTransport.ts','functions/src/customerLists/manageCustomerLists.ts','functions/src/whatsapp/marketingMessagesOwnerPilot.ts'])assert.equal(classifyReviewedScope({...e,files:[...e.files,p]}),'full',p);
  assert.deepEqual(deploymentBatches(raw,'scoped',actual.reviewKind),exports.map(x=>['functions:'+x]));assert.throws(()=>requireScopedAutomaticMode('push','full'));assert.throws(()=>requireScopedAutomaticMode('pull_request','full'));
+});
+
+test('own Super Admin phone release changes only the existing staff profile callable',()=>{
+ const root=fileURLToPath(new URL('../functions/src/',import.meta.url)),all=[];const walk=dir=>{for(const e of readdirSync(dir,{withFileTypes:true})){const p=resolve(dir,e.name);if(e.isDirectory())walk(p);else if(e.name.endsWith('.ts'))all.push(p);}};walk(root);
+ const map=new Map(all.map(p=>[p,readFileSync(p,'utf8')]));
+ const changed=new Set(['administration/manageStaffProfiles.ts','administration/manageOwnSuperAdminPhone.ts'].map(p=>resolve(root,p)));let grew=true;while(grew){grew=false;for(const [p,s] of map){if(changed.has(p)||relative(root,p)==='index.ts')continue;for(const m of s.matchAll(/(?:from\s+|import\s*\(\s*)['"](\.[^'"]+)['"]/g)){const dest=resolve(dirname(p),m[1].replace(/\.js$/,'.ts'));if(changed.has(dest)){changed.add(p);grew=true;break;}}}}
+ const registered=[...changed].flatMap(p=>[...(map.get(p)??'').matchAll(/export\s+const\s+(\w+)\s*=\s*on(?:Call|Request|DocumentCreated|DocumentUpdated|DocumentWritten|Schedule)\s*\(/g)].map(m=>m[1])).sort();assert.deepEqual(registered,['manageStaffProfiles']);
+ const current=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
+ const own={reviewKind:'reviewed_own_super_admin_phone',before:'4b2dd1862dd5ef8d21045ec741a24f023bcd2ac1',reviewedExports:['manageStaffProfiles'],paths:manifest.paths,blobs:manifest.blobs};
+ const e={...evidence,event:{...evidence.event,before:own.before},manifest:own};
+ assert.equal(classifyReviewedScope(e),'scoped');
+ assert.equal(classifyReviewedScope({...e,files:[...e.files,'firestore.rules']}),'full');
+ assert.deepEqual(deploymentBatches(raw,'scoped',own.reviewKind),[['functions:manageStaffProfiles']]);
+ if(current.reviewKind===own.reviewKind)assert.deepEqual(current.reviewedExports,own.reviewedExports);
 });
