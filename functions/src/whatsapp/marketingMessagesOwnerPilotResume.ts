@@ -42,7 +42,7 @@ export async function resumeMarketingPilot(db:Firestore,input:Input,now:number){
   }
   return {...view,state:s.state as 'issued'|'captured'};
  });
- if(recovered.state==='consumed'&&recovered.challengeId){
+ if(recovered.state==='consumed'&&'challengeId'in recovered&&recovered.challengeId){
   const attempt=await readMarketingPilotAttempt(db,input,recovered.challengeId);
   return {...recovered,attempt:attempt.state==='not_started'?{state:'verification_held'}:attempt};
  }
