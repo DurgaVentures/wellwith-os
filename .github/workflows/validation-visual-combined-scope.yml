@@ -1,0 +1,20 @@
+name: Isolated combined continuation exact reverse scope
+on:
+  push:
+    branches: [dot/validation-visual-combined-scope]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          node --input-type=module <<'JS'
+          import {readFileSync,readdirSync} from 'node:fs';import {resolve,dirname,relative} from 'node:path';
+          const root=resolve('functions/src'),files=[];function walk(dir){for(const e of readdirSync(dir,{withFileTypes:true})){const p=resolve(dir,e.name);if(e.isDirectory())walk(p);else if(e.name.endsWith('.ts'))files.push(p);}}walk(root);
+          const src=new Map(files.map(p=>[p,readFileSync(p,'utf8')]));const change=new Set(["visualCheckoutOpenIntent","visualCheckoutIntent","visualCheckoutProvider","visualCheckoutSignedProof","visualSignedWorkflowRuntime","linearKeywordReplyWorker","webhook","automationWorkflowModel","automationWorkflowPublication","visualRuntimeControl"].map(n=>resolve(root,'whatsapp',n+'.ts')));let grew=true;while(grew){grew=false;for(const [p,s] of src){if(change.has(p)||relative(root,p)==='index.ts')continue;for(const m of s.matchAll(/(?:from\s+|import\s*\(\s*)['"](\.[^'"]+)['"]/g)){if(change.has(resolve(dirname(p),m[1].replace(/\.js$/,'.ts')))){change.add(p);grew=true;break;}}}}const registered=[...change].flatMap(p=>[...(src.get(p)??'').matchAll(/export\s+const\s+(\w+)\s*=\s*on(?:Call|Request|DocumentCreated|DocumentUpdated|DocumentWritten|Schedule)\s*\(/g)].map(m=>m[1])).sort();console.log(JSON.stringify({registered,closure:[...change].map(p=>relative(root,p)).sort()}));
+          JS
