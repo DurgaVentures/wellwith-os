@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';import {appendFileSync,readFileSync} fro
 if(process.env.VISUAL_OWNER_GRAPH_MOCK!=='1'||process.env.GCLOUD_PROJECT!=='demo-visual-checkout-customer-transport'||!process.env.VISUAL_OWNER_TRACE)throw Error('Synthetic visual address transport only');
 const real=globalThis.fetch,flow='123456789',account='1024692244044681',schema=buildAddressFlowSchema({...defaultAddressForm(),providerFlowId:flow}),cdn=id=>'https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid='+id+'&hash=fixture';
 const trace=()=>{try{return readFileSync(process.env.VISUAL_OWNER_TRACE,'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);}catch{return [];}};
-if(process.env.CHECKOUT_TEST_MODE==='inactivity_wait_new'){const realNow=Date.now.bind(Date);Date.now=()=>realNow()+(trace().filter(x=>x.kind==='clock_offset').at(-1)?.ms??0);}
 const rows=()=>[{id:flow,name:'Synthetic address form',status:'PUBLISHED',schema},...trace().filter(x=>x.kind==='create').map(x=>({...x,status:trace().some(p=>p.kind==='publish'&&p.id===x.id)?'PUBLISHED':'DRAFT'}))];
 const lid='plink_syntheticCheckout',pid='pay_syntheticCheckout',oid='order_syntheticCheckout',url='https://rzp.io/rzp/fixtureCheckout';
 const payment=()=>{const r=trace().find(x=>x.kind==='rzp_create');assert.ok(r);return {id:pid,order_id:oid,amount:r.request.amount,currency:'INR',status:'captured',captured:true,amount_refunded:0,refund_status:null,method:'upi',created_at:r.createdAt};};
