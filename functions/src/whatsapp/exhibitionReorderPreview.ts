@@ -29,7 +29,8 @@ export async function reviewExhibitionReorder(db:Firestore,uid:string,claim:stri
    return {state:'review_required',reason:scope.reason,canonicalAttributed:partial.counts.state==='counts_only'?partial.counts.exactAssignedCustomers:null,partial:true,...off};
   }
   const r=await readPromisedDatedRoster(db,tx,uid,scope.physical);
-  if(r.counts.state!=='counts_only'||scope.physical.aliasReview&&(!('alias' in r)||r.alias?.state!=='alias_counts_only'))return {state:'review_required',reason:'exact_legacy_event_review_required',...off};
+  const aliasState='alias' in r&&r.alias&&typeof r.alias==='object'&&'state' in r.alias?r.alias.state:null;
+  if(r.counts.state!=='counts_only'||scope.physical.aliasReview&&aliasState!=='alias_counts_only')return {state:'review_required',reason:'exact_legacy_event_review_required',...off};
   const selected=new Set(manifest.audience==='exhibitions_all'?r.events.map(e=>e.id):manifest.events.map(e=>e.id));
   const members=r.members.filter(m=>selected.has(m.eventId)),byId=new Map<string,typeof members>();
   for(const m of members){const bucket=byId.get(m.customerId)??[];bucket.push(m);byId.set(m.customerId,bucket);}
