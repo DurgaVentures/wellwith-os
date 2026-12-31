@@ -100,3 +100,18 @@ test('product-neutral reviewed CTA and provider use explicit synthetic fetch and
  const response=await sendVisualCheckoutPaymentLink('12345',waId,url,72925,'synthetic-token',fetcher);assert.equal(response.messages[0].id,'wamid.synthetic');assert.equal(JSON.parse(seen[1].opt.body).interactive.body.text,cta.interactive.body.text);
  await assert.rejects(sendVisualCheckoutPaymentLink('12345',waId,url,72925,'synthetic-token',async()=>new Response(JSON.stringify({contacts:[{wa_id:'919000000002'}],messages:[{id:'wamid.synthetic'}]}),{status:200})));
 });
+
+test('shared signed context proves provisional new customer without merchant or existing identity, rejects mixed or changed plan',async()=>{
+ const {inspectVisualCheckoutSignedContext}=await import('../lib/whatsapp/visualCheckoutSignedProof.js');
+ const f=await fixture(),sc=digest(['automation-authoring-v1',f.c.scope.accountId,f.c.scope.phoneNumberId]),ar=db.doc('automationVisualWorkflowClaims/'+f.c.addressEventId),binding=db.doc('whatsappLinearWorkflowAccepted/'+hash(f.c.scope.phoneNumberId+':'+f.c.outboundWamid));
+ const av=(await ar.get()).data(),bv=(await binding.get()).data(),identityPlanDigest=hash('synthetic-unclaimed-plan'),proposedCustomerId='new-synthetic-customer',plan={identityKind:'new_unclaimed',identityPlanDigest,proposedCustomerId,existingLeadId:null};
+ for(const x of [av.addressReview,bv.quoteReview]){delete x.customerId;delete x.leadId;Object.assign(x,plan);}
+ const c={...f.c,quoteDigest:hash('synthetic-provisional-quote')};bv.quoteReview.quoteDigest=c.quoteDigest;await Promise.all([ar.set(av),binding.set(bv),db.doc('automationVisualCheckoutProviderProofs/'+sc).delete(),db.doc('customers/'+f.input.customerId).delete(),db.doc('leads/'+f.input.leadId).delete(),db.doc('whatsappWorkflowLeadLinks/'+hash(f.c.waId.slice(-10))).delete()]);
+ const context=()=>db.runTransaction(tx=>inspectVisualCheckoutSignedContext(db,tx,c,now,'prepaid',authReader));const p=await context();assert.equal(p.identityKind,'new_unclaimed');assert.equal(p.identityPlanDigest,identityPlanDigest);assert.equal(p.proposedCustomerId,proposedCustomerId);assert.equal(p.existingLeadId,null);assert.equal(p.productId,'p');assert.equal(p.quantity,1);assert.equal(p.quoteDigest,c.quoteDigest);assert.equal(p.customerId,undefined);assert.equal((await db.doc('customers/'+proposedCustomerId).get()).exists,false);
+ await assert.rejects(reserve(c));
+ await binding.update({'quoteReview.identityPlanDigest':hash('foreign-plan')});await assert.rejects(context());await binding.set(bv);
+ await binding.update({'quoteReview.customerId':f.input.customerId});await assert.rejects(context());await binding.set(bv);
+ await binding.update({'quoteReview.existingLeadId':'foreign-lead'});await assert.rejects(context());await binding.set(bv);
+ await db.doc('whatsappOrderServiceStops/'+f.c.conversationId).set({stopped:true});await assert.rejects(context());
+ assert.equal((await db.doc('customers/'+proposedCustomerId).get()).exists,false);
+});
