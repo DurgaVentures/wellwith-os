@@ -97,6 +97,22 @@ async function activeGraph(db:Firestore,tx:Transaction,scope:Scope,now:number,ow
 const identity=(h:Row,i:Input,runId:string,nodeId:string):Identity=>({scope:i.scope,workflowId:h.workflowId,version:h.version,epoch:h.epoch,runId,nodeId,conversationId:i.conversationId,waIdHash:hash(i.waId)});
 const customerBound=(h:Row,x:Row|undefined)=>!!x&&x.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE&&x.customerActivationProofDigest===h.customerActivationProofDigest&&x.ownerChallengeId===undefined&&x.ownerProofDigest===undefined;
 const runBound=(h:Row,x:Row|undefined)=>h.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE?customerBound(h,x):!!x&&x.ownerChallengeId===h.ownerChallengeId&&x.ownerProofDigest===h.providerProofDigest;
+/** Genuine ordinary customer message types already normalized by the signed
+ * webhook. No media download, transcript, recognition, or implicit context. */
+function initialCustomerEvidence(m:Row){
+ if(m.context!==undefined)return null;
+ if(m.type==='text'&&typeof m.text?.body==='string'&&m.text.body.trim()&&m.text.body.length<=4096)return {kind:'text',textDigest:hash(m.text.body)};
+ if(['image','audio','video','document','sticker'].includes(m.type)&&typeof m[m.type]?.id==='string'&&/^[1-9]\d{0,63}$/.test(m[m.type].id))return {kind:'initial_media',messageType:m.type,mediaIdDigest:hash(m[m.type].id)};
+ if(m.type==='location'&&typeof m.location?.latitude==='number'&&Number.isFinite(m.location.latitude)&&Math.abs(m.location.latitude)<=90&&typeof m.location?.longitude==='number'&&Number.isFinite(m.location.longitude)&&Math.abs(m.location.longitude)<=180)return {kind:'initial_location',locationDigest:digest([m.location.latitude,m.location.longitude])};
+ return null;
+}
+function exactCustomerInitialEvidence(proof:Row|undefined,msg:Row|undefined){
+ if(!proof||!msg)return false;
+ if(proof.kind==='text')return msg.type==='text'&&typeof msg.content?.text==='string'&&hash(msg.content.text)===proof.textDigest;
+ if(proof.kind==='initial_media')return ['image','audio','video','document','sticker'].includes(proof.messageType)&&msg.type===proof.messageType&&msg.content?.type===msg.type&&typeof msg.content?.mediaId==='string'&&/^[1-9]\d{0,63}$/.test(msg.content.mediaId)&&hash(msg.content.mediaId)===proof.mediaIdDigest;
+ if(proof.kind==='initial_location')return msg.type==='location'&&msg.content?.type==='location'&&typeof msg.content.latitude==='number'&&typeof msg.content.longitude==='number'&&Number.isFinite(msg.content.latitude)&&Number.isFinite(msg.content.longitude)&&digest([msg.content.latitude,msg.content.longitude])===proof.locationDigest;
+ return false;
+}
 const sameSession=(c:Row,h:Row,i:Input)=>same(c.scope,i.scope)&&c.workflowId===h.workflowId&&c.version===h.version&&c.epoch===h.epoch&&c.runtimeDigest===h.runtimeDigest&&(h.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE?customerBound(h,c):!h.ownerChallengeId||runBound(h,c))&&c.conversationId===i.conversationId&&c.waIdHash===hash(i.waId)&&hex(c.runId)&&pos(c.startedAtMs)&&pos(c.expiresAtMs)&&c.expiresAtMs<=c.startedAtMs+DAY&&pos(c.lastInboundAtMs)&&hex(c.lastInboundId);
 async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,ownerAuth?:PrivateOwnerAuthReader):Promise<Plan|null>{
  if(!checkIngress(i))return null;
@@ -109,7 +125,7 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,
   if(c.pendingJobId){if(!hex(c.pendingJobId))return null;const oldJob=(await tx.get(db.doc(jobPath(c.pendingJobId)))).data();if(!oldJob||oldJob.mode!==VISUAL_ADAPTER_MODE||oldJob.state!=='held'||oldJob.runId!==c.runId||oldJob.epoch!==c.epoch||oldJob.conversationId!==cid||oldJob.providerAttemptStarted===true&&oldJob.holdReason!=='signed_provider_failed')return null;}
   c=undefined;
  }
- if(c&&current.customerProof&&sameSession(c,h,i)&&c.state==='waiting_reply'&&pos(c.expiresAtMs)&&c.expiresAtMs<=at&&!c.pendingJobId&&i.message.type==='text'&&i.message.context===undefined)c=undefined;
+ if(c&&current.customerProof&&sameSession(c,h,i)&&c.state==='waiting_reply'&&pos(c.expiresAtMs)&&c.expiresAtMs<=at&&!c.pendingJobId&&!!initialCustomerEvidence(i.message as Row))c=undefined;
  const writes:Plan['writes']=[],add=(path:string,data:Row,create=true,merge=false)=>writes.push({path,data,create,merge});
  const baseEvidence={schema:2,mode:VISUAL_ADAPTER_MODE,source:'signed_whatsapp_webhook',scope:i.scope,conversationId:cid,waIdHash:hash(i.waId),messageId:i.messageId,eventAtMs:at,...(current.capability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY?{workflowId:h.workflowId,version:h.version,epoch:h.epoch}:{}),createdAt:stamp()};
  if(i.message.type==='text'&&stopText((i.message as Row).text?.body)){
@@ -134,7 +150,8 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,
    entry={mode:'reply',nodeId:c.nodeId,sourceHandle};startedAtMs=c.startedAtMs;expiresAtMs=c.expiresAtMs;hops=c.hops;runId=c.runId;
   }else if(c.state!=='ended')return null;
  }
- if(entry.mode==='initial'&&(i.message.type!=='text'||i.message.context!==undefined||(!current.customerProof&&(i.message as Row).referral!==undefined)||!matchVisualText(current.graph,(i.message as Row).text?.body)))return null;
+ const initialEvidence=entry.mode==='initial'&&current.customerProof?initialCustomerEvidence(i.message as Row):null;
+ if(entry.mode==='initial'&&(current.customerProof?!initialEvidence:(i.message.type!=='text'||i.message.context!==undefined||(i.message as Row).referral!==undefined||!matchVisualText(current.graph,(i.message as Row).text?.body))))return null;
  let step=planVisualSegment(current.graph,entry,{windowOpen:true,sessionHops:hops,startedAtMs,expiresAtMs,now:i.now},current);if(!step)return null;
  // Checkout is an isolated owner-only capability. Exact quote is derived from
  // the fresh signed form event, never from client config or historical body.
@@ -171,7 +188,7 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,
  log('queued');
  add(jobPath(id),{...ident,...runtimeFields,...(entry.mode==='initial'&&current.intakePrefix?{crmIntake:{assignNodeId:current.intakePrefix.assignNodeId,followUpNodeId:current.intakePrefix.followUpNodeId,actorUid:h.activatedBy}}:{}),schema:2,mode:VISUAL_ADAPTER_MODE,state:'queued',digest:h.digest,jobId:id,waId:i.waId,messageId:i.messageId,eventAtMs:at,entry,ordinal,baseHops:hops,startedAtMs,expiresAtMs,controlRevision:control.revision,step,payload:built.payload,choices:built.choices,...(built.addressProof?{addressProof:built.addressProof}:{}),payloadDigest,createdAt:stamp()});
  add(sessionPath(cid),{...cursor,state:'awaiting_send',pendingJobId:id},false);
- const sourceEvidence=formEvidence??(entry.mode==='initial'?{kind:'text',textDigest:hash(String((i.message as Row).text?.body))}:{kind:'button',contextWamid:i.message.context?.id,nonceHash:hash(String(i.message.interactive?.button_reply?.id))});
+ const sourceEvidence=formEvidence??(entry.mode==='initial'?(initialEvidence??{kind:'text',textDigest:hash(String((i.message as Row).text?.body))}):{kind:'button',contextWamid:i.message.context?.id,nonceHash:hash(String(i.message.interactive?.button_reply?.id))});
  add(claimPath(i.messageId),{...baseEvidence,...runtimeFields,...(addressReview?{addressReview}:{}),state:'queued',jobId:id,runId,entry,payloadDigest,sourceEvidence});
  return {claimId:i.messageId,writes,...(current.ownerVerified?{ownerTest:true as const}:current.customerProof?{customerCheckout:true as const,...(entry.mode==='initial'?{crmIntake:true as const}:{})}:{})};
 }
@@ -235,7 +252,7 @@ async function reserveCore(db:Firestore,id:string,scope:Scope,now:number,allowMe
     m?.visualWorkflowClaimId===j.messageId&&(!current.ownerVerified||m.visualOwnerPilotEvidenceId===j.messageId)&&m.direction==='inbound'&&m.waId===j.waId&&m.phoneNumberId===scope.phoneNumberId&&wamid(m.wamid)&&hash(scope.phoneNumberId+':'+m.wamid)===j.messageId&&m.messageAt instanceof Timestamp&&m.messageAt.toMillis()===j.eventAtMs&&!m.adInquiryEvidenceId&&!m.ownerPaymentPilotEvidenceId&&!m.privateGraphPilotEvidenceId&&
     cd?.waId===j.waId&&cd.phoneNumberId===scope.phoneNumberId&&(!cd.ctwaTracked||current.ownerVerified||current.customerProof)&&cd.lastInboundAt instanceof Timestamp&&cd.lastInboundAt.toMillis()===j.eventAtMs&&
     !!step?.outbound&&digest(step)===digest(j.step)&&step.hops+j.baseHops===j.ordinal&&visualPayloadDigest(j.payload,j.choices,j.step,j.addressProof)===j.payloadDigest;
-  if(good&&j.entry.mode==='initial')good=q?.sourceEvidence?.kind==='text'&&m?.type==='text'&&typeof m.content?.text==='string'&&hash(m.content.text)===q.sourceEvidence.textDigest&&matchVisualText(current!.graph,m.content.text);
+  if(good&&j.entry.mode==='initial')good=current?.customerProof?!!current.intakePrefix&&exactCustomerInitialEvidence(q?.sourceEvidence,m):q?.sourceEvidence?.kind==='text'&&m?.type==='text'&&typeof m.content?.text==='string'&&hash(m.content.text)===q.sourceEvidence.textDigest&&matchVisualText(current!.graph,m.content.text);
   if(good&&j.entry.mode==='reply'){
    const proof=q?.sourceEvidence;
    if(proof?.kind==='address_form'){
