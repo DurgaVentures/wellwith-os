@@ -2,6 +2,7 @@
  import {onDestroy} from 'svelte';
  import {auth,functions} from '../../services/firebase/client';
  import {httpsCallable} from 'firebase/functions';
+ import MetaAdsCatalogue from './MetaAdsCatalogue.svelte';
  import MetaAdsHierarchy from './MetaAdsHierarchy.svelte';
  import {reconcilePreview,syntheticReport} from './metaDevelopmentReport.mjs';
  const istDay=(offset:number)=>new Date(Date.now()+19800000+offset*86400000).toISOString().slice(0,10);
@@ -71,6 +72,7 @@
   {#if level==='ad'}{#key `${result.start}:${result.end}:${verifiedAt}:${source}`}<MetaAdsHierarchy rows={result.hierarchy} levelLabel="Campaign → Ad set → Ad"/>{/key}{:else if level!=='account'}<details class="secondary-details"><summary><span>{selectedLabel} results</span><small>{result.groups.length} shown</small></summary><!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard access to scrollable report details) --><div class="secondary-list" role="region" aria-label="Selected report level results" tabindex="0">{#each result.groups as g}<article><div><strong>{g.label}</strong><small>{g.impressions} impressions · {g.clicks} clicks</small></div><b>{g.spend}</b></article>{/each}</div></details>{/if}
   {#if result.actions.length}<details class="secondary-details"><summary><span>Meta action types</span><small>{result.actions.length} types</small></summary><p>Meta-reported counts; types may overlap. Not verified leads or sales.</p><!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard access to scrollable report details) --><div class="secondary-list" role="region" aria-label="Meta action type counts" tabindex="0">{#each result.actions as a}<article><span>{a.type}</span><b>{a.value}</b></article>{/each}</div></details>{/if}
  {:else if !liveBusy}<div class="empty-state"><strong>{error?'No report available':'Ready when you are'}</strong><span>{error?'Change dates or retry the connection.':'Select a range and refresh to see verified campaign, ad set and ad results. For large reports, shorten the period or choose Campaign / Ad set / Account.'}</span></div>{/if}
+ <details class="secondary-details"><summary><span>Current campaign details</span><small>Read only</small></summary><MetaAdsCatalogue historical={verifiedAt&&result?.level==='ad'?result.hierarchy:[]} historicalLoaded={!!verifiedAt&&result?.level==='ad'}/></details>
  <details class="secondary-details import-panel" bind:open={importOpen}>
   <summary><span>Import or sample report</span><small>Optional</small></summary>
   {#if importOpen}

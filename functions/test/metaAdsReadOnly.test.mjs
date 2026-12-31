@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {META_ACCOUNT,fetchMetaAdsReport,readMetaInsightsAsOwner} from '../lib/marketing/readMetaAdsInsights.js';
+import {META_ACCOUNT,fetchMetaAdsReport,fetchMetaAdsCatalogue,readMetaInsightsAsOwner} from '../lib/marketing/readMetaAdsInsights.js';
 const secret='synthetic-readonly-token-0001',now=Date.parse('2026-01-05T00:00:00Z'),input={start:'2026-01-01',end:'2026-01-02',level:'campaign'};
 const base=(date,spend='100.123456')=>({account_id:META_ACCOUNT,account_currency:'INR',date_start:date,date_stop:date,spend,impressions:'200',clicks:'10'});
 const controls=[base(input.start),base(input.end)];
@@ -20,3 +20,26 @@ test('account-level avoids duplicate insight call, malformed/expired/oversize re
 test('role and fresh profile before credential; revision after provider',async()=>{const make=(initial,updated=initial)=>{let calls=0;const stamp=n=>({isEqual:x=>x?.value===n,value:n});return{doc:()=>({get:async()=>{const p=++calls===1?initial:updated;return{exists:true,get:k=>p[k],updateTime:stamp(calls===1?1:p===initial?1:2)};}})};};const p=provider();let reads=0;const read=()=>{reads++;return secret};await assert.rejects(readMetaInsightsAsOwner(make({role:'owner',status:'active'}),'uid','cashier',input,read,p.fetch,now),/Owner or Super Admin/);await assert.rejects(readMetaInsightsAsOwner(make({role:'manager',status:'active'}),'uid','owner',input,read,p.fetch,now),/Owner or Super Admin/);assert.equal(reads,0);assert.equal(p.calls.length,0);const profile={role:'owner',status:'active'};const actual=await readMetaInsightsAsOwner(make(profile),'uid','owner',input,read,p.fetch,now);assert.equal(actual.complete,true);await assert.rejects(readMetaInsightsAsOwner(make(profile,{role:'owner',status:'inactive'}),'uid','owner',input,read,provider().fetch,now),/Owner or Super Admin/);});
 
 test('only the two exact owner-reviewed sets; never exercise granted non-Ads scopes',async()=>{const set=['ads_read','business_management','public_profile','whatsapp_business_management','whatsapp_business_messaging'];const p=provider({permissions:{data:set.map(permission=>({permission,status:'granted'}))}});assert.equal((await fetchMetaAdsReport(secret,input,p.fetch,now)).complete,true);assert.ok(p.calls.every(x=>x.includes('/me/permissions')||x.includes('/act_'+META_ACCOUNT)));for(const permissions of [set.slice(0,4),[...set,'ads_management'],[...set,'email'],['ads_read']]){const q=provider({permissions:{data:permissions.map(permission=>({permission,status:'granted'}))}});await assert.rejects(fetchMetaAdsReport(secret,input,q.fetch,now),/reviewed dedicated token/);assert.equal(q.calls.length,1);}});
+
+test('bounded fixed-account current catalogue, provider-default coverage, optional budget fields and no writes',async()=>{
+ const calls=[],scope={data:[{permission:'ads_read',status:'granted'},{permission:'public_profile',status:'granted'}]};
+ const provider=async(url,o)=>{const u=new URL(url);calls.push(u.pathname);assert.equal(o.method,'GET');assert.equal(o.redirect,'error');assert.equal(o.headers.Authorization,'Bearer '+secret);assert.equal(u.searchParams.has('access_token'),false);
+ if(u.pathname.endsWith('/me/permissions'))return Response.json(scope);
+ if(u.pathname.endsWith('/act_'+META_ACCOUNT))return Response.json({id:'act_'+META_ACCOUNT,account_id:META_ACCOUNT,currency:'INR',timezone_name:'Asia/Kolkata'});
+ if(u.pathname.endsWith('/campaigns'))return Response.json({data:[{id:'111',account_id:META_ACCOUNT,name:'Campaign',objective:'OUTCOME_ENGAGEMENT',effective_status:'ACTIVE',daily_budget:'20000'}]});
+ if(u.pathname.endsWith('/adsets'))return Response.json({data:[{id:'222',account_id:META_ACCOUNT,campaign_id:'111',name:'Adset',optimization_goal:'CONVERSATIONS',effective_status:'PAUSED',start_time:'2026-01-01T00:00:00+0530'}]});
+ if(u.pathname.endsWith('/ads'))return Response.json({data:[{id:'333',account_id:META_ACCOUNT,campaign_id:'111',adset_id:'222',name:'Ad',effective_status:'ADSET_PAUSED'}]});
+ throw Error('unexpected');
+ };
+ const out=await fetchMetaAdsCatalogue(secret,{action:'catalogue'},provider,now);
+ assert.equal(out.rows.length,3);assert.equal(out.coverage,'provider_default_edges');assert.equal(out.rows[0].daily_budget,'20000');assert.equal(out.rows[2].adsetId,'222');assert.equal(calls.length,5);
+ assert.ok(!JSON.stringify(out).includes(secret));
+ let n=0;await assert.rejects(fetchMetaAdsCatalogue(secret,{action:'catalogue',accountId:'other'},async()=>{n++;throw Error()}),/catalogue/);assert.equal(n,0);
+});
+test('catalogue denies cross-account, orphan hierarchy, bad budget, duplicate paging and malformed schedule',async()=>{
+ const permissions={data:[{permission:'ads_read',status:'granted'},{permission:'public_profile',status:'granted'}]},account={id:'act_'+META_ACCOUNT,account_id:META_ACCOUNT,currency:'INR',timezone_name:'Asia/Kolkata'};
+ const campaign={id:'111',account_id:META_ACCOUNT,effective_status:'ACTIVE'};
+ for(const [bad,msg] of [[{campaigns:{data:[{...campaign,account_id:'999'}]}},/account/],[{campaigns:{data:[{...campaign,daily_budget:'0.1'}]}},/minor-unit/],[{campaigns:{data:[{...campaign,start_time:'2026-02-30T00:00:00Z'}]}},/schedule/],[{campaigns:{data:[campaign,campaign]}},/duplicate/],[{adsets:{data:[{id:'222',account_id:META_ACCOUNT,campaign_id:'999'}]}},/hierarchy/],[{campaigns:{data:[],paging:{next:'https://attacker.invalid',cursors:{after:'repeat'}}}},/paging/]]){
+  await assert.rejects(fetchMetaAdsCatalogue(secret,{action:'catalogue'},async(url,o)=>{const u=new URL(url);assert.equal(o.method,'GET');assert.equal(u.origin,'https://graph.facebook.com');const k=u.pathname.split('/').at(-1);if(k==='permissions')return Response.json(permissions);if(k==='act_'+META_ACCOUNT)return Response.json(account);return Response.json(bad[k]??{data:k==='campaigns'?[campaign]:[]});}),msg);
+ }
+});
