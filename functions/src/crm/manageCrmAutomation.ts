@@ -4,6 +4,8 @@ import {onCall,HttpsError} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
 import {CRM_AUTOMATION_SETTINGS,CRM_INDEX_REVISION,crmAutomationConfig} from './crmAutomationConfig.js';
 import {configuredProductReorderDays} from '../products/productReorderPolicy.js';
+import {auditCrmChatAssignmentDrift} from '../whatsapp/crmChatAssignmentAudit.js';
+import {parseCallerRoster,activeCallerRole} from './crmCallerRoster.js';
 import {CRM_OPEN_STAGES} from './crmTelecallingSchema.js';
 const runtime='wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
 // Release evidence: #701 run 52808209585 successfully deployed the shared RR
@@ -35,6 +37,14 @@ async function probeIndexes(db:Firestore,uid:string){
 export const manageCrmAutomation=onCall({cors:callableCors,region:'asia-south1',serviceAccount:runtime},async request=>{
  const uid=request.auth?.uid,role=String(request.auth?.token?.role??'');if(!uid)throw new HttpsError('unauthenticated','Sign in first.');
  const db=getFirestore(),profile=db.doc('users/'+uid),ref=db.doc(CRM_AUTOMATION_SETTINGS),check=async()=>{if(!owner((await profile.get()).data(),role))throw new HttpsError('permission-denied','Owner or Super Admin required.');};await check();const i=request.data??{};
+ if(i.action==='assignmentAudit'){if(Object.keys(i).join(',')!=='action')throw new HttpsError('invalid-argument','Invalid assignment audit.');return db.runTransaction(tx=>auditCrmChatAssignmentDrift(db,tx,uid,role));}
+ if(i.action==='callerRosterStatus'){
+  if(Object.keys(i).join(',')!=='action')throw new HttpsError('invalid-argument','Invalid caller roster request.');
+  const [settings,staff]=await Promise.all([ref.get(),db.collection('users').where('status','==','active').limit(201).get()]);await check();
+  if(staff.size>200)throw new HttpsError('resource-exhausted','Caller roster needs narrower review.');
+  const roster=parseCallerRoster(settings.get('callerRoster')),candidates=staff.docs.filter(x=>activeCallerRole(x.data())).map(x=>({uid:x.id,name:String(x.get('displayName')??x.get('name')??'Staff').slice(0,150),role:String(x.get('role'))})).sort((a,b)=>a.name.localeCompare(b.name)||a.uid.localeCompare(b.uid));
+  return {version:Number(settings.get('version')??0),featureReady:false,roster,candidates};
+ }
  if(i.action==='status'){const [s,products]=await Promise.all([ref.get(),db.collection('products').where('status','==','active').limit(201).get()]);await check();if(products.size>200)throw new HttpsError('resource-exhausted','Product catalogue needs narrower review.');const c=crmAutomationConfig(s.data());return {version:Number(s.get('version')??0),ready:c.ready,featureAvailability,schedulerHold,roundRobinWorkloadEnabled:c.roundRobinWorkloadEnabled,staleEnabled:c.staleEnabled,overdueEnabled:c.overdueEnabled,reorderEnabled:c.reorderEnabled,staleSlaMinutes:c.staleSlaMinutes,reorderDays:c.reorderDays,eligibleProductIds:c.eligibleProductIds,productReorderPolicy:'product_master',products:products.docs.map(d=>{const p=d.data(),legacy=!Object.hasOwn(p,'reorderDays')&&c.eligibleProductIds.includes(d.id),days=Object.hasOwn(p,'reorderDays')&&!(p.reorderDaysUpdatedAt instanceof Timestamp)?null:configuredProductReorderDays(p,legacy?c.reorderDays:null);return {id:d.id,name:String(d.get('name')??'').slice(0,150),sku:String(d.get('sku')??'').slice(0,80),reorderDays:days,legacyFallback:legacy&&days!==null};})};}
  if(i.action!=='save'||Object.keys(i).sort().join(',')!=='action,eligibleProductIds,expectedVersion,overdueEnabled,reorderDays,reorderEnabled,requestId,roundRobinWorkloadEnabled,staleEnabled,staleSlaMinutes'||!uuid(i.requestId)||!Number.isSafeInteger(i.expectedVersion)||i.expectedVersion<0||typeof i.roundRobinWorkloadEnabled!=='boolean'||typeof i.staleEnabled!=='boolean'||typeof i.overdueEnabled!=='boolean'||typeof i.reorderEnabled!=='boolean'||!Number.isSafeInteger(i.staleSlaMinutes)||i.staleSlaMinutes<10||i.staleSlaMinutes>240||!Number.isSafeInteger(i.reorderDays)||i.reorderDays<25||i.reorderDays>30||!Array.isArray(i.eligibleProductIds)||i.eligibleProductIds.length>100||!i.eligibleProductIds.every(id)||new Set(i.eligibleProductIds).size!==i.eligibleProductIds.length)throw new HttpsError('invalid-argument','Check automation settings and eligible products.');
  // Never save a request that enables an unverified scheduled worker.

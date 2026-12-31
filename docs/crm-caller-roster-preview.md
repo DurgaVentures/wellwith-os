@@ -1,0 +1,3 @@
+# Calling team preview and assignment audit
+
+Stage A is read-only. Owner or Super Admin may preview eligible active cashier, telecaller, owner and Super Admin profiles and inspect aggregate CRM/WhatsApp assignment drift. Roster saving is deliberately disabled until the later visual assignment capability is released. No customer records, assignments, automation settings, runtime head, roles, queue, rules or indexes are changed. The audit uses bounded read-only transaction snapshots, no PII or identifiers in output, and refuses partial totals above 500 WhatsApp leads or 1000 conversations. Current legacy routing and active ordering workflow remain unchanged.
