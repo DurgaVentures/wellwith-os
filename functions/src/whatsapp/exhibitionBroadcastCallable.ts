@@ -5,6 +5,7 @@
 import {reviewBroadcastQueue,stageBroadcastQueue,approveBroadcastQueue,sendBroadcastQueueBatch} from './exhibitionBroadcastQueue.js';
 import {readRecordedBroadcastScope} from './exhibitionBroadcastRecordedScope.js';
 import {reviewNewYearExhibitionAudience} from './newYearExhibitionAudience.js';
+import {reviewOwnerFutureOffers,recordOwnerFutureOffers} from './ownerFutureOffersAttestationReader.js';
 import {readBroadcastImagePreview,readBroadcastImage,broadcastImageDigest} from './exhibitionBroadcastImage.js';
 import {readPromisedDatedCounts} from './exhibitionBroadcastDatedMembers.js';
 import {readExactBroadcastTemplate,BroadcastTemplateReadError,diagnoseBroadcastTemplate} from './exhibitionBroadcastProvider.js';
@@ -63,6 +64,11 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
   if(!await verifyTransport(i.input?.transport))return {state:'review_required',reason:'marketing_messages_unavailable',sendEnabled:false};
   let t;try{t=await readReusableApprovedTemplate(token,i.input?.templateId,i.input?.mapping);}catch{return {state:'review_required',reason:'exact_approved_template_missing_or_unsupported',sendEnabled:false};}await requireOwner();
   if(i.action==='reviewReusableCampaign')return checked(reviewReusableQueue(db,uid,claim,line,i.input,t));return stageReusableQueue(db,uid,claim,line,i.input,t,i.review);
+ }
+ if(i.action==='reviewOwnerFutureOffers'||i.action==='recordOwnerFutureOffers'){
+  const input={sourceCampaignId:i.sourceCampaignId,manifest:{audience:i.audience,events:i.events},requestId:i.requestId};
+  if(i.action==='reviewOwnerFutureOffers')return checked(reviewOwnerFutureOffers(db,uid,claim,BROADCAST_LINE.value(),input));
+  return recordOwnerFutureOffers(db,uid,claim,BROADCAST_LINE.value(),input,{digest:i.digest,count:i.count,confirmed:i.confirmed});
  }
  if(i.action==='previewApprovedTemplateDetails'){
   if(typeof i.templateId!=='string'||!/^[0-9]{1,64}$/.test(i.templateId))throw new HttpsError('invalid-argument','Select exact approved template.');

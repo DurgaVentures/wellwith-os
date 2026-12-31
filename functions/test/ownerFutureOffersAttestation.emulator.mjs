@@ -1,0 +1,55 @@
+import {test,after} from 'node:test';import assert from 'node:assert/strict';import {createHash} from 'node:crypto';
+import {initializeApp} from 'firebase-admin/app';import {getFirestore,Timestamp} from 'firebase-admin/firestore';
+import {reviewOwnerFutureOffers,recordOwnerFutureOffers,recordOwnerFutureOffersCore,OWNER_FUTURE_OFFERS_WRITES_ENABLED} from '../lib/whatsapp/ownerFutureOffersAttestationReader.js';
+import {OWNER_FUTURE_OFFERS_SOURCE,OWNER_FUTURE_OFFERS_STATEMENT} from '../lib/whatsapp/ownerFutureOffersAttestationModel.js';
+import {reviewNewYearExhibitionAudience,resolveNewYearCanonicalManifest} from '../lib/whatsapp/newYearExhibitionAudience.js';
+import {readDatedEventWindow,readPromisedDatedRoster} from '../lib/whatsapp/exhibitionBroadcastDatedMembers.js';
+import {readPhysicalSuppression} from '../lib/whatsapp/exhibitionBroadcastPhysicalPaperReader.js';
+import {planPromisedLink,PROMISED_LINK_VERSION,PROMISED_LINK_STATEMENT} from '../lib/whatsapp/exhibitionBroadcastPromisedLink.js';
+import {sealBroadcastSnapshot} from '../lib/whatsapp/exhibitionBroadcastModel.js';
+import {grantKey,reusableGrantValid} from '../lib/whatsapp/reusableBroadcastModel.js';
+import {WHATSAPP_BUSINESS_ACCOUNT_ID as accountId} from '../lib/whatsapp/templateSync.js';
+const project='demo-owner-future-offers';if(process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:18496'||process.env.GCLOUD_PROJECT!==project)throw Error('Synthetic Firestore only');
+const db=getFirestore(initializeApp({projectId:project}));after(()=>db.terminate());
+const hash=s=>createHash('sha256').update(s).digest('hex'),rev=d=>hash(d.id+':'+d.updateTime.seconds+':'+d.updateTime.nanoseconds),uid='fixture-owner',claim='owner',line='456',templateName='wellwith_exhibition_app_install_v1';
+const names=['one','limited','unknown','no-proof','stop','extra','raced'],mobiles=Object.fromEntries(names.map((n,i)=>[n,'699999990'+(i+1)]));
+test('actual prior cohort/receipt and current purchaser only, no broadened consent or provider bypass; exact CAS and immutable distinct receipt',async()=>{
+ assert.equal(OWNER_FUTURE_OFFERS_WRITES_ENABLED,true);
+ await db.doc('users/'+uid).set({status:'active',role:claim});await db.doc('users/not-owner').set({status:'active',role:'cashier'});
+ await db.doc('exhibitionEvents/e').set({eventName:'Fixture Jatre',venue:'Fixture hall',city:'Fixture city',startDate:'2026-12-05',endDate:'2026-12-13'});
+ for(const n of names){await db.doc('customers/'+n).set({name:'Fixture '+n,status:'active',mobile:mobiles[n],mobileNormalized:mobiles[n],crmSegmentChannel:'exhibition',acquisitionEventId:'e',acquisitionEventName:'Fixture Jatre'});await db.doc('sales/'+n).set({customerId:n,customerMobile:mobiles[n],exhibitionId:'e',exhibitionName:'Fixture Jatre',saleDate:'2026-12-07',channel:'exhibition',status:'completed'});}
+ const window=await db.runTransaction(tx=>readDatedEventWindow(db,tx),{readOnly:true}),manifest={audience:'exhibitions_all',events:window.events.map(e=>({id:e.id,revision:e.revision}))},canonical=resolveNewYearCanonicalManifest(window.events,manifest);
+ const roster=await db.runTransaction(tx=>readPromisedDatedRoster(db,tx,uid,canonical),{readOnly:true}),members=roster.members.filter(m=>m.customerId!=='extra');
+ assert.equal(members.length,6);
+ const attestation={version:PROMISED_LINK_VERSION,sourceReferences:['Actual synthetic owner statement reference']};
+ const checks=await db.runTransaction(tx=>Promise.all(members.map(m=>readPhysicalSuppression(db,tx,m,line))),{readOnly:true});
+ const proofPlan=planPromisedLink(uid,roster.events,attestation,members,checks,true);assert.equal(proofPlan.proofs.length,6);
+ const receiptId='b'.repeat(64),receipt={uid,source:'owner-attested-promised-app-link',digest:proofPlan.preview.digest,count:6,recorded:6,statement:PROMISED_LINK_STATEMENT,sourceReferences:attestation.sourceReferences,independentPaperInspection:false,offlineWithdrawalsIndependentlyReviewed:false,reviewedAt:Timestamp.now()};
+ await db.doc('whatsappBroadcastPromisedLinkReceipts/'+receiptId).set(receipt);
+ for(const p of proofPlan.proofs)if(p.customerId!=='no-proof')await db.doc('whatsappBroadcastPromisedLinkEvidence/'+p.digest).set({...p,receiptId,ownerAttestedPromisedLink:true,reviewedAt:Timestamp.now()});
+ const sealed=sealBroadcastSnapshot({uid,requestId:'old-install',templateId:'1002',templateName,language:'en',templateDigest:'e'.repeat(64),manifestDigest:'f'.repeat(64),accountId,phoneNumberId:line,now:Date.now(),recipients:proofPlan.proofs.map(p=>({mobile:p.mobile,customerId:p.customerId,eventId:p.eventId,eventRevision:p.eventRevision,eventLabel:'Fixture Jatre',evidenceDigest:[p.digest]}))});
+ const root=db.doc('whatsappBroadcastCampaigns/'+sealed.campaign.id);
+ await root.set({...sealed.campaign,state:'approved',approvedBy:uid,approvedAtMs:sealed.campaign.createdAt,sendUntil:sealed.campaign.createdAt+60*60*1000,reviewDigest:'c'.repeat(64),reviewInput:{physical:{manifest,promisedLink:attestation,datedRoster:true,sources:[]}}});
+ for(const row of sealed.rows){const attemptId=hash(row.recipientId+':attempt'),n=row.customerId,state=n==='limited'?'failed':n==='unknown'?'uncertain':'delivered';await root.collection('recipients').doc(row.recipientId).set({...row,state,attemptId,...(state==='delivered'?{providerMessageId:'wamid.'+n}:state==='failed'?{errorCode:131049}:{})});await db.doc('whatsappBroadcastInvitationAttempts/'+hash(line+':'+templateName+':en:'+row.recipientHash)).set({campaignId:sealed.campaign.id,recipientId:row.recipientId,attemptId});}
+ await db.doc('whatsappAdStops/'+hash(line+':91'+mobiles.stop)).set({stopped:true});
+ const input={sourceCampaignId:sealed.campaign.id,manifest,requestId:'future-owner-review'};
+ await assert.rejects(reviewOwnerFutureOffers(db,'not-owner','cashier',line,input));
+ const invalid=await reviewOwnerFutureOffers(db,uid,claim,'999',input);assert.equal(invalid.state,'review_required');
+ const initial=await reviewOwnerFutureOffers(db,uid,claim,line,input);
+ assert.equal(initial.state,'owner_future_offers_review');assert.equal(initial.previousReviewedCustomers,6);assert.equal(initial.currentVerifiedPurchasers,6);assert.equal(initial.eligibleToRecord,2);assert.equal(initial.providerHeld,2);assert.equal(initial.noExactPriorMatch,1);assert.equal(initial.priorEvidenceHeld,1);assert.equal(initial.suppressed,1);assert.equal(initial.independentPaperInspection,false);assert.equal(initial.offlineWithdrawalsIndependentlyReviewed,false);assert.equal(initial.sendEnabled,false);assert.doesNotMatch(JSON.stringify(initial),/699999990/);
+ assert.equal((await db.collection('whatsappReusableMarketingGrants').get()).size,0);
+ assert.equal((await recordOwnerFutureOffersCore(db,uid,claim,line,input,{digest:initial.digest,count:initial.count,confirmed:true})).state,'release_disabled');
+ // An exact current change after preview invalidates the whole review.
+ await db.doc('whatsappAdStops/'+hash(line+':91'+mobiles.raced)).set({stopped:true});
+ await assert.rejects(recordOwnerFutureOffers(db,uid,claim,line,input,{digest:initial.digest,count:initial.count,confirmed:true}),/review changed/);
+ const fresh=await reviewOwnerFutureOffers(db,uid,claim,line,input);assert.equal(fresh.eligibleToRecord,1);assert.equal(fresh.suppressed,2);
+ const accepted=await recordOwnerFutureOffers(db,uid,claim,line,input,{digest:fresh.digest,count:fresh.count,confirmed:true});assert.equal(accepted.count,1);assert.equal(accepted.sendEnabled,false);
+ const currentGrant=await db.doc('whatsappReusableMarketingGrants/'+grantKey(line,'one',mobiles.one)).get(),g=currentGrant.data(),r=(await db.doc('whatsappReusableMarketingScopeReceipts/'+g.receiptId).get()).data();
+ assert.equal(g.source,OWNER_FUTURE_OFFERS_SOURCE);assert.equal(g.priorCampaignId,sealed.campaign.id);assert.equal(g.priorReceiptId,receiptId);assert.equal(r.statement,OWNER_FUTURE_OFFERS_STATEMENT);assert.equal(r.independentPaperInspection,false);assert.equal(r.offlineWithdrawalsIndependentlyReviewed,false);assert.equal(r.paper,undefined);assert.equal(r.reviewDigest,fresh.digest);
+ const p=await db.doc('customers/one').get(),identity={customerId:'one',mobile:mobiles.one,customerRevision:rev(p),sourceHeld:false};
+ assert.equal(reusableGrantValid(g,r,identity,line),true);assert.equal(reusableGrantValid({...g,priorProofDigest:'a'.repeat(64)},r,identity,line),false);assert.equal(reusableGrantValid(g,{...r,independentPaperInspection:true},identity,line),false);assert.equal(reusableGrantValid(g,{...r,source:'owner-attested-reusable-paper'},identity,line),false);
+ assert.equal((await recordOwnerFutureOffers(db,uid,claim,line,input,{digest:fresh.digest,count:fresh.count,confirmed:true})).duplicate,true);
+ assert.equal((await db.collection('whatsappReusableMarketingGrants').get()).size,1);
+ assert.equal((await reviewNewYearExhibitionAudience(db,uid,claim,line,{manifest,requestId:'new-year'})).eligible,1);
+ assert.equal((await db.collection('whatsappBroadcastCampaigns').get()).size,1);assert.deepEqual((await db.doc('whatsappBroadcastPromisedLinkReceipts/'+receiptId).get()).data(),receipt);
+});
