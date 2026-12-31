@@ -54,3 +54,57 @@ test('only exact completed purchase plus independently recorded permission, supp
  const exact=await reviewNewYearExhibitionAudience(db,uid,claim,line,{...input,physicalSources:[source]});assert.equal(exact.eligible,2);assert.equal(exact.exactOneTimePermission,1);
  assert.equal((await db.collection('whatsappBroadcastCampaigns').get()).size,0);assert.equal((await db.collection('whatsappBroadcastAttempts').get()).size,0);
 });
+
+test('same dormant queue: exact one eligible sample, strict route and once-only, full excludes it; offer revision and STOP held',async()=>{
+ const {listNewYearSampleCandidatesCore,reviewNewYearCompleteCore,reviewNewYearQueueCore,stageNewYearQueueCore,approveNewYearQueueCore,sendNewYearQueueBatchCore}=await import('../lib/whatsapp/newYearExhibitionQueue.js');
+ const {readExactBroadcastTemplate}=await import('../lib/whatsapp/exhibitionBroadcastProvider.js');
+ const {readBroadcastImage,broadcastImageDigest}=await import('../lib/whatsapp/exhibitionBroadcastImage.js');
+ const {NEW_YEAR_EXHIBITION_TEMPLATE:t}=await import('../lib/whatsapp/exhibitionInstallTemplateDraft.js');
+ const {WHATSAPP_BUSINESS_ACCOUNT_ID:accountId}=await import('../lib/whatsapp/templateSync.js');
+ const {captureBroadcastProviderStatus}=await import('../lib/whatsapp/exhibitionBroadcastRepository.js');
+ const canonical=x=>Array.isArray(x)?x.map(canonical):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])])):x;
+ const canonicalHash=x=>hash(JSON.stringify(canonical(x))),offerClock=()=>Date.parse('2027-01-01T01:00:00Z');
+ {
+  await db.doc('products/fixture-pulp').set({sku:'pulp',status:'active',mrp:849,minimumOnlinePrice:650,name:'Synthetic Pulp',gstRate:5});
+  const p=await db.doc('products/fixture-pulp').get(),productRevision=canonicalHash([p.id,p.updateTime.seconds,p.updateTime.nanoseconds]),base={schema:1,enabled:true,productId:p.id,productRevision,approvedBy:uid,startsAtMs:Date.parse('2026-12-31T18:30:00Z'),endsAtMs:Date.parse('2027-01-01T18:30:00Z'),pricePaise:70000,includeOneFreeNewYearGift:true};
+  const oldDigest=canonicalHash(['new-year-store-offer-v1',base]);await db.doc('customerStoreNewYearOffer/current').set({...base,digest:oldDigest});
+  const bytes=new Uint8Array([137,80,78,71,13,10,26,10,1]),reader=async()=>({bytes,generation:'123',mimeType:'image/png',size:bytes.length});
+  await db.doc('whatsappMedia/fixture-image').set({type:'image',mimeType:'image/png',uploadedBy:uid,name:'Fixture.png',storagePath:'whatsappMedia/'+uid+'/fixture.png',size:bytes.length});
+  const source=await readBroadcastImage(db,'fixture-image',reader),template={id:'1004',name:t.name,language:'en',category:'MARKETING',status:'APPROVED',parameter_format:'POSITIONAL',components:[{type:'HEADER',format:'IMAGE'},{type:'BODY',text:t.body},{type:'BUTTONS',buttons:[{type:'URL',text:'Order Now',url:'https://store.wellwithkarnataka.in/'}]}]};
+  const calls=[],fetcher=async(u,i)=>{const path=new URL(u).pathname,method=i?.method??'GET';if(method==='POST'){calls.push(path);if(path.endsWith('/media'))return Response.json({id:'9000'});if(path.endsWith('/marketing_messages')){const wire=JSON.parse(i.body);assert.equal(wire.product_policy,'STRICT');assert.equal(wire.template.components.length,2);return Response.json({contacts:[{wa_id:wire.to}],messages:[{id:'wamid.sample'}]});}throw Error('Unexpected route '+path);}
+   if(path.endsWith('/message_templates'))return Response.json({data:[template]});if(path.endsWith('/phone_numbers'))return Response.json({data:[{id:line}]});if(path.endsWith('/'+accountId))return Response.json({id:accountId,marketing_messages_onboarding_status:'ONBOARDED'});if(path.endsWith('/9000'))return Response.json({id:'9000',messaging_product:'whatsapp',mime_type:'image/png',file_size:bytes.length,sha256:source.binding.sha256});throw Error('Unexpected mock '+path);};
+  const provider=await readExactBroadcastTemplate('mock',fetcher,'1004'),g=await db.runTransaction(tx=>readDatedEventWindow(db,tx),{readOnly:true}),manifest={audience:'exhibitions_all',events:g.events.map(e=>({id:e.id,revision:e.revision}))},i={manifest,requestId:'fixture-sample',templateId:'1004',imageId:'fixture-image',imageDigest:broadcastImageDigest(source.binding),mode:'sample'};
+  assert.equal((await listNewYearSampleCandidatesCore(db,uid,claim,line,i,provider,1,'',reader,offerClock)).state,'review_required'); // old v1 cannot send current terms
+  const upgraded={...base,schema:2,quantityPolicy:'multi_v2',maxQuantity:50,priorOfferDigest:oldDigest};await db.doc('customerStoreNewYearOffer/quantityV2').set({...upgraded,digest:canonicalHash(['new-year-store-offer-v2',upgraded])});
+  const whole=await reviewNewYearCompleteCore(db,uid,claim,line,{...i,mode:'all'},provider,reader,offerClock);assert.equal(whole.summary.eligible,1);assert.equal(whole.queueReview.count,1);assert.equal(whole.queueReview.sendEnabled,false);
+  const choices=await listNewYearSampleCandidatesCore(db,uid,claim,line,i,provider,1,'',reader,offerClock);assert.equal(choices.state,'sample_choices');assert.equal(choices.eligible,1);assert.equal(choices.choices[0].mobileSuffix,'9901');assert.doesNotMatch(JSON.stringify(choices),/6999999901/);assert.equal((await listNewYearSampleCandidatesCore(db,uid,claim,line,i,provider,1,'6999999901',reader,offerClock)).state,'review_required');
+  assert.equal((await reviewNewYearQueueCore(db,uid,claim,line,{...i,sampleRecipientId:'a'.repeat(64)},provider,reader,offerClock)).state,'review_required');i.sampleRecipientId=choices.choices[0].id;
+  const reviewed=await reviewNewYearQueueCore(db,uid,claim,line,i,provider,reader,offerClock);assert.equal(reviewed.state,'new_year_campaign_review');assert.equal(reviewed.count,1);assert.equal(reviewed.sample.mobileSuffix,'9901');assert.equal(reviewed.sendEnabled,false);
+  const review={...reviewed,confirmed:true};
+  assert.equal((await stageNewYearQueueCore(db,uid,claim,line,i,provider,review,reader)).state,'release_disabled');
+  await assert.rejects(stageNewYearQueueCore(db,uid,claim,line,i,provider,{...review,offerDigest:'f'.repeat(64)},reader,true,offerClock),/Campaign review changed/);
+  const stage=await stageNewYearQueueCore(db,uid,claim,line,i,provider,review,reader,true,offerClock);assert.equal(stage.count,1);
+  assert.equal((await stageNewYearQueueCore(db,uid,claim,line,i,provider,review,reader,true,offerClock)).duplicate,true);
+  assert.equal((await approveNewYearQueueCore(db,uid,claim,line,stage.id,provider,review,reader,true,offerClock)).state,'approved');
+  assert.equal((await sendNewYearQueueBatchCore(db,uid,claim,line,stage.id,'mock',fetcher,reader)).attempted,0);assert.deepEqual(calls,[]);
+  const outcome=await sendNewYearQueueBatchCore(db,uid,claim,line,stage.id,'mock',fetcher,reader,true,offerClock);assert.equal(outcome.attempted,1);assert.deepEqual(calls,['/v27.0/'+line+'/media','/v27.0/'+line+'/marketing_messages']);
+  const rows=await db.collection('whatsappBroadcastCampaigns/'+stage.id+'/recipients').get(),row=rows.docs[0].data();assert.equal(row.state,'accepted');assert.equal(row.providerMessageId,'wamid.sample');
+  assert.equal(await db.runTransaction(tx=>captureBroadcastProviderStatus(db,tx,accountId,line,{status:'delivered',id:'wamid.sample',recipient_id:'91'+row.mobile,biz_opaque_callback_data:'ww-broadcast:'+row.attemptId,timestamp:String(Math.floor(Date.now()/1000)),pricing:{category:'marketing_lite'}},Date.now())),true);
+  const after=await sendNewYearQueueBatchCore(db,uid,claim,line,stage.id,'mock',fetcher,reader,true,offerClock);assert.equal(after.attempted,0);assert.equal(calls.length,2);
+  // A delivered sample remains excluded from a new full-campaign review.
+  const full=await reviewNewYearQueueCore(db,uid,claim,line,{...i,mode:'all',sampleRecipientId:undefined,requestId:'fixture-full'},provider,reader,offerClock);assert.equal(full.state,'review_required');
+  const event=g.events.find(x=>x.id==='e'),physical={eventId:event.id,eventRevision:event.revision,sourceLocation:'Fixture paper',batchReference:'fixture-offer',captureStartDate:'2026-12-05',captureEndDate:'2026-12-13',exactScopeText:NEW_YEAR_ONE_TIME_SCOPE};
+  const f={...i,mode:'all',sampleRecipientId:undefined,requestId:'fixture-full-one-time',physicalSources:[physical]};
+  assert.equal((await listNewYearSampleCandidatesCore(db,uid,claim,line,{...f,mode:'sample',requestId:'fixture-second-sample'},provider,1,'',reader,offerClock)).state,'sample_already_attempted');
+  const fr=await reviewNewYearQueueCore(db,uid,claim,line,f,provider,reader,offerClock);assert.equal(fr.state,'new_year_campaign_review');assert.equal(fr.count,1);
+  const fs=await stageNewYearQueueCore(db,uid,claim,line,f,provider,{...fr,confirmed:true},reader,true,offerClock);
+  await approveNewYearQueueCore(db,uid,claim,line,fs.id,provider,{...fr,confirmed:true},reader,true,offerClock);
+  await db.doc('whatsappAdStops/'+hash(line+':916999999904')).set({stopped:true});
+  const held=await sendNewYearQueueBatchCore(db,uid,claim,line,fs.id,'mock',fetcher,reader,true,offerClock);assert.equal(held.attempted,0);
+  const stopped=(await db.collection('whatsappBroadcastCampaigns/'+fs.id+'/recipients').get()).docs[0];assert.equal(stopped.get('state'),'held');assert.equal(calls.filter(x=>x.endsWith('/marketing_messages')).length,1);
+  const {readCurrentNewYearOfferForBroadcast}=await import('../lib/customerStore/newYearStoreOffer.js');
+  assert.ok(await db.runTransaction(tx=>readCurrentNewYearOfferForBroadcast(db,tx,offerClock()),{readOnly:true}));
+  await db.doc('products/fixture-pulp').update({minimumOnlinePrice:651});
+  assert.equal(await db.runTransaction(tx=>readCurrentNewYearOfferForBroadcast(db,tx,offerClock()),{readOnly:true}),null);
+ }
+});
