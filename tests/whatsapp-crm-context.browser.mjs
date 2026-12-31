@@ -35,12 +35,13 @@ export const httpsCallable=(_f,name)=>async(payload)=>{
    return {data:{rows,complete:true,nextCursor:null,totalLeadRecords:visible.length,convertedLeadStatusRecords:0}};
  }
  if(name==='manageMyCrmAlerts'&&payload.action==='list')return {data:{rows:[],more:false}};
+ if(name==='readCrmReporting'&&payload.action==='leadStatuses')return {data:{rows:payload.leadIds.map(id=>({id,status:'unknown'}))}};
  if(name==='getWhatsAppCrmLeadContext'){
    const mode=window.__crmMode;
    if(mode==='slow') await new Promise(r=>{window.__releaseSlow=r;});
    if(mode==='error')throw Error('Synthetic network error');
    if(mode==='null'||window.__role==='denied'||payload.conversationId!==window.__conversations[0].id)return {data:{lead:null}};
-   return {data:{lead:{leadId:'lead0',stage:'follow_up',lastCallOutcome:'busy'}}};
+   return {data:{lead:{leadId:'lead0',stage:'follow_up',lastCallOutcome:'busy',...(window.__role==='cashier'?{}:{verifiedStatus:'won'})}}};
  }
  if(name==='manageWhatsAppSalesDesk'&&payload.action==='profile')throw Error('Synthetic profile identity unavailable');
  if(name==='manageWhatsAppInbox'){
@@ -72,7 +73,7 @@ async function page(width,role){
 async function choose(p,name,width){await p.locator('.conversation').filter({hasText:name}).click();if(width<=1050)await p.getByRole('button',{name:'Customer details',exact:true}).click();}
 async function back(p,width){if(width<=1050)await p.getByRole('button',{name:'Back to chat',exact:true}).click();if(width<=760)await p.getByRole('button',{name:'Back to conversations',exact:true}).click();}
 function card(p){return p.getByRole('region',{name:'CRM lead status'});}
-async function check(p){assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));assert.equal(await p.evaluate(()=>window.__directWrites||0),0);assert.ok(await p.evaluate(()=>window.__calls.every(c=>['getWhatsAppCrmLeadContext','manageWhatsAppInbox','manageWhatsAppTemplates'].includes(c.name)||c.name==='manageWhatsAppSalesDesk'&&c.payload.action==='profile'||c.name==='readCrmCallingQueuePage'&&['overdue','today','new'].includes(c.payload.tier)||c.name==='manageMyCrmAlerts'&&c.payload.action==='list')));}
+async function check(p){assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));assert.equal(await p.evaluate(()=>window.__directWrites||0),0);assert.ok(await p.evaluate(()=>window.__calls.every(c=>['getWhatsAppCrmLeadContext','manageWhatsAppInbox','manageWhatsAppTemplates'].includes(c.name)||c.name==='manageWhatsAppSalesDesk'&&c.payload.action==='profile'||c.name==='readCrmCallingQueuePage'&&['overdue','today','new'].includes(c.payload.tier)||c.name==='manageMyCrmAlerts'&&c.payload.action==='list'||c.name==='readCrmReporting'&&c.payload.action==='leadStatuses'&&c.payload.leadIds.length<=25)));}
 try{
  for(const width of (process.env.WA_CRM_CONTEXT_RACE_ONLY?[]:[320,390,768,1280])){
   const p=await page(width,'cashier');await choose(p,'First fixture',width);
@@ -82,12 +83,13 @@ try{
   await check(p);await card(p).getByRole('button',{name:'Open CRM lead'}).click();
   await p.getByRole('region',{name:'Lead details'}).waitFor();assert.ok(await p.getByRole('region',{name:'Lead details'}).getByRole('heading',{name:'Customer 01',exact:true}).isVisible());
   await check(p);await p.close();
+  const o=await page(width,'owner');await choose(o,'First fixture',width);await card(o).getByLabel('Lead status: Won',{exact:true}).waitFor();await check(o);await o.close();
   const d=await page(width,'denied');await choose(d,'First fixture',width);await card(d).getByText('CRM link unavailable',{exact:true}).waitFor();assert.equal(await card(d).getByRole('button',{name:'Open CRM lead'}).count(),0);
   await d.evaluate(()=>window.__crmMode='error');await card(d).getByRole('button',{name:'Refresh CRM lead'}).click();await card(d).getByText('CRM link could not be checked. Retry.').waitFor();
   await check(d);await d.close();console.log(width+'px allowed CRM navigation and denied/error no leak PASS');
  }
  const p=await page(1280,'telecaller');await p.evaluate(()=>window.__crmMode='slow');await choose(p,'First fixture',1280);await p.waitForFunction(()=>typeof window.__releaseSlow==='function');
- await p.evaluate(()=>window.__crmMode='good');await choose(p,'Second fixture',1280);await card(p).getByText('CRM link unavailable',{exact:true}).waitFor();await p.evaluate(()=>window.__releaseSlow());await p.waitForTimeout(100);assert.equal(await card(p).getByText('Busy',{exact:true}).count(),0);
+ await p.evaluate(()=>window.__crmMode='good');await choose(p,'Second fixture',1280);await card(p).getByText('CRM link unavailable',{exact:true}).waitFor();await p.evaluate(()=>window.__releaseSlow());await p.waitForTimeout(100);assert.equal(await card(p).getByText('Busy',{exact:true}).count(),0);assert.equal(await card(p).getByLabel('Lead status: Won',{exact:true}).count(),0);
  await p.evaluate(()=>window.__crmMode='good');await choose(p,'First fixture',1280);await card(p).getByText('Busy',{exact:true}).waitFor();
  await p.evaluate(()=>window.__switchAccount());await card(p).getByText('CRM link unavailable',{exact:true}).waitFor();assert.equal(await card(p).getByRole('button',{name:'Open CRM lead'}).count(),0);await check(p);await p.close();
  const r=await page(390,'telecaller');await choose(r,'First fixture',390);await card(r).getByText('Busy',{exact:true}).waitFor();await r.evaluate(()=>window.__reassignDuringRoute=true);await card(r).getByRole('button',{name:'Open CRM lead'}).click();await r.getByText('Linked CRM lead is no longer available.').waitFor();assert.equal(await r.getByRole('region',{name:'Lead details'}).count(),0);await check(r);await r.close();console.log('Rapid switch, account switch and reassignment during CRM fresh read PASS');
