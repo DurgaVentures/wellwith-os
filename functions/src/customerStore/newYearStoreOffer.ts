@@ -16,6 +16,13 @@ const offerDigest=(o:Omit<Offer,'digest'>)=>hash(['new-year-store-offer-v1',o]);
 const money=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)&&Math.round(v*100)/100===v?Math.round(v*100):0;
 function productOkay(p:DocumentSnapshot){const a=p.data();return a?.status==='active'&&a.sku==='pulp'&&money(a.mrp)===84900&&money(a.minimumOnlinePrice)>0&&money(a.minimumOnlinePrice)<=70000&&typeof a.name==='string'&&Number.isFinite(Number(a.gstRate??0))&&Number(a.gstRate??0)>=0&&Number(a.gstRate??0)<=100;}
 function validOffer(o:Offer|undefined,p:DocumentSnapshot){if(!o||o.schema!==1||o.enabled!==true||o.startsAtMs!==NEW_YEAR_START||o.endsAtMs!==NEW_YEAR_END||o.pricePaise!==70000||o.includeOneFreeNewYearGift!==true||!id(o.approvedBy)||p.id!==o.productId||rev(p)!==o.productRevision||!productOkay(p))return false;const {digest,...rest}=o;return digest===offerDigest(rest);}
+/** Same immutable product/offer verification, read-only and no customer credentials. */
+export async function readCurrentNewYearOfferForBroadcast(db:Firestore,tx:Transaction,now=Date.now()){
+ if(!newYearWindow(now))return null;
+ const [cfg,products]=await Promise.all([tx.get(db.doc(NEW_YEAR_CONFIG)),tx.get(db.collection('products').where('sku','==','pulp').limit(2))]);
+ const offer=cfg.data() as Offer|undefined;if(products.size!==1||!validOffer(offer,products.docs[0]))return null;
+ return {offer:offer!,product:products.docs[0]};
+}
 const lockPath=(kind:string,value:string)=>'customerStoreNewYearRedemptions/'+hash([NEW_YEAR_STORE_OFFER,kind,value]);
 function orderKey(customerId:string,phone:string){return 'ny27_'+hash([NEW_YEAR_STORE_OFFER,customerId,phone]).slice(0,30);}
 export async function manageNewYearOffer(db:Firestore,uid:string,input:Record<string,unknown>,now=Date.now()){
