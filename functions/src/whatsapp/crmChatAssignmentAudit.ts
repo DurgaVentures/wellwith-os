@@ -11,7 +11,7 @@ const mobile=(v:unknown):v is string=>typeof v==='string'&&/^[6-9]\d{9}$/.test(v
 const id=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&v!=='.'&&v!=='..'&&!/^__.*__$/.test(v);
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const timestamp=(v:unknown)=>v==null?null:v instanceof Timestamp?[v.seconds,v.nanoseconds]:undefined;
-export type AssignmentProjectionProposal={leadId:string;conversationId:string;mobileHash:string;assigneeUid:string;assigneeName:string;leadHistoryId:string|null;leadAssignedAt:number[]|null;leadAssignedName:string;profileRole:string;historyEvidence:{changedBy:string;changedAt:number[]|null}|null;chatBefore:{presentFields:string[];assignedToUid:string|null;assignedToName:string|null;assignedAt:null;crmAssignmentLeadId:string|null;crmAssignmentHistoryId:string|null}};
+export type AssignmentProjectionProposal={leadId:string;conversationId:string;mobileHash:string;assigneeUid:string;assigneeName:string;leadHistoryId:string|null;leadAssignedAt:number[]|null;leadAssignedName:string;profileRole:string;historyEvidence:{changedBy:string;changedAt:number[]|null}|null;chatBefore:{presentFields:string[];assignedToUid:string|null;assignedToName:string|null;assignedAt:null;staffAccessUid:string|null;crmAssignmentLeadId:string|null;crmAssignmentHistoryId:string|null}};
 /** Internal proposal records never cross the owner callable response. */
 export async function inspectCrmChatAssignmentDrift(db:Firestore,tx:Transaction,uid:string,role:string){
  const [actor,leads,chats]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(db.collection('leads').where('source','==','WhatsApp').limit(501)),tx.get(db.collection('whatsappConversations').limit(1001))]);
@@ -46,13 +46,13 @@ export async function inspectCrmChatAssignmentDrift(db:Firestore,tx:Transaction,
    const person=byUser.get(a),historyRaw=l.lastAssignmentHistoryId??'',leadAt=timestamp(l.assignedAt);
    const hold=(reason:keyof typeof repairHeld)=>{counts.projectionHeld++;repairHeld[reason]++;};
    if(!id(a)||leadAt===undefined||typeof (l.assignedTo??'')!=='string'||(!id(historyRaw)&&historyRaw!=='')){hold('invalidLeadAssignment');continue;}
-   if((c?.assignedToName??'')!==''||c?.assignedAt!=null||c?.crmAssignmentProjectionReceiptId!==undefined||c?.crmAssignmentHistoryId!==undefined&&c.crmAssignmentHistoryId!==historyRaw){hold('staleChatMetadata');continue;}
+   if((c?.staffAccessUid??'')!==''||(c?.assignedToName??'')!==''||c?.assignedAt!=null||c?.crmAssignmentProjectionReceiptId!==undefined||c?.crmAssignmentHistoryId!==undefined&&c.crmAssignmentHistoryId!==historyRaw){hold('staleChatMetadata');continue;}
    if(evidence.get('whatsappInvoicePermissionAssignments/'+cid)?.exists){hold('invoiceGrantReview');continue;}
    let historyEvidence:AssignmentProjectionProposal['historyEvidence']=null;
    if(historyRaw){const history=evidence.get('leads/'+d.id+'/assignmentHistory/'+historyRaw)?.data(),changedAt=timestamp(history?.changedAt);if(!history||history.newAssignedToUid!==a||!id(history.changedBy)||(changedAt===undefined||changedAt===null)){hold('assignmentHistoryReview');continue;}historyEvidence={changedBy:history.changedBy,changedAt};}
    const name=String(l.assignedTo||person?.displayName||person?.name||'').trim().slice(0,200);
    if(!name){hold('invalidLeadAssignment');continue;}
-   proposals.push({leadId:d.id,conversationId:cid,mobileHash:hash(n),assigneeUid:a,assigneeName:name,leadHistoryId:historyRaw||null,leadAssignedAt:leadAt,leadAssignedName:String(l.assignedTo??''),profileRole:String(person?.role??''),historyEvidence,chatBefore:{presentFields:['assignedToUid','assignedToName','assignedAt','crmAssignmentLeadId','crmAssignmentHistoryId'].filter(k=>Object.hasOwn(c??{},k)),assignedToUid:c?.assignedToUid??null,assignedToName:c?.assignedToName??null,assignedAt:null,crmAssignmentLeadId:c?.crmAssignmentLeadId??null,crmAssignmentHistoryId:c?.crmAssignmentHistoryId??null}});
+   proposals.push({leadId:d.id,conversationId:cid,mobileHash:hash(n),assigneeUid:a,assigneeName:name,leadHistoryId:historyRaw||null,leadAssignedAt:leadAt,leadAssignedName:String(l.assignedTo??''),profileRole:String(person?.role??''),historyEvidence,chatBefore:{presentFields:['assignedToUid','assignedToName','assignedAt','staffAccessUid','crmAssignmentLeadId','crmAssignmentHistoryId'].filter(k=>Object.hasOwn(c??{},k)),assignedToUid:c?.assignedToUid??null,assignedToName:c?.assignedToName??null,assignedAt:null,staffAccessUid:c?.staffAccessUid??null,crmAssignmentLeadId:c?.crmAssignmentLeadId??null,crmAssignmentHistoryId:c?.crmAssignmentHistoryId??null}});
    counts.safeProjectionCount++;
   }else if(b&&!a)counts.chatAssignedLeadUnassigned++;else counts.conflictingAssigned++;
  }

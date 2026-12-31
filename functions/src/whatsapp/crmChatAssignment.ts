@@ -14,11 +14,11 @@ export async function inspectLinkedChatAssignment(db:Firestore,tx:Transaction,le
  const cid=lead.whatsappConversationId,mobile=lead.mobile;if(!hex(cid)||typeof mobile!=='string'||!/^\d{10}$/.test(mobile))throw held();
  const ref=db.doc('whatsappConversations/'+cid),[chat,link]=await Promise.all([tx.get(ref),tx.get(db.doc('whatsappWorkflowLeadLinks/'+hash(mobile)))]);
  const c=chat.data(),owner=c?.assignedToUid??'';
- if(!exactAssignmentChat(cid,c,mobile)||!link.exists||link.get('leadId')!==leadId||typeof owner!=='string'||owner!==''&&owner!==previousUid||c?.crmAssignmentLeadId!==undefined&&c.crmAssignmentLeadId!==leadId)throw held();
+ if(!exactAssignmentChat(cid,c,mobile)||!link.exists||link.get('leadId')!==leadId||typeof owner!=='string'||(c?.staffAccessUid??'')!==''&&c?.staffAccessUid!==owner||owner!==''&&owner!==previousUid||c?.crmAssignmentLeadId!==undefined&&c.crmAssignmentLeadId!==leadId)throw held();
  return {ref,leadId};
 }
 export function writeChatAssignment(tx:Transaction,projection:ChatProjection|null,uid:string,name:string,historyId:string,stamp:FieldValue){
- if(!projection)return;tx.update(projection.ref,{assignedToUid:uid,assignedToName:name,assignedAt:stamp,crmAssignmentLeadId:projection.leadId,crmAssignmentHistoryId:historyId});
+ if(!projection)return;tx.update(projection.ref,{assignedToUid:uid,staffAccessUid:uid,assignedToName:name,assignedAt:stamp,crmAssignmentLeadId:projection.leadId,crmAssignmentHistoryId:historyId});
 }
 /** Existing chat assign is still used for an invoice-specific grant, but must
  * never create a divergent CRM assignment. Transfers use the canonical CRM

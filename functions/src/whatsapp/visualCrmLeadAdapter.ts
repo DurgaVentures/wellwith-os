@@ -4,7 +4,7 @@ import {inspectIdentity,createWhatsAppCrmLead,runtimePath} from './crmLeadWorkfl
 import {CRM_AUTOMATION_SETTINGS,crmAutomationConfig} from '../crm/crmAutomationConfig.js';
 import {indiaAttendanceClock} from '../hr/attendanceSites.js';
 import {selectVisualRosterCaller} from './visualCallerRosterRouting.js';
-import {parseCallerRoster} from '../crm/crmCallerRoster.js';
+import {parseCallerRoster,activeCallerRole} from '../crm/crmCallerRoster.js';
 import {exactAssignmentChat,writeChatAssignment} from './crmChatAssignment.js';
 import {PRESENT_ROUTING_MODE,type PresentRoutingDecision} from './attendanceRouting.js';
 
@@ -46,11 +46,13 @@ export async function executeVisualCrmNodesInTransaction(db:Firestore,tx:Firebas
  }
  const settings=(await tx.get(db.doc(CRM_AUTOMATION_SETTINGS))).data(),customer=identity.customer,roster=parseCallerRoster(settings?.callerRoster);
  if(!exactAssignmentChat(conversationId,c,mobile)||c.crmAssignmentLeadId!==undefined||typeof (c.assignedToUid??'')!=='string')return writeRun('identity_review_required','','','existing_chat_assignment_review');
- const inheritedUid=String(c.assignedToUid??'');let inherited:PresentRoutingDecision|undefined;
+ const inheritedUid=String(c.assignedToUid??'');let inherited:PresentRoutingDecision|undefined,inheritedStaffAccess=false;
+ if((c.staffAccessUid??'')!==''&&c.staffAccessUid!==inheritedUid)return writeRun('identity_review_required','','','existing_chat_assignment_review');
  if(inheritedUid){
   if(inheritedUid.length>150||inheritedUid.includes('/')||inheritedUid==='.'||inheritedUid==='..'||/^__.*__$/.test(inheritedUid))return writeRun('identity_review_required','','','existing_chat_assignment_review');
   const person=(await tx.get(db.doc('users/'+inheritedUid))).data();
   if(person?.status!=='active'||!['owner','super_admin','manager','marketing','cashier','telecaller'].includes(person.role))return writeRun('identity_review_required','','','existing_chat_assignment_review');
+  inheritedStaffAccess=activeCallerRole(person);
   inherited={day:indiaAttendanceClock().date,uid:inheritedUid,name:String(c.assignedToName||person.displayName||person.name||'Staff').slice(0,200),reason:'assigned'};
  }
  const name=String(customer?.[1]?.name||c.customerName||'WhatsApp enquiry').trim().slice(0,200)||'WhatsApp enquiry';
@@ -66,7 +68,7 @@ export async function executeVisualCrmNodesInTransaction(db:Firestore,tx:Firebas
    if(final?.uid!==inherited.uid)throw Error('Existing chat assignment day changed. Retry.');
    const stamp=FieldValue.serverTimestamp();
    tx.update(db.doc('leads/'+lead.leadId),{lastAssignmentHistoryId:runRef.id});
-   tx.update(conv.ref,{crmAssignmentLeadId:lead.leadId,crmAssignmentHistoryId:runRef.id,...(!c.assignedToName?{assignedToName:inherited.name}:{})});
+   tx.update(conv.ref,{crmAssignmentLeadId:lead.leadId,crmAssignmentHistoryId:runRef.id,...(inheritedStaffAccess?{staffAccessUid:inherited.uid}:{}),...(!c.assignedToName?{assignedToName:inherited.name}:{})});
    tx.create(db.doc('leads/'+lead.leadId+'/assignmentHistory/'+runRef.id),{previousAssignedToUid:'',previousAssignedTo:'',newAssignedToUid:inherited.uid,newAssignedTo:inherited.name,reason:'Preserved existing WhatsApp conversation assignment',changedBy:actorUid,changedByName:String(owner.data()?.displayName||owner.data()?.name||'Workflow owner').slice(0,200),changedAt:stamp});
   }else if(final?.uid){
    tx.update(stateRef,{routingCursorDay:final.day,routingCursorUid:final.uid});

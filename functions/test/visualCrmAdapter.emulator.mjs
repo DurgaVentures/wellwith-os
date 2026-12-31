@@ -33,7 +33,7 @@ test('signed event creates one assigned lead and exact 60-minute follow-up with 
  assert.equal((await processIncomingCrmLead(db,i.conversationId,i.messageId,phone)).result,'ignored');
  const out=await Promise.all([run(i),run(i)]);assert.equal(out.filter(x=>x.replayed).length,1);
  const [doc]=await lead('9100000011');assert.equal((await lead('9100000011')).length,1);
- assert.equal(doc.get('assignedToUid'),'caller');const chat=await db.doc('whatsappConversations/'+i.conversationId).get();assert.equal(chat.get('assignedToUid'),'caller');assert.equal(chat.get('crmAssignmentLeadId'),doc.id);assert.equal(chat.get('crmAssignmentHistoryId'),doc.get('lastAssignmentHistoryId'));assert.equal(doc.get('nextFollowUpAt').toMillis(),i.eventAtMs+3600000);assert.equal(doc.get('followUpPrecision'),'minute');assert.equal((await doc.ref.collection('assignmentHistory').get()).size,1);
+ assert.equal(doc.get('assignedToUid'),'caller');const chat=await db.doc('whatsappConversations/'+i.conversationId).get();assert.equal(chat.get('assignedToUid'),'caller');assert.equal(chat.get('staffAccessUid'),'caller');assert.equal(chat.get('crmAssignmentLeadId'),doc.id);assert.equal(chat.get('crmAssignmentHistoryId'),doc.get('lastAssignmentHistoryId'));assert.equal(doc.get('nextFollowUpAt').toMillis(),i.eventAtMs+3600000);assert.equal(doc.get('followUpPrecision'),'minute');assert.equal((await doc.ref.collection('assignmentHistory').get()).size,1);
  const receipt=await db.doc('whatsappWorkflowRuns/'+hash(i.conversationId+':'+i.messageId)).get();assert.equal(receipt.get('visualRunId'),i.runId);assert.equal(receipt.get('leadId'),doc.id);assert.equal((await db.doc(runtimePath).get()).get('enabled'),false);
 });
 test('unsigned event, invalid owner, wrong duration, and enabled legacy do not write',async()=>{
@@ -68,7 +68,7 @@ test('selected cashier, owner and Super Admin rotate strictly with one shared cu
   await db.doc('staffShiftSessions/'+uid+'_'+suffix).set({date:day,staffUid:uid,employeeId:uid,status:'checked_in',checkInAt:Timestamp.now(),checkInSite:{siteId:site}});
  }
  const selected=(b=true,a=true,c=true)=>[{uid:'a-cashier',available:a,allowExhibition:false},{uid:'b-owner',available:b,allowExhibition:false},{uid:'c-admin',available:c,allowExhibition:false}];
- let n=20;const next=async()=>{const mobile='91000000'+String(n++).padStart(2,'0'),i=await inbound(mobile),r=await run(i),[l]=await lead(mobile),chat=(await db.doc('whatsappConversations/'+i.conversationId).get()).data();assert.ok(l);assert.equal(chat?.assignedToUid??'',l.get('assignedToUid')??'');return {uid:l.get('assignedToUid'),result:r.result,history:l.get('lastAssignmentHistoryId')};};
+ let n=20;const next=async()=>{const mobile='91000000'+String(n++).padStart(2,'0'),i=await inbound(mobile),r=await run(i),[l]=await lead(mobile),chat=(await db.doc('whatsappConversations/'+i.conversationId).get()).data();assert.ok(l);assert.equal(chat?.assignedToUid??'',l.get('assignedToUid')??'');assert.equal(chat?.staffAccessUid??'',l.get('assignedToUid')??'');return {uid:l.get('assignedToUid'),result:r.result,history:l.get('lastAssignmentHistoryId')};};
  await db.doc(runtimePath).update({routingCursorDay:day,routingCursorUid:''});
  await db.doc(rosterPath).set({callerRoster:selected(),roundRobinWorkloadEnabled:true});
  // b-owner is punched at exhibition but not explicitly allowed, so alternate.
@@ -93,7 +93,7 @@ test('new canonical lead inherits exact existing active chat owner, no cursor ad
  const prior=(await db.doc(runtimePath).get()).data();
  const r=await run(i);assert.equal(r.result,'created_assigned');const [l]=await lead('9100000091'),chat=await db.doc('whatsappConversations/'+i.conversationId).get();
  assert.equal(l.get('assignedToUid'),'manual-owner');assert.equal(l.get('assignmentSource'),undefined);assert.equal(l.get('nextFollowUpAt').toMillis(),i.eventAtMs+3600000);
- assert.equal(chat.get('assignedToUid'),'manual-owner');assert.equal(chat.get('assignedAt').toMillis(),stamp.toMillis());assert.equal(chat.get('crmAssignmentLeadId'),l.id);assert.equal(chat.get('crmAssignmentHistoryId'),l.get('lastAssignmentHistoryId'));
+ assert.equal(chat.get('assignedToUid'),'manual-owner');assert.equal(chat.get('staffAccessUid'),'manual-owner');assert.equal(chat.get('assignedAt').toMillis(),stamp.toMillis());assert.equal(chat.get('crmAssignmentLeadId'),l.id);assert.equal(chat.get('crmAssignmentHistoryId'),l.get('lastAssignmentHistoryId'));
  assert.equal((await l.ref.collection('assignmentHistory').get()).size,1);assert.deepEqual((await db.doc(runtimePath).get()).data(),prior);
  assert.equal((await run(i)).replayed,true);assert.equal((await l.ref.collection('assignmentHistory').get()).size,1);
 });
