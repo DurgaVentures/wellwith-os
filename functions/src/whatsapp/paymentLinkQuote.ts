@@ -26,7 +26,8 @@ export function linkRecipientAddress(a:ConfirmedAddress):Recipient{
  return failLink('Confirm the complete delivery address.');
 }
 export type LinkQuoteInput={accountId:string;phoneNumberId:string;waId:string;conversationId:string;leadId:string;customerId:string;productId:string;sku:'pulp';quantity:1;address:ConfirmedAddress};
-export async function readLinkIdentity(db:Firestore,tx:Transaction,c:LinkQuoteInput){
+export type LinkIdentityInput=Pick<LinkQuoteInput,'accountId'|'phoneNumberId'|'waId'|'conversationId'|'leadId'|'customerId'>;
+export async function readLinkIdentity(db:Firestore,tx:Transaction,c:LinkIdentityInput){
  const n=c.waId.slice(-10),customer=db.doc('customers/'+c.customerId),lead=db.doc('leads/'+c.leadId),conv=db.doc('whatsappConversations/'+c.conversationId);
  const [cust,l,v,link,directory,otherLeads,credentials,credential]=await Promise.all([
   tx.get(customer),tx.get(lead),tx.get(conv),tx.get(db.doc('whatsappWorkflowLeadLinks/'+hash(n))),
