@@ -18,7 +18,9 @@
     "scripts/functions-deploy-reviewed-scope.json",
     "src/modules/whatsapp/AutomationWorkflowStudio.svelte",
     "tests/functions-deploy-serial.test.mjs",
-    "tests/visual-checkout-config-review-scope.test.mjs"
+    "tests/mm-owner-pilot-scope.test.mjs",
+    "tests/visual-checkout-config-review-scope.test.mjs",
+    "tests/visual-owner-pilot-scope.test.mjs"
   ],
   "blobs": {
     "functions/src/whatsapp/automationWorkflowPublication.ts": "b10c5dcbe2da030ca3b625022d0787eeb8e6cfb6",
@@ -30,8 +32,10 @@
     "tests/visual-checkout-config-review-scope.test.mjs": "129cab7c3eda2d02ce5553dfbb4d04fb6e759383",
     ".github/workflows/visual-checkout-config-review-validation.yml": "7ea0504f1e606c06cb79a7bc1b6fa40cc8ca5910",
     "docs/visual-checkout-configuration-review.md": "308a60b8c806c5cc07a01406281d79c43f392635",
-    "scripts/deploy-functions-serial.mjs": "ec7767baec2e481aa48be322b659d473d95c3b1e",
-    "tests/functions-deploy-serial.test.mjs": "4e3321add795b13cfdf37303d039b66c84a64bc5"
+    "scripts/deploy-functions-serial.mjs": "dd9d88987b216e88ed5b49662881329527e31151",
+    "tests/functions-deploy-serial.test.mjs": "4e3321add795b13cfdf37303d039b66c84a64bc5",
+    "tests/mm-owner-pilot-scope.test.mjs": "a72bb854cc6380319903e96a49e1a794e5069546",
+    "tests/visual-owner-pilot-scope.test.mjs": "abb780f9e7b3f6b0f00e7754c753073d4f9206c1"
   },
   "unchangedBlobs": {
     "functions/src/index.ts": "f7e84e19a6658492e75addc45b9fb7d257cf2337",
