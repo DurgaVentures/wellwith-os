@@ -1,0 +1,20 @@
+name: Isolated New Year discovery product and cart browser
+on:
+  push:
+    branches: [dot/validation-new-year-offer-discovery]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/customer-store-new-year.browser.mjs
+      - run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/customer-store-responsive.browser.mjs
