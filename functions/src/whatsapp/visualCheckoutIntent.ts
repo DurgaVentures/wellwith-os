@@ -1,3 +1,4 @@
+import {readVisualCheckoutCommitLock,writeVisualCheckoutCommitLock} from './visualCheckoutOpenIntent.js';
 import {enqueueVisualCheckoutAcknowledgement} from './visualCheckoutAcknowledgement.js';
 /** Product-neutral prepaid checkout. Production mutation requires the exact
  * current customer activation, signed confirmation and independently reviewed
@@ -21,7 +22,7 @@ const wamid=(v:unknown):v is string=>typeof v==='string'&&/^wamid\.[A-Za-z0-9._=
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(v);
 type Scope={accountId:string;phoneNumberId:string};
 export type VisualCheckoutProvider={create(e:LinkExpected):Promise<unknown>;recover(reference:string):Promise<unknown>;send(input:{scope:Scope;waId:string;url:string;totalPaise:number}):Promise<unknown>;link(id:string):Promise<unknown>;payment(id:string):Promise<unknown>;order(id:string):Promise<unknown>};
-type Intent={schema:1;reference:string;fingerprint:string;confirmation:VisualCheckoutConfirmation;quote:VisualCheckoutQuote;quoteInput:VisualCheckoutQuoteInput;merchantAccountId:string;providerProofDigest:string;keyBindingDigest?:string;customerActivation?:CustomerCheckoutActivation;adoptionProof?:VisualAdoptionProof;expiresAtMs:number;state:string;linkId?:string;url?:string;sendWamidHash?:string;paymentId?:string;gatewayOrderId?:string};
+type Intent={schema:1;reference:string;fingerprint:string;confirmation:VisualCheckoutConfirmation;quote:VisualCheckoutQuote;quoteInput:VisualCheckoutQuoteInput;merchantAccountId:string;providerProofDigest:string;keyBindingDigest?:string;customerActivation?:CustomerCheckoutActivation;adoptionProof?:VisualAdoptionProof;expiresAtMs:number;expiryPolicy?:'customer_6h_v1';state:string;linkId?:string;url?:string;sendWamidHash?:string;paymentId?:string;gatewayOrderId?:string};
 let demo:Firestore|undefined;
 export function visualCheckoutDemoDb(){
  if(process.env.GCLOUD_PROJECT!=='demo-wa-visual-checkout'||process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:18571')failLink('Visual checkout mutations require the isolated emulator.');
@@ -51,7 +52,7 @@ export function assertVisualCheckoutMutationDb(db:Firestore,c:VisualCheckoutConf
  assertVisualCheckoutDemoDb(db);
 }
 export const visualCheckoutKeyBindingDigest=(keyId:string)=>(/^rzp_live_[A-Za-z0-9]{4,80}$/.test(keyId)?hash('owner-inr1-key-v1:'+keyId):null);
-const intentFingerprint=(c:VisualCheckoutConfirmation,q:VisualCheckoutQuote,merchant:string,proof:string,adoption?:VisualAdoptionProof,activation?:CustomerCheckoutActivation,keyDigest?:string)=>checkoutDigest(['visual-checkout-intent-v1',c,q.quoteDigest,merchant,proof,adoption??null,...(activation?[activation,keyDigest??null]:[])]);
+const intentFingerprint=(c:VisualCheckoutConfirmation,q:VisualCheckoutQuote,merchant:string,proof:string,adoption?:VisualAdoptionProof,activation?:CustomerCheckoutActivation,keyDigest?:string,expiry?:{policy:'customer_6h_v1';at:number})=>checkoutDigest(['visual-checkout-intent-v1',c,q.quoteDigest,merchant,proof,adoption??null,...(activation?[activation,keyDigest??null]:[]),...(expiry?[expiry]:[])]);
 function validCustomerIntent(p:Intent){
  if(p.confirmation.executionScope!==CUSTOMER_CHECKOUT_EXECUTION_SCOPE)return p.customerActivation===undefined&&p.keyBindingDigest===undefined;
  const a=p.customerActivation;
@@ -70,12 +71,14 @@ export async function reserveVisualCheckoutInTransaction(db:Firestore,tx:Transac
  assertVisualCheckoutMutationDb(db,c);if(!validVisualCheckoutConfirmation(c))failLink('Invalid checkout confirmation.');
  const reference=visualCheckoutLinkReference(confirmationDigest(c)),ref=db.doc(INTENTS+'/'+reference),prior=await tx.get(ref);
  if(prior.exists){const p=prior.data() as Intent;if(!intentOkay(p,reference)||!eq(p.confirmation,c))failLink('Checkout confirmation conflict.');return {reference,state:p.state,replayed:true};}
- const a0=await inspectVisualCheckoutConfirmation(db,tx,c,now,'prepaid',auth),a={...a0,...(a0.customerActivation?{customerActivation:canonicalActivation(a0.customerActivation)}:{})},fingerprint=intentFingerprint(c,a.quote,a.merchantAccountId,a.providerProofDigest,a.adoptionProof,a.customerActivation,a.keyBindingDigest),expiresAtMs=Math.floor((c.eventAtMs+30*60000)/1000)*1000;
+ const live=c.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE,lock=live?await readVisualCheckoutCommitLock(db,tx,c):null;
+ if(live&&!lock)failLink('A prior checkout is pending or requires review.');
+ const a0=await inspectVisualCheckoutConfirmation(db,tx,c,now,'prepaid',auth),a={...a0,...(a0.customerActivation?{customerActivation:canonicalActivation(a0.customerActivation)}:{})},expiresAtMs=Math.floor((c.eventAtMs+(live?360:30)*60000)/1000)*1000,expiry=live?{policy:'customer_6h_v1' as const,at:expiresAtMs}:undefined,fingerprint=intentFingerprint(c,a.quote,a.merchantAccountId,a.providerProofDigest,a.adoptionProof,a.customerActivation,a.keyBindingDigest,expiry);
  if(expiresAtMs<=now+300000)failLink('Checkout confirmation expires too soon.');
- tx.create(ref,{schema:1,reference,fingerprint,confirmation:c,...a,expiresAtMs,state:'prepared',createdAt:FieldValue.serverTimestamp()});return {reference,state:'prepared',replayed:false};
+ tx.create(ref,{schema:1,reference,fingerprint,confirmation:c,...a,expiresAtMs,...(expiry?{expiryPolicy:expiry.policy}:{}),state:'prepared',createdAt:FieldValue.serverTimestamp()});if(lock)writeVisualCheckoutCommitLock(tx,lock,{mode:'prepaid',reference,confirmationDigest:confirmationDigest(c)});return {reference,state:'prepared',replayed:false};
 }
-function expected(p:Intent):LinkExpected{return {reference:p.reference,totalPaise:p.quote.totalPaise,createdAtMs:p.confirmation.eventAtMs,expiresAtMs:p.expiresAtMs,...(p.linkId?{linkId:p.linkId}:{})};}
-function intentOkay(p:Intent|undefined,reference:string){return p&&p.schema===1&&p.reference===reference&&validVisualCheckoutConfirmation(p.confirmation)&&p.reference===visualCheckoutLinkReference(confirmationDigest(p.confirmation))&&(p.adoptionProof?validAdoptionProof(p.confirmation,p.adoptionProof):p.quote?.quoteDigest===p.confirmation.quoteDigest)&&verifyVisualCheckoutQuoteDigest(p.quote)&&validCustomerIntent(p)&&p.fingerprint===intentFingerprint(p.confirmation,p.quote,p.merchantAccountId,p.providerProofDigest,p.adoptionProof,p.customerActivation,p.keyBindingDigest);}
+function expected(p:Intent):LinkExpected&{expiryPolicy?:'customer_6h_v1'}{return {reference:p.reference,totalPaise:p.quote.totalPaise,createdAtMs:p.confirmation.eventAtMs,expiresAtMs:p.expiresAtMs,...(p.expiryPolicy?{expiryPolicy:p.expiryPolicy}:{}),...(p.linkId?{linkId:p.linkId}:{})};}
+function intentOkay(p:Intent|undefined,reference:string){return p&&p.schema===1&&p.reference===reference&&validVisualCheckoutConfirmation(p.confirmation)&&p.reference===visualCheckoutLinkReference(confirmationDigest(p.confirmation))&&(p.adoptionProof?validAdoptionProof(p.confirmation,p.adoptionProof):p.quote?.quoteDigest===p.confirmation.quoteDigest)&&verifyVisualCheckoutQuoteDigest(p.quote)&&validCustomerIntent(p)&&((p.expiryPolicy===undefined&&pos(p.expiresAtMs)&&p.expiresAtMs>p.confirmation.eventAtMs&&p.expiresAtMs-p.confirmation.eventAtMs<=60*60000)||(p.expiryPolicy==='customer_6h_v1'&&p.confirmation.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE&&p.expiresAtMs===Math.floor((p.confirmation.eventAtMs+360*60000)/1000)*1000))&&p.fingerprint===intentFingerprint(p.confirmation,p.quote,p.merchantAccountId,p.providerProofDigest,p.adoptionProof,p.customerActivation,p.keyBindingDigest,p.expiryPolicy?{policy:p.expiryPolicy,at:p.expiresAtMs}:undefined);}
 async function verifyCurrent(db:Firestore,tx:Transaction,p:Intent,now:number,auth:PrivateOwnerAuthReader){
  if(now>=p.expiresAtMs-300000)failLink('Checkout link expired.');
  const fresh=await inspectVisualCheckoutConfirmation(db,tx,p.confirmation,now,'prepaid',auth);if(!eq(fresh.quote,p.quote)||!eq(fresh.quoteInput,p.quoteInput)||fresh.providerProofDigest!==p.providerProofDigest||fresh.merchantAccountId!==p.merchantAccountId||!eq(fresh.adoptionProof??null,p.adoptionProof??null)||!eq(fresh.customerActivation?canonicalActivation(fresh.customerActivation):null,p.customerActivation??null)||fresh.keyBindingDigest!==p.keyBindingDigest)failLink('Checkout review changed.');
