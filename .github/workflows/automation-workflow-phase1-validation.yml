@@ -6,6 +6,7 @@ on:
       - 'functions/src/whatsapp/automation*'
       - 'src/modules/whatsapp/Automation*'
       - 'tests/automation-workflow-*.browser.mjs'
+      - 'tests/workflow-editor-stability.browser.mjs'
       - 'functions/test/automationWorkflow*'
       - 'firestore.indexes.json'
       - 'package-lock.json'
@@ -36,3 +37,4 @@ jobs:
           node tests/automation-workflow-phase1.browser.mjs
           node tests/automation-workflow-phase11.browser.mjs
           node tests/automation-workflow-management.browser.mjs
+          node tests/workflow-editor-stability.browser.mjs
