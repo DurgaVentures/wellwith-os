@@ -1,3 +1,4 @@
+import {inspectSignedOwnerChallenge,writeSignedOwnerChallenge,isOwnerSignedChallengeText,OWNER_SIGNED_CHALLENGE_RELEASE_ENABLED} from './ownerSignedChallenge.js';
 import {readAutomationControl,automationEventAllowed} from './conversationAutomationControl.js';
 import {validSignature} from './whatsappWebhookSignature.js';
 export {validSignature} from './whatsappWebhookSignature.js';
@@ -14,6 +15,8 @@ import {inspectSignedCtwa,writeSignedCtwa} from './ctwaPrepaidRuntime.js';
 import {inspectOwnerPaymentPilotInbound,writeOwnerPaymentPilotInbound} from './ownerPaymentPilot.js';
 import { captureInvoiceProviderStatus } from './invoiceProviderStatus.js';
 import {captureBroadcastProviderStatus} from './exhibitionBroadcastRepository.js';
+import {captureMarketingPilotStatus} from './marketingMessagesOwnerPilotRepository.js';
+import {MM_OWNER_PILOT_RECONCILE_ENABLED} from './marketingMessagesOwnerPilot.js';
 import {BROADCAST_RUNTIME_ENABLED} from './exhibitionBroadcastModel.js';
 import {LINEAR_KEYWORD_EXECUTION_ENABLED,inspectSignedLinearInbound,writeSignedLinearInbound,linearInboundClaimedByOther,type LinearScope} from './linearWorkflowRuntime.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
@@ -58,17 +61,20 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
     ]);
     if (existingMessage.exists) return false;
     const automation=await readAutomationControl(db,transaction,conversationId),automationAllowed=automationEventAllowed(automation,messageAt.toMillis());
-    const ownerPilot=await inspectOwnerPaymentPilotInbound(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,conversationId,messageId,wamid,message,atMs:messageAt.toMillis(),now:Date.now()});
-    const orderConsent=ownerPilot?null:await inspectReleasedOrderServiceInbound(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,messageId,conversationId,message,now:Date.now()},{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId});
+    const challengeCandidate=OWNER_SIGNED_CHALLENGE_RELEASE_ENABLED&&!!linearSignedScope&&isOwnerSignedChallengeText(message);
+    const ownerChallenge=challengeCandidate&&linearSignedScope?await inspectSignedOwnerChallenge(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,now:Date.now(),claimedByOther:false}):null;
+    const challengeCommand=!!ownerChallenge;
+    const ownerPilot=challengeCommand?null:await inspectOwnerPaymentPilotInbound(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,conversationId,messageId,wamid,message,atMs:messageAt.toMillis(),now:Date.now()});
+    const orderConsent=challengeCommand||ownerPilot?null:await inspectReleasedOrderServiceInbound(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,messageId,conversationId,message,now:Date.now()},{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId});
     const orderControl=isOrderServicePermissionInbound(message)||isOrderServiceSpecificWithdrawal(message);
     // Existing order/CTWA evidence has priority over a private graph test.
-    const ctwa=ownerPilot||orderConsent?.kind==='grant'||orderControl?null:await inspectSignedCtwa(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),now:Date.now()});
-    const graphPilot=linearSignedScope?await inspectSignedPrivateGraphInbound(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),now:Date.now(),automationAllowed,claimedByOther:!!ownerPilot||!!orderConsent||orderControl||ctwa?.kind==='tracked'}):null;
+    const ctwa=challengeCommand||ownerPilot||orderConsent?.kind==='grant'||orderControl?null:await inspectSignedCtwa(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),now:Date.now()});
+    const graphPilot=!challengeCommand&&linearSignedScope?await inspectSignedPrivateGraphInbound(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),now:Date.now(),automationAllowed,claimedByOther:!!ownerPilot||!!orderConsent||orderControl||ctwa?.kind==='tracked'}):null;
     const graphPrivate=graphPilot?.kind==='private'||graphPilot?.kind==='private_held';
 
-    const linear=linearSignedScope?await inspectSignedLinearInbound(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),claimedByOther:!automationAllowed||graphPrivate||orderControl||!!orderConsent||linearInboundClaimedByOther(ownerPilot,ctwa),now:Date.now()}):null;
+    const linear=!challengeCommand&&linearSignedScope?await inspectSignedLinearInbound(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),claimedByOther:!automationAllowed||graphPrivate||orderControl||!!orderConsent||linearInboundClaimedByOther(ownerPilot,ctwa),now:Date.now()}):null;
 
-    const visual=VISUAL_SIGNED_PLANNING_ENABLED&&linearSignedScope?await inspectSignedVisualInbound(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),claimedByOther:graphPrivate||orderControl||!!orderConsent||linearInboundClaimedByOther(ownerPilot,ctwa)||!!linear?.writes.some(w=>w.path.startsWith('whatsappLinearWorkflowOutbox/')),now:Date.now()}):null;
+    const visual=!challengeCommand&&VISUAL_SIGNED_PLANNING_ENABLED&&linearSignedScope?await inspectSignedVisualInbound(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,conversation:conversation.data(),claimedByOther:graphPrivate||orderControl||!!orderConsent||linearInboundClaimedByOther(ownerPilot,ctwa)||!!linear?.writes.some(w=>w.path.startsWith('whatsappLinearWorkflowOutbox/')),now:Date.now()}):null;
 
     // Only the explicit permission text or exact withdrawal command needs the
     // server-only config read. Missing config is disabled. This is evidence
@@ -84,6 +90,7 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
       }
     }
 
+    if(ownerChallenge)writeSignedOwnerChallenge(db,transaction,ownerChallenge);
     if(ctwa)writeSignedCtwa(db,transaction,ctwa);
     const ctwaTracked=ctwa?.kind==='tracked'?ctwa:null;
     if(ownerPilot&&automationAllowed)writeOwnerPaymentPilotInbound(db,transaction,ownerPilot);
@@ -95,7 +102,9 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
       wamid,
       direction: 'inbound',
       type: String(message.type ?? 'unknown'),
-      content,automationControlRevision:automation.revision,...(!automationAllowed?{automationSuppressed:true}:{}),
+      content,automationControlRevision:automation.revision,...(!automationAllowed||challengeCommand?{automationSuppressed:true}:{}),
+      ...(ownerChallenge?{ownerSignedChallengeId:ownerChallenge.challengeId}:{}),
+      ...(challengeCommand?{ownerVerificationCommand:true}:{}),
       ...(ctwaTracked?{adInquiryEvidenceId:messageId}:{}),
       ...(ownerPilot?{ownerPaymentPilotEvidenceId:messageId}:{}),
       ...(orderConsentId?{orderServiceConsentEvidenceId:orderConsentId}:{}),
@@ -186,6 +195,7 @@ export async function storeMessageStatus(phoneNumberId: string, status: Record<s
 
   // Broadcast projection uses its own signed transaction; invoice status and inbox
   // transaction remain unchanged. Disabled until independently approved release.
+  if(MM_OWNER_PILOT_RECONCILE_ENABLED&&signedAccountId===WHATSAPP_BUSINESS_ACCOUNT_ID&&linearPhone.value().trim()===phoneNumberId&&typeof status.biz_opaque_callback_data==='string'&&status.biz_opaque_callback_data.startsWith('ww-mm-owner:'))await db.runTransaction(tx=>captureMarketingPilotStatus(db,tx,signedAccountId,phoneNumberId,status));
   if(BROADCAST_RUNTIME_ENABLED && typeof signedAccountId==='string')await db.runTransaction(tx=>captureBroadcastProviderStatus(db,tx,signedAccountId,phoneNumberId,status));
   if(VISUAL_SIGNED_RECONCILIATION_ENABLED&&linearPhone.value().trim()===phoneNumberId)await db.runTransaction(tx=>captureVisualSignedProviderStatus(db,tx,signedAccountId,phoneNumberId,status));
   await db.runTransaction(async transaction => {
@@ -282,7 +292,7 @@ export const whatsappWebhook = onRequest(
           if (Array.isArray(value.messages)) {
             for (const message of value.messages) {
               const waId = String(message.from ?? '');
-              const linearScope=(LINEAR_KEYWORD_EXECUTION_ENABLED||GRAPH_PRIVATE_REPLY_PILOT_ENABLED||VISUAL_SIGNED_PLANNING_ENABLED)&&value.messaging_product==='whatsapp'&&entry.id===WHATSAPP_BUSINESS_ACCOUNT_ID&&/^\d{1,40}$/.test(linearPhone.value().trim())&&linearPhone.value().trim()===phoneNumberId?{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId}:null;
+              const linearScope=(LINEAR_KEYWORD_EXECUTION_ENABLED||GRAPH_PRIVATE_REPLY_PILOT_ENABLED||VISUAL_SIGNED_PLANNING_ENABLED||OWNER_SIGNED_CHALLENGE_RELEASE_ENABLED)&&value.messaging_product==='whatsapp'&&entry.id===WHATSAPP_BUSINESS_ACCOUNT_ID&&/^\d{1,40}$/.test(linearPhone.value().trim())&&linearPhone.value().trim()===phoneNumberId?{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId}:null;
               const stored = await storeIncomingMessage(phoneNumberId, displayPhoneNumber, contacts.get(waId) ?? '', message, entry.id,linearScope);
               if (stored.inserted) {
                 try { await sendWhatsAppPushNotifications(stored.conversationId, stored.sender, stored.preview); }

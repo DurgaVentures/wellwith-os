@@ -7,6 +7,7 @@ import {readRecordedBroadcastScope} from './exhibitionBroadcastRecordedScope.js'
 import {readBroadcastImagePreview} from './exhibitionBroadcastImage.js';
 import {readPromisedDatedCounts} from './exhibitionBroadcastDatedMembers.js';
 import {readExactBroadcastTemplate,BroadcastTemplateReadError,diagnoseBroadcastTemplate} from './exhibitionBroadcastProvider.js';
+import {getAuth} from 'firebase-admin/auth';
 import {getFirestore,type DocumentSnapshot} from 'firebase-admin/firestore';
 import {defineSecret} from 'firebase-functions/params';
 import {previewPhysicalPaper,readPhysicalPaperRosterPage,commitPhysicalPaper,commitPromisedLink} from './exhibitionBroadcastPhysicalPaperReader.js';
@@ -22,6 +23,8 @@ import {reusablePaperRosterPage,reviewReusablePaper,recordReusablePaper} from '.
 import {reviewReusableQueue,stageReusableQueue,approveReusableQueue,sendReusableQueueBatch} from './reusableBroadcastQueue.js';
 import {MM_MARKETING_RELEASE_ENABLED,MARKETING_MESSAGES_TRANSPORT,validCampaignTransport,readMarketingMessagesOnboarding} from './marketingMessagesTransport.js';
 import {readReusableApprovedTemplate} from './reusableBroadcastProvider.js';
+import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
+import {ownerMarketingPilotAvailable,ownerMarketingPilotReview,issueMarketingPilotChallenge,readMarketingPilotAttempt,executeMarketingPilot} from './marketingMessagesOwnerPilotRepository.js';
 const matchingOwner=(d:any,claim:string)=>d?.status==='active'&&['owner','super_admin'].includes(claim)&&d.role===claim;
 const safe=(v:any)=>typeof v==='string'?v:'';
 const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
@@ -35,7 +38,15 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
  const i=request.data??{};
  if(i.action==='marketingTransportStatus'){
   const status=await checked(readMarketingMessagesOnboarding(BROADCAST_TOKEN.value(),BROADCAST_LINE.value()));
-  return {...status,releaseEnabled:MM_MARKETING_RELEASE_ENABLED,sendEnabled:false};
+  return {...status,releaseEnabled:MM_MARKETING_RELEASE_ENABLED,ownerPilotEnabled:claim==='super_admin'&&ownerMarketingPilotAvailable(),sendEnabled:false};
+ }
+ if(['ownerMarketingPilotReview','ownerMarketingPilotIssue','ownerMarketingPilotSend','ownerMarketingPilotStatus'].includes(i.action)){
+  if(claim!=='super_admin')throw new HttpsError('permission-denied','Active Super Admin only.');
+  const input={scope:{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:BROADCAST_LINE.value()},actorUid:uid,auth:getAuth(),token:BROADCAST_TOKEN.value()};
+  if(i.action==='ownerMarketingPilotStatus')return i.challengeId?checked(readMarketingPilotAttempt(db,input,i.challengeId)):{sendEnabled:ownerMarketingPilotAvailable()};
+  if(i.action==='ownerMarketingPilotIssue')return checked(issueMarketingPilotChallenge(db,input,Date.now()));
+  if(i.action==='ownerMarketingPilotReview')try{return await checked(ownerMarketingPilotReview(db,input,i.templateId,i.eventId,fetch,i.imageId));}catch(e){if(e instanceof HttpsError)throw e;const message=e instanceof Error?e.message:'';throw new HttpsError('failed-precondition',message==='template_image_required'?'This approved template requires an image header. Choose a registered saved image for this test.':'The exact approved marketing template is not supported for this test.');}
+  return executeMarketingPilot(db,input,{challengeId:i.challengeId,templateId:i.templateId,eventId:i.eventId,imageId:i.imageId,reviewDigest:i.reviewDigest,authorizeOneOwnNumber:i.authorizeOneOwnNumber});
  }
  if(i.action==='reusableStatus')return {enabled:REUSABLE_MARKETING_ENABLED,scope:'wellwith_reorder_offers_whatsapp_v1',sendEnabled:false};
  if(i.action==='reusablePaperRoster')return checked(reusablePaperRosterPage(db,uid,claim,BROADCAST_LINE.value(),i.list,i.page));

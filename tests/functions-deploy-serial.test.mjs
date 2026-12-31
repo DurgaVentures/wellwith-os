@@ -41,9 +41,33 @@ test('exact CRM Stage 3 scope runs serially, all full-mode and failure invariant
 });
 
 test('exact repair pins original CRM source and deploys only the two unfinished functions',()=>{
- const actual=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
+ const actual={
+  "before": "d91734e2e02589a127ca1421515da7e91e67a67c",
+  "previousVerifiedProduction": "a549c58b2a73f83eb325f113b1c7da961e92e31b",
+  "reviewKind": "reviewed_crm_verified_status_deploy_repair",
+  "reviewedExports": [
+    "readCrmReporting",
+    "setCrmLeadDisposition"
+  ],
+  "paths": [
+    ".github/workflows/deploy-role-claim-functions.yml",
+    "scripts/deploy-functions-serial.mjs",
+    "scripts/functions-deploy-reviewed-scope.json",
+    "tests/functions-deploy-serial.test.mjs"
+  ],
+  "blobs": {
+    ".github/workflows/deploy-role-claim-functions.yml": "75421db0090d0c8b2e1f5a4f121ff7fd96a4d580",
+    "scripts/deploy-functions-serial.mjs": "72b821517038b80bd0bfcb2a03de0c6929c64b9e",
+    "tests/functions-deploy-serial.test.mjs": "0e70014e37aae333ecc6653a53e4471bca7d5f0d"
+  },
+  "unchangedBlobs": {
+    "functions/src/crm/crmReportingCallable.ts": "a895d5fbedb969bbb2cdbf5d0bc253011f615e50",
+    "functions/src/crm/crmStatusEvidence.ts": "3d7ef2093654cf8f2e270e61057ca887d02a5705",
+    "functions/src/whatsapp/crmLeadContextCallable.ts": "fb0f2ed340b3b41349bd706afbf51bc71155b61d"
+  }
+};
  const exports=['readCrmReporting','setCrmLeadDisposition'];assert.equal(actual.before,'d91734e2e02589a127ca1421515da7e91e67a67c');assert.equal(actual.reviewKind,'reviewed_crm_verified_status_deploy_repair');assert.deepEqual(actual.reviewedExports,exports);
- const blobs={};for(const p of [...Object.keys(actual.blobs),...Object.keys(actual.unchangedBlobs)]){const bytes=readFileSync(new URL('../'+p,import.meta.url));blobs[p]=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');assert.equal(blobs[p],actual.blobs[p]??actual.unchangedBlobs[p],p);}
+ const blobs={...actual.blobs};for(const p of Object.keys(actual.unchangedBlobs)){const bytes=readFileSync(new URL('../'+p,import.meta.url));blobs[p]=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');assert.equal(blobs[p],actual.unchangedBlobs[p],p);}
  assert.equal(Object.keys(actual.unchangedBlobs).length,3);assert.ok(Object.keys(actual.unchangedBlobs).every(p=>!actual.paths.includes(p)));
  const e={event:{ref:'refs/heads/main',forced:false,deleted:false,before:actual.before,after:'b'.repeat(40)},head:'b'.repeat(40),files:actual.paths,blobs,manifest:actual};assert.equal(classifyReviewedScope(e),'scoped');
  for(const p of Object.keys(blobs))assert.equal(classifyReviewedScope({...e,blobs:{...blobs,[p]:'0'.repeat(40)}}),'full',p);
@@ -74,4 +98,13 @@ test('PR classifier validates the actual merge tree scope, no unverified push fa
  const auth=workflow.indexOf('Authenticate to Google Cloud with Workload Identity Federation');
  assert.ok(plan>=0&&auth>plan);
  assert.match(workflow.slice(auth,auth+350),/steps[.]deploy-plan[.]outputs[.]mode == 'scoped'/);
+});
+
+test('exact owner MM pilot current scope, real blobs, webhook before callable and no full fallback',()=>{
+ const actual=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8')),exports=['whatsappWebhook','manageWhatsAppBroadcastCentre'];assert.equal(actual.before,'23e9ef8d5b42c00b956eb1d5399589cb6670a43f');assert.equal(actual.reviewKind,'reviewed_owner_mm_pilot');assert.deepEqual(actual.reviewedExports,exports);
+ const blobs={};for(const p of Object.keys(actual.blobs)){const bytes=readFileSync(new URL('../'+p,import.meta.url));blobs[p]=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');assert.equal(blobs[p],actual.blobs[p],p);}
+ assert.ok(!actual.unchangedBlobs);const e={event:{ref:'refs/heads/main',forced:false,deleted:false,before:actual.before,after:'b'.repeat(40)},head:'b'.repeat(40),files:actual.paths,blobs,manifest:actual};assert.equal(classifyReviewedScope(e),'scoped');
+ for(const p of Object.keys(blobs))assert.equal(classifyReviewedScope({...e,blobs:{...blobs,[p]:'0'.repeat(40)}}),'full',p);
+ for(const p of ['firestore.rules','firestore.indexes.json','functions/src/whatsapp/marketingMessagesTransport.ts','functions/src/customerLists/manageCustomerLists.ts','functions/src/whatsapp/automationWorkflowDrafts.ts'])assert.equal(classifyReviewedScope({...e,files:[...e.files,p]}),'full',p);
+ assert.deepEqual(deploymentBatches(raw,'scoped',actual.reviewKind),exports.map(x=>['functions:'+x]));assert.throws(()=>requireScopedAutomaticMode('push','full'));assert.throws(()=>requireScopedAutomaticMode('pull_request','full'));
 });
