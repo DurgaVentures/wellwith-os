@@ -1,55 +1,25 @@
 {
-  "before": "a549c58b2a73f83eb325f113b1c7da961e92e31b",
+  "before": "d91734e2e02589a127ca1421515da7e91e67a67c",
   "previousVerifiedProduction": "a549c58b2a73f83eb325f113b1c7da961e92e31b",
-  "reviewKind": "reviewed_crm_verified_status_display",
+  "reviewKind": "reviewed_crm_verified_status_deploy_repair",
   "reviewedExports": [
     "readCrmReporting",
-    "setCrmLeadDisposition",
-    "getWhatsAppCrmLeadContext"
+    "setCrmLeadDisposition"
   ],
   "paths": [
-    "functions/src/crm/crmReportingCallable.ts",
-    "functions/src/crm/crmStatusEvidence.ts",
-    "functions/src/whatsapp/crmLeadContextCallable.ts",
-    "functions/test/crmReporting.transport.mjs",
-    "functions/test/crmReportingCallable.emulator.mjs",
-    "functions/test/crmReportingModel.test.mjs",
-    "functions/test/whatsappCrmLeadContext.transport.mjs",
+    ".github/workflows/deploy-role-claim-functions.yml",
     "scripts/deploy-functions-serial.mjs",
     "scripts/functions-deploy-reviewed-scope.json",
-    "src/modules/crm/CrmLeads.svelte",
-    "src/modules/crm/components/CrmStatusPill.svelte",
-    "src/modules/crm/components/CrmVerifiedReports.svelte",
-    "src/modules/crm/crmStatusLabels.ts",
-    "src/modules/whatsapp/WhatsAppCrmContext.svelte",
-    "tests/admin-crm-return-workspaces.browser.mjs",
-    "tests/crm-compact-header.browser.mjs",
-    "tests/crm-compact-workqueue.browser.mjs",
-    "tests/crm-stage-form-review.browser.mjs",
-    "tests/crm-verified-report.browser.mjs",
-    "tests/functions-deploy-serial.test.mjs",
-    "tests/whatsapp-crm-context.browser.mjs"
+    "tests/functions-deploy-serial.test.mjs"
   ],
   "blobs": {
+    ".github/workflows/deploy-role-claim-functions.yml": "3863e5770c7dfd6bdc5bb421b2af42e455828edf",
+    "scripts/deploy-functions-serial.mjs": "72b821517038b80bd0bfcb2a03de0c6929c64b9e",
+    "tests/functions-deploy-serial.test.mjs": "0e70014e37aae333ecc6653a53e4471bca7d5f0d"
+  },
+  "unchangedBlobs": {
     "functions/src/crm/crmReportingCallable.ts": "a895d5fbedb969bbb2cdbf5d0bc253011f615e50",
     "functions/src/crm/crmStatusEvidence.ts": "3d7ef2093654cf8f2e270e61057ca887d02a5705",
-    "functions/src/whatsapp/crmLeadContextCallable.ts": "fb0f2ed340b3b41349bd706afbf51bc71155b61d",
-    "functions/test/crmReporting.transport.mjs": "9041bbfc0769f10e916dcecc093ee301bee231a3",
-    "functions/test/crmReportingCallable.emulator.mjs": "bde0807c2d01764744109274167200cd5211844a",
-    "functions/test/crmReportingModel.test.mjs": "86db70c9a77738ebb84f4f79ae9d10f50b695c05",
-    "functions/test/whatsappCrmLeadContext.transport.mjs": "5e4a553a5733bd4ab91bd9f613e9c667daf44342",
-    "scripts/deploy-functions-serial.mjs": "cc7e8cf16e5e6708477b4aa99cf0e43ef860e146",
-    "src/modules/crm/components/CrmStatusPill.svelte": "c468d5aeaedb310ff4d691b6160bafeb0ca03d64",
-    "src/modules/crm/components/CrmVerifiedReports.svelte": "9aa9ec5105328aa89ff58c6d9e4ee40558c8d5db",
-    "src/modules/crm/CrmLeads.svelte": "763b5fb3c3b917149acf2d45431657f4283fb9f5",
-    "src/modules/crm/crmStatusLabels.ts": "d8b2c5bd0228157e8dd90b436922551b9e7f2684",
-    "src/modules/whatsapp/WhatsAppCrmContext.svelte": "26614cc9e45fd08fe0c47697a05533f189bc8d71",
-    "tests/admin-crm-return-workspaces.browser.mjs": "cbfc17e6bb5a36642378e8c2e7df9cf7d0ecc5d1",
-    "tests/crm-compact-header.browser.mjs": "6d65b897c1a1d3c37c5cd20123460706684a1c33",
-    "tests/crm-compact-workqueue.browser.mjs": "79c17ef030720a6ca61f665d03a75f8d5790591a",
-    "tests/crm-stage-form-review.browser.mjs": "d747510d60d3c342bdfaf5effbd622897ba20d7d",
-    "tests/crm-verified-report.browser.mjs": "a3ae5b4cb6edd8935823a1832a5bac2bc5c02c98",
-    "tests/functions-deploy-serial.test.mjs": "8b36bf8a72bfaae6b468b274fa6af39a56267b35",
-    "tests/whatsapp-crm-context.browser.mjs": "30d208278ff368099749e97aa4413bb45d1446cd"
+    "functions/src/whatsapp/crmLeadContextCallable.ts": "fb0f2ed340b3b41349bd706afbf51bc71155b61d"
   }
 }

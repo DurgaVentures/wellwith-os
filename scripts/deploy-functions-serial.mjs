@@ -23,18 +23,29 @@ const VISUAL_CONTROL_KIND='reviewed_visual_runtime_readiness_off',VISUAL_CONTROL
 const REPORT_KIND='reviewed_crm_stage4_reporting',REPORT_BEFORE='473110349646f08a8cfd09c7ef8185fad2bd5ce8',REPORT_TARGETS=["functions:projectCrmCallerActivity","functions:projectCrmCallerSale","functions:readCrmReporting","functions:setCrmLeadDisposition"];
 const META_CATALOGUE_KIND='reviewed_meta_ads_catalogue_read_only',META_CATALOGUE_BEFORE='567404301053f3c91be4c193866fb1dc764278e0',META_CATALOGUE_TARGETS=['functions:readMetaAdsInsights'];
 const CRM_STATUS_KIND='reviewed_crm_verified_status_display',CRM_STATUS_BEFORE='a549c58b2a73f83eb325f113b1c7da961e92e31b',CRM_STATUS_TARGETS=['functions:readCrmReporting','functions:setCrmLeadDisposition','functions:getWhatsAppCrmLeadContext'];
-function scopeDefinition(kind){return kind===CRM_STATUS_KIND?{before:CRM_STATUS_BEFORE,targets:CRM_STATUS_TARGETS}:kind===META_CATALOGUE_KIND?{before:META_CATALOGUE_BEFORE,targets:META_CATALOGUE_TARGETS}:kind===VISUAL_MP4_KIND?{before:VISUAL_MP4_BEFORE,targets:VISUAL_MP4_TARGETS}:kind===REPORT_KIND?{before:REPORT_BEFORE,targets:REPORT_TARGETS}:kind===VISUAL_CONTROL_KIND?{before:VISUAL_CONTROL_BEFORE,targets:VISUAL_CONTROL_TARGETS}:kind===VISUAL_DISPATCH_KIND?{before:VISUAL_DISPATCH_BEFORE,targets:VISUAL_DISPATCH_TARGETS}:kind===VISUAL_SIGNED_KIND?{before:VISUAL_SIGNED_BEFORE,targets:VISUAL_SIGNED_TARGETS}:kind===PUBLICATION_KIND?{before:PUBLICATION_BEFORE,targets:PHASE1_TARGETS}:kind===ARCHIVE_KIND?{before:ARCHIVE_BEFORE,targets:PHASE1_TARGETS}:kind===PHASE12_KIND?{before:PHASE12_BEFORE,targets:PHASE1_TARGETS}:kind===PHASE11_KIND?{before:PHASE11_BEFORE,targets:PHASE1_TARGETS}:kind===PHASE1_KIND?{before:PHASE1_BEFORE,targets:PHASE1_TARGETS}:kind===REVIEWED_SCOPE_KIND?{before:REVIEWED_BEFORE,targets:SCOPED_TARGETS}:kind===CLEANUP_KIND?{before:CLEANUP_BEFORE,targets:CLEANUP_TARGETS}:kind===INTAKE_KIND?{before:INTAKE_BEFORE,targets:INTAKE_TARGETS}:kind===MM_KIND?{before:MM_BEFORE,targets:MM_TARGETS}:null;}
+const CRM_STATUS_REPAIR_KIND='reviewed_crm_verified_status_deploy_repair',CRM_STATUS_REPAIR_BEFORE='d91734e2e02589a127ca1421515da7e91e67a67c',CRM_STATUS_REPAIR_TARGETS=['functions:readCrmReporting','functions:setCrmLeadDisposition'];
+const CRM_STATUS_REPAIR_PATHS=['.github/workflows/deploy-role-claim-functions.yml','scripts/deploy-functions-serial.mjs',MANIFEST_PATH,'tests/functions-deploy-serial.test.mjs'];
+const CRM_STATUS_REPAIR_PINS={
+ 'functions/src/crm/crmReportingCallable.ts':'a895d5fbedb969bbb2cdbf5d0bc253011f615e50',
+ 'functions/src/crm/crmStatusEvidence.ts':'3d7ef2093654cf8f2e270e61057ca887d02a5705',
+ 'functions/src/whatsapp/crmLeadContextCallable.ts':'fb0f2ed340b3b41349bd706afbf51bc71155b61d'
+};
+function scopeDefinition(kind){return kind===CRM_STATUS_REPAIR_KIND?{before:CRM_STATUS_REPAIR_BEFORE,targets:CRM_STATUS_REPAIR_TARGETS,pins:CRM_STATUS_REPAIR_PINS,paths:CRM_STATUS_REPAIR_PATHS}:kind===CRM_STATUS_KIND?{before:CRM_STATUS_BEFORE,targets:CRM_STATUS_TARGETS}:kind===META_CATALOGUE_KIND?{before:META_CATALOGUE_BEFORE,targets:META_CATALOGUE_TARGETS}:kind===VISUAL_MP4_KIND?{before:VISUAL_MP4_BEFORE,targets:VISUAL_MP4_TARGETS}:kind===REPORT_KIND?{before:REPORT_BEFORE,targets:REPORT_TARGETS}:kind===VISUAL_CONTROL_KIND?{before:VISUAL_CONTROL_BEFORE,targets:VISUAL_CONTROL_TARGETS}:kind===VISUAL_DISPATCH_KIND?{before:VISUAL_DISPATCH_BEFORE,targets:VISUAL_DISPATCH_TARGETS}:kind===VISUAL_SIGNED_KIND?{before:VISUAL_SIGNED_BEFORE,targets:VISUAL_SIGNED_TARGETS}:kind===PUBLICATION_KIND?{before:PUBLICATION_BEFORE,targets:PHASE1_TARGETS}:kind===ARCHIVE_KIND?{before:ARCHIVE_BEFORE,targets:PHASE1_TARGETS}:kind===PHASE12_KIND?{before:PHASE12_BEFORE,targets:PHASE1_TARGETS}:kind===PHASE11_KIND?{before:PHASE11_BEFORE,targets:PHASE1_TARGETS}:kind===PHASE1_KIND?{before:PHASE1_BEFORE,targets:PHASE1_TARGETS}:kind===REVIEWED_SCOPE_KIND?{before:REVIEWED_BEFORE,targets:SCOPED_TARGETS}:kind===CLEANUP_KIND?{before:CLEANUP_BEFORE,targets:CLEANUP_TARGETS}:kind===INTAKE_KIND?{before:INTAKE_BEFORE,targets:INTAKE_TARGETS}:kind===MM_KIND?{before:MM_BEFORE,targets:MM_TARGETS}:null;}
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const exact=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&new Set(a).size===a.length&&a.slice().sort().every((v,i)=>v===b.slice().sort()[i]);
 const reviewed=()=>JSON.parse(readFileSync(new URL('./functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
 
 /** One reviewed exception tied to exact previous main and exact changed blobs.
- * The full allowlist is mandatory for all other changes, incomplete proof,
- * non-push events or uncertain history. No caller-provided target list. */
+ * The classifier's historic 'full' result is a diagnostic/rehearsal only.
+ * Automatic PR and main push plans reject it before production credentials.
+ * No caller-provided target list. */
 export function classifyReviewedScope({event,head,files,blobs,manifest}){
  const definition=scopeDefinition(manifest?.reviewKind);
  if(!manifest||!definition||manifest.before!==definition.before||!exact(manifest.reviewedExports,definition.targets.map(t=>t.slice('functions:'.length)))||event?.ref!=='refs/heads/main'||event.forced!==false||event.deleted!==false||event.before!==manifest.before||event.after!==head||!sha(head)||!exact(files,manifest.paths))return 'full';
  if(!manifest.blobs||typeof manifest.blobs!=='object'||!exact(Object.keys(manifest.blobs),manifest.paths.filter(p=>p!==MANIFEST_PATH))||!Object.entries(manifest.blobs).every(([p,v])=>manifest.paths.includes(p)&&sha(v)&&blobs[p]===v))return 'full';
+ if(definition.pins){
+  if(!exact(files,definition.paths)||!manifest.unchangedBlobs||!exact(Object.keys(manifest.unchangedBlobs),Object.keys(definition.pins))||!Object.entries(definition.pins).every(([p,v])=>manifest.unchangedBlobs[p]===v&&blobs[p]===v&&!files.includes(p)))return 'full';
+ }else if(manifest.unchangedBlobs!==undefined)return 'full';
  return 'scoped';
 }
 export function classifyGit(event,head,manifest,cwd=process.cwd()){
@@ -42,7 +53,7 @@ export function classifyGit(event,head,manifest,cwd=process.cwd()){
   if(!sha(head)||!sha(event?.before)||event.after!==head)return 'full';
   execFileSync('git',['merge-base','--is-ancestor',event.before,head],{cwd,stdio:'ignore'});
   const files=execFileSync('git',['diff','--name-only','--no-renames','-z',event.before,head,'--'],{cwd,encoding:'utf8',maxBuffer:1024*1024}).split('\0').filter(Boolean);
-  const blobs={};for(const p of Object.keys(manifest.blobs))blobs[p]=execFileSync('git',['rev-parse',head+':'+p],{cwd,encoding:'utf8'}).trim();
+  const blobs={};for(const p of new Set([...Object.keys(manifest.blobs),...Object.keys(manifest.unchangedBlobs??{})]))blobs[p]=execFileSync('git',['rev-parse',head+':'+p],{cwd,encoding:'utf8'}).trim();
   return classifyReviewedScope({event,head,files,blobs,manifest});
  }catch{return 'full';}
 }
@@ -75,23 +86,36 @@ export function deploySerial(raw,mode,run,log=console.log,reviewKind=REVIEWED_SC
  log('All required '+mode+' deployment batches completed successfully.');
  return batches;
 }
+/** PR evidence uses the actual checked-out merge tree. The synthetic ref is
+ * classification-only; deployment requires actual main push and matching SHA. */
+export function reviewedEvent(eventName,event,head){
+ if(eventName==='push')return event;
+ if(eventName==='pull_request'&&event?.pull_request?.base?.ref==='main'&&sha(event.pull_request.base.sha)&&sha(event.pull_request.head?.sha)&&sha(head))return {ref:'refs/heads/main',forced:false,deleted:false,before:event.pull_request.base.sha,after:head};
+ return null;
+}
+export function requireScopedAutomaticMode(eventName,mode){
+ if(['push','pull_request'].includes(eventName)&&mode!=='scoped')throw Error('Unreviewed or mismatched deployment scope. Automatic production release blocked; review exact Git diff and source blobs.');
+ return mode;
+}
 function determine(){
- if(process.env.GITHUB_EVENT_NAME!=='push')return 'full';
+ const eventName=process.env.GITHUB_EVENT_NAME;
+ if(!['push','pull_request'].includes(eventName))return 'full'; // non-deploying rehearsal
  try{
   const event=JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH,'utf8'));
   const head=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
   if(head!==process.env.GITHUB_SHA)return 'full';
-  return classifyGit(event,head,reviewed());
+  if(eventName==='pull_request'){if(!sha(event?.pull_request?.head?.sha))return 'full';execFileSync('git',['merge-base','--is-ancestor',event.pull_request.head.sha,head],{stdio:'ignore'});}
+  return classifyGit(reviewedEvent(eventName,event,head),head,reviewed());
  }catch{return 'full';}
 }
 function main(){
  const action=process.argv[2];
  if(action==='plan'){
-  const mode=determine(),kind=mode==='scoped'?reviewed().reviewKind:'';appendFileSync(process.env.GITHUB_OUTPUT,'mode='+mode+'\nreview_kind='+kind+'\n');
-  console.log(mode==='scoped'?'Exact reviewed source closure: '+scopeDefinition(kind).targets.join(', ')+'.':'Complete existing allowlist: bounded serial batches.');
+  const mode=requireScopedAutomaticMode(process.env.GITHUB_EVENT_NAME,determine()),kind=mode==='scoped'?reviewed().reviewKind:'';appendFileSync(process.env.GITHUB_OUTPUT,'mode='+mode+'\nreview_kind='+kind+'\n');
+  console.log(mode==='scoped'?'Exact reviewed source closure: '+scopeDefinition(kind).targets.join(', ')+'.':'Complete existing allowlist: rehearsal only; no automatic deployment.');
  }else if(action==='deploy'){
   if(process.env.GITHUB_EVENT_NAME!=='push'||process.env.GITHUB_REF!=='refs/heads/main')throw Error('Production deployment requires main push');
-  const mode=determine();if(mode!==process.env.DEPLOY_MODE)throw Error('Deployment plan changed after review');
+  const mode=requireScopedAutomaticMode('push',determine());if(mode!=='scoped'||mode!==process.env.DEPLOY_MODE)throw Error('Deployment plan changed after review');
   deploySerial(process.argv[3],mode,args=>{
    const r=spawnSync('firebase',args,{encoding:'utf8',maxBuffer:32*1024*1024});
    process.stdout.write(r.stdout??'');process.stderr.write(r.stderr??'');
