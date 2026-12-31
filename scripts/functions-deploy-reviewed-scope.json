@@ -30,8 +30,10 @@
     "scripts/functions-deploy-reviewed-scope.json",
     "src/modules/whatsapp/AutomationWorkflowStudio.svelte",
     "tests/functions-deploy-serial.test.mjs",
+    "tests/mm-owner-pilot-scope.test.mjs",
     "tests/visual-checkout-capture-scope.test.mjs",
-    "tests/visual-checkout-runtime-closure-audit.test.mjs"
+    "tests/visual-checkout-runtime-closure-audit.test.mjs",
+    "tests/visual-owner-pilot-scope.test.mjs"
   ],
   "blobs": {
     "functions/src/whatsapp/automationWorkflowDrafts.ts": "b2d7bc81785f70409f0fac15ba561ce860d8f686",
@@ -53,11 +55,13 @@
     "functions/test/visualCheckoutReviewBinding.emulator.mjs": "fbb03e9995afb89627b2ef4ca3d7dbc7641e38fc",
     "src/modules/whatsapp/AutomationWorkflowStudio.svelte": "2fd7290a468ee322be69971a8fe41aec9c20dcde",
     "tests/visual-checkout-runtime-closure-audit.test.mjs": "23d14df0e68d08e4da202d9c2c2f83adcc9e4ce8",
-    "tests/visual-checkout-capture-scope.test.mjs": "30de291edc8b079185bb569facd85deeed4b1141",
+    "tests/visual-checkout-capture-scope.test.mjs": "c90f9b6a098671b17b1db7b359a25e768b4f59f2",
     ".github/workflows/visual-checkout-runtime-validation.yml": "86e75a244ce5236d785a3bc17710d917c332f942",
     "docs/visual-checkout-worker-dormant.md": "a81ba9d6da35324613a20edf8d1562ecc31f0264",
-    "scripts/deploy-functions-serial.mjs": "b3ec6bc64ca8493f97af7317689c94b97b7cf8cf",
-    "tests/functions-deploy-serial.test.mjs": "1e2f24df071b7f7869a9f438bd86f63342d3f3c9"
+    "scripts/deploy-functions-serial.mjs": "29301996cbe6f5f4bd70408e69b27c4d1378a451",
+    "tests/functions-deploy-serial.test.mjs": "2930ed56f3229fce335cd6b7eff01bdfa965a29e",
+    "tests/mm-owner-pilot-scope.test.mjs": "bd0751a4c8630ce01de05c7f949bc642754c6ca6",
+    "tests/visual-owner-pilot-scope.test.mjs": "7eb779477bf16b9dcef1993585079617323a167b"
   },
   "unchangedBlobs": {
     "functions/src/index.ts": "f7e84e19a6658492e75addc45b9fb7d257cf2337",
