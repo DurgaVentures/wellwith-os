@@ -60,7 +60,7 @@ try{
   const home=page.getByRole('region',{name:'New Year offer'});await home.waitFor();assert.ok(await home.getByText(/₹700/).isVisible());
   assert.equal(await page.evaluate(()=>window.__calls.filter(c=>c.name==='createCustomerCheckoutOrder'&&c.args.action==='newYearSummary').length),1);
   await page.getByRole('button',{name:'View Sea Buckthorn Pulp',exact:true}).first().click();
-  const detail=page.getByRole('region',{name:'New Year product offer'});await detail.waitFor();assert.ok(await detail.getByText(/₹700/).isVisible());assert.ok(await detail.getByText(/FREE gift/).isVisible());
+  const detail=page.getByRole('region',{name:'New Year product offer'});await detail.waitFor();assert.ok(await detail.getByText('₹700 · New Year offer',{exact:true}).isVisible());assert.ok(await detail.getByText(/FREE gift/).isVisible());
   const geometry=await page.evaluate(()=>({offer:document.querySelector('.new-year-detail').getBoundingClientRect().top,regular:document.querySelector('.product-detail-price').getBoundingClientRect().top,overflow:document.documentElement.scrollWidth>innerWidth+2}));assert.ok(geometry.offer<geometry.regular&&!geometry.overflow,JSON.stringify(geometry));
   assert.ok(await page.getByText('Regular purchase',{exact:true}).isVisible());assert.ok(await page.getByRole('region',{name:'Quantity offers'}).getByText(/725/).isVisible());
   if(width===390){await page.getByRole('button',{name:/Add to cart/}).click();await page.getByRole('button',{name:/^Cart/}).click();await page.getByRole('button',{name:'Use offer ₹700'}).click();}else await detail.getByRole('button',{name:'Buy offer ₹700'}).click();
