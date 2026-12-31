@@ -17,7 +17,7 @@ export const VISUAL_RUNTIME_LIMITS=Object.freeze({nodes:32,edges:80,hopsPerSigne
 export const VISUAL_RUNTIME_CAPABILITY='visual_text_buttons_v1';
 export const VISUAL_VIDEO_RUNTIME_CAPABILITY='visual_text_buttons_mp4_v2';
 import {checkoutProductId,validProductBody,parseProductPricePin,pinVisualCheckoutProduct,sameProductPricePin,type ProductPricePin} from './visualCheckoutProductPrice.js';
-import {visualCheckoutRuntimeAvailable} from './visualCheckoutRelease.js';
+import {visualCheckoutConfigurationReviewAvailable} from './visualCheckoutConfigurationReview.js';
 import {CHECKOUT_QUOTE_KIND,CHECKOUT_CONFIRM_KIND} from './automationCheckoutModel.js';
 import {reviewVisualCheckoutRoutes} from './visualCheckoutRoutes.js';
 export const VISUAL_CHECKOUT_RUNTIME_CAPABILITY='visual_checkout_v1';
@@ -65,7 +65,7 @@ export function reviewVisualRuntime(input:unknown,capability:unknown=VISUAL_RUNT
     break;
    case ADDRESS_FLOW_KIND:
     if(capability!==VISUAL_ADDRESS_RUNTIME_CAPABILITY&&capability!==VISUAL_CHECKOUT_RUNTIME_CAPABILITY)issues.push(n.id+': action is authoring-only: '+n.data.kind);
-    else if(!parseAddressFormConfig(c)||!c.providerFlowId)issues.push(n.id+': connect a verified published native delivery form.');
+    else if(!parseAddressFormConfig(c)||!c.providerFlowId){const link=graph.edges.find(e=>e.source===n.id&&e.sourceHandle==='submitted'),mode=link&&byId.get(link.target)?.data.config.paymentMode;issues.push(capability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY?'Delivery address ('+(mode==='cod'?'cash on delivery':mode==='prepaid'?'online payment':'checkout')+'): connect a verified published WhatsApp form.':n.id+': connect a verified published native delivery form.');}
     break;
    case CHECKOUT_QUOTE_KIND:case CHECKOUT_CONFIRM_KIND:if(capability!==VISUAL_CHECKOUT_RUNTIME_CAPABILITY)issues.push(n.id+': checkout is authoring-only.');break;
    case 'compare':
@@ -102,7 +102,7 @@ export type VisualAddressPin={nodeId:string;binding:AddressFlowAsset};
 export type VisualRuntimeManifest={graph:WorkflowGraph;videoAssets:VisualVideoPin[];runtimeDigest:string;formAssets?:VisualAddressPin[];productPrice?:ProductPricePin};
 const addressNodes=(g:WorkflowGraph)=>g.nodes.filter(n=>n.data.kind===ADDRESS_FLOW_KIND).sort((a,b)=>a.id.localeCompare(b.id));
 const videoNodes=(g:WorkflowGraph)=>g.nodes.filter(n=>n.data.kind==='whatsapp.interactive'&&(n.data.config as any).header?.kind==='video').sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
-const capabilityFor=(g:WorkflowGraph,db:Firestore)=>visualCheckoutRuntimeAvailable(db)&&g.nodes.some(n=>n.data.kind===CHECKOUT_QUOTE_KIND)?VISUAL_CHECKOUT_RUNTIME_CAPABILITY:readVisualCrmPlan(g)?VISUAL_CRM_RUNTIME_CAPABILITY:visualAddressRuntimeAvailable()&&addressNodes(g).length?VISUAL_ADDRESS_RUNTIME_CAPABILITY:videoNodes(g).length?VISUAL_VIDEO_RUNTIME_CAPABILITY:VISUAL_RUNTIME_CAPABILITY;
+const capabilityFor=(g:WorkflowGraph)=>visualCheckoutConfigurationReviewAvailable()&&g.nodes.some(n=>n.data.kind===CHECKOUT_QUOTE_KIND)?VISUAL_CHECKOUT_RUNTIME_CAPABILITY:readVisualCrmPlan(g)?VISUAL_CRM_RUNTIME_CAPABILITY:visualAddressRuntimeAvailable()&&addressNodes(g).length?VISUAL_ADDRESS_RUNTIME_CAPABILITY:videoNodes(g).length?VISUAL_VIDEO_RUNTIME_CAPABILITY:VISUAL_RUNTIME_CAPABILITY;
 export function readVisualRuntimeManifest(input:unknown,capability:unknown,assets:unknown,scope:Scope,forms?:unknown,productPrice?:unknown):VisualRuntimeManifest|null{
  try{
   const review=reviewVisualRuntime(input,capability);
@@ -151,7 +151,7 @@ function checkOwnerScope(uid:string,role:string,scope:Scope){
 export async function publishVisualWorkflowReview(db:Firestore,uid:string,role:string,scope:Scope,input:PublishRequest,reader?:VideoObjectReader,providerAccess?:()=>string){
  checkOwnerScope(uid,role,scope);
  const v2=input?.expectedRuntimeDigest!==undefined,crm=input?.expectedCapability===VISUAL_CRM_RUNTIME_CAPABILITY,checkout=input?.expectedCapability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY,address=input?.expectedCapability===VISUAL_ADDRESS_RUNTIME_CAPABILITY||checkout,capability=crm?VISUAL_CRM_RUNTIME_CAPABILITY:checkout?VISUAL_CHECKOUT_RUNTIME_CAPABILITY:address?VISUAL_ADDRESS_RUNTIME_CAPABILITY:v2?VISUAL_VIDEO_RUNTIME_CAPABILITY:VISUAL_RUNTIME_CAPABILITY;
- if(!input||checkout&&!visualCheckoutRuntimeAvailable(db)||v2&&crm||address&&(!v2||!visualAddressRuntimeAvailable()||!providerAccess)||input.expectedCapability!==undefined&&!crm&&!address||Object.keys(input).length!==(address?7:v2||crm?6:5)||!uuid(input.workflowId)||!uuid(input.requestId)||
+ if(!input||checkout&&!visualCheckoutConfigurationReviewAvailable()||v2&&crm||address&&(!v2||!visualAddressRuntimeAvailable()||!providerAccess)||input.expectedCapability!==undefined&&!crm&&!address||Object.keys(input).length!==(address?7:v2||crm?6:5)||!uuid(input.workflowId)||!uuid(input.requestId)||
     !Number.isSafeInteger(input.expectedRevision)||input.expectedRevision<1||input.expectedRevision>999999||
     !isHash(input.expectedDigest)||v2&&!isHash(input.expectedRuntimeDigest)||!Number.isSafeInteger(input.expectedPublicationVersion)||
     input.expectedPublicationVersion<0||input.expectedPublicationVersion>=999999)throw invalid();
@@ -211,7 +211,7 @@ export async function reviewVisualWorkflowPublication(db:Firestore,uid:string,ro
   if(!ownerCurrent(a,role))throw denied();
   const publicationVersion=r.get('publicationVersion'),digest=r.get('draftDigest');
   if(!rootOff(r,scope,scopeKey)||!Number.isSafeInteger(publicationVersion)||publicationVersion<0||publicationVersion>=999999||!isHash(digest)||!draftExact(r,d,scopeKey,expectedRevision,digest))throw held('Draft scope, revision or integrity changed. Reopen it.');
-  const g=parseGraph(d.get('graph')),capability=g?capabilityFor(g,db):VISUAL_RUNTIME_CAPABILITY;
+  const g=parseGraph(d.get('graph')),capability=g?capabilityFor(g):VISUAL_RUNTIME_CAPABILITY;
   const reviewed=reviewVisualRuntime(d.get('graph'),capability),issues=[...reviewed.issues];
   if(r.get('publishedDraftRevision')===expectedRevision)issues.push('This draft revision is already published.');
   return {graph:reviewed.graph,result:{id:ref.id,draftRevision:expectedRevision,digest,publicationVersion,capability,issues,executionEnabled:false as const}};
