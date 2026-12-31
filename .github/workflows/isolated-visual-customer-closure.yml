@@ -1,0 +1,15 @@
+name: Isolated current reverse import audit
+on:
+  push:
+    branches: [dot/validation-visual-customer-closure-audit]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test tests/whatsapp-mp4-upload-scope.test.mjs tests/visual-checkout-config-review-scope.test.mjs tests/visual-address-runtime-scope.test.mjs tests/visual-checkout-authoring-scope.test.mjs tests/visual-owner-pilot-scope.test.mjs tests/visual-crm-internal-scope.test.mjs tests/mm-owner-pilot-scope.test.mjs tests/visual-checkout-capture-scope.test.mjs tests/visual-checkout-merchant-scope.test.mjs tests/visual-checkout-runtime-closure-audit.test.mjs
