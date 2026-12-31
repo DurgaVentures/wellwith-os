@@ -6,6 +6,9 @@ import {checkoutDigest} from './visualCheckoutQuote.js';
 import {prepareVisualCheckoutReview,bindVisualCheckoutQuote} from './visualCheckoutReviewBinding.js';
 import {visualCheckoutRuntimeAvailable} from './visualCheckoutRelease.js';
 import type {SubmittedAddress} from './visualAddressForm.js';
+import {validVisualCheckoutConfirmation,type VisualCheckoutConfirmation} from './visualCheckoutSignedProof.js';
+import {reserveVisualCheckoutInTransaction,rehearseVisualCheckoutPipeline} from './visualCheckoutIntent.js';
+import {rehearseVisualFullCodConfirmation} from './visualFullCodConfirmation.js';
 import {ADDRESS_FLOW_KIND,ADDRESS_FORM_PORT} from './automationAddressFormModel.js';
 import {resolveAddressFormReply,type AddressFormWait,type AddressFlowAsset} from './visualAddressForm.js';
 import {visualAddressRuntimeAvailable} from './visualAddressRelease.js';
@@ -100,7 +103,7 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,
  if(i.claimedByOther||i.conversation?.ctwaTracked&&!current.ownerVerified||stopRows.some(r=>r.exists)||!automationEventAllowed(control,at)||at<=h.enabledAtMs||i.message.context!==undefined&&i.message.context===null)return null;
  const priorAt=i.conversation?.lastInboundAt;
  if(i.conversation&&(!(priorAt instanceof Timestamp)||priorAt.toMillis()>=at))return null;
- let formEvidence:Row|undefined,signedAddress:SubmittedAddress|undefined;let entry:{mode:'initial'}|{mode:'reply';nodeId:string;sourceHandle:string}={mode:'initial'},startedAtMs=at,expiresAtMs=current.ownerVerified?Math.min(at+DAY,h.expiresAtMs):at+DAY,hops=0,runId=digest([VISUAL_ADAPTER_MODE,cid,h.version,h.epoch,i.messageId]);
+ let formEvidence:Row|undefined,signedAddress:SubmittedAddress|undefined,acceptedCheckout:Row|undefined;let entry:{mode:'initial'}|{mode:'reply';nodeId:string;sourceHandle:string}={mode:'initial'},startedAtMs=at,expiresAtMs=current.ownerVerified?Math.min(at+DAY,h.expiresAtMs):at+DAY,hops=0,runId=digest([VISUAL_ADAPTER_MODE,cid,h.version,h.epoch,i.messageId]);
  if(c){
   if(!sameSession(c,h,i)||at<=c.lastInboundAtMs||c.state==='awaiting_send'||c.state==='held'||c.state==='send_unknown')return null;
   if(c.state==='waiting_reply'){
@@ -109,7 +112,7 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,
    const binding=b.data(),out=m.data();
    if(!binding||binding.schema!==2||binding.mode!==VISUAL_ADAPTER_MODE||binding.runtimeDigest!==h.runtimeDigest||!out||out.direction!=='outbound'||out.wamid!==c.waiting.outboundWamid||out.waId!==i.waId||out.phoneNumberId!==i.phoneNumberId||out.visualWorkflowJobId!==c.waiting.jobId||!['sent','delivered','read'].includes(out.status))return null;
    const origin=current.graph.nodes.find(n=>n.id===c.nodeId);let sourceHandle:string;
-   if(origin?.data.kind===ADDRESS_FLOW_KIND&&[VISUAL_ADDRESS_RUNTIME_CAPABILITY,VISUAL_CHECKOUT_RUNTIME_CAPABILITY].includes(current.capability)){const asset=current.formAssets?.find(p=>p.nodeId===origin.id)?.binding;if(!asset)return null;const chosen=resolveAddressFormReply(i,c as any,binding as any,identity(h,i,c.runId,c.nodeId),origin.data.config,asset);if(!chosen)return null;sourceHandle=chosen.sourceHandle;signedAddress=chosen.address;formEvidence={kind:'address_form',contextWamid:i.message.context?.id,tokenHash:binding.tokenHash,responseDigest:hash(String(i.message.interactive?.nfm_reply?.response_json)),addressDigest:digest(chosen.address)};}else{const chosen=resolveVisualReply(i,c as any,binding as any,identity(h,i,c.runId,c.nodeId));if(!chosen)return null;sourceHandle=chosen.sourceHandle;}
+   if(origin?.data.kind===ADDRESS_FLOW_KIND&&[VISUAL_ADDRESS_RUNTIME_CAPABILITY,VISUAL_CHECKOUT_RUNTIME_CAPABILITY].includes(current.capability)){const asset=current.formAssets?.find(p=>p.nodeId===origin.id)?.binding;if(!asset)return null;const chosen=resolveAddressFormReply(i,c as any,binding as any,identity(h,i,c.runId,c.nodeId),origin.data.config,asset);if(!chosen)return null;sourceHandle=chosen.sourceHandle;signedAddress=chosen.address;formEvidence={kind:'address_form',contextWamid:i.message.context?.id,tokenHash:binding.tokenHash,responseDigest:hash(String(i.message.interactive?.nfm_reply?.response_json)),addressDigest:digest(chosen.address)};}else{const chosen=resolveVisualReply(i,c as any,binding as any,identity(h,i,c.runId,c.nodeId));if(!chosen)return null;sourceHandle=chosen.sourceHandle;if(origin?.data.kind===CHECKOUT_QUOTE_KIND&&sourceHandle==='button:confirm_order'&&current.capability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY)acceptedCheckout=binding.quoteReview;}
    entry={mode:'reply',nodeId:c.nodeId,sourceHandle};startedAtMs=c.startedAtMs;expiresAtMs=c.expiresAtMs;hops=c.hops;runId=c.runId;
   }else if(c.state!=='ended')return null;
  }
@@ -122,16 +125,23 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,
   if(current.capability!==VISUAL_CHECKOUT_RUNTIME_CAPABILITY||!current.ownerVerified||!signedAddress||!formEvidence||!hex(formEvidence.addressDigest))return null;
   try{const prepared=await prepareVisualCheckoutReview(db,tx,{run:{scope:i.scope,workflowId:h.workflowId,version:h.version,epoch:h.epoch,runId,runtimeDigest:h.runtimeDigest,conversationId:cid,waIdHash:hash(i.waId),ownerChallengeId:h.ownerChallengeId,ownerProofDigest:h.providerProofDigest},waId:i.waId,eventId:i.messageId,eventAtMs:at,expiresAtMs,now:i.now,address:signedAddress,addressDigest:formEvidence.addressDigest,config:step.outbound.checkoutQuoteConfig});if(!prepared)return null;addressReview=prepared.addressReview;step={...step,outbound:{...step.outbound,body:prepared.body,buttons:prepared.buttons,quoteReview:prepared.quoteReview}};}catch{return null;}
  }
- // Confirmation is deliberately not executable at this intermediate stage.
- // Never terminally consume it before the existing checkout adapter is wired.
- if(step.checkoutCommit)return null;
  if(entry.mode==='initial'&&current.ownerVerified){
   const runClaim=visualOwnerRunPath(current.scopeKey,h.epoch),claimed=await tx.get(db.doc(runClaim));if(claimed.exists)return null;
   add(runClaim,{schema:1,scopeKey:current.scopeKey,workflowId:h.workflowId,version:h.version,epoch:h.epoch,ownerChallengeId:h.ownerChallengeId,ownerProofDigest:h.providerProofDigest,recipientHash:h.recipientHash,runId,createdAt:stamp()});
  }
- const ordinal=hops+step.hops,ident=identity(h,i,runId,step.outbound?.nodeId??current.graph.nodes.find(n=>n.type==='trigger')!.id);
+ const ordinal=hops+step.hops,ident=identity(h,i,runId,step.outbound?.nodeId??step.checkoutCommit?.nodeId??current.graph.nodes.find(n=>n.type==='trigger')!.id);
  const runtimeFields={...(h.runtimeDigest?{runtimeDigest:h.runtimeDigest}:{}),...(current.ownerVerified?{ownerChallengeId:h.ownerChallengeId,ownerProofDigest:h.providerProofDigest}:{})};const cursor={...ident,...runtimeFields,schema:2,mode:VISUAL_ADAPTER_MODE,digest:h.digest,controlRevision:control.revision,lastInboundId:i.messageId,lastInboundAtMs:at,startedAtMs,expiresAtMs,hops:ordinal,waiting:null,updatedAt:stamp()};
  const log=(state:string)=>{const row=runProjection(ident,state,null,entry.mode==='reply'?{event:true}:{});if(entry.mode==='initial')add(runPath(ident.workflowId,ident.runId),{...row,events:1,attempts:0,accepted:0,createdAt:stamp()},true);else add(runPath(ident.workflowId,ident.runId),row,false,true);};
+ if(step.checkoutCommit){
+  if(current.capability!==VISUAL_CHECKOUT_RUNTIME_CAPABILITY||!current.ownerVerified||!acceptedCheckout||entry.mode!=='reply'||entry.sourceHandle!=='button:confirm_order'||acceptedCheckout.paymentMode!==step.checkoutCommit.paymentMode||acceptedCheckout.ownerChallengeId!==h.ownerChallengeId||acceptedCheckout.ownerProofDigest!==h.providerProofDigest||acceptedCheckout.workflowId!==h.workflowId||acceptedCheckout.version!==h.version||acceptedCheckout.epoch!==h.epoch||acceptedCheckout.runId!==runId||acceptedCheckout.runtimeDigest!==h.runtimeDigest||acceptedCheckout.conversationId!==cid||acceptedCheckout.waIdHash!==hash(i.waId)||!hex(acceptedCheckout.addressEventId)||!hex(acceptedCheckout.quoteDigest)||acceptedCheckout.confirmNonceHash!==hash(String(i.message.interactive?.button_reply?.id))||!wamid(i.message.context?.id))return null;
+  const confirmation:VisualCheckoutConfirmation={scope:i.scope,waId:i.waId,conversationId:cid,workflowId:h.workflowId,version:h.version,epoch:h.epoch,runId,graphDigest:h.digest,runtimeDigest:h.runtimeDigest,addressEventId:acceptedCheckout.addressEventId,messageId:i.messageId,outboundWamid:i.message.context.id,eventAtMs:at,controlRevision:control.revision,quoteDigest:acceptedCheckout.quoteDigest};
+  const id=visualJobId(ident,i.messageId,ordinal);if((await tx.get(db.doc(jobPath(id)))).exists)return null;
+  const payloadDigest=digest(['visual-checkout-confirm-v1',confirmation,step.checkoutCommit]);
+  log('queued');add(jobPath(id),{...ident,...runtimeFields,schema:2,mode:VISUAL_ADAPTER_MODE,internalCapability:VISUAL_CHECKOUT_RUNTIME_CAPABILITY,state:'queued',digest:h.digest,jobId:id,waId:i.waId,messageId:i.messageId,eventAtMs:at,entry,ordinal,baseHops:hops,startedAtMs,expiresAtMs,controlRevision:control.revision,step,checkoutConfirmation:confirmation,payloadDigest,createdAt:stamp()});
+  add(sessionPath(cid),{...cursor,state:'awaiting_checkout',pendingJobId:id},false);
+  add(claimPath(i.messageId),{...baseEvidence,...runtimeFields,state:'queued',jobId:id,runId,entry,payloadDigest,sourceEvidence:{kind:'button',contextWamid:i.message.context.id,nonceHash:acceptedCheckout.confirmNonceHash}});
+  return {claimId:i.messageId,writes,ownerTest:true};
+ }
  if(!step.outbound){log('ended');add(sessionPath(cid),{...cursor,state:'ended',terminal:step.terminal},false);add(claimPath(i.messageId),{...baseEvidence,state:'terminal',runId,entry,terminal:step.terminal});return {claimId:i.messageId,writes,...(current.ownerVerified?{ownerTest:true as const}:{})};}
  const id=visualJobId(ident,i.messageId,ordinal),old=await tx.get(db.doc(jobPath(id)));if(old.exists)return null;
  const built=buildReviewedVisualStepPayload(i.waId,step.outbound);if(!built)return null;
@@ -337,6 +347,43 @@ async function preflightCore(db:Firestore,a:SealedVisualAttempt,now:number,owner
 type AddressDispatch={verify:(config:unknown,binding:AddressFlowAsset)=>Promise<AddressFlowAsset>};
 async function holdAddress(db:Firestore,a:SealedVisualAttempt){await db.runTransaction(async tx=>{const ref=db.doc(jobPath(a.jobId)),ar=db.doc(attemptPath(a.attemptId)),sr=db.doc(sessionPath(a.conversationId));const [job,attempt,session]=await Promise.all([tx.get(ref),tx.get(ar),tx.get(sr)]),j=job.data(),p=attempt.data(),c=session.data();if(!j||!p||j.state!=='send_reserved'||p.state!=='reserved'||j.providerAttemptStarted===true||p.providerAttemptAtMs!==undefined||!attemptMatches(a,j,p))return;logTransition(db,tx,j,'held','native_form_binding_changed');tx.update(ref,{state:'held',holdReason:'native_form_binding_changed',updatedAt:stamp()});tx.update(ar,{state:'held',holdReason:'native_form_binding_changed',updatedAt:stamp()});if(c?.pendingJobId===a.jobId)tx.update(sr,{state:'held',waiting:null,holdReason:'native_form_binding_changed',updatedAt:stamp()});});}
 type MediaDispatch={reader?:VideoObjectReader;upload:(binding:WorkflowVideoBinding,bytes:Uint8Array)=>Promise<{id:string;bindingDigest:string}>};
+/** Same existing outbox dispatch for one contextual checkout confirmation.
+ * Availability is hard OFF outside the exact isolated registered transport.
+ * No generic provider use and no second queue. */
+type CheckoutProvider=Parameters<typeof rehearseVisualCheckoutPipeline>[2];
+export async function dispatchVisualCheckoutJob(db:Firestore,id:string,scope:Scope,provider?:CheckoutProvider,clock:()=>number=Date.now){
+ if(!visualCheckoutRuntimeAvailable(db)||!hex(id)||!scopeOk(scope))return false;
+ const auth=registeredOwnerAuth();if(!auth)return false;const now=clock(),ref=db.doc(jobPath(id));
+ let reserved:{reference:string;state:string}|null=null;
+ try{
+  reserved=await db.runTransaction(async tx=>{
+   const j=(await tx.get(ref)).data();if(!j||j.schema!==2||j.mode!==VISUAL_ADAPTER_MODE||j.internalCapability!==VISUAL_CHECKOUT_RUNTIME_CAPABILITY||j.state!=='queued'||j.jobId!==id||!same(j.scope,scope)||!hex(j.conversationId)||!wa(j.waId)||!hex(j.messageId)||!validVisualCheckoutConfirmation(j.checkoutConfirmation))return null;
+   const current=await activeGraph(db,tx,scope,now,auth,j.waId),sessionRef=db.doc(sessionPath(j.conversationId)),session=(await tx.get(sessionRef)).data();
+   if(!current||current.capability!==VISUAL_CHECKOUT_RUNTIME_CAPABILITY||!current.ownerVerified||!session||session.state!=='awaiting_checkout'||session.pendingJobId!==id||session.lastInboundId!==j.messageId||session.controlRevision!==j.controlRevision||session.runtimeDigest!==j.runtimeDigest||session.hops!==j.ordinal||current.head.digest!==j.digest||current.head.runtimeDigest!==j.runtimeDigest||current.head.epoch!==j.epoch||current.head.workflowId!==j.workflowId||current.head.version!==j.version)return null;
+   const step=planVisualSegment(current.graph,j.entry,{windowOpen:now-j.eventAtMs<DAY,sessionHops:j.baseHops,startedAtMs:j.startedAtMs,expiresAtMs:j.expiresAtMs,now},current),c=j.checkoutConfirmation as VisualCheckoutConfirmation;
+   if(!step?.checkoutCommit||step.outbound||digest(step)!==digest(j.step)||step.checkoutCommit.nodeId!==j.nodeId||step.hops+j.baseHops!==j.ordinal||visualJobId(j as Identity,j.messageId,j.ordinal)!==id||c.messageId!==j.messageId||c.eventAtMs!==j.eventAtMs||c.controlRevision!==j.controlRevision||c.graphDigest!==j.digest||c.runtimeDigest!==j.runtimeDigest||c.workflowId!==j.workflowId||c.version!==j.version||c.epoch!==j.epoch||c.runId!==j.runId||c.conversationId!==j.conversationId||c.waId!==j.waId||!same(c.scope,scope)||digest(['visual-checkout-confirm-v1',c,step.checkoutCommit])!==j.payloadDigest||!await ownerAttemptProven(db,tx,j))return null;
+   if(step.checkoutCommit.paymentMode==='cod'){
+    const order=await rehearseVisualFullCodConfirmation(db,tx,c,now,auth);
+    tx.update(ref,{state:'completed',checkoutOutcome:'unpaid_cod_order',checkoutOrderId:order.orderId,updatedAt:stamp()});tx.update(sessionRef,{state:'ended',pendingJobId:null,waiting:null,updatedAt:stamp()});logTransition(db,tx,j,'ended','unpaid_cod_order');return null;
+   }
+   if(!provider)return null;
+   const intent=await reserveVisualCheckoutInTransaction(db,tx,c,now,auth);tx.update(ref,{checkoutReference:intent.reference,updatedAt:stamp()});return intent;
+  });
+ }catch{reserved=null;}
+ if(reserved&&provider){
+  let result:string;try{result=await rehearseVisualCheckoutPipeline(db,reserved.reference,provider,auth,clock);}catch{result='held';}
+  await db.runTransaction(async tx=>{const j=(await tx.get(ref)).data();if(!j||j.state!=='queued'||j.checkoutReference!==reserved!.reference)return;const sr=db.doc(sessionPath(j.conversationId)),s=(await tx.get(sr)).data();
+   const completed=result==='sent',state=completed?'completed':'held',reason=completed?'payment_link_sent':['create_unknown','send_unknown'].includes(result)?result:'checkout_review_required';
+   tx.update(ref,{state,checkoutOutcome:reason,updatedAt:stamp()});if(s?.pendingJobId===id)tx.update(sr,{state:completed?'ended':'held',pendingJobId:null,waiting:null,updatedAt:stamp()});logTransition(db,tx,j,completed?'ended':'held',reason);
+  });
+  return result==='sent';
+ }
+ // Freeze exact pending job if preflight was refused; no second send/attempt.
+ await db.runTransaction(async tx=>{const j=(await tx.get(ref)).data();if(!j||j.state!=='queued'||j.internalCapability!==VISUAL_CHECKOUT_RUNTIME_CAPABILITY||j.jobId!==id||!same(j.scope,scope)||!hex(j.conversationId))return;const sr=db.doc(sessionPath(j.conversationId)),s=(await tx.get(sr)).data();
+  tx.update(ref,{state:'held',checkoutOutcome:'checkout_review_required',updatedAt:stamp()});if(s?.pendingJobId===id)tx.update(sr,{state:'held',pendingJobId:null,waiting:null,updatedAt:stamp()});logTransition(db,tx,j,'held','checkout_review_required');
+ });
+ return false;
+}
 export async function dispatchVisualSignedReply(db:Firestore,id:string,scope:Scope,sender:(a:SealedVisualAttempt)=>Promise<string>,clock:()=>number=Date.now,media?:MediaDispatch,address?:AddressDispatch){
  if(!VISUAL_OWNER_PILOT_RELEASE_ENABLED)return false;const auth=registeredOwnerAuth();if(!auth)return false;
  return dispatchCore(db,id,scope,sender,clock,media,auth,address);

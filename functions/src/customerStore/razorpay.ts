@@ -1,3 +1,6 @@
+import {visualCheckoutRuntimeAvailable} from '../whatsapp/visualCheckoutRelease.js';
+import {assertVisualCheckoutDemoDb,rehearseVisualCheckoutCapture} from '../whatsapp/visualCheckoutIntent.js';
+import {validVisualCheckoutReference,razorpayVisualCheckoutLinkProvider} from '../whatsapp/paymentLinkProvider.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { defineSecret } from 'firebase-functions/params';
@@ -229,6 +232,13 @@ export const razorpayCustomerWebhook = onRequest(
     const eventId = String(req.get('x-razorpay-event-id') ?? '');
     const event = JSON.parse(raw.toString('utf8')) as Record<string, any>;
     const name = String(event.event ?? '');
+    const visualReference=event.payload?.payment_link?.entity?.reference_id;
+    if(validVisualCheckoutReference(visualReference)){
+      const db=getFirestore();if(!visualCheckoutRuntimeAvailable(db)){res.status(200).send('Ignored');return;}assertVisualCheckoutDemoDb(db);
+      const provider=razorpayVisualCheckoutLinkProvider('rzp_live_synthetic_fixture','synthetic-fixture',fetch);
+      const result=await rehearseVisualCheckoutCapture(db,visualReference,raw,signature,webhookSecret.value(),eventId,{...provider,send:async()=>{throw Error('Capture endpoint cannot send');}},Date.now());
+      res.status(result==='provider_unavailable'?503:200).send(result==='provider_unavailable'?'Try again':'OK');return;
+    }
     const ownerVerification=await handleOwnerVerificationEvent(event,raw,signature,webhookSecret.value(),eventId);
     if(ownerVerification!==null){res.status(ownerVerification==='provider_unavailable'?503:200).send(ownerVerification==='provider_unavailable'?'Try again':'OK');return;}
     const linkResult=await handleWhatsAppPaymentLinkEvent(event,raw,signature,webhookSecret.value(),eventId);
