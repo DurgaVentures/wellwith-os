@@ -6,6 +6,7 @@
  import {auth,functions} from '../../services/firebase/client';
  import {inspectBroadcastTemplateVariables,mapVerifiedBroadcastVariables,type AudienceMode,type VariableSource} from '../../../functions/src/whatsapp/exhibitionBroadcastVariables';
  import ExhibitionDatedRosterAudit from './ExhibitionDatedRosterAudit.svelte';
+ import MarketingMessagesReadiness from './MarketingMessagesReadiness.svelte';
  import BroadcastResultBreakdown from './BroadcastResultBreakdown.svelte';
  import ExhibitionInstallCrossEventReview from './ExhibitionInstallCrossEventReview.svelte';
  type ListDraftReview={state:'review_only';revision:string;campaignId?:string;digest:string;selectedCount:number;matchedCustomers:number;identityHeld:number;inactiveHeld:number;duplicateRows:number;deliveryPolicyHeld:number;sendEnabled:false;permissionVerified:false};
@@ -24,6 +25,7 @@
  let runtimeReady=$state(false),sendConfirmed=$state(false),sendProgress=$state('');
  let events=$state<EventChoice[]>([]),templates=$state<Template[]>([]),history=$state<History[]>([]),results=$state<Result|null>(null);
  const selectedListTemplate=$derived(templates.find(t=>t.id===selectedListTemplateId));
+ let ownerReadVerified=$state(false);
  let audience=$state<AudienceMode>('exhibitions_all'),templateId=$state(''),selectedIds=$state<string[]>([]),mapping=$state<VariableSource|' '>(' '),uid=$state(''),busy=$state(false),error=$state(''),notice=$state('');
   const chosenEvents=$derived(audience==='exhibitions_all'?events:events.filter(e=>selectedIds.includes(e.id)));
  const currentManifest=$derived(JSON.stringify([audience,chosenEvents.map(e=>[e.id,e.revision]).sort()]));
@@ -109,7 +111,7 @@
  const exactCounts=$derived(rosterManifest===currentManifest&&rosterCounts?.state==='counts_only'?rosterCounts:null);
  const inspect=$derived(chosen?inspectBroadcastTemplateVariables(chosen,audience):null);
  const sample=$derived(chosen&&mapping!==' '?mapVerifiedBroadcastVariables(chosen,audience,[{index:1,source:mapping}],chosenEvents.find(e=>!e.legacy)?.eventName??''):null);
- function clear(){advanced=false;simpleSendingStarted=false;pendingImageUpload=null;imageItems=[];imagePreview=null;imageSelected='';imageOpen=false;imageError='';imageStatus='';imageProgress=null;imageFileName='';promisedMode=false;promisedReferences='';runtimeReady=false;sendConfirmed=false;sendProgress='';queueRequest=null;queueReview=null;queueManifest='';queueConfirmed=false;queueSaved=null;queueStageStatus='';queueStageIssue='';queueStageRetry=false;aliasTarget='';aliasConfirmed=false;aliasResult=null;aliasManifest='';physicalInputs={};physicalPreview=null;physicalManifest='';physicalPage=null;physicalConfirmed=false;physicalPages=[];physicalPending=null;physicalResult=null;rosterCounts=null;rosterManifest='';paperDocuments='';paperReviewed=false;paperPreview=null;paperManifest='';events=[];templates=[];history=[];results=null;selectedIds=[];templateId='';mapping=' ';notice='';error='';busy=false;}
+ function clear(){ownerReadVerified=false;advanced=false;simpleSendingStarted=false;pendingImageUpload=null;imageItems=[];imagePreview=null;imageSelected='';imageOpen=false;imageError='';imageStatus='';imageProgress=null;imageFileName='';promisedMode=false;promisedReferences='';runtimeReady=false;sendConfirmed=false;sendProgress='';queueRequest=null;queueReview=null;queueManifest='';queueConfirmed=false;queueSaved=null;queueStageStatus='';queueStageIssue='';queueStageRetry=false;aliasTarget='';aliasConfirmed=false;aliasResult=null;aliasManifest='';physicalInputs={};physicalPreview=null;physicalManifest='';physicalPage=null;physicalConfirmed=false;physicalPages=[];physicalPending=null;physicalResult=null;rosterCounts=null;rosterManifest='';paperDocuments='';paperReviewed=false;paperPreview=null;paperManifest='';events=[];templates=[];history=[];results=null;selectedIds=[];templateId='';mapping=' ';notice='';error='';busy=false;}
  function imageFailure(stage:'library'|'upload'|'register'|'preview',e:unknown){
   const code=String((e as {code?:unknown})?.code??''),message=String((e as {message?:unknown})?.message??'');
   if(code==='storage/unauthorized'||code==='functions/permission-denied')return stage==='upload'?'Storage denied the image upload. Your file was valid; an administrator needs to check media-storage access.':'Image '+stage+' was denied. Refresh your Owner or Super Admin sign-in.';
@@ -154,9 +156,9 @@
  }
  async function call(action:string,fields:Record<string,unknown>={}){if(!functions||!uid)throw Error('Sign in as Owner or Super Admin.');return (await httpsCallable(functions,'manageWhatsAppBroadcastCentre',['reviewCampaign','stageCampaign','approveCampaign','sendCampaignBatch','previewPhysicalPaper','physicalRosterPage','commitPhysicalPaper','commitPromisedLink'].includes(action)?{timeout:550000}:undefined)({action,...fields})).data as any;}
  async function refresh(){
-  if(busy||!uid)return;busy=true;error='';const stamp=generation,actor=uid;
+  if(busy||!uid)return;busy=true;ownerReadVerified=false;error='';const stamp=generation,actor=uid;
   try{const data=await call('list');if(stamp!==generation||uid!==actor||auth?.currentUser?.uid!==actor)return;
-   events=data.events??[];history=data.campaigns??[];runtimeReady=data.runtimeEnabled===true;
+   events=data.events??[];history=data.campaigns??[];runtimeReady=data.runtimeEnabled===true;ownerReadVerified=true;
    if(!functions)return;
    const t=(await httpsCallable(functions,'manageWhatsAppTemplates')({action:'list'})).data as any;
    if(stamp!==generation||uid!==actor||auth?.currentUser?.uid!==actor)return;
@@ -210,6 +212,7 @@
  {:else}<p role="status">Verified owner session required. Go back and review the selected list again.</p>{/if}
  {:else}
  <header><div><small>WELLWITH · WHATSAPP</small><h2>Broadcast Centre</h2><p>Choose your approved message, audience and image.</p></div><button onclick={()=>void refresh()} disabled={busy}>Refresh</button></header>
+ {#if uid&&ownerReadVerified}<details class="panel"><summary>Marketing Messages API</summary><p>Read-only Meta account and configured business line check. This does not change this campaign's transport or send a message.</p>{#key uid}<MarketingMessagesReadiness actorUid={uid} disabled={busy}/>{/key}</details>{/if}
  {#if error}<p role="alert" class="warning">{error}</p>{/if}
  <div class="panel"><h3>1 · Choose approved template</h3><label>Marketing template<select bind:value={templateId} onchange={()=>{mapping=' ';notice='';imageSelected='';imagePreview=null;imageOpen=false;imageError='';imageStatus='';imageProgress=null;imageFileName='';}}><option value="">Select approved template</option>{#each templates as t(t.id)}<option value={t.id}>{t.name} · {t.language}</option>{/each}</select></label>{#if chosen}<p class="preview">{chosen.body}</p>{#if chosen.name==='wellwith_exhibition_app_install_v1'}<div class="image-choice"><b>Template header image</b><small>Select a registered image or upload your own JPG/PNG (up to 5 MB) when the approved template requires an image.</small><button disabled={busy} onclick={()=>void loadImages()}>{imageOpen?'Refresh saved images':'Choose saved image or upload'}</button>{#if imageOpen}<label>Saved image<select value={imageSelected} disabled={busy} onchange={e=>{if(e.currentTarget.value)void selectImage(e.currentTarget.value);else{imageSelected='';imagePreview=null;}}}><option value="">Select image</option>{#each imageItems as item(item.id)}<option value={item.id}>{item.name}</option>{/each}</select></label><label>Upload JPG or PNG<input type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png" disabled={busy} onchange={e=>void uploadImage(e)}/></label>{#if imageFileName}<small>Selected file: {imageFileName}</small>{/if}{/if}{#if imageStatus}<p role="status" class="image-status">{imageStatus}{#if imageProgress!==null} · {imageProgress}%{/if}</p>{/if}{#if imageError}<p class="warning" role="alert">{imageError}</p>{/if}{#if imagePreview}<img src={'data:'+imagePreview.mimeType+';base64,'+imagePreview.base64} alt={'Selected campaign image: '+imagePreview.name}/><small>{imagePreview.name} · exact verified image</small><button disabled={busy} onclick={()=>{imageSelected='';imagePreview=null;}}>Remove selected image</button>{/if}</div>{/if}{/if}</div>
  <div class="panel"><h3>2 · Audience</h3><label>Customer group<select bind:value={audience} onchange={changeAudience}><option value="exhibitions_all">All exhibitions</option><option value="exhibitions_selected">Selected exhibitions</option><option value="customers_all" disabled>All eligible customers · not yet available</option><option value="store" disabled>Store customers · not yet available</option><option value="online" disabled>Online customers · not yet available</option><option value="custom_list" disabled>Custom list · not yet available</option></select></label>
