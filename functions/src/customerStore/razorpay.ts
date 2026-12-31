@@ -5,6 +5,7 @@ import { HttpsError, onCall, onRequest } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
 import { priceCustomerCart } from './checkoutPricing.js';
 import {handleWhatsAppPaymentLinkEvent,linkCaptureSecrets} from '../whatsapp/paymentLinkRuntime.js';
+import {observeHistoricalVisualMerchantReplay} from '../whatsapp/visualCheckoutMerchantReadiness.js';
 import {handleOwnerVerificationEvent} from '../whatsapp/paymentLinkOwnerLiveVerification.js';
 import {handleVisualCheckoutPaymentEvent,isVisualCheckoutPaymentEvent} from '../whatsapp/visualCheckoutCaptureRoute.js';
 import {capturedPaymentAction,canRecordFailedPayment} from './orderStatusRegressionGuard.js';
@@ -232,7 +233,7 @@ export const razorpayCustomerWebhook = onRequest(
     const name = String(event.event ?? '');
     if(isVisualCheckoutPaymentEvent(event)){const visual=await handleVisualCheckoutPaymentEvent(getFirestore(),event,raw,signature,webhookSecret.value(),eventId);res.status(visual==='provider_unavailable'?503:200).send(visual==='provider_unavailable'?'Try again':'OK');return;}
     const ownerVerification=await handleOwnerVerificationEvent(event,raw,signature,webhookSecret.value(),eventId);
-    if(ownerVerification!==null){res.status(ownerVerification==='provider_unavailable'?503:200).send(ownerVerification==='provider_unavailable'?'Try again':'OK');return;}
+    if(ownerVerification!==null){if(ownerVerification==='already_verified')try{await observeHistoricalVisualMerchantReplay(getFirestore(),event,raw,signature,webhookSecret.value(),eventId,keyId.value(),keySecret.value(),fetch);}catch{/* historical merchant review never changes old settlement/retry */}res.status(ownerVerification==='provider_unavailable'?503:200).send(ownerVerification==='provider_unavailable'?'Try again':'OK');return;}
     const linkResult=await handleWhatsAppPaymentLinkEvent(event,raw,signature,webhookSecret.value(),eventId);
     if(linkResult!==null){res.status(linkResult==='provider_unavailable'?503:200).send(linkResult==='provider_unavailable'?'Try again':'OK');return;}
     if(name.startsWith('payment_link.')){res.status(200).send('Ignored');return;}
