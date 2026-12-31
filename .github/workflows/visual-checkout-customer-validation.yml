@@ -45,6 +45,8 @@ jobs:
             modes: "prepaid_new cod_new prepaid_new_existing_lead cod_new_existing_lead prior_epoch_wait_new menu_context_recovery_new recovery_new cash_existing_new"
           - group: lead-fields
             modes: "profile_verified_existing profile_staff_edit_new profile_paused_new profile_pending_new"
+          - group: roster-assignment
+            modes: "prepaid_new_preassigned_chat prepaid_new_unassigned roster_new"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
