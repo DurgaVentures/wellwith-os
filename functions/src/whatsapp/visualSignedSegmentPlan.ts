@@ -2,7 +2,7 @@
  * No queue, provider, activation, CRM, order or payment side effects. */
 import {renderPinnedProductBody,type ProductPricePin} from './visualCheckoutProductPrice.js';
 import {CHECKOUT_QUOTE_KIND,CHECKOUT_CONFIRM_KIND,parseCheckoutQuote,parseCheckoutConfirm,type CheckoutQuoteConfig,type CheckoutMode} from './automationCheckoutModel.js';
-import type {PrivateQuoteReview} from './visualCheckoutReviewBinding.js';
+import type {UnboundQuoteReview} from './visualCheckoutReviewBinding.js';
 import {ADDRESS_FLOW_KIND,ADDRESS_FORM_PORT,parseAddressFormConfig,type AddressFormConfig} from './automationAddressFormModel.js';
 import type {AddressFlowAsset} from './visualAddressForm.js';
 import {reviewVisualRuntime,VISUAL_RUNTIME_CAPABILITY,VISUAL_ADDRESS_RUNTIME_CAPABILITY,VISUAL_CHECKOUT_RUNTIME_CAPABILITY} from './automationWorkflowPublication.js';
@@ -18,7 +18,7 @@ export function matchVisualText(graph:WorkflowGraph,text:unknown){
  if(['stop','unsubscribe','stop messages','stop invoices','stop all'].includes(n)||/^ww owner inr1 test\b/i.test(n)||/^ww_test_/i.test(n))return false;
  if(c.match==='any')return true;const v=normal(String(c.value??''));return !!v&&(c.match==='keyword'?word(n,v):c.match==='exact'&&n===v);
 }
-export type VisualStep={action:'text'|'buttons'|'address';nodeId:string;body:string;buttons:Choice[];videoBinding?:WorkflowVideoBinding;addressBinding?:AddressFlowAsset;addressConfig?:AddressFormConfig;checkoutQuoteConfig?:CheckoutQuoteConfig;quoteReview?:Omit<PrivateQuoteReview,'confirmNonceHash'>};
+export type VisualStep={action:'text'|'buttons'|'address';nodeId:string;body:string;buttons:Choice[];videoBinding?:WorkflowVideoBinding;addressBinding?:AddressFlowAsset;addressConfig?:AddressFormConfig;checkoutQuoteConfig?:CheckoutQuoteConfig;quoteReview?:UnboundQuoteReview};
 export type VisualPlan={hops:number;outbound:VisualStep|null;terminal:'end'|'handoff'|null;awaitingReply:boolean;checkoutCommit?:{nodeId:string;paymentMode:CheckoutMode}};
 export function planVisualSegment(input:unknown,entry:{mode:'initial'}|{mode:'reply';nodeId:string;sourceHandle:string},context:{windowOpen:boolean;sessionHops:number;startedAtMs:number;expiresAtMs:number;now:number},runtime?:{capability:string;videoAssets:readonly {nodeId:string;binding:WorkflowVideoBinding}[];formAssets?:readonly {nodeId:string;binding:AddressFlowAsset}[];productPrice?:ProductPricePin}):VisualPlan|null{
  const review=reviewVisualRuntime(input,runtime?.capability??VISUAL_RUNTIME_CAPABILITY);if(review.issues.length||!review.graph||context.windowOpen!==true)return null;const g=review.graph;

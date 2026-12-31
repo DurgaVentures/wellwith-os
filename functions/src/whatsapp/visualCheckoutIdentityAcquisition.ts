@@ -39,7 +39,7 @@ export async function inspectVisualCheckoutIdentity(db:Firestore,tx:Transaction,
  if(canonicalLead.kind==='blocked'||canonicalLead.kind==='existing'&&canonicalLead.leadId!==lead?.id||canonicalLead.kind==='new'&&lead)return held('lead_identity_conflict');
  if(match){
   if(credOne.exists&&match.id!==canonical||credTwo.exists&&match.id!==alternate||fenceOne.exists&&match.id!==canonical||fenceTwo.exists&&match.id!==alternate||credentials.docs.some(d=>d.id!==match.id))return held('existing_customer_credential_or_fence_conflict');
-  if(!lead||!link.exists||lead.get('customerId')!==match.id||lead.get('whatsappConversationId')!==i.conversationId||mobile(lead.get('mobile'))!==n)return held('existing_customer_requires_verified_link');
+  if(!lead||!link.exists||lead.get('source')!=='WhatsApp'||lead.get('customerId')!==match.id||lead.get('whatsappConversationId')!==i.conversationId||mobile(lead.get('mobile'))!==n)return held('existing_customer_requires_verified_link');
   try{await readLinkIdentity(db,tx,{accountId:i.scope.accountId,phoneNumberId:i.scope.phoneNumberId,waId:i.waId,conversationId:i.conversationId,customerId:match.id,leadId:lead.id});return {kind:'existing_verified',customerId:match.id,leadId:lead.id};}catch{return held('existing_customer_identity_review');}
  }
  if(one.exists||two.exists||credOne.exists||credTwo.exists||!credentials.empty||fenceOne.exists||fenceTwo.exists||canonicalLead.kind==='new'&&canonicalLead.customer)return held('residual_customer_identity');
