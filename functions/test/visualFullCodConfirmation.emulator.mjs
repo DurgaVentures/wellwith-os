@@ -6,34 +6,45 @@ const {visualCheckoutDemoDb}=await import('../lib/whatsapp/visualCheckoutIntent.
 const {rehearseVisualFullCodConfirmation}=await import('../lib/whatsapp/visualFullCodConfirmation.js');
 const {quoteVisualFullCod,verifyFullCodQuote,fullCodAcceptanceProjection}=await import('../lib/whatsapp/visualFullCodModel.js');
 const db=visualCheckoutDemoDb();after(()=>db.terminate());const hash=x=>createHash('sha256').update(x).digest('hex'),digest=x=>hash(JSON.stringify(x)),stamp=n=>Timestamp.fromMillis(n),now=Math.floor(Date.now()/1000)*1000,secret='synthetic-hmac-secret',merchant='acc_synthetic';
-const set=(p,x)=>db.doc(p).set(x);
+const set=(p,x)=>db.doc(p).set(x);const owners=new Map();const authReader={getUser:async uid=>{if(!owners.has(uid))throw Error('Unknown synthetic owner');return {uid,disabled:false,phoneNumber:'+'+owners.get(uid),providerData:[]};},getUserByPhoneNumber:async phone=>{const pair=[...owners].find(x=>'+'+x[1]===phone);if(!pair)throw Object.assign(Error('No owner'),{code:'auth/user-not-found'});return {uid:pair[0],disabled:false,phoneNumber:phone,providerData:[]};}};
+ const {visualOwnerProofDigest}=await import('../lib/whatsapp/visualOwnerPilotModel.js');
+ await set('whatsappWorkflowRuntime/adInquiryEvidence',{enabled:false,prepaidEnabled:false});
 await set('users/owner',{role:'owner',status:'active'});await set('products/p',{status:'active',sku:'pulp',name:'Synthetic Pulp',hsnCode:'1234',onlinePrice:749,minimumOnlinePrice:700,mrp:849,gstRate:5});
 let count=0;
 async function fixture({returning=false}={}){
- const n=++count,scope={accountId:'12345'+n,phoneNumberId:'23456'+n},waId='9190000000'+String(n).padStart(2,'0'),customerId='buyer-'+n,leadId='lead-'+n,cid=hash(scope.phoneNumberId+':'+waId),workflowId=randomUUID(),runId=hash('run'+n),graphDigest=hash('graph'+n),runtimeDigest=hash('runtime'+n),providerProofDigest=hash('provider'+n),sc=digest(['automation-authoring-v1',scope.accountId,scope.phoneNumberId]);
- const address={name:'Synthetic Customer',address:'Synthetic road address',city:'Mangalore',state:'Karnataka',pincode:'575002'},signedAddress={...address,quantity:1,mobile:waId.slice(-10)},addressDigest=digest(signedAddress),addressEventId=hash('address-event'+n),outboundWamid='wamid.review'+n,sourceWamid='wamid.confirm'+n,messageId=hash(scope.phoneNumberId+':'+sourceWamid),eventAtMs=now-1000,nonce='confirmNonce'+n,nonceHash=hash(nonce);
- const base={scope,workflowId,version:1,epoch:1,runId,runtimeDigest,conversationId:cid,waIdHash:hash(waId)},identity={...scope,waId,conversationId:cid,customerId,leadId},input={...identity,items:[{productId:'p',quantity:1}],address,paymentMode:'cod'};
+ const n=++count,scope={accountId:'1024692244044681',phoneNumberId:'23456'+n},waId='9190000000'+String(n).padStart(2,'0'),customerId='buyer-'+n,leadId='lead-'+n,cid=hash(scope.phoneNumberId+':'+waId),workflowId=randomUUID(),runId=hash('run'+n),graphDigest=hash('graph'+n),runtimeDigest=hash('runtime'+n),providerProofDigest=hash('provider'+n),sc=digest(['automation-authoring-v1',scope.accountId,scope.phoneNumberId]);
+ const address={name:'Synthetic Customer',address:'Synthetic road address',city:'Mangalore',state:'Karnataka',pincode:'575002'},signedAddress={...address,quantity:1,mobile:waId.slice(-10)},addressDigest=digest(signedAddress),addressWamid='wamid.address'+n,addressEventId=hash(scope.phoneNumberId+':'+addressWamid),outboundWamid='wamid.review'+n,sourceWamid='wamid.confirm'+n,messageId=hash(scope.phoneNumberId+':'+sourceWamid),eventAtMs=now-1000,nonce='confirmNonce'+n,nonceHash=hash(nonce);
+ const ownerUid='signed-owner-'+n;owners.set(ownerUid,waId);await set('users/'+ownerUid,{role:'super_admin',status:'active',phone:waId.slice(-10)});const ownerSnap=await db.doc('users/'+ownerUid).get(),ownerRevision=hash(ownerSnap.id+':'+ownerSnap.updateTime.seconds+':'+ownerSnap.updateTime.nanoseconds);
+ const challengeId=hash('signed-challenge-'+n),challengeWamid='wamid.challenge'+n,sourceMessageId=hash(scope.phoneNumberId+':'+challengeWamid),challengeText='WW OWNER VERIFY '+n.toString(16).padStart(32,'0'),consumedAtMs=now-100000,expiresAtMs=consumedAtMs+15*60000,sourceAtMs=consumedAtMs-2000;
+ const ownerProof={schema:1,challengeId,purpose:'visual_workflow_pilot',scope,ownerUid,ownerRevision,recipientHash:hash(waId),conversationId:cid,sourceMessageId,sourceAtMs,automationRevision:0,consumedAtMs,expiresAtMs};
+ const ownerProofDigest=visualOwnerProofDigest(ownerProof),challengeReceiptDigest=digest([1,challengeId,ownerProof.purpose,scope.accountId,scope.phoneNumberId,ownerUid,ownerRevision,ownerProof.recipientHash,cid,sourceMessageId,sourceAtMs,0,consumedAtMs,expiresAtMs]);
+ const ownerBound={ownerChallengeId:challengeId,ownerProofDigest},base={scope,workflowId,version:1,epoch:1,runId,runtimeDigest,conversationId:cid,waIdHash:hash(waId),...ownerBound},identity={...scope,waId,conversationId:cid,customerId,leadId},input={...identity,items:[{productId:'p',quantity:1}],address,paymentMode:'cod'};
  await Promise.all([
+  set('whatsappOwnerSignedChallengeSlots/'+digest(['owner-signed-challenge-v1',scope.accountId,scope.phoneNumberId]),{schema:1,challengeId,state:'consumed',ownerUid,purpose:'visual_workflow_pilot',expiresAtMs,nonceHash:hash(challengeText)}),
+  set('whatsappOwnerSignedChallengeReceipts/'+challengeId,{...ownerProof,proof:ownerProof,proofDigest:challengeReceiptDigest}),
+  set('automationWorkflowRuntime/'+sc+'/ownerRuns/1',{schema:1,scopeKey:sc,workflowId,version:1,epoch:1,...ownerBound,recipientHash:hash(waId),runId}),
+  set('whatsappConversations/'+cid+'/messages/'+sourceMessageId,{direction:'inbound',type:'text',wamid:challengeWamid,phoneNumberId:scope.phoneNumberId,waId,ownerSignedChallengeId:challengeId,messageAt:stamp(sourceAtMs),content:{text:challengeText}}),
+  set('whatsappConversations/'+cid+'/messages/'+addressEventId,{direction:'inbound',type:'interactive',wamid:addressWamid,phoneNumberId:scope.phoneNumberId,waId,visualWorkflowClaimId:addressEventId,visualOwnerPilotEvidenceId:addressEventId,messageAt:stamp(now-3000)}),
   set('customers/'+customerId,{name:address.name,type:'retail',status:'active',mobile:waId.slice(-10),mobileNormalized:waId.slice(-10)}),
   set('leads/'+leadId,{leadNo:'LD-'+n,mobile:waId.slice(-10),source:'WhatsApp',customerId,whatsappConversationId:cid}),
   set('whatsappWorkflowLeadLinks/'+hash(waId.slice(-10)),{leadId}),
   set('whatsappConversations/'+cid,{phoneNumberId:scope.phoneNumberId,waId,lastInboundAt:stamp(eventAtMs)}),
-  set('automationWorkflowRuntime/'+sc,{schema:1,mode:'visual_graph_v1',enabled:true,scope,workflowId,version:1,epoch:1,digest:graphDigest,runtimeDigest,executionScope:'single_verified_owner',recipientHash:hash(waId),enabledAtMs:now-100000,expiresAtMs:now+600000,activatedBy:'owner',providerProofDigest}),
+  set('automationWorkflowRuntime/'+sc,{schema:1,mode:'visual_graph_v1',enabled:true,scope,workflowId,version:1,epoch:1,digest:graphDigest,runtimeDigest,executionScope:'single_verified_owner',recipientHash:hash(waId),enabledAtMs:consumedAtMs,expiresAtMs,activatedBy:ownerUid,ownerChallengeId:challengeId,ownerProof,providerProofDigest:ownerProofDigest,checkoutProviderProofDigest:providerProofDigest}),
   set('automationWorkflows/'+workflowId,{scopeKey:sc,scope,activationState:'active',activeVersion:1,activationEpoch:1,publishedDigest:graphDigest,publishedRuntimeDigest:runtimeDigest,publishedDraftRevision:1}),
-  set('automationWorkflows/'+workflowId+'/versions/published-1',{kind:'published_review',capability:'visual_checkout_full_cod_v1',scopeKey:sc,publicationVersion:1,digest:graphDigest,runtimeDigest,sourceDraftRevision:1,createdBy:'owner'}),
+  set('automationWorkflows/'+workflowId+'/versions/published-1',{kind:'published_review',capability:'visual_checkout_v1',scopeKey:sc,publicationVersion:1,digest:graphDigest,runtimeDigest,sourceDraftRevision:1,createdBy:ownerUid}),
   set('automationVisualWorkflowSessions/'+cid,{...base,lastInboundId:messageId,lastInboundAtMs:eventAtMs,expiresAtMs:now+600000}),
   set('automationVisualWorkflowClaims/'+addressEventId,{schema:2,mode:'visual_graph_v1',source:'signed_whatsapp_webhook',...base,messageId:addressEventId,eventAtMs:now-3000,sourceEvidence:{kind:'address_form',addressDigest},addressReview:{schema:1,...base,address:signedAddress,addressDigest,customerId,leadId,expiresAtMs:now+600000}}),
   set('automationVisualWorkflowClaims/'+messageId,{schema:2,mode:'visual_graph_v1',source:'signed_whatsapp_webhook',...base,messageId,eventAtMs,sourceEvidence:{kind:'button',contextWamid:outboundWamid,nonceHash}}),
-  set('whatsappConversations/'+cid+'/messages/'+messageId,{direction:'inbound',phoneNumberId:scope.phoneNumberId,waId,wamid:sourceWamid,type:'interactive',content:{replyId:nonce},messageAt:stamp(eventAtMs),visualWorkflowClaimId:messageId,automationControlRevision:0}),
+  set('whatsappConversations/'+cid+'/messages/'+messageId,{direction:'inbound',phoneNumberId:scope.phoneNumberId,waId,wamid:sourceWamid,type:'interactive',content:{replyId:nonce},messageAt:stamp(eventAtMs),visualWorkflowClaimId:messageId,visualOwnerPilotEvidenceId:messageId,automationControlRevision:0}),
   set('whatsappConversations/'+cid+'/messages/'+hash(scope.phoneNumberId+':'+outboundWamid),{direction:'outbound',phoneNumberId:scope.phoneNumberId,waId,wamid:outboundWamid,messageAt:stamp(now-2000),status:'sent'})
  ]);
  if(returning)await set('sales/sale-history-'+n,{customerId,customerMobile:waId.slice(-10),status:'completed',channel:'store',paymentStatus:'paid',createdAt:stamp(now-1000000),items:[{productId:'p',unitPrice:729,quantity:1}]});
  const quote=await db.runTransaction(tx=>quoteVisualFullCod(db,tx,input));
- await set('whatsappLinearWorkflowAccepted/'+hash(scope.phoneNumberId+':'+outboundWamid),{schema:2,mode:'visual_graph_v1',...base,outboundWamid,choices:[{nonceHash,choiceId:'confirm_order'}],quoteReview:{quoteInput:input,quoteDigest:quote.quoteDigest,addressEventId,addressDigest,confirmNonceHash:nonceHash}});
+ await set('whatsappLinearWorkflowAccepted/'+hash(scope.phoneNumberId+':'+outboundWamid),{schema:2,mode:'visual_graph_v1',...base,outboundWamid,choices:[{nonceHash,choiceId:'confirm_order'}],quoteReview:{schema:1,...base,productId:'p',quantity:1,paymentMode:input.paymentMode,customerId,leadId,quoteDigest:quote.quoteDigest,addressEventId,addressDigest,confirmNonceHash:nonceHash,expiresAtMs:now+600000}});
  return {input,quote,c:{scope,waId,conversationId:cid,workflowId,version:1,epoch:1,runId,graphDigest,runtimeDigest,addressEventId,messageId,outboundWamid,eventAtMs,controlRevision:0,quoteDigest:quote.quoteDigest},n};
 }
 
-const confirm=c=>db.runTransaction(tx=>rehearseVisualFullCodConfirmation(db,tx,c,now));
+const confirm=c=>db.runTransaction(tx=>rehearseVisualFullCodConfirmation(db,tx,c,now,authReader));
 test('full COD uses active MRP, no advance or capture; exact signed confirmation creates one unpaid order and one receipt',async()=>{
  const f=await fixture({returning:true});assert.equal(f.quote.totalPaise,84900);assert.equal(f.quote.advancePaise,0);assert.equal(f.quote.collectiblePaise,84900);assert.ok(verifyFullCodQuote(f.quote));
  const pair=await Promise.all([confirm(f.c),confirm(f.c)]);assert.equal(pair[0].orderId,pair[1].orderId);assert.equal(pair.filter(x=>x.replayed).length,1);
@@ -86,4 +97,9 @@ test('existing staff order queue, dispatch and actual receipt callable preserve 
  row=await list();assert.equal(row.codCollectionState,'verified_receipt');assert.equal(row.codCollectible,0);assert.equal(row.codReceived,849);assert.equal(row.codReceiptNo,receipt.receiptNo);assert.equal((await saleRef.get()).get('paymentStatus'),'paid');assert.equal((await ref.get()).get('payment.status'),'awaiting_collection');assert.equal((await dispatchRef.get()).get('codAmount'),849);
  // Synthetic terminal mirror evidence represents RTO; no finance reversal is triggered by this read.
  await ref.update({status:'returned'});row=await list();assert.equal(row.codCollectionState,'reversal_review');await assert.rejects(move('packed'));assert.equal((await saleRef.get()).get('paymentStatus'),'paid');assert.equal((await db.doc('customerReceipts/'+receipt.receiptId).get()).exists,true);
+});
+
+test('full COD shares exact owner proof but takes no merchant payment review; signed marker required',async()=>{
+ const f=await fixture();const sc=digest(['automation-authoring-v1',f.c.scope.accountId,f.c.scope.phoneNumberId]);await db.doc('automationVisualCheckoutProviderProofs/'+sc).delete();
+ const src=db.doc('whatsappConversations/'+f.c.conversationId+'/messages/'+f.c.addressEventId);await src.update({visualOwnerPilotEvidenceId:'not-exact'});await assert.rejects(confirm(f.c));await src.update({visualOwnerPilotEvidenceId:f.c.addressEventId});const o=await confirm(f.c);assert.ok(o.orderId.startsWith('wac_'));
 });
