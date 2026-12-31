@@ -63,6 +63,10 @@ export async function storeIncomingMessage(phoneNumberId: string, displayPhoneNu
     const automation=await readAutomationControl(db,transaction,conversationId),automationAllowed=automationEventAllowed(automation,messageAt.toMillis());
     const challengeCandidate=OWNER_SIGNED_CHALLENGE_RELEASE_ENABLED&&!!linearSignedScope&&isOwnerSignedChallengeText(message);
     const ownerChallenge=challengeCandidate&&linearSignedScope?await inspectSignedOwnerChallenge(db,transaction,{scope:linearSignedScope,accountId:signedAccountId,phoneNumberId,waId,wamid,messageId,conversationId,message,now:Date.now(),claimedByOther:false}):null;
+    // Exact issued owner command with unsafe current context is private held evidence only.
+    // Do not create a normal inbound message: the independent legacy CRM trigger
+    // could otherwise materialize this owner as a new customer lead.
+    if(ownerChallenge?.blocked){writeSignedOwnerChallenge(db,transaction,ownerChallenge);return false;}
     const challengeCommand=!!ownerChallenge;
     const ownerPilot=challengeCommand?null:await inspectOwnerPaymentPilotInbound(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,conversationId,messageId,wamid,message,atMs:messageAt.toMillis(),now:Date.now()});
     const orderConsent=challengeCommand||ownerPilot?null:await inspectReleasedOrderServiceInbound(db,transaction,{accountId:signedAccountId,phoneNumberId,waId,messageId,conversationId,message,now:Date.now()},{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId});

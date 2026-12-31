@@ -23,7 +23,7 @@ test('explicit owner release, exact private signed nonce, uniqueness, cross-purp
   await assert.rejects(tx(t=>issueOwnerSignedChallenge(db,t,challengeInput(root))),/Unique current/);
   await db.doc('users/duplicate').delete();await gate.update({enabled:true});
   await assert.rejects(tx(t=>issueOwnerSignedChallenge(db,t,challengeInput(root))),/competing/);
-  await gate.update({enabled:false});await conv.set({waId:recipient,phoneNumberId:scope.phoneNumberId,ctwaTracked:true});
+  await gate.update({enabled:false});const crmGate=db.doc('whatsappWorkflowRuntime/crmLead');await crmGate.set({enabled:true});await assert.rejects(tx(t=>issueOwnerSignedChallenge(db,t,challengeInput(root))),/competing/);await crmGate.set({enabled:'malformed'});await assert.rejects(tx(t=>issueOwnerSignedChallenge(db,t,challengeInput(root))),/competing/);await crmGate.delete();await conv.set({waId:recipient,phoneNumberId:scope.phoneNumberId,ctwaTracked:true});
   const challenge=await tx(t=>issueOwnerSignedChallenge(db,t,challengeInput(root)));
   assert.match(challenge.challengeText,/^WW OWNER VERIFY [a-f0-9]{32}$/);assert.equal(challenge.ownerPhoneLast4,'0001');
   const other={...challengeInput(root+1000),purpose:'marketing_messages_pilot'};
@@ -33,6 +33,7 @@ test('explicit owner release, exact private signed nonce, uniqueness, cross-purp
   const msg={type:'text',from:recipient,id:wamid,timestamp:String(at/1000),text:{body:challenge.challengeText}};
   const event={scope,accountId:scope.accountId,phoneNumberId:scope.phoneNumberId,waId:recipient,conversationId:cid,messageId,wamid,message:msg,now:at+1000,claimedByOther:false};
   for(const patch of [{accountId:'invalid'},{claimedByOther:true},{message:{...msg,context:{id:wamid}}},{message:{...msg,text:{body:'WW OWNER VERIFY '+('a'.repeat(32))}}},{message:{...msg,timestamp:String(root/1000)}}])assert.equal(await tx(t=>inspectSignedOwnerChallenge(db,t,{...event,...patch})),null);
+  await crmGate.set({enabled:true});assert.equal((await tx(t=>inspectSignedOwnerChallenge(db,t,event)))?.blocked,true);await crmGate.set({enabled:false});
   await tx(async t=>{const p=await inspectSignedOwnerChallenge(db,t,event);assert.ok(p);writeSignedOwnerChallenge(db,t,p);t.create(conv.collection('messages').doc(messageId),{ownerSignedChallengeId:p.challengeId,direction:'inbound',type:'text',waId:recipient,phoneNumberId:scope.phoneNumberId,wamid,messageAt:Timestamp.fromMillis(at),content:{text:challenge.challengeText}});t.update(conv,{lastInboundAt:Timestamp.fromMillis(at),lastMessageDirection:'inbound'});});
   assert.equal(await tx(t=>inspectSignedOwnerChallenge(db,t,event)),null);
   await assert.rejects(tx(t=>consumeOwnerSignedChallenge(db,t,{...other,now:at+2000,challengeId:challenge.challengeId})),/fresh verification/);
@@ -43,6 +44,7 @@ test('explicit owner release, exact private signed nonce, uniqueness, cross-purp
   assert.deepEqual(await check(),{recipient,conversationId:cid});
   assert.equal(await check(at+3000,{...proof,sourceAtMs:at+1}),null);
   assert.equal(await check(proof.expiresAtMs),null);
+  await crmGate.set({enabled:true});assert.equal(await check(),null);await crmGate.set({enabled:false});
   const stop=db.doc('whatsappAdStops/'+cid);await stop.set({stop:true});assert.equal(await check(),null);await stop.delete();
   await db.doc('whatsappConversationAutomationControls/'+cid).set({schema:1,mode:'paused',revision:1,changedAt:Timestamp.fromMillis(at+2500),stoppedAt:null});assert.equal(await check(),null);
   await db.doc('whatsappConversationAutomationControls/'+cid).delete();await user.update({phone:'919000000002'});assert.equal(await check(),null);

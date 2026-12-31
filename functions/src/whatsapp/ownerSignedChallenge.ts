@@ -47,10 +47,12 @@ async function identity(db:Firestore,tx:Transaction,input:Identity){
  * an OFF gate must be positively verified, and current queues/order context empty.
  * Ambiguous/unknown pending state is held rather than guessed. */
 async function safeContext(db:Firestore,tx:Transaction,scope:Scope,cid:string,recipient:string,now:number,own?:OwnerSignedProof){
- const paths=['whatsappConversations/'+cid,'whatsappWorkflowRuntime/adInquiryEvidence','whatsappAdOrderStates/'+cid,'whatsappGenericWelcomeStates/'+cid,'whatsappOwnerVerificationPilot/one-live-inr-v1','whatsappOwnerPaymentVerifications/one-live-inr-v1','whatsappLinearWorkflowActivations/'+hash(['linear-scope-v1',scope.accountId,scope.phoneNumberId]),'whatsappPrivateGraphPilots/'+hash(['private-graph-pilot-v1',scope.accountId,scope.phoneNumberId]),'automationWorkflowRuntime/'+hash(['automation-authoring-v1',scope.accountId,scope.phoneNumberId]),...['automationVisualWorkflowStops','whatsappLinearWorkflowStops','whatsappAdStops','whatsappInvoiceStops','whatsappOrderServiceStops','whatsappPrivateGraphPilotStops'].map(x=>x+'/'+cid)];
+ const paths=['whatsappConversations/'+cid,'whatsappWorkflowRuntime/adInquiryEvidence','whatsappWorkflowRuntime/crmLead','whatsappAdOrderStates/'+cid,'whatsappGenericWelcomeStates/'+cid,'whatsappOwnerVerificationPilot/one-live-inr-v1','whatsappOwnerPaymentVerifications/one-live-inr-v1','whatsappLinearWorkflowActivations/'+hash(['linear-scope-v1',scope.accountId,scope.phoneNumberId]),'whatsappPrivateGraphPilots/'+hash(['private-graph-pilot-v1',scope.accountId,scope.phoneNumberId]),'automationWorkflowRuntime/'+hash(['automation-authoring-v1',scope.accountId,scope.phoneNumberId]),...['automationVisualWorkflowStops','whatsappLinearWorkflowStops','whatsappAdStops','whatsappInvoiceStops','whatsappOrderServiceStops','whatsappPrivateGraphPilotStops'].map(x=>x+'/'+cid)];
  const [rows,control]=await Promise.all([Promise.all(paths.map(p=>tx.get(db.doc(p)))),readAutomationControl(db,tx,cid)]);
- const [conv,gate,order,generic,payPilot,pay,linear,graph,visual,...stops]=rows;
+ const [conv,gate,crmGate,order,generic,payPilot,pay,linear,graph,visual,...stops]=rows;
  const c=conv.data(),g=gate.data(),o=order.data(),w=generic.data(),p=payPilot.data(),r=pay.data(),l=linear.data(),gr=graph.data(),v=visual.data();
+ // Missing legacy CRM runtime is disabled in its existing capture function; an existing malformed/enabled gate is held.
+ if(crmGate.exists&&crmGate.get('enabled')!==false)return null;
  if(stops.some(s=>s.exists)||control.mode!=='running'||c&&(c.waId!==recipient||c.phoneNumberId!==scope.phoneNumberId)||g?.enabled!==false||g.prepaidEnabled!==false)return null;
  if([o,w].some(x=>x?.pendingReplyHash))return null;
  // Historical terminal/neutral CTWA records may remain. Address/quote/order
@@ -75,24 +77,26 @@ export async function issueOwnerSignedChallenge(db:Firestore,tx:Transaction,inpu
  tx.set(slot,{schema:1,state:'issued',scope:input.scope,purpose:input.purpose,challengeId,ownerUid:owner.ownerUid,ownerRevision:owner.ownerRevision,recipient:owner.recipient,recipientHash:owner.recipientHash,conversationId:owner.conversationId,nonceHash:sha(challengeText),issuedAtMs:input.now,expiresAtMs,automationRevision:ctx.control.revision,createdAt:stamp()});
  return {challengeId,challengeText,ownerPhoneLast4:owner.recipient.slice(-4),expiresAtMs};
 }
-export type OwnerChallengeCapture={challengeId:string;slotPath:string;sourceMessageId:string;sourceAtMs:number};
+export type OwnerChallengeCapture={challengeId:string;slotPath:string;sourceMessageId:string;sourceAtMs:number;blocked?:true};
 type Inbound={scope:Scope;accountId:unknown;phoneNumberId:string;waId:string;conversationId:string;messageId:string;wamid:string;message:Row;now:number;claimedByOther:boolean};
 export async function inspectSignedOwnerChallenge(db:Firestore,tx:Transaction,i:Inbound):Promise<OwnerChallengeCapture|null>{
  if(!isOwnerSignedChallengeText(i.message)||!scopeOk(i.scope)||i.accountId!==i.scope.accountId||i.phoneNumberId!==i.scope.phoneNumberId||!wamid(i.wamid)||i.message.from!==i.waId||i.message.id!==i.wamid||i.messageId!==sha(i.phoneNumberId+':'+i.wamid)||i.conversationId!==sha(i.phoneNumberId+':'+i.waId)||i.message.referral!==undefined||i.message.context!==undefined||i.claimedByOther||!positive(i.now)||typeof i.message.timestamp!=='string'||!/^\d{10}$/.test(i.message.timestamp))return null;
  const at=Number(i.message.timestamp)*1000,ref=slotPath(i.scope),s=(await tx.get(db.doc(ref))).data();
  if(!s||s.schema!==1||s.state!=='issued'||!same(s.scope,i.scope)||!purposeOk(s.purpose)||!hex(s.challengeId)||!hex(s.ownerRevision)||s.recipient!==i.waId||s.recipientHash!==sha(i.waId)||s.conversationId!==i.conversationId||s.nonceHash!==sha(i.message.text.body)||!positive(s.issuedAtMs)||s.expiresAtMs!==s.issuedAtMs+TTL||at<=s.issuedAtMs||at>i.now||i.now-at>fresh||i.now>=s.expiresAtMs)return null;
  const ctx=await safeContext(db,tx,i.scope,i.conversationId,i.waId,i.now);
- if(!ctx||ctx.control.revision!==s.automationRevision||!automationEventAllowed(ctx.control,at)||ctx.conversation?.lastInboundAt instanceof Timestamp&&ctx.conversation.lastInboundAt.toMillis()>=at)return null;
+ if(!ctx||ctx.control.revision!==s.automationRevision||!automationEventAllowed(ctx.control,at)||ctx.conversation?.lastInboundAt instanceof Timestamp&&ctx.conversation.lastInboundAt.toMillis()>=at)return {challengeId:s.challengeId,slotPath:ref,sourceMessageId:i.messageId,sourceAtMs:at,blocked:true};
  // Exact signed ingress captured atomically with its ordinary history message.
  return {challengeId:s.challengeId,slotPath:ref,sourceMessageId:i.messageId,sourceAtMs:at};
 }
 export function writeSignedOwnerChallenge(db:Firestore,tx:Transaction,p:OwnerChallengeCapture){
+ if(p.blocked){tx.update(db.doc(p.slotPath),{state:'held',heldAt:stamp(),heldReason:'competing_or_changed_owner_context'});return;}
  tx.update(db.doc(p.slotPath),{state:'captured',sourceMessageId:p.sourceMessageId,sourceAtMs:p.sourceAtMs,capturedAt:stamp()});
 }
 export async function consumeOwnerSignedChallenge(db:Firestore,tx:Transaction,input:Identity&{challengeId:string}):Promise<OwnerSignedProof>{
  if(!hex(input.challengeId))return fail('Invalid owner verification.');
  const o=await identity(db,tx,input),slot=db.doc(slotPath(input.scope)),receipt=db.doc(receiptPath(input.challengeId));
  const [ss,prior]=await Promise.all([tx.get(slot),tx.get(receipt)]),s=ss.data();
+ if(s?.state==='held'&&s.challengeId===input.challengeId&&s.ownerUid===o.ownerUid&&s.purpose===input.purpose)return fail('Owner verification held because of competing automation or changed context. Wait for the code to expire.');
  if(prior.exists||!s||s.schema!==1||s.state!=='captured'||s.challengeId!==input.challengeId||s.ownerUid!==o.ownerUid||s.ownerRevision!==o.ownerRevision||s.recipientHash!==o.recipientHash||s.recipient!==o.recipient||s.conversationId!==o.conversationId||s.purpose!==input.purpose||!same(s.scope,input.scope)||!positive(s.issuedAtMs)||s.expiresAtMs!==s.issuedAtMs+TTL||s.expiresAtMs<=input.now||!positive(s.sourceAtMs)||s.sourceAtMs<=s.issuedAtMs||s.sourceAtMs>input.now||!hex(s.sourceMessageId))return fail('Send the fresh verification code from your own WhatsApp number first.');
  const [ctx,source]=await Promise.all([safeContext(db,tx,input.scope,o.conversationId,o.recipient,input.now),tx.get(db.doc('whatsappConversations/'+o.conversationId+'/messages/'+s.sourceMessageId))]);
  const m=source.data();
