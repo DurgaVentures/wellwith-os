@@ -1,0 +1,24 @@
+name: Isolated visual checkout route proof
+on:
+  push:
+    branches: [dot/isolated-visual-checkout-route-proof]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm run build --prefix functions
+      - run: node --test functions/test/visualCheckoutIntakePrefix.test.mjs functions/test/visualCheckoutAuthoring.test.mjs functions/test/visualCheckoutProductPrice.test.mjs
+      - run: |
+          export GCLOUD_PROJECT=demo-visual-checkout-authoring
+          npx firebase emulators:exec --config firebase.json --project demo-visual-checkout-authoring --only firestore "node --test functions/test/visualCheckoutIdentityAcquisition.emulator.mjs functions/test/visualCheckoutReviewBinding.emulator.mjs"
