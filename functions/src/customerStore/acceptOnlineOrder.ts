@@ -2,6 +2,7 @@ import {channelWarehouse,canonicalWarehousePair,quantityOfferCode} from '../inve
 import { FieldValue, getFirestore, type DocumentData, type DocumentReference, type Firestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
+import {verifyNewYearCapture} from './newYearStoreOffer.js';
 import {validPromotion} from './quantityPricing.js';
 import {fullCodAcceptanceProjection} from '../whatsapp/visualFullCodModel.js';
 import {visualCheckoutDemoDb} from '../whatsapp/visualCheckoutIntent.js';
@@ -127,6 +128,9 @@ async function acceptOnlineOrderCore(request:CallableRequest<any>,db:Firestore,a
       if (!cod&&(current.status !== 'paid_pending_stock_check' || current.payment?.status !== 'captured')) {
         throw new HttpsError('failed-precondition', 'This order has changed. Refresh the queue before accepting.');
       }
+      const newYearLocks=await verifyNewYearCapture(db,tx,orderId,current,{created_at:Number(current.newYearCaptureAtMs)/1000});
+      const newYear=!!newYearLocks;
+      if(newYear&&newYearLocks!.some(l=>l.get('state')!=='captured'||l.get('paymentId')!==current.payment?.paymentId))throw new HttpsError('failed-precondition','New Year payment receipt requires review.');
       if (!customerSnap.exists) throw new HttpsError('failed-precondition', 'The customer profile linked to this order no longer exists.');
       if (dispatchSnap.exists && String(dispatchSnap.data()?.saleId ?? '') !== saleRef.id) {
         throw new HttpsError('already-exists', 'A dispatch record already exists for a different sale. Resolve the duplicate before accepting this order.');
@@ -164,7 +168,8 @@ async function acceptOnlineOrderCore(request:CallableRequest<any>,db:Firestore,a
         const product = currentProductData.get(productId);if(!product)throw new HttpsError('failed-precondition','Order product identity changed.');
         const quantity = Number(item.quantity);
         const unitPrice = Number(item.unitPrice);
-        if (!Number.isInteger(quantity) || quantity < 1 || !Number.isFinite(unitPrice) || unitPrice <= 0) {
+        const newYearGift=newYear&&productId===current.newYearOffer.giftId&&item.isFree===true&&item.lineType==='free_item'&&item.pricingBasis==='quantity_offer'&&item.offerKind==='new_year_2027'&&quantity===1&&unitPrice===0;
+        if (!Number.isInteger(quantity) || quantity < 1 || !Number.isFinite(unitPrice) || (unitPrice <= 0&&!newYearGift)) {
           throw new HttpsError('failed-precondition', 'An order line has invalid quantity or price.');
         }
         const gross = Math.round(quantity * unitPrice * 100) / 100;
@@ -179,14 +184,14 @@ async function acceptOnlineOrderCore(request:CallableRequest<any>,db:Firestore,a
         const lineIgst = rate > 0 && !intraState ? tax : 0;
         taxableValue += taxable; cgst += lineCgst; sgst += lineSgst; igst += lineIgst; totalTax += tax;
         const promotion=validPromotion(item);
-        if(item.pricingBasis==='quantity_offer'&&!promotion)throw new HttpsError('failed-precondition','Quantity offer snapshot needs review; preserve the captured order.');
+        if(item.pricingBasis==='quantity_offer'&&!promotion&&!newYear)throw new HttpsError('failed-precondition','Quantity offer snapshot needs review; preserve the captured order.');
         saleItems.push({
           productId, sku: String(product.sku ?? item.sku ?? ''), productName: String(product.name ?? item.name ?? ''),
           category: String(product.category ?? ''), subcategory: String(product.subcategory ?? ''),
           hsn: String(cod?item.hsn??'':product.hsn??''), unit: String(product.unit ?? 'pcs'), quantity,
           stockQuantity: quantity, saleUnit: 'pack', piecesPerPack: null,
-          masterUnitPrice: unitPrice, unitPrice, isFree: false, lineType: 'sale', offerCode: String(item.offerCode ?? ''),
-          lineTotal: gross, gstRate: rate, ...(promotion?{pricingBasis:'quantity_offer',quantityPromotion:promotion}:cod?{pricingBasis:'cod_mrp'}:{}),
+          masterUnitPrice: unitPrice, unitPrice, isFree: newYearGift, lineType: newYearGift?'free_item':'sale', offerCode: String(item.offerCode ?? ''),
+          lineTotal: gross, gstRate: rate, ...(promotion?{pricingBasis:'quantity_offer',quantityPromotion:promotion}:cod?{pricingBasis:'cod_mrp'}:newYear?{pricingBasis:'quantity_offer',offerKind:'new_year_2027'}:{}),
           costSnapshot: { unitCost: Number(product.purchaseCost ?? 0), lineCost: Math.round(quantity * Number(product.purchaseCost ?? 0) * 100) / 100, source: 'product_master_at_sale' },
           gstSnapshot: { calculation: 'inclusive', placeOfSupplyStateCode: placeCode, taxType: rate <= 0 ? 'none' : intraState ? 'cgst_sgst' : 'igst', taxableValue: taxable, cgst: lineCgst, sgst: lineSgst, igst: lineIgst, totalTax: tax, grossValue: gross }
         });
