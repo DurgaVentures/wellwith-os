@@ -53,7 +53,7 @@
     "functions/test/automationWorkflowPublication.emulator.mjs": "95326c5a0e794b58039f8b4da28b210e666cfb47",
     "functions/test/automationWorkflowPublication.test.mjs": "7197c8a2f97208225a8e9047138428ae9f52747b",
     "functions/test/linearWorkflowRuntime.transport.mjs": "3d8f23856a76b383afb34c1c75325b945e06ccdf",
-    "functions/test/visualSignedWorkflowRuntime.emulator.mjs": "31fbf7a411b4d40536d60d76382e9f5545b24c9e",
+    "functions/test/visualSignedWorkflowRuntime.emulator.mjs": "c77cd8104b95bede39b7b84790827588f561bde5",
     "functions/test/visualWorkflowVideoAsset.emulator.mjs": "eb6393c5a6bd6112632b4970e6295ce5199dcaa7",
     "functions/test/visualWorkflowVideoAsset.test.mjs": "5eef76bae462f39bb528a7f51a1c0188c24acd60",
     "functions/visual-workflow-video-asset-proof.md": "208931f60e34377c2f993c3807708eef9d67a127",
