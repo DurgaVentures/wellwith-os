@@ -1,4 +1,5 @@
 <script lang="ts">
+ import CrmCallerRosterPanel from './CrmCallerRosterPanel.svelte';
  import {untrack} from 'svelte';
  import {httpsCallable} from 'firebase/functions';
  import {auth,functions} from '../../../services/firebase/client';
@@ -22,6 +23,7 @@
  <header><div><h2>CRM automation</h2><small>Owner settings · future eligible events only</small></div><button type="button" onclick={()=>void load()} disabled={loading||busy}>Refresh</button></header>
  {#if loading}<p role="status">Checking settings…</p>{/if}{#if error}<p class="error" role="alert">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
  {#if config}<p class="hint">{config.ready?'Index queries verified at the last supported activation.':'Supported features verify required indexes before activation.'}</p>
+ <CrmCallerRosterPanel {uid} {role} onSaved={()=>void load()}/>
  <fieldset disabled={busy||!!pending}>
   <label class="toggle"><input type="checkbox" disabled={!available.roundRobinWorkload&&!config.roundRobinWorkloadEnabled} bind:checked={config.roundRobinWorkloadEnabled}/> Enhanced present round-robin workload balancing</label><small>When off, existing live round-robin behavior is unchanged. Enable separately to prefer the least-open workload using the same cursor.</small>
   <label class="toggle"><input type="checkbox" disabled={!available.stale&&!config.staleEnabled} bind:checked={config.staleEnabled}/> Reassign untouched new leads to present staff {#if !available.stale}<span class="hold">Unavailable</span>{/if}</label>

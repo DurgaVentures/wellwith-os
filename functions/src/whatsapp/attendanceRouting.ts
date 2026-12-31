@@ -1,5 +1,6 @@
 import { Timestamp, type Firestore, type Transaction, type DocumentData, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { indiaAttendanceClock } from '../hr/attendanceSites.js';
+import {activeCallerRole,type CallerRoster} from '../crm/crmCallerRoster.js';
 import {CRM_OPEN_STAGES} from '../crm/crmTelecallingSchema.js';
 
 export const PRESENT_ROUTING_MODE='present_round_robin' as const;
@@ -17,15 +18,23 @@ export function currentDayRouting(decision:PresentRoutingDecision):PresentRoutin
 
 /** Read only: all eligibility evidence is read through the same inbound transaction.
  * No access to coordinates beyond consistent identity, and no presence inferred from users or schedule. */
-export async function selectPresentTelecaller(db:Firestore,tx:Transaction,state:DocumentData,now:Date,excludeUid?:string,preferLeastOpen=false):Promise<PresentRoutingDecision>{
+export async function selectPresentTelecaller(db:Firestore,tx:Transaction,state:DocumentData,now:Date,excludeUid?:string,preferLeastOpen=false,roster?:CallerRoster):Promise<PresentRoutingDecision>{
  const day=indiaAttendanceClock(now).date, stamp=now.getTime();
  const empty=(reason:PresentRoutingDecision['reason']):PresentRoutingDecision=>{
   const currentDay=indiaAttendanceClock().date;
   return {day:currentDay,uid:'',name:'',reason:currentDay===day?reason:'day_changed'};
  };
- const candidates=await tx.get(db.collection('users').where('role','==','telecaller').where('status','==','active').limit(MAX_TELECALLERS+1));
- if(candidates.size>MAX_TELECALLERS)return empty('pool_limit');
- const valid=candidates.docs.filter(doc=>validId(doc.id)&&doc.data()?.role==='telecaller'&&doc.data()?.status==='active');
+ const explicit=roster?.kind==='configured',byUid=new Map(explicit?roster.entries.map(x=>[x.uid,x]):[]);
+ if(roster?.kind==='invalid')return empty('no_present_staff');
+ let valid:DocumentSnapshot[];
+ if(explicit){
+  const chosen=roster.entries.filter(x=>x.available);if(!chosen.length)return empty('no_present_staff');
+  valid=(await tx.getAll(...chosen.map(x=>db.doc('users/'+x.uid)))).filter(doc=>validId(doc.id)&&activeCallerRole(doc.data()));
+ }else{
+  const candidates=await tx.get(db.collection('users').where('role','==','telecaller').where('status','==','active').limit(MAX_TELECALLERS+1));
+  if(candidates.size>MAX_TELECALLERS)return empty('pool_limit');
+  valid=candidates.docs.filter(doc=>validId(doc.id)&&doc.data()?.role==='telecaller'&&doc.data()?.status==='active');
+ }
  if(!valid.length)return empty('no_present_staff');
  const suffix=day.replaceAll('-','');
  const refs=valid.flatMap(doc=>[db.doc('staffAttendanceProfiles/'+doc.id),db.doc('staffShiftSessions/'+doc.id+'_'+suffix),db.doc('staffLunchSessions/'+doc.id+'_'+suffix)]);
@@ -39,8 +48,9 @@ export async function selectPresentTelecaller(db:Firestore,tx:Transaction,state:
   if(profile?.status!=='active'||!validId(employee)||employeeCounts.get(employee)!==1||!shift||shift.staffUid!==uid||shift.employeeId!==employee||shift.date!==day||shift.status!=='checked_in'||!exactTimestamp(shift.checkInAt,day,stamp)||shift.checkOutAt!=null)return [];
   // GPS-exempt punch is still a trusted staff session. When required, require recorded site and coordinates, not live or historical GPS inference.
   if(profile.gpsRequired!==false&&(!shift.checkInSite||typeof shift.checkInSite.siteName!=='string'||!shift.checkInSite.siteName||!shift.checkInLocation||!Number.isFinite(shift.checkInLocation.latitude)||!Number.isFinite(shift.checkInLocation.longitude)||!Number.isFinite(shift.checkInLocation.accuracy)||shift.checkInLocation.accuracy<0||shift.checkInLocation.accuracy>100))return [];
+  if(explicit&&shift.checkInSite?.siteId==='exhibition'&&!byUid.get(uid)?.allowExhibition)return [];
   if(lunch){if(lunch.staffUid!==uid||lunch.employeeId!==employee||lunch.date!==day||lunch.status!=='completed'||!exactTimestamp(lunch.lunchStartedAt,day,stamp)||!exactTimestamp(lunch.lunchEndedAt,day,stamp)||millis(lunch.lunchEndedAt)<millis(lunch.lunchStartedAt))return [];}
-  return [{uid,name:String(doc.data().displayName||doc.data().name||'Telecaller').slice(0,200)}];
+  return [{uid,name:String(doc.data()?.displayName||doc.data()?.name||'Telecaller').slice(0,200)}];
  }).sort((a,b)=>a.uid===b.uid?0:a.uid<b.uid?-1:1);
  if(indiaAttendanceClock().date!==day)return empty('day_changed');
  if(!eligible.length)return empty('no_present_staff');
@@ -49,7 +59,7 @@ export async function selectPresentTelecaller(db:Firestore,tx:Transaction,state:
  // Three equality filters per eligible caller allow existing single-field index merging.
  // The bounded pool/count must be complete; never choose from an incomplete workload.
  let pool=eligible;
- if(preferLeastOpen&&eligible.length>1){
+ if(!explicit&&preferLeastOpen&&eligible.length>1){
   if(eligible.length>10)return empty('pool_limit');
   const loads=await Promise.all(eligible.map(async staff=>{
    const counts=await Promise.all(CRM_OPEN_STAGES.map(stage=>tx.get(db.collection('leads').where('assignedToUid','==',staff.uid).where('stage','==',stage).limit(1001).count())));

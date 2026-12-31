@@ -1547,28 +1547,25 @@
 
   async function reassignLead(l: Lead) {
     if (!isManagerView || !db) return;
+    if(l.source==='WhatsApp'&&!['owner','super_admin'].includes(userRole)){error='Owner or Super Admin must transfer a WhatsApp lead.';return;}
     if(pendingAutoAssignment||autoAssignmentBlocked||autoDistributing||pendingSingleAssignment||singleAssignmentBlocked||pendingBulkAssignment||bulkAssignmentBlocked||savingBulkAssignment){error='Resolve the saved transfer before starting another.';return;}
     error = ''; success = ''; loadingAssignableStaff = true;
     assignableStaff = [];
     try {
-      // Spark-compatible: read only active telecaller profiles through a
-      // role-constrained Firestore query. Rules separately restrict this list
-      // operation to authorised CRM managers and telecaller documents.
-      const staffSnap = await getDocs(query(
-        collection(db, 'users'),
-        where('role', '==', 'telecaller'),
-        where('status', '==', 'active'),
-        limit(250)
-      ));
-      assignableStaff = staffSnap.docs.map(d => ({
-        uid: d.id,
-        name: String(d.data().displayName || d.data().name || d.data().email || 'Telecaller'),
-        email: String(d.data().email || '')
-      })).sort((a, b) => a.name.localeCompare(b.name));
+      if(l.source==='WhatsApp'&&['owner','super_admin'].includes(userRole)&&functions){
+        const result=await httpsCallable(functions,'manageCrmAutomation')({action:'callerRosterStatus'});
+        const body=result.data as {roster:{kind:string;entries?:{uid:string}[]};candidates:{uid:string;name:string;role:string}[]};
+        const allowed=new Set(body.roster.kind==='configured'?(body.roster.entries??[]).map(x=>x.uid):body.roster.kind==='legacy'?body.candidates.filter(x=>x.role==='telecaller').map(x=>x.uid):[]);
+        assignableStaff=body.candidates.filter(x=>allowed.has(x.uid)).map(x=>({uid:x.uid,name:x.name,email:''})).sort((a,b)=>a.name.localeCompare(b.name));
+      }else{
+        // Existing non-WhatsApp transfer roster remains telecaller-only.
+        const staffSnap = await getDocs(query(collection(db,'users'),where('role','==','telecaller'),where('status','==','active'),limit(250)));
+        assignableStaff=staffSnap.docs.map(d=>({uid:d.id,name:String(d.data().displayName||d.data().name||d.data().email||'Telecaller'),email:String(d.data().email||'')})).sort((a,b)=>a.name.localeCompare(b.name));
+      }
       selectedStaffUid = l.assignedToUid || '';
       reassignmentReason = '';
       reassignLeadTarget = l;
-      if (!assignableStaff.length) error = 'No active telecaller accounts were found. Check that staff profiles have role “telecaller” and status “active”.';
+      if (!assignableStaff.length) error = 'No active eligible callers found. Review Calling team in CRM automation.';
     } catch (e) {
       error = firebaseErrorMessage(e, 'Unable to load telecaller list.');
     } finally { loadingAssignableStaff = false; }

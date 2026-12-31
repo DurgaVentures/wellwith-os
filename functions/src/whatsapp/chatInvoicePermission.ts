@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {guardChatAssignmentAgainstLinkedLead} from './crmChatAssignment.js';
 import {FieldValue,Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {HttpsError} from 'firebase-functions/v2/https';
 import {INVOICE_PERMISSION_SCOPE} from './invoiceConsentIntake.js';
@@ -35,6 +36,7 @@ export async function assignInvoicePermissionScope(db:Firestore,uid:string,conve
   const actor=actorSnap.data(),assignee=assigneeSnap.data(),c=conversationSnap.data();
   if(actor?.status!=='active'||!['super_admin','owner','manager','marketing','telecaller'].includes(actor.role))throw new HttpsError('permission-denied','WhatsApp assignment access denied.');
   if(assignee?.status!=='active'||!['super_admin','owner','manager','marketing','telecaller'].includes(assignee.role))throw new HttpsError('invalid-argument','Choose an active WhatsApp staff member.');
+  await guardChatAssignmentAgainstLinkedLead(db,tx,conversationId,c,assigneeUid);
   const stamp=FieldValue.serverTimestamp();
   tx.set(ref,{assignedToUid:assigneeUid,assignedToName:String(assignee.displayName??assignee.name??'WELLWITH Staff'),assignedAt:stamp},{merge:true});
   if(leadership.has(actor.role)&&assignee.role==='telecaller'&&c&&hex(conversationId)&&typeof c.phoneNumberId==='string'&&typeof c.waId==='string'&&hash(c.phoneNumberId+':'+c.waId)===conversationId){

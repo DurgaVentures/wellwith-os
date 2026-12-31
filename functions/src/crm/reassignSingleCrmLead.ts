@@ -2,6 +2,9 @@ import { createHash } from 'node:crypto';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
+import {CRM_AUTOMATION_SETTINGS} from './crmAutomationConfig.js';
+import {parseCallerRoster,callerMayReceiveManualAssignment} from './crmCallerRoster.js';
+import {inspectLinkedChatAssignment,writeChatAssignment} from '../whatsapp/crmChatAssignment.js';
 
 // Existing single lead transfer only; bulk and automatic distribution remain unchanged.
 const roles = new Set(['super_admin','owner','manager','marketing']);
@@ -35,8 +38,10 @@ export const reassignSingleCrmLead = onCall({cors:callableCors,region:'asia-sout
       if(p.uid!==uid||p.digest!==digest) throw new HttpsError('already-exists','Transfer request already used.');
       return {count:p.count,replayed:true};
     }
-    const person=staff.data();
-    if(!person||person.status!=='active'||person.role!=='telecaller') throw new HttpsError('failed-precondition','Choose an active telecaller.');
+    const person=staff.data(),whatsapp=records.some(x=>x.get('source')==='WhatsApp');
+    const roster=whatsapp?parseCallerRoster((await tx.get(db.doc(CRM_AUTOMATION_SETTINGS))).get('callerRoster')):{kind:'legacy' as const};
+    if(whatsapp&&!['owner','super_admin'].includes(who.get('role')))throw new HttpsError('permission-denied','Owner or Super Admin must transfer a WhatsApp lead.');
+    if(!callerMayReceiveManualAssignment(person,d.assigneeUid,roster))throw new HttpsError('failed-precondition','Choose an active eligible caller.');
     const newName=nameOf(person);
     const campaigns=new Map<string,FirebaseFirestore.DocumentSnapshot>();
     const campaignIds=[...new Set(records.map(r=>r.data()?.campaignId).filter(x=>typeof x==='string'&&x))];
@@ -50,10 +55,12 @@ export const reassignSingleCrmLead = onCall({cors:callableCors,region:'asia-sout
         if(!c||l.campaignCode!==(c.campaignCode??'')||l.campaignName!==(c.name??''))throw new HttpsError('failed-precondition','A selected lead campaign reference changed.');
       }
     });
+    const projections=await Promise.all(records.map((r,i)=>inspectLinkedChatAssignment(db,tx,r.id,r.data()!,targets[i].previousUid)));
     const stamp=FieldValue.serverTimestamp(), changedByName=String(who.data()?.displayName||who.data()?.name||'Team member');
     records.forEach((r,i)=>{
       const t=targets[i], h=r.ref.collection('assignmentHistory').doc(requestDoc.id);
       tx.update(r.ref,{assignedToUid:d.assigneeUid,assignedTo:newName,lastAssignmentHistoryId:h.id,updatedAt:stamp,updatedBy:uid});
+      writeChatAssignment(tx,projections[i],d.assigneeUid,newName,h.id,stamp);
       tx.create(h,{previousAssignedToUid:t.previousUid,previousAssignedTo:t.previousName,newAssignedToUid:d.assigneeUid,newAssignedTo:newName,reason,changedBy:uid,changedByName,changedAt:stamp});
     });
     tx.create(requestDoc,{uid,digest,count:records.length,createdAt:stamp});
