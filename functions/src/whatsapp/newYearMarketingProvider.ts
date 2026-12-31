@@ -11,8 +11,8 @@ import {readMarketingMessagesOnboarding,MARKETING_MESSAGES_TRANSPORT,broadcastTr
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 const graph='https://graph.facebook.com/v27.0/';
 export const NEW_YEAR_MM_SAMPLE_RELEASE_ENABLED=true;
-export const NEW_YEAR_MM_BULK_RELEASE_ENABLED=false;
-export const NEW_YEAR_CUSTOMER_BULK_RELEASE_ENABLED=false;
+export const NEW_YEAR_MM_BULK_RELEASE_ENABLED=true;
+export const NEW_YEAR_CUSTOMER_BULK_RELEASE_ENABLED=true;
 export const NEW_YEAR_MM_RELEASE_ENABLED=NEW_YEAR_MM_SAMPLE_RELEASE_ENABLED||NEW_YEAR_MM_BULK_RELEASE_ENABLED;
 export const newYearModeReleased=(mode:unknown)=>mode==='sample'?NEW_YEAR_MM_SAMPLE_RELEASE_ENABLED:mode==='all'?NEW_YEAR_MM_BULK_RELEASE_ENABLED:false;
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);

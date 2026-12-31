@@ -20,6 +20,7 @@ on:
       - 'functions/src/customerLists/customerCrmSegment.ts'
       - 'functions/test/customerCrmSegment.test.mjs'
       - 'tests/customer-crm-canonical-signed-sample-scope.test.mjs'
+      - 'tests/new-year-gated-bulk-release-scope.test.mjs'
       - 'tests/new-year-shared-bulk-scope.test.mjs'
       - 'functions/src/whatsapp/newYearOfferRecipientLock.ts'
       - 'functions/src/customerLists/manageCustomerLists.ts'
@@ -67,6 +68,7 @@ jobs:
       - run: node tests/customer-master-offer-scope.test.mjs
       - run: node tests/new-year-shared-bulk-scope.test.mjs
       - run: node tests/customer-crm-canonical-signed-sample-scope.test.mjs
+      - run: node tests/new-year-gated-bulk-release-scope.test.mjs
       - run: node --test functions/test/customerCrmSegment.test.mjs
       - run: node --test functions/test/approvedMarketingDescriptor.test.mjs
       - run: node --test functions/test/newYearMarketingProvider.test.mjs functions/test/marketingMessagesOwnerPilot.test.mjs
