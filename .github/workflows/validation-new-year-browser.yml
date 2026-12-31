@@ -1,0 +1,19 @@
+name: Isolated New Year browser offer
+on:
+  push:
+    branches: [dot/validation-new-year-browser]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: npm run check
+      - run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/customer-store-new-year.browser.mjs
