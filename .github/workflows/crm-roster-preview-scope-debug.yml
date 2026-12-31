@@ -1,0 +1,23 @@
+name: Preview scope and browser preflight
+on:
+  push:
+    branches: ['dot/validation-crm-preview-scope-debug']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test tests/functions-deploy-serial.test.mjs tests/visual-checkout-capture-scope.test.mjs tests/visual-checkout-authoring-scope.test.mjs tests/visual-checkout-customer-scope.test.mjs tests/crm-caller-roster-preview-scope.test.mjs
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          node tests/crm-compact-navigation.browser.mjs
+          node tests/crm-verified-report.browser.mjs
+          node tests/crm-caller-roster-a.browser.mjs
