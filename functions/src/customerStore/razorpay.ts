@@ -166,6 +166,7 @@ export const verifyCustomerCheckoutPayment = onCall(
         String(payment.currency) !== 'INR' || String(payment.status) !== 'captured') {
       throw new HttpsError('failed-precondition', 'Payment is not captured for the exact order amount. If money was debited, contact WELLWITH.');
     }
+    if(order.newYearOffer){const gateway=await api('orders/'+encodeURIComponent(gatewayOrderId),'GET');if(gateway.id!==gatewayOrderId||gateway.amount!==70000||gateway.currency!=='INR'||gateway.receipt!==internalId||payment.id!==paymentId)throw new HttpsError('failed-precondition','New Year payment requires review.');}
     const resultStatus = await db.runTransaction(async tx => {
       const latest = await tx.get(ref);
       const customerLatest = await tx.get(customerRef);
@@ -252,6 +253,14 @@ export const razorpayCustomerWebhook = onRequest(
     const payment = event.payload?.payment?.entity;
     if (!eventId || !payment?.order_id || !payment?.id) { res.status(200).send('Ignored'); return; }
 
+    if(name==='payment.captured'){
+      const found=await getFirestore().collection('customerStoreOrders').where('payment.orderId','==',String(payment.order_id)).limit(2).get();
+      if(found.docs.some(d=>!!d.get('newYearOffer'))){
+        if(found.size!==1){res.status(200).send('Review required');return;}
+        try{const checked=await api('payments/'+encodeURIComponent(String(payment.id)),'GET');const gateway=await api('orders/'+encodeURIComponent(String(payment.order_id)),'GET');if(String(checked.id)!==String(payment.id)||String(checked.order_id)!==String(payment.order_id)||checked.status!=='captured'||checked.amount!==70000||checked.currency!=='INR'||checked.created_at!==payment.created_at||gateway.id!==payment.order_id||gateway.amount!==70000||gateway.currency!=='INR'||gateway.receipt!==found.docs[0].id){res.status(200).send('Review required');return;}}
+        catch{res.status(503).send('Try again');return;}
+      }
+    }
     const result=await recordVerifiedRazorpayWebhookEvent(eventId,name,payment);
     res.status(200).send(result);
   }
