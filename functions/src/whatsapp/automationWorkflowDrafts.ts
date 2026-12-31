@@ -16,6 +16,7 @@ import {parseGraph,validateGraph,simulateGraph} from './automationWorkflowModel.
 import {reviewVisualWorkflowPublication,publishVisualWorkflowReview,VISUAL_ADDRESS_RUNTIME_CAPABILITY,VISUAL_CHECKOUT_RUNTIME_CAPABILITY} from './automationWorkflowPublication.js';
 import {manageVisualCrmRuntime} from './visualCrmRuntime.js';
 import {VISUAL_CRM_RUNTIME_CAPABILITY} from './visualCrmCapability.js';
+import {manageWorkflowPermanentDelete,workflowTombstonePath} from './automationWorkflowPermanentDelete.js';
 import {readVisualRuntimeStatus,readVisualRunLogs,manageVisualOwnerTest,readActiveVisualCanvas,inspectActiveVisualCanvasTx} from './visualRuntimeControl.js';
 const phone=defineSecret('WHATSAPP_PHONE_NUMBER_ID'),waToken=defineSecret('WHATSAPP_ACCESS_TOKEN'),merchantKeyId=defineSecret('RAZORPAY_KEY_ID'),merchantKeySecret=defineSecret('RAZORPAY_KEY_SECRET');
 type Scope={accountId:string;phoneNumberId:string};
@@ -62,8 +63,9 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   if(!exact(i,['action','graph']))throw invalid();const graph=parseGraph(i.graph);if(!graph)throw invalid();
   return i.action==='validate'?{issues:validateGraph(graph),executionEnabled:false}:simulateGraph(graph);
  }
- if(!['get','getActiveCanvas','save','saveFromActive','history','restore','setArchived','reviewPublication','publish','runtimeStatus','reviewActivation','runLogs','activateCrmWorkflow','stopCrmWorkflow','issueOwnerTest','startOwnerTest','stopOwnerTest','activateCustomerCheckout','stopCustomerCheckout'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
+ if(!['get','getActiveCanvas','save','saveFromActive','reviewPermanentDelete','deletePermanent','history','restore','setArchived','reviewPublication','publish','runtimeStatus','reviewActivation','runLogs','activateCrmWorkflow','stopCrmWorkflow','issueOwnerTest','startOwnerTest','stopOwnerTest','activateCustomerCheckout','stopCustomerCheckout'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
  const ref=root.doc(i.workflowId);
+ if(i.action==='reviewPermanentDelete'||i.action==='deletePermanent')return manageWorkflowPermanentDelete(db,uid,role,scope,i);
  const off=(r:any)=>r.exists&&r.get('scopeKey')===scopeKey&&r.get('activationState')==='off'&&r.get('activeVersion')===null&&Number.isSafeInteger(r.get('activationEpoch'))&&r.get('activationEpoch')>=0&&r.get('activationEpoch')<1000000&&r.get('deletionLocked')!==true&&Number.isSafeInteger(r.get('publicationVersion'))&&r.get('publicationVersion')>=0&&r.get('publicationVersion')<1000000;
  if(['issueOwnerTest','startOwnerTest','stopOwnerTest'].includes(i.action))return manageVisualOwnerTest(db,uid,role,scope,i,getAuth());
  if(i.action==='activateCustomerCheckout'||i.action==='stopCustomerCheckout'){if(!merchantKeyAccess)throw held('Checkout credentials unavailable.');return manageVisualCustomerCheckoutRuntime(db,uid,role,scope,i,merchantKeyAccess());}
@@ -113,7 +115,8 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
  try{await root.where('scopeKey','==',scopeKey).orderBy('updatedAt','desc').limit(1).get();}catch{throw held('Workflow draft storage or index is not ready.');}
  const receipt=ref.collection('receipts').doc(hash([uid,i.requestId]));
  return db.runTransaction(async tx=>{
-  const [a,r,prior]=await Promise.all([tx.get(actor),tx.get(ref),tx.get(receipt)]);if(!active(a.data(),role))throw denied();
+  const [a,r,prior,tombstone]=await Promise.all([tx.get(actor),tx.get(ref),tx.get(receipt),tx.get(db.doc(workflowTombstonePath(i.workflowId)))]);if(!active(a.data(),role))throw denied();
+  if(tombstone.exists)throw held('Workflow permanently deleted. Create a new draft instead.');
   if(r.exists&&!off(r)||restoring&&!r.exists)throw held('Draft scope or runtime state changed.');
   let graph=supplied;
   if(restoring){const source=await tx.get(ref.collection('versions').doc('draft-'+i.sourceRevision));if(!source.exists||source.get('scopeKey')!==scopeKey||source.get('kind')!=='draft_snapshot'||source.get('revision')!==i.sourceRevision||source.get('publicationEnabled')!==false||source.get('executionEnabled')!==false)throw held('Source revision unavailable.');
@@ -127,7 +130,7 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   const revision=i.expectedRevision+1,version=ref.collection('versions').doc('draft-'+revision),stamp=FieldValue.serverTimestamp();
   tx.create(version,{schemaVersion:1,kind:'draft_snapshot',revision,scopeKey,graph,digest,createdAt:stamp,createdBy:uid,publicationEnabled:false,executionEnabled:false,...(restoring?{restoredFromRevision:i.sourceRevision}:{}),...(lineage??{})});
   const data={schemaVersion:1,scopeKey,scope,name:graph.name,draftRevision:revision,draftDigest:digest,draftGraph:graph,publicationVersion:r.exists?r.get('publicationVersion'):0,activeVersion:null,activationState:'off',activationEpoch:r.exists?r.get('activationEpoch'):0,updatedAt:stamp,updatedBy:uid};
-  if(r.exists)tx.update(ref,data);else tx.create(ref,{...data,createdAt:stamp,createdBy:uid,...(lineage??{})});
+  if(r.exists)tx.update(ref,data);else tx.create(ref,{...data,createdAt:stamp,createdBy:uid,...(lineage??{}),draftOnlyProvenance:{schema:1,kind:'never_published_authoring',creationFingerprint:fingerprint}});
   tx.create(receipt,{fingerprint,revision,createdAt:stamp,actorUid:uid});
   return {id:ref.id,draftRevision:revision,executionEnabled:false,replayed:false};
  });

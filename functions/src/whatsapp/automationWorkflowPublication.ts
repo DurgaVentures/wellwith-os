@@ -195,7 +195,7 @@ export async function publishVisualWorkflowReview(db:Firestore,uid:string,role:s
     graph:manifest.graph,digest:input.expectedDigest,capability,limits:VISUAL_RUNTIME_LIMITS,publicationEnabled:false,executionEnabled:false,createdAt:stamp,createdBy:uid,
     ...(v2?{videoAssets:manifest.videoAssets,runtimeDigest:manifest.runtimeDigest}:{}),...(address?{formAssets:manifest.formAssets}:{}),...(checkout?{productPrice:manifest.productPrice}:{})});
   const clearV2=!v2&&r.get('publishedRuntimeDigest')!==undefined;
-  tx.update(ref,{publicationVersion:publicationNumber,publishedDraftRevision:input.expectedRevision,publishedDigest:input.expectedDigest,updatedAt:stamp,updatedBy:uid,
+  tx.update(ref,{draftOnlyProvenance:FieldValue.delete(),publicationVersion:publicationNumber,publishedDraftRevision:input.expectedRevision,publishedDigest:input.expectedDigest,updatedAt:stamp,updatedBy:uid,
     ...(v2?{publishedRuntimeDigest:manifest.runtimeDigest}:clearV2?{publishedRuntimeDigest:FieldValue.delete()}:{} )});
   tx.create(receipt,{fingerprint,publicationVersion:publicationNumber,createdAt:stamp,actorUid:uid});
   return {id:ref.id,draftRevision:input.expectedRevision,publicationVersion:publicationNumber,executionEnabled:false as const,replayed:false};
