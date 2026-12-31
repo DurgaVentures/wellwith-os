@@ -43,7 +43,7 @@ export async function manageOrderServiceActivation(db:Firestore,uid:string,role:
   if(r?.exists){const p=r.data();if(p?.actorUid!==uid||p.expectedGeneration!==input.expectedGeneration||p.expectedVersion!==input.expectedVersion||p.reviewedAtMs!==input.reviewedAtMs)return fail('Activation receipt requires review.');return {aa,cc,gg,ee,state,replayed:true};}
   return {aa,cc,gg,ee,state,replayed:false};
  },{readOnly:true});
- if(action==='status'||first.replayed)return {...first.state,replayed:first.replayed,automationEnabled:first.state.enabled&&!first.state.canvasActive,eligibleScope:'future_verified_prepaid_orders'};
+ if(action==='status'||first.replayed){const {canvasActive,...legacy}=first.state;return {...legacy,enabled:legacy.enabled&&!canvasActive,...(canvasActive?{canvasActive:true}:{}),replayed:first.replayed,automationEnabled:legacy.enabled&&!canvasActive,eligibleScope:'future_verified_prepaid_orders'};}
  if(action==='pause')return db.runTransaction(async tx=>{
   const [aa,cc,gg]=await tx.getAll(a,c,g);if(!actorOk(aa,role))return deny();const s=configuration(cc,gg,scope);
   if(!s.enabled&&s.generation===input.expectedGeneration+1&&gg.data()?.pausedGeneration===input.expectedGeneration)return {...s,automationEnabled:false,replayed:true};

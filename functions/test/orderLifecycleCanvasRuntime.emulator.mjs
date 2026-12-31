@@ -5,6 +5,7 @@ import {initializeApp,deleteApp} from 'firebase-admin/app';
 import {getFirestore,Timestamp} from 'firebase-admin/firestore';
 import {buildOrderLifecycleDraft} from '../lib/whatsapp/orderLifecycleCanvasModel.js';
 import {lifecycleHash,lifecycleScopeKey,canvasVersionPath} from '../lib/whatsapp/orderLifecycleCanvasProof.js';
+import {manageOrderServiceMapping} from '../lib/whatsapp/orderServiceMapping.js';
 import {manageOrderServiceActivation} from '../lib/whatsapp/orderServiceActivation.js';
 import {dispatchFutureOrderService} from '../lib/whatsapp/orderServiceDelivery.js';
 import {postReviewedOrderServiceDelivery} from '../lib/whatsapp/orderServiceDeliveryProvider.js';
@@ -49,6 +50,7 @@ test('one immutable lifecycle canvas gates the existing order-service worker; no
  const review=await call(request);assert.equal(review.legacyEnabled,false);assert.equal(review.canvasActive,false);assert.equal((await act.get()).exists,false);
  const enable={...request,action:'canvasEnable',confirmed:true,expectedVersion:review.mappingVersion,expectedGeneration:review.generation,reviewToken:review.reviewToken,reviewedAtMs:review.reviewedAtMs};
  const enabled=await call(enable);assert.equal(enabled.canvasActive,true);assert.equal((await call(enable)).replayed,true);assert.equal((await call({action:'status'})).automationEnabled,false);assert.equal((await call({action:'status'})).canvasActive,true);
+ const legacyMapping=await manageOrderServiceMapping(db,actor,'owner',{action:'status'},scope,async()=>{throw Error('status must not call provider');});assert.equal(legacyMapping.automationEnabled,false);assert.equal(legacyMapping.canvasActive,true);assert.equal(legacyMapping.mappingEnabled,true);
  await assert.rejects(()=>call({action:'review'}));await assert.rejects(()=>call({action:'pause',confirmed:true,expectedGeneration:enabled.generation}));
  const snapshot=await db.doc(canvasVersionPath(enabled.generation)).get();assert.equal(snapshot.get('graphDigest'),digest);assert.equal(snapshot.get('workflowId'),workflowId);
  const saleId='online_'+orderId,event=eventFor('accepted','ready_to_pack');event.after={...event.after,saleId};
