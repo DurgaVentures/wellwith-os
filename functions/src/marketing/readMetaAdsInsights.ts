@@ -46,8 +46,7 @@ function cleanRows(rows:unknown[],input:Input,level:Level):Row[]{
   return row;
  });
 }
-export async function fetchMetaAdsReport(secret:string,request:unknown,fetcher:typeof fetch=fetch,now=Date.now()){
- const input=inputOf(request,now);
+async function openMetaReadSession(secret:string,fetcher:typeof fetch){
  if(typeof secret!=='string'||secret.length<16||secret.length>4096||/\s/.test(secret))return fail('Meta Ads read-only connection secret is not configured.');
  const signal=AbortSignal.timeout(45000);
  async function get(path:string,params:Record<string,string>):Promise<Row>{
@@ -78,6 +77,11 @@ export async function fetchMetaAdsReport(secret:string,request:unknown,fetcher:t
  if(scopeKey!==narrow&&scopeKey!==reviewedEmployee)return fail('Meta credential scopes do not match the reviewed dedicated token. Do not grant ads_management.');
  const account=await get('act_'+META_ACCOUNT,{fields:'id,account_id,currency,timezone_name'});
  if(account.id!=='act_'+META_ACCOUNT||account.account_id!==META_ACCOUNT||account.currency!=='INR'||account.timezone_name!=='Asia/Kolkata')return fail('Verified Meta ad account, INR or Asia/Kolkata timezone did not match.');
+
+ return get;
+}
+export async function fetchMetaAdsReport(secret:string,request:unknown,fetcher:typeof fetch=fetch,now=Date.now()){
+ const input=inputOf(request,now),get=await openMetaReadSession(secret,fetcher);
  async function collect(level:Level){
   const hierarchy=['campaign','adset','ad'].slice(0,['campaign','adset','ad'].indexOf(level)+1);
   const fields=['account_id','account_currency','date_start','date_stop','spend','impressions','clicks',...(level==='account'?['actions']:[]),...hierarchy.flatMap(n=>[n+'_id',n+'_name'])].join(',');
@@ -112,12 +116,64 @@ export async function fetchMetaAdsReport(secret:string,request:unknown,fetcher:t
  return{source:'meta_ads_read_only' as const,accountId:META_ACCOUNT,currency:'INR',timezone:'Asia/Kolkata',start:input.start,end:input.end,level:input.level,complete:true,accountRaw,detailRaw,checkedAtMs:Date.now()};
 }
 
+type CatalogueKind='campaign'|'adset'|'ad';
+const catalogueRequest=(v:unknown)=>obj(v)&&Object.keys(v).length===1&&v.action==='catalogue';
+const enumValue=(v:unknown):v is string=>typeof v==='string'&&/^[A-Z][A-Z0-9_]{0,79}$/.test(v);
+const isoDate=(v:unknown)=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:?\d{2})$/.test(v)&&day(v.slice(0,10))&&Number.isFinite(Date.parse(v));
+const fieldsByKind={
+ campaign:['id','account_id','name','objective','configured_status','effective_status','daily_budget','lifetime_budget','start_time','stop_time'],
+ adset:['id','account_id','campaign_id','name','optimization_goal','configured_status','effective_status','daily_budget','lifetime_budget','start_time','end_time'],
+ ad:['id','account_id','campaign_id','adset_id','name','configured_status','effective_status']
+} as const;
+const edges={campaign:'campaigns',adset:'adsets',ad:'ads'} as const;
+function cleanCatalogueRow(r:unknown,kind:CatalogueKind):Row{
+ if(!obj(r)||!id(r.id)||r.account_id!==META_ACCOUNT||kind!=='campaign'&&!id(r.campaign_id)||kind==='ad'&&!id(r.adset_id))return fail('Meta campaign catalogue contains an invalid account or hierarchy.');
+ const row:Row={id:r.id,kind};
+ const name=cleanName(r.name);if(name!==undefined)row.name=name;
+ if(kind!=='campaign')row.campaignId=r.campaign_id;
+ if(kind==='ad')row.adsetId=r.adset_id;
+ for(const field of ['configured_status','effective_status',...(kind==='campaign'?['objective']:kind==='adset'?['optimization_goal']:[])]){
+  if(r[field]===undefined||r[field]===null)continue;if(!enumValue(r[field]))return fail('Meta campaign catalogue contains an invalid status or objective.');row[field]=r[field];
+ }
+ if(kind!=='ad'){
+  for(const field of ['daily_budget','lifetime_budget']){if(r[field]===undefined||r[field]===null)continue;if(!counts(r[field]))return fail('Meta campaign catalogue contains invalid minor-unit budget.');row[field]=r[field];}
+  for(const field of ['start_time',kind==='campaign'?'stop_time':'end_time']){if(r[field]===undefined||r[field]===null)continue;if(!isoDate(r[field]))return fail('Meta campaign catalogue contains an invalid schedule.');row[field]=r[field];}
+ }
+ return row;
+}
+export async function fetchMetaAdsCatalogue(secret:string,request:unknown,fetcher:typeof fetch=fetch,now=Date.now()){
+ if(!catalogueRequest(request))throw new HttpsError('invalid-argument','Choose the current campaign catalogue.');
+ const get=await openMetaReadSession(secret,fetcher);
+ const byKind:Record<CatalogueKind,Row[]>={campaign:[],adset:[],ad:[]};
+ for(const kind of ['campaign','adset','ad'] as const){
+  let after:string|undefined;const seen=new Set<string>(),ids=new Set<string>();
+  for(let n=0;n<maxPages;n++){
+   const page=await get('act_'+META_ACCOUNT+'/'+edges[kind],{fields:fieldsByKind[kind].join(','),limit:'100',...(after?{after}:{})});
+   if(!Array.isArray(page.data)||page.data.length>100||byKind[kind].length+page.data.length>maxRows)return fail('Meta campaign catalogue exceeded the safe row limit.');
+   for(const raw of page.data){const row=cleanCatalogueRow(raw,kind);if(ids.has(String(row.id)))return fail('Meta campaign catalogue returned duplicate entities.');ids.add(String(row.id));byKind[kind].push(row);}
+   if(page.paging===undefined)break;
+   if(!obj(page.paging))return fail('Meta campaign catalogue paging could not be verified.');
+   if(page.paging.next===undefined)break;
+   if(n===maxPages-1)return fail('Meta campaign catalogue has additional pages. Current details withheld.');
+   if(!obj(page.paging.cursors)||typeof page.paging.cursors.after!=='string'||!/^[A-Za-z0-9_+.=\/-]{1,1024}$/.test(page.paging.cursors.after)||seen.has(page.paging.cursors.after))return fail('Meta campaign catalogue paging could not be verified.');
+   after=page.paging.cursors.after;seen.add(after);
+  }
+ }
+ const campaigns=new Set(byKind.campaign.map(x=>x.id)),adsets=new Map(byKind.adset.map(x=>[x.id,x.campaignId]));
+ // Unknown parents can reflect Meta's default excluded archived/deleted entities;
+ // fail closed rather than attach to the wrong current campaign.
+ if(byKind.adset.some(x=>!campaigns.has(x.campaignId))||byKind.ad.some(x=>!campaigns.has(x.campaignId)||adsets.get(x.adsetId)!==x.campaignId))return fail('Meta campaign catalogue hierarchy could not be fully verified.');
+ const rows=[...byKind.campaign,...byKind.adset,...byKind.ad],raw=JSON.stringify(rows);
+ if(raw.includes(secret)||raw.length>500000)return fail('Meta campaign catalogue exceeded the safe projection limit.');
+ return {source:'meta_ads_catalogue_read_only' as const,accountId:META_ACCOUNT,currency:'INR',timezone:'Asia/Kolkata',complete:true,coverage:'provider_default_edges' as const,checkedAtMs:Date.now(),rows};
+}
+
 export async function readMetaInsightsAsOwner(db:Firestore,uid:string,role:string,request:unknown,readSecret:()=>string,fetcher:typeof fetch=fetch,now=Date.now()){
  if(!uid||!OWNER.has(role))deny();
- const input=inputOf(request,now),ref=db.doc('users/'+uid),before=await ref.get();
+ const catalogue=catalogueRequest(request),input=catalogue?request:inputOf(request,now),ref=db.doc('users/'+uid),before=await ref.get();
  if(!before.exists||before.get('status')!=='active'||before.get('role')!==role)deny();
  let secret:string;try{secret=readSecret().trim();}catch{return fail('Meta Ads read-only connection secret is not configured.');}
- const report=await fetchMetaAdsReport(secret,input,fetcher,now);
+ const report=catalogue?await fetchMetaAdsCatalogue(secret,input,fetcher,now):await fetchMetaAdsReport(secret,input,fetcher,now);
  const after=await ref.get();
  if(!after.exists||after.get('status')!=='active'||after.get('role')!==role||!before.updateTime||!after.updateTime||!before.updateTime.isEqual(after.updateTime))deny();
  return report;
