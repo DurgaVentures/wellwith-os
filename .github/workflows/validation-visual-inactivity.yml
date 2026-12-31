@@ -29,7 +29,7 @@ jobs:
           import {readFileSync,writeFileSync} from 'node:fs';
           import assert from 'node:assert/strict';
           const prefix="const {readFileSync:readVisualTestClockFile}=require('node:fs');\nconst visualTestClock=()=>{if(process.env.GCLOUD_PROJECT!=='demo-visual-checkout-customer-transport'||process.env.CHECKOUT_TEST_MODE!=='inactivity_wait_new')return Date.now();try{return Date.now()+(readVisualTestClockFile(process.env.VISUAL_OWNER_TRACE,'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse).filter(x=>x.kind==='clock_offset').at(-1)?.ms??0);}catch{return Date.now();}};\n";
-          for(const [file,pattern,replacement] of [['functions/lib/whatsapp/webhook.js',/^(.*inspectSignedVisualInbound.*)now:\s*Date.now\(\)(.*)$/m,'$1now: visualTestClock()$2'],['functions/lib/whatsapp/linearKeywordReplyWorker.js',/^(.*dispatchVisualSignedReply.*)Date.now(.*)$/m,'$1visualTestClock$2']]){const s=readFileSync(file,'utf8');assert.match(s,pattern,file);writeFileSync(file,prefix+s.replace(pattern,replacement));}
+          for(const [file,pattern,replacement] of [['functions/lib/whatsapp/webhook.js',/^(.*inspectSignedVisualInbound.*)now:\s*Date.now\(\)(.*)$/m,'$1now: visualTestClock()$2'],['functions/lib/whatsapp/linearKeywordReplyWorker.js',/^(.*dispatchVisualSignedReply.*)Date.now(.*)$/m,'$1visualTestClock$2'],['functions/lib/whatsapp/visualCrmLeadAdapter.js',/input.eventAtMs\s*>\s*Date.now\(\)/,'input.eventAtMs > visualTestClock()']]){const s=readFileSync(file,'utf8');assert.match(s,pattern,file);writeFileSync(file,prefix+s.replace(pattern,replacement));}
           JS
       - name: Actual signed inbound + CRM intake + native form + confirmed customer order
         run: |
