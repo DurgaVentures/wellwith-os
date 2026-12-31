@@ -19,23 +19,34 @@ const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.
 const wamid=(v:unknown):v is string=>typeof v==='string'&&/^wamid\.[^\s/]{1,506}$/.test(v);
 const rev=(d:DocumentSnapshot)=>d.updateTime?rawHash(d.id+':'+d.updateTime.seconds+':'+d.updateTime.nanoseconds):'';
 const owner=(v:any,claim:string)=>v?.status==='active'&&['owner','super_admin'].includes(claim)&&v.role===claim;
-type ContactProof={kind:'signed_inbound'|'signed_delivery';digest:string};
+import type {CustomerMasterOfferBinding} from './exhibitionBroadcastModel.js';
+type ContactProof=CustomerMasterOfferBinding['contactProof'];
+function inboundProof(d:DocumentSnapshot,r:ListIdentity,line:string):ContactProof|null{
+ const msg=d.get('wamid');if(!d.exists||d.get('direction')!=='inbound'||d.get('phoneNumberId')!==line||d.get('waId')!=='91'+r.mobile||!wamid(msg)||d.id!==rawHash(line+':'+msg)||d.get('ownerVerificationCommand')===true||!hex(rev(d)))return null;
+ return {kind:'signed_inbound',digest:hash([d.id,rev(d),rawHash('91'+r.mobile)]),sourceId:d.id};
+}
+async function deliveredProof(db:Firestore,tx:Transaction,r:ListIdentity,line:string,cid:string,rid:string,aid:string):Promise<ContactProof|null>{
+ if(!hex(cid)||!hex(rid)||!hex(aid))return null;const recipientHash=rawHash('91'+r.mobile),head=db.doc('whatsappBroadcastCampaigns/'+cid);
+ const [campaign,row,attempt]=await tx.getAll(head,head.collection('recipients').doc(rid),db.doc('whatsappBroadcastAttempts/'+aid));
+ if(campaign.get('accountId')!==WHATSAPP_BUSINESS_ACCOUNT_ID||campaign.get('phoneNumberId')!==line||row.get('customerId')!==r.customerId||row.get('mobile')!==r.mobile||row.get('recipientHash')!==recipientHash||row.get('attemptId')!==aid||!['delivered','read'].includes(row.get('state'))||!wamid(row.get('providerMessageId'))||attempt.get('campaignId')!==cid||attempt.get('recipientId')!==rid||attempt.get('recipientHash')!==recipientHash)return null;
+ const map=await tx.get(db.doc('whatsappBroadcastProviderMessages/'+rawHash(line+':'+row.get('providerMessageId'))));if(map.get('attemptId')!==aid||!hex(rev(row))||!hex(rev(attempt))||!hex(rev(map)))return null;
+ return {kind:'signed_delivery',digest:hash([cid,rid,aid,rev(row),rev(attempt),rev(map),recipientHash]),campaignId:cid,recipientId:rid,attemptId:aid};
+}
 async function readContactProof(db:Firestore,tx:Transaction,r:ListIdentity,line:string):Promise<ContactProof|null>{
  const recipientHash=rawHash('91'+r.mobile),conv=rawHash(line+':91'+r.mobile);
- // Private inbound is written only by the HMAC-verified webhook. Do not
- // expose body or count an owner verification challenge as a customer reply.
- const msgs=await tx.get(db.collection('whatsappConversations/'+conv+'/messages').where('direction','==','inbound').select('direction','phoneNumberId','waId','wamid','ownerVerificationCommand').limit(101));
- if(msgs.size>100)return null;
- const signed=msgs.docs.find(d=>d.get('direction')==='inbound'&&d.get('phoneNumberId')===line&&d.get('waId')==='91'+r.mobile&&wamid(d.get('wamid'))&&d.id===rawHash(line+':'+d.get('wamid'))&&d.get('ownerVerificationCommand')!==true&&hex(rev(d)));
- if(signed)return {kind:'signed_inbound',digest:hash([signed.id,rev(signed),recipientHash])};
+ const msgs=await tx.get(db.collection('whatsappConversations/'+conv+'/messages').where('direction','==','inbound').select('direction','phoneNumberId','waId','wamid','ownerVerificationCommand').limit(101));if(msgs.size>100)return null;
+ for(const d of msgs.docs){const p=inboundProof(d,r,line);if(p)return p;}
  const guards=await tx.getAll(db.doc('whatsappReusableMarketingDeliveryGuards/'+rawHash(line+':'+recipientHash)),db.doc('whatsappBroadcastInvitationAttempts/'+rawHash(line+':wellwith_exhibition_app_install_v1:en:'+recipientHash)));
- for(const g of guards){if(!g.exists)continue;const cid=g.get('campaignId'),rid=g.get('recipientId'),aid=g.get('attemptId');if(!hex(cid)||!hex(rid)||!hex(aid))continue;
-  const head=db.doc('whatsappBroadcastCampaigns/'+cid);
-  const [campaign,row,attempt]=await tx.getAll(head,head.collection('recipients').doc(rid),db.doc('whatsappBroadcastAttempts/'+aid));
-  if(campaign.get('accountId')!==WHATSAPP_BUSINESS_ACCOUNT_ID||campaign.get('phoneNumberId')!==line||row.get('customerId')!==r.customerId||row.get('mobile')!==r.mobile||row.get('recipientHash')!==recipientHash||row.get('attemptId')!==aid||!['delivered','read'].includes(row.get('state'))||!wamid(row.get('providerMessageId'))||attempt.get('campaignId')!==cid||attempt.get('recipientId')!==rid||attempt.get('recipientHash')!==recipientHash)continue;
-  const map=await tx.get(db.doc('whatsappBroadcastProviderMessages/'+rawHash(line+':'+row.get('providerMessageId'))));if(map.get('attemptId')===aid&&hex(rev(row))&&hex(rev(attempt))&&hex(rev(map)))return {kind:'signed_delivery',digest:hash([cid,rid,aid,rev(row),rev(attempt),rev(map),recipientHash])};
- }
+ for(const g of guards){if(!g.exists)continue;const p=await deliveredProof(db,tx,r,line,g.get('campaignId'),g.get('recipientId'),g.get('attemptId'));if(p)return p;}
  return null;
+}
+/** Revalidate the sealed contact proof by its exact historical source, not
+ * the mutable latest-delivery guard (which our own claim has just replaced). */
+export async function verifyCustomerMasterContactProof(db:Firestore,tx:Transaction,r:ListIdentity,line:string,p:ContactProof){
+ if(!p||!hex(p.digest))return false;let fresh:ContactProof|null=null;
+ if(p.kind==='signed_inbound'&&hex(p.sourceId)){const conv=rawHash(line+':91'+r.mobile);fresh=inboundProof(await tx.get(db.doc('whatsappConversations/'+conv+'/messages/'+p.sourceId)),r,line);}
+ else if(p.kind==='signed_delivery')fresh=await deliveredProof(db,tx,r,line,p.campaignId,p.recipientId,p.attemptId);
+ return !!fresh&&fresh.kind===p.kind&&fresh.digest===p.digest;
 }
 export async function readCustomerMasterOfferAudienceCore(db:Firestore,tx:Transaction,uid:string,claim:string,line:string,requestId:string,now=Date.now()){
  if(!owner((await tx.get(db.doc('users/'+uid))).data(),claim))throw new HttpsError('permission-denied','Active Owner required.');

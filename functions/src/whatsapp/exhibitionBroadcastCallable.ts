@@ -7,8 +7,8 @@ import {readRecordedBroadcastScope} from './exhibitionBroadcastRecordedScope.js'
 import {reviewNewYearExhibitionAudience} from './newYearExhibitionAudience.js';
 import {reviewOwnerFutureOffers,recordOwnerFutureOffers} from './ownerFutureOffersAttestationReader.js';
 import {listNewYearSampleCandidatesCore,reviewNewYearQueueCore,reviewNewYearCompleteCore,stageNewYearQueue,approveNewYearQueue,sendNewYearQueueBatch,type NewYearQueueInput} from './newYearExhibitionQueue.js';
-import {newYearModeReleased,NEW_YEAR_MM_SAMPLE_RELEASE_ENABLED,NEW_YEAR_MM_BULK_RELEASE_ENABLED,newYearStaticWebsite} from './newYearMarketingProvider.js';
-import {reviewCustomerMasterOfferAudience} from './customerMasterOfferAudience.js';
+import {newYearModeReleased,NEW_YEAR_MM_SAMPLE_RELEASE_ENABLED,NEW_YEAR_MM_BULK_RELEASE_ENABLED,NEW_YEAR_CUSTOMER_BULK_RELEASE_ENABLED,newYearStaticWebsite} from './newYearMarketingProvider.js';
+import {reviewCustomerMasterCompleteCore,stageCustomerMasterQueue,approveCustomerMasterQueue,sendCustomerMasterQueueBatch,type CustomerMasterQueueInput} from './customerMasterOfferQueue.js';
 import {readBroadcastImagePreview,readBroadcastImage,broadcastImageDigest} from './exhibitionBroadcastImage.js';
 import {readPromisedDatedCounts} from './exhibitionBroadcastDatedMembers.js';
 import {readExactBroadcastTemplate,BroadcastTemplateReadError,diagnoseBroadcastTemplate} from './exhibitionBroadcastProvider.js';
@@ -93,15 +93,25 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
   if(i.action==='reviewOwnerFutureOffers')return checked(reviewOwnerFutureOffers(db,uid,claim,BROADCAST_LINE.value(),input));
   return recordOwnerFutureOffers(db,uid,claim,BROADCAST_LINE.value(),input,{digest:i.digest,count:i.count,confirmed:i.confirmed});
  }
- if(i.action==='previewApprovedMarketingDescriptor'||i.action==='reviewCustomerMasterOffer'){
+ if(['previewApprovedMarketingDescriptor','reviewCustomerMasterOffer','stageCustomerMasterOffer','approveCustomerMasterOffer','sendCustomerMasterOfferBatch'].includes(i.action)){
+  const line=BROADCAST_LINE.value(),token=BROADCAST_TOKEN.value();
+  if(i.action==='sendCustomerMasterOfferBatch'){if(!NEW_YEAR_CUSTOMER_BULK_RELEASE_ENABLED)return {state:'release_disabled',attempted:0};if(typeof i.campaignId!=='string'||!/^[a-f0-9]{64}$/.test(i.campaignId))throw new HttpsError('invalid-argument','Select exact campaign.');return sendCustomerMasterQueueBatch(db,uid,claim,line,i.campaignId,token);}
+  if(i.action==='approveCustomerMasterOffer'){
+   if(!NEW_YEAR_CUSTOMER_BULK_RELEASE_ENABLED)return {state:'release_disabled',sendEnabled:false};if(typeof i.campaignId!=='string'||!/^[a-f0-9]{64}$/.test(i.campaignId))throw new HttpsError('invalid-argument','Select exact campaign.');
+   const head=await db.doc('whatsappBroadcastCampaigns/'+i.campaignId).get();if(head.get('audienceKind')!=='customer_marketing_v2'||head.get('createdBy')!==uid||head.get('transport')!==MARKETING_MESSAGES_TRANSPORT)return {state:'review_required',reason:'exact_campaign_required',sendEnabled:false};
+   const p=await checked(readApprovedMarketingDescriptor(token,head.get('templateId')));if(p.state!=='approved_descriptor'||!('descriptor'in p)||!p.descriptor||!exactNewYearCustomerOfferShape(p.descriptor)||!(await checked(readMarketingMessagesOnboarding(token,line))).ready)return {state:'review_required',reason:'marketing_messages_unavailable',sendEnabled:false};
+   return approveCustomerMasterQueue(db,uid,claim,line,i.campaignId,p.descriptor,i.review);
+  }
   if(typeof i.templateId!=='string'||!/^[0-9]{1,64}$/.test(i.templateId))throw new HttpsError('invalid-argument','Select exact approved template.');
-  const line=BROADCAST_LINE.value(),token=BROADCAST_TOKEN.value(),p=await checked(readApprovedMarketingDescriptor(token,i.templateId));
-  if(i.action==='previewApprovedMarketingDescriptor')return p;
+  if(i.action==='stageCustomerMasterOffer'&&!NEW_YEAR_CUSTOMER_BULK_RELEASE_ENABLED)return {state:'release_disabled',sendEnabled:false};
+  const p=await checked(readApprovedMarketingDescriptor(token,i.templateId));if(i.action==='previewApprovedMarketingDescriptor')return p;
   if(p.state!=='approved_descriptor'||!('descriptor'in p)||!p.descriptor||!exactNewYearCustomerOfferShape(p.descriptor))return {state:'review_required',reason:'exact_customer_offer_shape_required',...(p.state==='approved_descriptor'?{descriptor:p.descriptor}:{}),sendEnabled:false};
-  if(i.audience!=='customers_all'||typeof i.requestId!=='string'||!/^[A-Za-z0-9_-]{1,150}$/.test(i.requestId))throw new HttpsError('invalid-argument','Select the exact Customer Master audience.');
-  const audience=await checked(reviewCustomerMasterOfferAudience(db,uid,claim,line,i.requestId)),mm=await checked(readMarketingMessagesOnboarding(token,line));
-  let imageReady=false;if(typeof i.imageId==='string'&&typeof i.imageDigest==='string')try{const image=await checked(readBroadcastImage(db,i.imageId));imageReady=broadcastImageDigest(image.binding)===i.imageDigest;}catch{/* no provider or file mutation */}
-  return {...audience,descriptor:p.descriptor,providerReady:mm.ready,imageReady,sendEnabled:false};
+  if(i.audience!=='customers_all'||typeof i.requestId!=='string'||!/^[A-Za-z0-9_-]{1,150}$/.test(i.requestId))throw new HttpsError('invalid-argument','Select exact Customer Master audience.');
+  const input:CustomerMasterQueueInput={audience:'customers_all',mode:'all',requestId:i.requestId,templateId:i.templateId,imageId:i.imageId,imageDigest:i.imageDigest},mm=await checked(readMarketingMessagesOnboarding(token,line));
+  if(i.action==='stageCustomerMasterOffer'){if(!mm.ready)return {state:'review_required',reason:'marketing_messages_unavailable',sendEnabled:false};return stageCustomerMasterQueue(db,uid,claim,line,input,p.descriptor,i.review);}
+  const result=await checked(reviewCustomerMasterCompleteCore(db,uid,claim,line,input,p.descriptor));let imageReady=false;
+  if(typeof i.imageId==='string'&&typeof i.imageDigest==='string')try{const image=await checked(readBroadcastImage(db,i.imageId));imageReady=broadcastImageDigest(image.binding)===i.imageDigest;}catch{/* no provider or file mutation */}
+  return {...result,providerReady:mm.ready,imageReady,releaseEnabled:NEW_YEAR_CUSTOMER_BULK_RELEASE_ENABLED,sendEnabled:false};
  }
  if(i.action==='previewApprovedTemplateDetails'){
   if(typeof i.templateId!=='string'||!/^[0-9]{1,64}$/.test(i.templateId))throw new HttpsError('invalid-argument','Select exact approved template.');
@@ -122,7 +132,7 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
  if(['reviewCampaign','stageCampaign','approveCampaign','sendCampaignBatch'].includes(i.action)){
   if(['approveCampaign','sendCampaignBatch'].includes(i.action)&&!BROADCAST_RUNTIME_ENABLED)return {state:'release_disabled',sendEnabled:false};
   const line=BROADCAST_LINE.value(),token=BROADCAST_TOKEN.value();
-  if(i.action==='sendCampaignBatch'){if(typeof i.campaignId==='string'&&/^[a-f0-9]{64}$/.test(i.campaignId)){const head=await db.doc('whatsappBroadcastCampaigns/'+i.campaignId).get();if(head.get('audienceKind')==='list_marketing_v1')return sendReusableQueueBatch(db,uid,claim,line,i.campaignId,token);}return sendBroadcastQueueBatch(db,uid,claim,i.campaignId,line,token);}
+  if(i.action==='sendCampaignBatch'){if(typeof i.campaignId==='string'&&/^[a-f0-9]{64}$/.test(i.campaignId)){const head=await db.doc('whatsappBroadcastCampaigns/'+i.campaignId).get();if(head.get('audienceKind')==='list_marketing_v1')return sendReusableQueueBatch(db,uid,claim,line,i.campaignId,token);if(['exhibition_marketing_v2','customer_marketing_v2'].includes(head.get('audienceKind')))return {state:'release_disabled',attempted:0};}return sendBroadcastQueueBatch(db,uid,claim,i.campaignId,line,token);}
   if(i.action==='approveCampaign'&&(typeof i.campaignId!=='string'||!/^[a-f0-9]{64}$/.test(i.campaignId)))throw new HttpsError('invalid-argument','Select exact campaign.');
   const approvedHead=i.action==='approveCampaign'?await db.doc('whatsappBroadcastCampaigns/'+String(i.campaignId)).get():null;
   if(approvedHead&&approvedHead.get('createdBy')!==uid)throw new HttpsError('permission-denied','Exact owner campaign required.');
