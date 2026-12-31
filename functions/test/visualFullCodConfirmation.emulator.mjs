@@ -64,3 +64,26 @@ test('existing shared ONL acceptance transaction creates exactly one unpaid invo
  const o=(await ref.get()).data(),sale=(await db.doc('sales/'+pair[0].saleId).get()).data(),dispatch=(await db.doc('dispatchOrders/'+pair[0].saleId).get()).data();assert.equal(o.status,'accepted');assert.equal(o.payment.status,'awaiting_collection');assert.equal(sale.paymentMode,'COD');assert.equal(sale.paymentStatus,'unpaid');assert.equal(sale.paidAmount,0);assert.equal(sale.balanceDue,849);assert.equal(sale.total,849);assert.equal(sale.sourcePaymentId,null);assert.equal(dispatch.codAmount,849);assert.equal(dispatch.status,'pending');assert.equal((await db.doc('posStockBatches/cod-batch').get()).get('remainingQty'),1);assert.equal((await db.doc('inventoryBatches/cod-batch').get()).get('remainingQty'),1);
  assert.equal((await db.collection('sales').where('sourceOrderId','==',orderId).get()).size,1);assert.equal((await ref.collection('statusHistory').get()).size,1);assert.equal((await db.doc('customers/'+f.input.customerId).get()).get('lastPurchaseAt'),undefined);assert.equal((await db.collection('customerReceipts').get()).size,0);
 });
+
+const {rehearseFullCodStaffQueue}=await import('../lib/customerStore/onlineOrders.js');
+const {initializeApp,getApps}=await import('firebase-admin/app');const {getFirestore}=await import('firebase-admin/firestore');
+const defaultApp=getApps().find(x=>x.name==='[DEFAULT]')??initializeApp({projectId:'demo-wa-visual-checkout'});const defaultDb=getFirestore(defaultApp);after(()=>defaultDb.terminate());
+const {recordCustomerReceipt}=await import('../lib/customers/recordCustomerReceipt.js');
+test('existing staff order queue, dispatch and actual receipt callable preserve unpaid delivery and hold RTO',async()=>{
+ const f=await fixture(),{orderId}=await confirm(f.c),ref=db.doc('customerStoreOrders/'+orderId),request={auth:{uid:'owner'},data:{orderId}};
+ const call=data=>rehearseFullCodStaffQueue(db,{auth:{uid:'owner'},data});const list=async()=> (await call({action:'list'})).orders.find(o=>o.id===orderId);
+ await assert.rejects(rehearseFullCodStaffQueue(db,{auth:{uid:'telecaller'},data:{action:'list'}}));
+ let row=await list();assert.equal(row.orderType,'unpaid_cod_online_order');assert.equal(row.codCollectionState,'awaiting_collection');assert.equal(row.codCollectible,849);
+ const fakeId='wac_'+hash('fake-order');await db.doc('customerStoreOrders/'+fakeId).set({...((await ref.get()).data()),visualCheckout:{confirmationDigest:hash('fake-order'),confirmationMessageId:hash('fake-event'),quoteDigest:hash('fake-price')}});assert.equal((await call({action:'list'})).orders.some(o=>o.id===fakeId),false);
+ const accepted=await rehearseFullCodOnlineAcceptance(db,request),dispatchRef=db.doc('dispatchOrders/'+accepted.saleId),saleRef=db.doc('sales/'+accepted.saleId);
+ const move=status=>call({action:'updateStatus',orderId,status,staffNote:'Synthetic fulfilment'});
+ await dispatchRef.update({codAmount:10});await assert.rejects(move('ready_to_pack'));await dispatchRef.update({codAmount:849});
+ await move('ready_to_pack');await move('packed');await move('dispatched');await move('delivered');
+ row=await list();assert.equal(row.status,'delivered');assert.equal(row.codCollectionState,'awaiting_collection');assert.equal(row.codReceived,0);assert.equal((await saleRef.get()).get('paidAmount'),0);assert.equal((await ref.get()).get('payment.status'),'awaiting_collection');
+ const receiptData={customerId:f.input.customerId,saleId:accepted.saleId,amount:849,paymentMode:'Bank transfer',referenceNo:'SYNTHETIC-COD-REMIT-'+f.n,requestId:randomUUID()};
+ await assert.rejects(recordCustomerReceipt.run({auth:{uid:'telecaller'},data:receiptData}));
+ const receipt=await recordCustomerReceipt.run({auth:{uid:'owner'},data:receiptData});assert.equal(receipt.saved,true);const replay=await recordCustomerReceipt.run({auth:{uid:'owner'},data:receiptData});assert.equal(replay.receiptId,receipt.receiptId);
+ row=await list();assert.equal(row.codCollectionState,'verified_receipt');assert.equal(row.codCollectible,0);assert.equal(row.codReceived,849);assert.equal(row.codReceiptNo,receipt.receiptNo);assert.equal((await saleRef.get()).get('paymentStatus'),'paid');assert.equal((await ref.get()).get('payment.status'),'awaiting_collection');assert.equal((await dispatchRef.get()).get('codAmount'),849);
+ // Synthetic terminal mirror evidence represents RTO; no finance reversal is triggered by this read.
+ await ref.update({status:'returned'});row=await list();assert.equal(row.codCollectionState,'reversal_review');await assert.rejects(move('packed'));assert.equal((await saleRef.get()).get('paymentStatus'),'paid');assert.equal((await db.doc('customerReceipts/'+receipt.receiptId).get()).exists,true);
+});

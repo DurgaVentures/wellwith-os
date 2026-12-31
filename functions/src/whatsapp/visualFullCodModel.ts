@@ -38,3 +38,21 @@ export function fullCodImmutableOrderDigest(o:Record<string,any>){return checkou
 export function verifyFullCodReceipt(orderId:string,order:Record<string,any>,receipt:Record<string,any>|undefined){
  const v=order.visualCheckout;if(!v||!validHash(v.confirmationDigest)||fullCodOrderId(v.confirmationDigest)!==orderId||!receipt||receipt.schema!==1||receipt.source!=='signed_visual_cod_confirmation'||receipt.orderId!==orderId||receipt.confirmationDigest!==v.confirmationDigest||receipt.confirmationMessageId!==v.confirmationMessageId||receipt.quoteDigest!==v.quoteDigest||receipt.immutableOrderDigest!==fullCodImmutableOrderDigest(order))failLink('Signed COD order receipt does not match.');return true;
 }
+
+/** Read-only verified COD collection status. An actual existing staff receipt,
+ * exact sale/order binding, receipt request record and fully reconciled gross
+ * amount are required. No delivery status is monetary evidence. */
+export type CodCollectionState='awaiting_collection'|'verified_receipt'|'collection_review'|'reversal_review';
+export async function readFullCodCollection(db:Firestore,tx:Transaction,orderId:string,order:Record<string,any>):Promise<{state:CodCollectionState;collectiblePaise:number;receivedPaise:number;receiptNo?:string}>{
+ const gross=paise(order.total),base={collectiblePaise:gross,receivedPaise:0};
+ if(['rto','returned','cancelled','rejected'].includes(order.status))return {state:'reversal_review',...base};
+ if(!id(order.saleId)||!order.invoiceNo)return {state:'awaiting_collection',...base};
+ const [sale,dispatch]=await Promise.all([tx.get(db.doc('sales/'+order.saleId)),tx.get(db.doc('dispatchOrders/'+order.saleId))]);const s=sale.data(),d=dispatch.data();
+ if(!s||!d||order.saleId!=='online_'+orderId||s.sourceOrderId!==orderId||s.customerId!==order.customerId||s.invoiceNo!==order.invoiceNo||s.paymentMode!=='COD'||s.status!=='completed'||paise(s.total)!==gross||d.sourceOrderId!==orderId||d.saleId!==order.saleId||d.invoiceNo!==order.invoiceNo||paise(d.codAmount)!==gross)return {state:'collection_review',...base};
+ if(s.paidAmount===0&&paise(s.balanceDue)===gross&&s.paymentStatus==='unpaid'&&!s.lastReceiptId)return {state:'awaiting_collection',...base};
+ if(s.paymentStatus!=='paid'||paise(s.paidAmount)!==gross||s.balanceDue!==0||s.creditNoteAmount||(typeof s.lastReceiptId!=='string'||!s.lastReceiptId||s.lastReceiptId.length>450||s.lastReceiptId.includes('/')))return {state:'collection_review',...base};
+ const r=(await tx.get(db.doc('customerReceipts/'+s.lastReceiptId))).data();const requests=await tx.get(db.collection('customerReceiptRequests').where('receiptId','==',s.lastReceiptId).limit(2));
+ if(!r||requests.size!==1||r.saleId!==order.saleId||r.customerId!==order.customerId||r.invoiceNo!==order.invoiceNo||paise(r.amount)!==gross||typeof r.referenceNo!=='string'||!r.referenceNo.trim()||typeof r.receiptNo!=='string'||!r.receiptNo||requests.docs[0].get('uid')!==r.createdBy||requests.docs[0].get('receiptNo')!==r.receiptNo||requests.docs[0].get('invoiceNo')!==r.invoiceNo)return {state:'collection_review',...base};
+ const expected=hash(JSON.stringify({customerId:r.customerId,saleId:r.saleId,amount:gross,paymentMode:r.paymentMode,referenceNo:r.referenceNo}));if(requests.docs[0].get('digest')!==expected)return {state:'collection_review',...base};
+ return {state:'verified_receipt',collectiblePaise:0,receivedPaise:gross,receiptNo:r.receiptNo};
+}

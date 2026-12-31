@@ -9,7 +9,7 @@
   type AppOrder = {
     id:string; customerId:string; customerName:string; customerMobile:string; items:Item[];
     total:number; deliveryAddress:string; deliveryName?:string; status:string; paymentStatus:string; paymentMethod?:string;
-    invoiceNo?:string; saleId?:string; courier?:string; trackingNumber?:string; createdAt:string; staffNote:string; orderType:string; procurementStatus?:string; procurementShortfalls?:{productId:string;productName:string;sku:string;orderedQuantity:number;allocatedQuantity:number;pendingQuantity:number}[];
+    invoiceNo?:string; saleId?:string; courier?:string; trackingNumber?:string; createdAt:string; staffNote:string; orderType:string; codCollectionState?:'awaiting_collection'|'verified_receipt'|'collection_review'|'reversal_review'; codCollectible?:number; codReceived?:number; codReceiptNo?:string; procurementStatus?:string; procurementShortfalls?:{productId:string;productName:string;sku:string;orderedQuantity:number;allocatedQuantity:number;pendingQuantity:number}[];
   };
   type Stage = 'all'|'new'|'prebookings'|'accepted'|'ready_to_pack'|'packed'|'dispatched'|'in_transit'|'delivered'|'returned'|'cancelled'|'rejected';
   const stages: {key:Stage;label:string}[] = [
@@ -18,7 +18,7 @@
     {key:'dispatched',label:'Dispatched'},{key:'in_transit',label:'In transit'},{key:'delivered',label:'Delivered'},{key:'returned',label:'Returned'},{key:'cancelled',label:'Cancelled'},{key:'rejected',label:'Rejected'}
   ];
   const labels: Record<string,string> = {
-    paid_pending_stock_check:'New · Awaiting stock check', contact_customer:'Customer contact needed',
+    paid_pending_stock_check:'New · Awaiting stock check', cod_pending_stock_check:'COD · Awaiting stock check', rto:'RTO · Review required', contact_customer:'Customer contact needed',
     accepted:'Accepted', ready_to_pack:'Ready to pack', packed:'Packed',
     dispatched:'Dispatched', in_transit:'In transit', delivered:'Delivered', returned:'Returned', cancelled:'Cancelled', rejected:'Rejected'
   };
@@ -34,21 +34,23 @@
   let error = $state('');
   let notice = $state('');
   let staffNote = $state('');
+  const isCod=(o:AppOrder)=>o.orderType==='unpaid_cod_online_order';
+  const codHeld=(o:AppOrder)=>isCod(o)&&['collection_review','reversal_review'].includes(o.codCollectionState??'');
   const selected = $derived(orders.find(o=>o.id===selectedId) ?? null);
   const filtered = $derived(orders.filter(o => {
-    const stageMatch = activeStage==='all' || (activeStage==='new' ? ['paid_pending_stock_check','contact_customer'].includes(o.status) : activeStage==='prebookings' ? o.procurementStatus==='pending' : o.status===activeStage);
+    const stageMatch = activeStage==='all' || (activeStage==='new' ? ['paid_pending_stock_check','cod_pending_stock_check','contact_customer'].includes(o.status) : activeStage==='prebookings' ? o.procurementStatus==='pending' : activeStage==='returned'?['returned','rto'].includes(o.status):o.status===activeStage);
     const q=search.trim().toLowerCase();
     const text=[o.id,o.customerName,o.customerMobile,o.deliveryAddress,...o.items.map(i=>i.name+' '+i.sku)].join(' ').toLowerCase();
     return stageMatch && (!q || text.includes(q));
   }));
   const money=(v:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(v||0);
   const date=(v:string)=>v?new Date(v).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'}):'Time unavailable';
-  const stageCounts=$derived(Object.fromEntries(stages.map(stage=>[stage.key,orders.filter(o=>stage.key==='all'||(stage.key==='new'?['paid_pending_stock_check','contact_customer'].includes(o.status):stage.key==='prebookings'?o.procurementStatus==='pending':o.status===stage.key)).length])));
+  const stageCounts=$derived(Object.fromEntries(stages.map(stage=>[stage.key,orders.filter(o=>stage.key==='all'||(stage.key==='new'?['paid_pending_stock_check','cod_pending_stock_check','contact_customer'].includes(o.status):stage.key==='prebookings'?o.procurementStatus==='pending':stage.key==='returned'?['returned','rto'].includes(o.status):o.status===stage.key)).length])));
   const stageLabel=$derived(stages.find(s=>s.key===activeStage)?.label??'All orders');
-  const nextAction=(status:string) => status==='paid_pending_stock_check'||status==='contact_customer'?'Accept order'
+  const nextAction=(status:string) => status==='paid_pending_stock_check'||status==='cod_pending_stock_check'||status==='contact_customer'?'Accept order'
     :status==='accepted'?'Move to Ready to Pack':status==='ready_to_pack'?'Mark Packed'
     :status==='packed'?'Mark Dispatched':status==='dispatched'?'Mark Delivered':'';
-  const nextStatus=(status:string) => status==='paid_pending_stock_check'||status==='contact_customer'?'accepted'
+  const nextStatus=(status:string) => status==='paid_pending_stock_check'||status==='cod_pending_stock_check'||status==='contact_customer'?'accepted'
     :status==='accepted'?'ready_to_pack':status==='ready_to_pack'?'packed'
     :status==='packed'?'dispatched':status==='dispatched'?'delivered':'';
 
@@ -59,7 +61,7 @@
       const call=httpsCallable(functions,'manageOnlineOrders');
       const result=await call({action:'list'});
       const data=result.data as {orders:AppOrder[]};
-      orders=(data.orders??[]).filter(o=>o.orderType==='paid_online_order' && o.paymentStatus==='captured').sort((a,b)=>(Date.parse(b.createdAt)||0)-(Date.parse(a.createdAt)||0));
+      orders=(data.orders??[]).filter(o=>(o.orderType==='paid_online_order' && o.paymentStatus==='captured')||(o.orderType==='unpaid_cod_online_order'&&o.paymentStatus==='awaiting_collection'&&!!o.codCollectionState)).sort((a,b)=>(Date.parse(b.createdAt)||0)-(Date.parse(a.createdAt)||0));
       if(!orders.some(o=>o.id===selectedId)) {selectedId=filtered[0]?.id??''; staffNote=filtered[0]?.staffNote??''; mobileDetail=false;}
     } catch(e) { error=e instanceof Error?e.message:'Unable to load app orders.'; }
     finally { loading=false; }
@@ -143,7 +145,7 @@
 {#if notice}<div class="alert success" role="status">{notice}</div>{/if}
 <div class="layout">
   <section class="list" aria-label="App order list" bind:this={listElement}>
-    <div class="list-head"><strong>{stageLabel} <span class="list-count">{loading?'–':filtered.length}</span></strong><span class="paid-caption">{@render icon('check')} Razorpay captured</span></div>
+    <div class="list-head"><strong>{stageLabel} <span class="list-count">{loading?'–':filtered.length}</span></strong><span class="paid-caption">{@render icon('check')} {orders.some(isCod)?'Prepaid & COD':'Razorpay captured'}</span></div>
     {#if loading}<div class="empty" role="status">Loading app orders…</div>
     {:else if !filtered.length}<div class="empty">{@render icon('inbox')}<strong>{search?'No matching orders':'No orders in this stage'}</strong><small>{search?'Try another search.':'Select another stage to see its orders.'}</small>{#if activeStage!=='all'}<button class="secondary" onclick={()=>changeStage('all')} disabled={saving}>View all orders</button>{/if}</div>
     {:else}
@@ -152,7 +154,7 @@
           <span class="order-avatar" aria-hidden="true">{(order.customerName||'C').slice(0,1).toUpperCase()}</span>
           <span class="order-content"><span class="top"><strong>{order.customerName||'Customer'}</strong><b>{money(order.total)}</b></span>
           <span class="sub"><span>+91 {order.customerMobile}</span><small>{date(order.createdAt)}</small></span>
-          <span class="chips"><i class="paid">PAID</i><i>{labels[order.status]??order.status}</i>{#if order.procurementStatus==='pending'}<i class="prebook">PRE-BOOKING</i>{/if}</span></span>
+          <span class="chips">{#if isCod(order)}<i class:paid={order.codCollectionState==='verified_receipt'} class:prebook={order.codCollectionState!=='verified_receipt'}>{order.codCollectionState==='verified_receipt'?'COD RECEIPT VERIFIED':codHeld(order)?'COD · REVIEW':'COD · COLLECT ON DELIVERY'}</i>{:else}<i class="paid">PAID</i>{/if}<i>{labels[order.status]??order.status}</i>{#if order.procurementStatus==='pending'}<i class="prebook">PRE-BOOKING</i>{/if}</span></span>
           <span class="order-chevron" aria-hidden="true">{@render icon('chevron')}</span>
         </button>
       {/each}
@@ -163,13 +165,13 @@
     {#if !selected}<div class="empty">Select an app order to view details.</div>
     {:else}
       <div class="detail-head"><div><p class="eyebrow">ORDER DETAILS</p><h2>{selected.customerName||'Customer order'}</h2><p class="muted">{selected.customerMobile} · {date(selected.createdAt)}</p></div><span class="status">{labels[selected.status]??selected.status}</span></div>
-      <div class="payment"><strong><span>Payment captured</span>{money(selected.total)}</strong><small>Razorpay · {selected.paymentStatus}{selected.paymentMethod?' · '+selected.paymentMethod:''}</small></div>
+      {#if isCod(selected)}<div class="payment"><strong><span>{selected.codCollectionState==='verified_receipt'?'COD receipt verified':codHeld(selected)?'COD · Finance review required':'Collect on delivery'}</span>{money(selected.codCollectionState==='verified_receipt'?selected.codReceived??0:selected.codCollectible??selected.total)}</strong><small>{selected.codCollectionState==='verified_receipt'?'Existing receipt '+(selected.codReceiptNo??''):'No advance or online payment. Delivery does not mark this paid.'}</small>{#if selected.codCollectionState==='reversal_review'}<small>RTO / reversal requires linked invoice review. No automatic refund or invoice cancellation.</small>{:else if selected.saleId&&selected.codCollectionState!=='verified_receipt'}<small>Finance: record actual received money against this ONL invoice in Customer Ledger with its unique collection reference, then refresh.</small>{/if}</div>{:else}<div class="payment"><strong><span>Payment captured</span>{money(selected.total)}</strong><small>Razorpay · {selected.paymentStatus}{selected.paymentMethod?' · '+selected.paymentMethod:''}</small></div>{/if}
       <h3>Items</h3>
       {#each selected.items as item}
         <div class="item"><div><strong>{item.name}</strong><small>{item.sku} · {money(item.unitPrice)} × {item.quantity} · GST {Number(item.gstRate??0)}%</small></div><b>{money(item.lineTotal)}</b></div>
       {/each}
       <div class="item"><div><strong>GST included in total</strong><small>Based on the saved product GST rates</small></div><b>{money(selected.items.reduce((sum,item)=>sum+(Number(item.gstRate??0)>0?Number(item.lineTotal??0)-Number(item.lineTotal??0)/(1+Number(item.gstRate??0)/100):0),0))}</b></div>
-      {#if selected.procurementStatus==='pending' && selected.procurementShortfalls?.length}
+      {#if selected.procurementStatus==='pending' && selected.procurementShortfalls?.length&&(!isCod(selected)||selected.codCollectionState==='awaiting_collection')}
         <section class="procurement"><div class="proc-head"><div><strong>Warehouse pre-booking</strong><small>Procure through Purchase Orders and receive using GRN.</small></div><span>{selected.procurementShortfalls.reduce((n,line)=>n+Number(line.pendingQuantity||0),0)} units pending</span></div>
           {#each selected.procurementShortfalls.filter(line=>Number(line.pendingQuantity)>0) as line}<div class="proc-line"><div><strong>{line.productName}</strong><small>{line.sku||line.productId} · Ordered {line.orderedQuantity} · Allocated {line.allocatedQuantity}</small></div><b>{line.pendingQuantity} pending</b></div>{/each}
           <button class="primary" onclick={()=>void allocateProcurement(selected)} disabled={saving}>{saving?'Checking stock…':'Allocate received stock'}</button>
@@ -185,11 +187,11 @@
         <button class="secondary" onclick={()=>openIndiaPostLabel(selected)} disabled={!selected.saleId||saving}>Scan sticker &amp; generate A5 India Post label</button>
       {/if}
       <div class="actions">
-        {#if ['paid_pending_stock_check','contact_customer'].includes(selected.status)}
+        {#if codHeld(selected)}<p role="status">Finance review required. Order and invoice records are preserved.</p>{:else if ['paid_pending_stock_check','cod_pending_stock_check','contact_customer'].includes(selected.status)}
           <button class="secondary" onclick={()=>void move(selected,'rejected')} disabled={saving}>Reject order</button>
           <button class="primary" onclick={()=>void accept(selected)} disabled={saving}>{saving?'Accepting…':'Accept & Generate ONL Invoice'}</button>
           {#if selected.status==='paid_pending_stock_check'}<button class="quiet" onclick={()=>void move(selected,'contact_customer')} disabled={saving}>Need customer contact</button>{/if}
-        {:else if nextStatus(selected.status)}
+        {:else if nextStatus(selected.status)&&(!isCod(selected)||selected.codCollectionState==='awaiting_collection'||(selected.status==='dispatched'&&selected.codCollectionState==='verified_receipt'))}
           {#if selected.status==='accepted' && selected.procurementStatus==='pending'}
             <button class="secondary" onclick={()=>void allocateProcurement(selected)} disabled={saving}>{saving?'Checking stock…':'Allocate received stock'}</button>
             <button class="primary" onclick={()=>void move(selected,'ready_to_pack',true)} disabled={saving || !staffNote.trim()}>{saving?'Saving…':'Use other stock & move to Ready to Pack'}</button>
