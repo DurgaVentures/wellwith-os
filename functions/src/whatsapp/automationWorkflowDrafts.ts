@@ -1,3 +1,4 @@
+import {manageNativeAddressProviderForm} from './visualAddressProviderLifecycle.js';
 import {visualAddressRuntimeAvailable} from './visualAddressRelease.js';
 import {listPublishedAddressFlowCandidates} from './visualAddressFlowAsset.js';
 /** Owner-only authoring and exact scoped controls. No direct provider send. */
@@ -27,6 +28,7 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
  if(scope.accountId!==WHATSAPP_BUSINESS_ACCOUNT_ID||!/^[1-9]\d{0,31}$/.test(scope.phoneNumberId))throw held('WhatsApp account setup needs review.');
  const scopeKey=hash(['automation-authoring-v1',scope.accountId,scope.phoneNumberId]),i=input as any,actor=db.doc('users/'+uid),root=db.collection('automationWorkflows');
  if(!active((await actor.get()).data(),role))throw denied();
+ if(['createNativeAddressForm','reviewNativeAddressForm','publishNativeAddressForm'].includes(i?.action)){if(!providerAccess)throw held('Native form provider lifecycle unavailable.');const result=await manageNativeAddressProviderForm(db,uid,role,scope,input,providerAccess);if(!active((await actor.get()).data(),role))throw denied();return result;}
  if(i?.action==='listAddressForms'){if(!exact(i,['action'])||role!=='super_admin'||!visualAddressRuntimeAvailable()||!providerAccess)throw held('Native form connection is not available.');let result;try{result=await listPublishedAddressFlowCandidates(scope.accountId,providerAccess());}catch{throw held('Published native form catalogue is unavailable.');}if(!active((await actor.get()).data(),role))throw denied();return {...result,executionEnabled:false};}
  if(i?.action==='list'){
   if(!exact(i,['action'])&&!(exact(i,['action','beforeId'])&&uuid(i.beforeId)))throw invalid();

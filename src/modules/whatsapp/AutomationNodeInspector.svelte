@@ -5,7 +5,7 @@
  import {auth,functions} from '../../services/firebase/client';
  import {httpsCallable} from 'firebase/functions';
  import {palette,defaultConfig,type WorkflowNode} from '../../../functions/src/whatsapp/automationWorkflowModel';
- let {node,actorUid,accessReady=true,onChange,onRemove}:{node:WorkflowNode;actorUid:string;accessReady?:boolean;onChange:(config:Record<string,unknown>)=>void;onRemove:()=>void}=$props();
+ let {node,actorUid,accessReady=true,workflowId='',draftRevision=0,draftDirty=true,onChange,onRemove}:{node:WorkflowNode;actorUid:string;accessReady?:boolean;workflowId?:string;draftRevision?:number;draftDirty?:boolean;onChange:(config:Record<string,unknown>)=>void;onRemove:()=>void}=$props();
  let c=$derived(node.data.config),kind=$derived(node.data.kind);
  const choices:Record<string,string[]>={match:['any','keyword','exact'],origin:['meta_whatsapp','direct_whatsapp'],to:['accepted','dispatched','delivered'],state:['pending_2h','paid','failed'],timezone:['Asia/Kolkata'],policy:['existing_round_robin','staff'],stage:['new','contacted','follow_up','converted','lost'],recipient:['assignee','owner'],team:['sales','support','dispatch','telecaller','manager'],field:['conversation.windowOpen','lead.stage','lead.tags','order.totalPaise','reply.choice'],op:['eq','gte','lte']};
  const labels:Record<string,string>={body:'Message text',productId:'Product master ID (draft reference)',value:'Value',onceAt:'Scheduled timestamp (ISO)',staffUid:'Staff UID (draft reference)',tagId:'Tag ID (planned)',minutes:'Minutes',message:'Alert text'};
@@ -19,7 +19,7 @@
 <aside class="inspector" aria-label="Node inspector">
  <div class="title"><span>{node.type}</span><strong>{selection}</strong><small>Configuration only; not a live action.</small></div>
  {#if error}<p role="alert">{error}</p>{/if}
- {#if kind==='whatsapp.interactive'}<AutomationInteractiveMessageEditor config={c} {actorUid} {accessReady} {onChange}/>{:else if kind===ADDRESS_FLOW_KIND}<AutomationAddressFormEditor config={c} {onChange} {actorUid} {accessReady}/>{:else}
+ {#if kind==='whatsapp.interactive'}<AutomationInteractiveMessageEditor config={c} {actorUid} {accessReady} {onChange}/>{:else if kind===ADDRESS_FLOW_KIND}<AutomationAddressFormEditor config={c} {onChange} {actorUid} {accessReady} {workflowId} {draftRevision} {draftDirty} nodeId={node.id}/>{:else}
  {#each Object.entries(c) as [key,value]}
   {#if key==='header'}
    {@const header=value as {kind:string;mediaId:string}}
