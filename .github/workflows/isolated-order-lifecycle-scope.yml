@@ -1,0 +1,25 @@
+name: Detached exact lifecycle canvas reverse scope
+on:
+  push:
+    branches: ['dot/validation-order-lifecycle-scope']
+permissions:
+  contents: read
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          node --input-type=module <<'NODE'
+          import {execFileSync} from 'node:child_process';
+          import {readFileSync,readdirSync} from 'node:fs';
+          import {resolve,dirname,relative} from 'node:path';
+          const root=resolve('functions/src'),files=[];const walk=dir=>{for(const e of readdirSync(dir,{withFileTypes:true})){const p=resolve(dir,e.name);if(e.isDirectory())walk(p);else if(e.name.endsWith('.ts'))files.push(p);}};walk(root);
+          const src=new Map(files.map(p=>[p,readFileSync(p,'utf8')])),diff=execFileSync('git',['diff','--name-only','2c24f3b86d85170f9bdaf59943d4321e6dd7dbce','HEAD'],{encoding:'utf8'}).trim().split('\n').filter(p=>p.startsWith('functions/src/')&&p.endsWith('.ts')),changed=new Set(diff.map(p=>resolve(p)));let grew=true;
+          while(grew){grew=false;for(const [p,s] of src){if(changed.has(p)||relative(root,p)==='index.ts')continue;for(const m of s.matchAll(/(?:from\s+|import\s*\(\s*)['"](\.[^'"]+)['"]/g)){const dest=resolve(dirname(p),m[1].replace(/\.js$/,'.ts'));if(changed.has(dest)){changed.add(p);grew=true;break;}}}}
+          const fn=[...changed].flatMap(p=>[...(src.get(p)??'').matchAll(/export\s+const\s+(\w+)\s*=\s*on(?:Call|Request|DocumentCreated|DocumentUpdated|DocumentWritten|Schedule)\s*\(/g)].map(m=>m[1])).sort();
+          console.log('Changed backend source '+JSON.stringify(diff));console.log('Exact registered reverse closure '+JSON.stringify(fn));
+          NODE
