@@ -1,0 +1,27 @@
+name: Isolated checkout authoring release validation
+on:
+  push:
+    branches: [dot/isolated-checkout-authoring-release]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm run build --prefix functions
+      - run: npm run check
+      - run: node --test tests/visual-checkout-authoring-scope.test.mjs functions/test/visualCheckoutAuthoring.test.mjs functions/test/visualCheckoutProductPrice.test.mjs functions/test/visualAddressForm.test.mjs functions/test/visualRuntimeControl.test.mjs
+      - run: |
+          export GCLOUD_PROJECT=demo-visual-checkout-authoring
+          npx firebase emulators:exec --config firebase.json --project demo-visual-checkout-authoring --only firestore "node --test functions/test/visualCheckoutCatalogue.emulator.mjs"
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/visual-checkout-authoring.browser.mjs
