@@ -17,8 +17,11 @@ export function canonicalAddressFlowDigest(value:unknown):string|null{
  let count=0;const norm=(v:unknown,depth:number):unknown=>{if(++count>4000||depth>24)throw fail();if(v===null||typeof v==='string'||typeof v==='boolean'||typeof v==='number'&&Number.isFinite(v))return v;if(Array.isArray(v))return v.map(x=>norm(x,depth+1));if(v&&typeof v==='object'&&(Object.getPrototypeOf(v)===Object.prototype||Object.getPrototypeOf(v)===null)){const keys=Object.keys(v).sort();if(keys.some(x=>['__proto__','constructor','prototype'].includes(x)))throw fail();return Object.fromEntries(keys.map(k=>[k,norm((v as Record<string,unknown>)[k],depth+1)]));}throw fail();};
  try{const json=JSON.stringify(norm(value,0));return json.length<=65536?createHash('sha256').update(json).digest('hex'):null;}catch{return null;}
 }
+/** Meta's actual FLOW_JSON asset endpoint may use its dedicated mmg CDN.
+ * Authorization still comes only from the authorized Graph asset response;
+ * never accept another host/path or forward the Graph token to either CDN. */
 function safeDownloadUrl(v:unknown){
- if(typeof v!=='string'||v.length>4096)return null;try{const u=new URL(v);return u.protocol==='https:'&&u.hostname==='lookaside.fbsbx.com'&&!u.port&&!u.username&&!u.password&&!u.hash&&(u.pathname==='/whatsapp_business/attachments'||u.pathname.startsWith('/whatsapp_business/attachments/'))&&u.search.length>1?u.href:null;}catch{return null;}
+ if(typeof v!=='string'||v.length>4096)return null;try{const u=new URL(v);const lookaside=u.hostname==='lookaside.fbsbx.com'&&(u.pathname==='/whatsapp_business/attachments'||u.pathname.startsWith('/whatsapp_business/attachments/'));const mmgFlowAsset=u.hostname==='mmg.whatsapp.net'&&/^\/m1\/v\/t24\/[A-Za-z0-9_-]{1,300}\.json$/.test(u.pathname);return u.protocol==='https:'&&!u.port&&!u.username&&!u.password&&!u.hash&&u.search.length>1&&(lookaside||mmgFlowAsset)?u.href:null;}catch{return null;}
 }
 const get=async(url:string,fetcher:typeof fetch,token?:string)=>boundedJson(await fetcher(url,{method:'GET',headers:{Accept:'application/json',...(token?{Authorization:'Bearer '+token}:{})},redirect:'error',signal:AbortSignal.timeout(7000)}));
 /** Requires an exact provider response from the authorized WABA. Metadata +
