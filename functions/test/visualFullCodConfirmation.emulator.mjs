@@ -53,3 +53,14 @@ test('actual MRP change is respected only in a new reviewed quote; no invented d
  await db.doc('products/p').update({mrp:899});const f=await fixture();assert.equal(f.quote.totalPaise,89900);assert.equal(f.quote.collectiblePaise,89900);
  await db.doc('products/p').update({mrp:499});await assert.rejects(db.runTransaction(tx=>quoteVisualFullCod(db,tx,f.input)));await db.doc('products/p').update({mrp:849});
 });
+
+const {rehearseFullCodOnlineAcceptance}=await import('../lib/customerStore/acceptOnlineOrder.js');
+test('existing shared ONL acceptance transaction creates exactly one unpaid invoice, stock deduction and full COD dispatch',async()=>{
+ const f=await fixture();const {orderId}=await confirm(f.c);const ref=db.doc('customerStoreOrders/'+orderId),before=(await ref.get()).data();
+ await set('users/telecaller',{role:'telecaller',status:'active'});await assert.rejects(rehearseFullCodOnlineAcceptance(db,{auth:{uid:'telecaller'},data:{orderId}}));
+ const request={auth:{uid:'owner'},data:{orderId}};await ref.update({items:[{...before.items[0],unitPrice:800,lineTotal:800}],total:800,subtotal:800,'payment.collectiblePaise':80000});await assert.rejects(rehearseFullCodOnlineAcceptance(db,request));await ref.set(before);
+ const batch={productId:'p',status:'active',remainingQty:2,batchNo:'synthetic',expiryDate:'2031-12-31',receivedDate:'2026-12-01',warehouseType:'online',warehouseId:'online'};await set('posStockBatches/cod-batch',batch);await set('inventoryBatches/cod-batch',batch);
+ const pair=await Promise.all([rehearseFullCodOnlineAcceptance(db,request),rehearseFullCodOnlineAcceptance(db,request)]);assert.equal(pair[0].saleId,pair[1].saleId);assert.equal(pair[0].invoiceNo,pair[1].invoiceNo);assert.match(pair[0].invoiceNo,/^ONL-/);
+ const o=(await ref.get()).data(),sale=(await db.doc('sales/'+pair[0].saleId).get()).data(),dispatch=(await db.doc('dispatchOrders/'+pair[0].saleId).get()).data();assert.equal(o.status,'accepted');assert.equal(o.payment.status,'awaiting_collection');assert.equal(sale.paymentMode,'COD');assert.equal(sale.paymentStatus,'unpaid');assert.equal(sale.paidAmount,0);assert.equal(sale.balanceDue,849);assert.equal(sale.total,849);assert.equal(sale.sourcePaymentId,null);assert.equal(dispatch.codAmount,849);assert.equal(dispatch.status,'pending');assert.equal((await db.doc('posStockBatches/cod-batch').get()).get('remainingQty'),1);assert.equal((await db.doc('inventoryBatches/cod-batch').get()).get('remainingQty'),1);
+ assert.equal((await db.collection('sales').where('sourceOrderId','==',orderId).get()).size,1);assert.equal((await ref.collection('statusHistory').get()).size,1);assert.equal((await db.doc('customers/'+f.input.customerId).get()).get('lastPurchaseAt'),undefined);assert.equal((await db.collection('customerReceipts').get()).size,0);
+});

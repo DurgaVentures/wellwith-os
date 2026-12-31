@@ -32,3 +32,9 @@ export function fullCodAcceptanceProjection(order:Record<string,any>,verifiedTot
  const amount=verifiedTotalPaise/100;
  return {sale:{paymentMode:'COD',paymentStatus:'unpaid',paidAmount:0,balanceDue:amount,sourcePaymentId:null},dispatch:{codAmount:amount,shippingCharge:0},history:{orderType:'unpaid_cod_online_order',previousStatus:'cod_pending_stock_check'},payment:fullCodUnpaidPayment(verifiedTotalPaise)};
 }
+
+/** Exact immutable accepted order fields, bound to private signed receipt. */
+export function fullCodImmutableOrderDigest(o:Record<string,any>){return checkoutDigest(['full-cod-order-v1',o.source,o.currency,o.customerId,o.customerName,o.customerMobile,o.deliveryName,o.deliveryAddress,o.deliveryAddressLine,o.deliveryCity,o.deliveryState,o.deliveryPincode,o.items,o.subtotal,o.deliveryCharge,o.total,o.visualCheckout]);}
+export function verifyFullCodReceipt(orderId:string,order:Record<string,any>,receipt:Record<string,any>|undefined){
+ const v=order.visualCheckout;if(!v||!validHash(v.confirmationDigest)||fullCodOrderId(v.confirmationDigest)!==orderId||!receipt||receipt.schema!==1||receipt.source!=='signed_visual_cod_confirmation'||receipt.orderId!==orderId||receipt.confirmationDigest!==v.confirmationDigest||receipt.confirmationMessageId!==v.confirmationMessageId||receipt.quoteDigest!==v.quoteDigest||receipt.immutableOrderDigest!==fullCodImmutableOrderDigest(order))failLink('Signed COD order receipt does not match.');return true;
+}

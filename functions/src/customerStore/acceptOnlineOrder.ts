@@ -1,8 +1,10 @@
 import {channelWarehouse,canonicalWarehousePair,quantityOfferCode} from '../inventory/channelWarehouse.js';
-import { FieldValue, getFirestore, type DocumentData, type DocumentReference } from 'firebase-admin/firestore';
-import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import { FieldValue, getFirestore, type DocumentData, type DocumentReference, type Firestore } from 'firebase-admin/firestore';
+import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
 import {validPromotion} from './quantityPricing.js';
+import {fullCodAcceptanceProjection,verifyFullCodReceipt} from '../whatsapp/visualFullCodModel.js';
+import {visualCheckoutDemoDb} from '../whatsapp/visualCheckoutIntent.js';
 
 const REGION = 'asia-south1';
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -33,10 +35,17 @@ function stateCode(value: string): string {
 
 export const acceptPaidOnlineOrder = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT },
-  async request => {
+  request => acceptOnlineOrderCore(request,getFirestore(),false)
+);
+/** Existing production callable remains captured-only. The isolated demo
+ * uses this exact stock/invoice transaction, never production activation. */
+export async function rehearseFullCodOnlineAcceptance(db:Firestore,request:CallableRequest<any>){
+ if(db!==visualCheckoutDemoDb())throw new HttpsError('failed-precondition','COD acceptance is not released.');
+ return acceptOnlineOrderCore(request,db,true);
+}
+async function acceptOnlineOrderCore(request:CallableRequest<any>,db:Firestore,allowDemoCod:boolean){
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError('unauthenticated', 'Sign in to WELLWITH OS first.');
-    const db = getFirestore();
     const profile = (await db.collection('users').doc(uid).get()).data();
     const role = String(profile?.role ?? '');
     if (profile?.status !== 'active' || !STAFF_ROLES.has(role)) {
@@ -49,13 +58,17 @@ export const acceptPaidOnlineOrder = onCall(
     const orderSnap = await orderRef.get();
     if (!orderSnap.exists) throw new HttpsError('not-found', 'Online order not found.');
     const order = orderSnap.data()!;
-    if (order.payment?.provider !== 'razorpay' || order.payment?.status !== 'captured' ||
-        order.status !== 'paid_pending_stock_check') {
+    const cod=allowDemoCod&&order.source==='whatsapp_visual_full_cod_checkout';
+    const receiptFor=(o:DocumentData)=>{const key=o.visualCheckout?.confirmationDigest;if(typeof key!=='string'||!/^[a-f0-9]{64}$/.test(key))throw new HttpsError('failed-precondition','COD confirmation receipt is invalid.');return db.collection('automationVisualCodConfirmationReceipts').doc(key);};
+    if(cod){verifyFullCodReceipt(orderId,order,(await receiptFor(order).get()).data());if(order.status!=='accepted')fullCodAcceptanceProjection(order,Math.round(Number(order.total)*100));}
+    if (!cod&&(order.payment?.provider !== 'razorpay' || order.payment?.status !== 'captured' ||
+        order.status !== 'paid_pending_stock_check')) {
       if (order.invoiceNo && order.saleId && order.status === 'accepted') {
         return { accepted: true, orderId, saleId: String(order.saleId), invoiceNo: String(order.invoiceNo), alreadyAccepted: true };
       }
       throw new HttpsError('failed-precondition', 'Only a newly received, fully paid online order can be accepted.');
     }
+    if(cod&&order.status==='accepted'&&order.invoiceNo&&order.saleId)return {accepted:true,orderId,saleId:String(order.saleId),invoiceNo:String(order.invoiceNo),alreadyAccepted:true};
     if (!Array.isArray(order.items) || order.items.length < 1 || order.items.length > 30) {
       throw new HttpsError('failed-precondition', 'The order has no valid items. Contact support before accepting.');
     }
@@ -107,8 +120,10 @@ export const acceptPaidOnlineOrder = onCall(
       ]);
       if (!freshOrder.exists) throw new HttpsError('not-found', 'Online order no longer exists.');
       const current = freshOrder.data()!;
+      if(cod)verifyFullCodReceipt(orderId,current,(await tx.get(receiptFor(current))).data());
       if (current.status === 'accepted' && current.invoiceNo && current.saleId) return;
-      if (current.status !== 'paid_pending_stock_check' || current.payment?.status !== 'captured') {
+      if(cod)fullCodAcceptanceProjection(current,Math.round(Number(current.total)*100));
+      if (!cod&&(current.status !== 'paid_pending_stock_check' || current.payment?.status !== 'captured')) {
         throw new HttpsError('failed-precondition', 'This order has changed. Refresh the queue before accepting.');
       }
       if (!customerSnap.exists) throw new HttpsError('failed-precondition', 'The customer profile linked to this order no longer exists.');
@@ -123,6 +138,9 @@ export const acceptPaidOnlineOrder = onCall(
       const nextNumber = lastNumber + 1;
       const invoiceNo = prefix + fy + '/' + String(nextNumber).padStart(6, '0');
 
+      const codProducts=cod?await tx.getAll(...productRefs):[];
+      if(cod&&codProducts.some(p=>!p.exists||p.get('status')!=='active'))throw new HttpsError('failed-precondition','COD product is no longer active.');
+      const currentProductData=cod?new Map(codProducts.map(p=>[p.id,p.data()!])):productData;
       const posData = new Map<string, DocumentData>();
       const invData = new Map<string, DocumentData>();
       for (let i = 0; i < batchIds.length; i++) {
@@ -142,7 +160,7 @@ export const acceptPaidOnlineOrder = onCall(
       const intraState = placeCode === sellerStateCode;
       for (const item of current.items as any[]) {
         const productId = String(item.productId);
-        const product = productData.get(productId)!;
+        const product = currentProductData.get(productId);if(!product)throw new HttpsError('failed-precondition','Order product identity changed.');
         const quantity = Number(item.quantity);
         const unitPrice = Number(item.unitPrice);
         if (!Number.isInteger(quantity) || quantity < 1 || !Number.isFinite(unitPrice) || unitPrice <= 0) {
@@ -151,6 +169,7 @@ export const acceptPaidOnlineOrder = onCall(
         const gross = Math.round(quantity * unitPrice * 100) / 100;
         if (Math.abs(gross - Number(item.lineTotal ?? gross)) > 0.02) throw new HttpsError('failed-precondition', 'Order line totals do not match. Contact support.');
         subtotal += gross;
+        if(cod&&(item.pricingBasis!=='cod_mrp'||Number(item.gstRate)!==Number(product.gstRate)||String(item.hsn??'')!==String(product.hsnCode??'')))throw new HttpsError('failed-precondition','COD tax snapshot changed. Review order before acceptance.');
         const rate = Math.max(0, Number(product.gstRate ?? 0));
         const taxable = Math.round((rate > 0 ? gross / (1 + rate / 100) : gross) * 100) / 100;
         const tax = Math.round((gross - taxable) * 100) / 100;
@@ -163,10 +182,10 @@ export const acceptPaidOnlineOrder = onCall(
         saleItems.push({
           productId, sku: String(product.sku ?? item.sku ?? ''), productName: String(product.name ?? item.name ?? ''),
           category: String(product.category ?? ''), subcategory: String(product.subcategory ?? ''),
-          hsn: String(product.hsn ?? ''), unit: String(product.unit ?? 'pcs'), quantity,
+          hsn: String(cod?item.hsn??'':product.hsn??''), unit: String(product.unit ?? 'pcs'), quantity,
           stockQuantity: quantity, saleUnit: 'pack', piecesPerPack: null,
           masterUnitPrice: unitPrice, unitPrice, isFree: false, lineType: 'sale', offerCode: String(item.offerCode ?? ''),
-          lineTotal: gross, gstRate: rate, ...(promotion?{pricingBasis:'quantity_offer',quantityPromotion:promotion}:{}),
+          lineTotal: gross, gstRate: rate, ...(promotion?{pricingBasis:'quantity_offer',quantityPromotion:promotion}:cod?{pricingBasis:'cod_mrp'}:{}),
           costSnapshot: { unitCost: Number(product.purchaseCost ?? 0), lineCost: Math.round(quantity * Number(product.purchaseCost ?? 0) * 100) / 100, source: 'product_master_at_sale' },
           gstSnapshot: { calculation: 'inclusive', placeOfSupplyStateCode: placeCode, taxType: rate <= 0 ? 'none' : intraState ? 'cgst_sgst' : 'igst', taxableValue: taxable, cgst: lineCgst, sgst: lineSgst, igst: lineIgst, totalTax: tax, grossValue: gross }
         });
@@ -206,8 +225,9 @@ export const acceptPaidOnlineOrder = onCall(
         });
       }
       const verifiedTotal = Math.round(subtotal * 100) / 100;
+      const codProjection=cod?fullCodAcceptanceProjection(current,Math.round(verifiedTotal*100)):null;
       if (Math.abs(verifiedTotal - Number(current.total ?? 0)) > 0.02 ||
-          current.payment?.status !== 'captured' || !current.payment?.paymentId) {
+          (!cod&&(current.payment?.status !== 'captured' || !current.payment?.paymentId))) {
         throw new HttpsError('failed-precondition', 'The captured payment and order total do not reconcile.');
       }
       const customer = customerSnap.data()!;
@@ -217,7 +237,7 @@ export const acceptPaidOnlineOrder = onCall(
       tx.create(saleRef, {
         invoiceNo, invoiceSequenceId:sequenceId, invoiceSequenceNumber:nextNumber,
         channel:'online', transactionChannel:'online', status:'completed', paymentMode:String(current.payment?.method ?? 'UPI').toUpperCase(),
-        paymentStatus:'paid', paidAmount:verifiedTotal, balanceDue:0, dueDate:'',
+        ...(codProjection?.sale??{paymentStatus:'paid',paidAmount:verifiedTotal,balanceDue:0}), dueDate:'',
         customerId:String(current.customerId), customerType:'online',
         customerName:String(current.deliveryName ?? current.customerName ?? customer.name ?? ''),
         customerMobile:String(current.customerMobile ?? customer.mobile ?? ''),
@@ -232,7 +252,7 @@ export const acceptPaidOnlineOrder = onCall(
         gstSnapshot:{version:1,calculation:'inclusive',sellerStateCode,placeOfSupplyStateCode:placeCode,taxType:igst>0?'igst':cgst>0||sgst>0?'cgst_sgst':'none',taxableValue,cgst,sgst,igst,totalTax,grossValue:verifiedTotal,capturedAt:FieldValue.serverTimestamp()},
         saleDate:date, invoiceIssueDate:date, invoiceIssuedAt:FieldValue.serverTimestamp(),
         createdAt:FieldValue.serverTimestamp(),createdBy:uid,source:'customer_store_order',
-        sourceOrderId:orderId,sourcePaymentId:String(current.payment.paymentId)
+        sourceOrderId:orderId,sourcePaymentId:codProjection?.sale.sourcePaymentId??(cod?null:String(current.payment.paymentId))
       });
       allocations.forEach((allocation,index) => {
         const next = Math.max(0,Math.round((allocation.current-allocation.quantity)*100000000)/100000000);
@@ -241,7 +261,7 @@ export const acceptPaidOnlineOrder = onCall(
         tx.update(db.collection('posStockBatches').doc(allocation.batchId), {remainingQty:next,status:next<=0?'depleted':'active',lastMovementId:movementRef.id,lastSaleId:saleRef.id,updatedAt:FieldValue.serverTimestamp()});
         tx.create(movementRef, {type:'sales_out',channel:'online',batchId:allocation.batchId,productId:allocation.productId,productName:allocation.productName,sku:allocation.sku,batchNo:allocation.batchNo,quantity:allocation.quantity,movementDate:date,referenceNo:invoiceNo,sourceType:'pos_sale',sourceId:saleRef.id,sourceDocumentNo:invoiceNo,note:'Online customer order accepted',createdAt:FieldValue.serverTimestamp(),createdBy:uid});
       });
-      tx.update(customerRef, {lastPurchaseAt:FieldValue.serverTimestamp(),lastPurchaseChannel:'online',lastInvoiceNo:invoiceNo,totalOrders:Number(customer.totalOrders ?? 0)+1,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
+      if(!cod)tx.update(customerRef, {lastPurchaseAt:FieldValue.serverTimestamp(),lastPurchaseChannel:'online',lastInvoiceNo:invoiceNo,totalOrders:Number(customer.totalOrders ?? 0)+1,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
       if (!dispatchSnap.exists) {
         tx.create(dispatchRef, {
           saleId: saleRef.id, invoiceNo,
@@ -257,8 +277,8 @@ export const acceptPaidOnlineOrder = onCall(
           postOfficeRegion: String(current.deliveryPostOfficeRegion ?? ''),
           postOfficeDivision: String(current.deliveryPostOfficeDivision ?? ''),
           courier: '', trackingNumber: '', status: 'pending',
-          codAmount: 0, shippingCharge: 0,
-          notes: 'Created automatically from accepted prepaid customer-store order.',
+          ...(codProjection?.dispatch??{codAmount:0,shippingCharge:0}),
+          notes: cod?'Created from accepted unpaid full-COD customer-store order.':'Created automatically from accepted prepaid customer-store order.',
           rtoReason: '', rtoStatus: 'not_started', rtoTrackingNumber: '',
           rtoReceivedCondition: '', rtoStockDisposition: '', rtoRemarks: '',
           sourceType: 'customer_store_order', sourceOrderId: orderId,
@@ -268,10 +288,9 @@ export const acceptPaidOnlineOrder = onCall(
       }
       tx.update(orderRef, {status:'accepted',invoiceNo,saleId:saleRef.id,procurementStatus:procurementShortfalls.length ? 'pending' : 'not_required',procurementShortfalls,acceptedAt:FieldValue.serverTimestamp(),acceptedBy:uid,staffNote:typeof request.data?.staffNote==='string'?request.data.staffNote.trim().slice(0,500):String(current.staffNote ?? ''),updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
       const historyRef = orderRef.collection('statusHistory').doc();
-      tx.create(historyRef,{orderId,orderType:'paid_online_order',previousStatus:'paid_pending_stock_check',status:'accepted',invoiceNo,actorUid:uid,actorRole:role,createdAt:FieldValue.serverTimestamp()});
+      tx.create(historyRef,{orderId,...(codProjection?.history??{orderType:'paid_online_order',previousStatus:'paid_pending_stock_check'}),status:'accepted',invoiceNo,actorUid:uid,actorRole:role,createdAt:FieldValue.serverTimestamp()});
     });
     const finalSnap = await orderRef.get();
     const finalData = finalSnap.data()!;
     return {accepted:true,orderId,saleId:String(finalData.saleId ?? saleRef.id),invoiceNo:String(finalData.invoiceNo ?? ''),alreadyAccepted:finalData.status==='accepted' && finalData.acceptedBy!==uid};
-  }
-);
+}
