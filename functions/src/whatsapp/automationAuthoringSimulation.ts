@@ -1,3 +1,4 @@
+import {ADDRESS_FLOW_KIND,ADDRESS_FORM_PORT} from './automationAddressFormModel.js';
 import {validateGraph,type WorkflowGraph,type WorkflowNode} from './automationWorkflowModel.js';
 import {interactivePorts,toRichInteractive,previewDynamic} from './automationInteractiveModel.js';
 export type SyntheticSample={windowOpen:boolean;leadStage:'new'|'contacted'|'follow_up'|'converted'|'lost';leadTags:string[];orderTotalPaise:number;replies:Record<string,string>};
@@ -11,6 +12,7 @@ export function simulateAuthoringGraph(g:WorkflowGraph,s: SyntheticSample){
    const actual=c.field==='conversation.windowOpen'?s.windowOpen:c.field==='lead.stage'?s.leadStage:c.field==='order.totalPaise'?s.orderTotalPaise:c.field==='lead.tags'?s.leadTags:c.field==='reply.choice'?lastReply:null;
    input=String(c.field)+' = '+JSON.stringify(actual);let result:boolean|null=null;if(actual!==null){if(c.field==='lead.tags'&&Array.isArray(actual))result=actual.includes(String(c.value));else if(c.op==='eq')result=actual===c.value;else if(typeof actual==='number'&&typeof c.value==='number')result=c.op==='gte'?actual>=c.value:c.op==='lte'?actual<=c.value:null;}
    next=result===null?'unknown':String(result);output='Condition '+next;reason='Evaluated on synthetic values.';
+  }else if(k===ADDRESS_FLOW_KIND){input='Sample customer-service window: '+(s.windowOpen?'open':'closed');output='Delivery address form (sample only)';if(!s.windowOpen){state='held';reason='24-hour window closed.';}else if(s.replies[node.id]!==ADDRESS_FORM_PORT){state='held';reason='Complete the sample form to preview the next connection.';}else{next=ADDRESS_FORM_PORT;lastReply=ADDRESS_FORM_PORT;output+=' → confirmed';reason='Synthetic address submitted. No customer record or order changed.';}
   }else if(k==='whatsapp.interactive'||k==='whatsapp.reply_text'){
    input='Sample customer-service window: '+(s.windowOpen?'open':'closed');if(!s.windowOpen){state='held';output='No service message';reason='24-hour window closed. Approved template needed.';}
    else if(k==='whatsapp.interactive'){const msg=toRichInteractive(c),choice=interactivePorts(c).find(p=>p.id===s.replies[node.id]);output=previewDynamic(msg.body);if(!choice){state='held';reason='Choose a sample option to preview the next branch.';}else{next=choice.id;lastReply=choice.id;output+=' → '+choice.label;reason='Synthetic button/list option selected.';}}

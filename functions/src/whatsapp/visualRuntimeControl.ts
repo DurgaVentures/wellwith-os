@@ -1,3 +1,4 @@
+import {visualAddressRuntimeAvailable} from './visualAddressRelease.js';
 /** Owner-only readiness and history reads; transition core is emulator-only.
  * No real activation/deactivation route or provider access in this release. */
 import {createHash} from 'node:crypto';
@@ -9,7 +10,7 @@ import {VISUAL_OWNER_PILOT_RELEASE_ENABLED} from './visualOwnerPilotRelease.js';
 import {getApps} from 'firebase-admin/app';
 import {FieldValue,getFirestore,Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {HttpsError} from 'firebase-functions/v2/https';
-import {readVisualRuntimeManifest,VISUAL_RUNTIME_CAPABILITY,VISUAL_VIDEO_RUNTIME_CAPABILITY} from './automationWorkflowPublication.js';
+import {readVisualRuntimeManifest,VISUAL_RUNTIME_CAPABILITY,VISUAL_VIDEO_RUNTIME_CAPABILITY,VISUAL_ADDRESS_RUNTIME_CAPABILITY} from './automationWorkflowPublication.js';
 import {VISUAL_CRM_RUNTIME_CAPABILITY} from './visualCrmCapability.js';
 import {VISUAL_CRM_INTERNAL_RUNTIME_ENABLED} from './visualCrmRelease.js';
 import {VISUAL_MEDIA_RUNTIME_ENABLED,VISUAL_SIGNED_PLANNING_ENABLED,VISUAL_SIGNED_DISPATCH_ENABLED,VISUAL_SIGNED_RECONCILIATION_ENABLED,VISUAL_OWNER_ACTIVATION_ENABLED} from './visualRuntimeRelease.js';
@@ -36,9 +37,9 @@ async function selected(db:Firestore,tx:Transaction,uid:string,role:string,s:Sco
  const [a,r,h]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(ref),tx.get(headRef)]);
  if(!active(a.data(),role))throw denied();const root=r.data(),head=h.data(),v=root?.publicationVersion;
  if(!root||root.scopeKey!==key(s)||!same(root.scope,s)||!integer(v)||v<1||!integer(root.activationEpoch)||root.archived===true||root.deletionLocked===true||!hex(root.publishedDigest)||!integer(root.publishedDraftRevision)||root.publishedDraftRevision<1)throw held('Published configuration unavailable.');
- const pub=(await tx.get(ref.collection('versions').doc('published-'+v))).data(),review=readVisualRuntimeManifest(pub?.graph,pub?.capability,pub?.videoAssets,s);
- if(!pub||pub.kind!=='published_review'||pub.schemaVersion!==1||pub.scopeKey!==key(s)||pub.publicationVersion!==v||pub.sourceDraftRevision!==root.publishedDraftRevision||pub.digest!==root.publishedDigest||![VISUAL_RUNTIME_CAPABILITY,VISUAL_VIDEO_RUNTIME_CAPABILITY,VISUAL_CRM_RUNTIME_CAPABILITY].includes(pub.capability)||pub.executionEnabled!==false||pub.publicationEnabled!==false||!review||hash(review.graph)!==pub.digest)throw held('Published configuration integrity needs review.');
- if(pub.capability===VISUAL_VIDEO_RUNTIME_CAPABILITY){if(pub.runtimeDigest!==review.runtimeDigest||root.publishedRuntimeDigest!==review.runtimeDigest)throw held('Published video pin integrity needs review.');}else if(pub.runtimeDigest!==undefined||root.publishedRuntimeDigest!==undefined)throw held('Unexpected video pin.');
+ const pub=(await tx.get(ref.collection('versions').doc('published-'+v))).data(),review=readVisualRuntimeManifest(pub?.graph,pub?.capability,pub?.videoAssets,s,pub?.formAssets);
+ if(!pub||pub.kind!=='published_review'||pub.schemaVersion!==1||pub.scopeKey!==key(s)||pub.publicationVersion!==v||pub.sourceDraftRevision!==root.publishedDraftRevision||pub.digest!==root.publishedDigest||![VISUAL_RUNTIME_CAPABILITY,VISUAL_VIDEO_RUNTIME_CAPABILITY,VISUAL_ADDRESS_RUNTIME_CAPABILITY,VISUAL_CRM_RUNTIME_CAPABILITY].includes(pub.capability)||pub.executionEnabled!==false||pub.publicationEnabled!==false||!review||hash(review.graph)!==pub.digest)throw held('Published configuration integrity needs review.');
+ if([VISUAL_VIDEO_RUNTIME_CAPABILITY,VISUAL_ADDRESS_RUNTIME_CAPABILITY].includes(pub.capability)){if(pub.runtimeDigest!==review.runtimeDigest||root.publishedRuntimeDigest!==review.runtimeDigest)throw held('Published asset pin integrity needs review.');}else if(pub.runtimeDigest!==undefined||root.publishedRuntimeDigest!==undefined)throw held('Unexpected video pin.');
  if(head&&(!same(head.scope,s)||head.schema!==1||head.mode!=='visual_graph_v1'||typeof head.enabled!=='boolean'||!integer(head.epoch)||!uuid(head.workflowId)||!integer(head.version)||head.version<1||!hex(head.digest)))throw held('Line runtime state needs review.');
  const isSelected=!!head&&head.workflowId===w,consistent=root.activationState==='active'?isSelected&&head!.enabled===true&&root.activeVersion===head!.version&&root.activationEpoch===head!.epoch&&root.publicationVersion===head!.version&&root.publishedDigest===head!.digest&&root.publishedRuntimeDigest===head!.runtimeDigest:root.activationState==='off'&&root.activeVersion===null&&!(isSelected&&head!.enabled);
  if(!consistent)throw held('Runtime state changed or needs review.');
@@ -60,14 +61,14 @@ export async function readVisualRuntimeStatus(db:Firestore,uid:string,role:strin
    return {workflowId:w,publicationVersion:root.publicationVersion,publishedDraftRevision:root.publishedDraftRevision,publishedDigest:pub.digest,lineEpoch:head?.epoch??0,storedState:isSelected&&head?.enabled?'configured_active':'off',lineOccupied:head?.enabled===true,activeVersion:isSelected&&head?.enabled?head.version:null,runtimeEnabled:false,activationAvailable:false,deactivationAvailable:false,crmExecutionEnabled,crmActivationAvailable:role==='super_admin'&&VISUAL_CRM_INTERNAL_RUNTIME_ENABLED&&off&&head?.enabled!==true&&root.draftRevision===root.publishedDraftRevision,crmDeactivationAvailable:role==='super_admin'&&configured,reasons:['Internal CRM only. No customer messages.',...(!off?['Legacy CRM or ordering is not confirmed OFF.']:[]),...(configured&&!crmExecutionEnabled?['Execution held; stop and review current configuration.']:[])]};
   }
   reasons.push('Customer-wide visual runtime is OFF. Only a verified owner-number test is available.');
-  const ownerTest=role==='super_admin'&&releaseAvailable();
+  const available=pub.capability!==VISUAL_ADDRESS_RUNTIME_CAPABILITY||visualAddressRuntimeAvailable();const ownerTest=role==='super_admin'&&releaseAvailable()&&available;
   const activeOwnerTest=isSelected&&head?.enabled===true&&head.executionScope==='single_verified_owner'&&hex(head.ownerChallengeId);
   let ownerTestState:'off'|'armed'|'expired'|'held'|'configured'='off';
   if(activeOwnerTest){
    const now=Date.now();
    if(!Number.isSafeInteger(head.expiresAtMs)||head.expiresAtMs<=now)ownerTestState='expired';
    else if(role!=='super_admin')ownerTestState='configured';
-   else{const app=getApps().find(a=>a.name==='[DEFAULT]'),p=head.ownerProof as OwnerSignedProof|undefined;let current=false;try{current=!!(releaseAvailable()&&app&&p&&p.ownerUid===head.activatedBy&&p.challengeId===head.ownerChallengeId&&p.recipientHash===head.recipientHash&&p.expiresAtMs===head.expiresAtMs&&visualOwnerProofDigest(p)===head.providerProofDigest&&await readOwnerSignedChallengeCurrent(db,tx,{scope:s,proof:p,now,auth:getAuth(app),purpose:'visual_workflow_pilot'}));}catch{/* held */}ownerTestState=current?'armed':'held';}
+   else{const app=getApps().find(a=>a.name==='[DEFAULT]'),p=head.ownerProof as OwnerSignedProof|undefined;let current=false;try{current=!!(releaseAvailable()&&available&&app&&p&&p.ownerUid===head.activatedBy&&p.challengeId===head.ownerChallengeId&&p.recipientHash===head.recipientHash&&p.expiresAtMs===head.expiresAtMs&&visualOwnerProofDigest(p)===head.providerProofDigest&&await readOwnerSignedChallengeCurrent(db,tx,{scope:s,proof:p,now,auth:getAuth(app),purpose:'visual_workflow_pilot'}));}catch{/* held */}ownerTestState=current?'armed':'held';}
   }
   if(!ownerTest)reasons.push('Verified owner-only test is unavailable.');
   if(activeOwnerTest)reasons.push(ownerTestState==='held'?'Own-number test is held: owner verification, STOP/pause or pending send context changed. Stop and review.':'Only the exact verified owner may use this temporary test. Stop it explicitly before another workflow.');
@@ -77,7 +78,7 @@ export async function readVisualRuntimeStatus(db:Firestore,uid:string,role:strin
 }
 const states=new Set(['queued','send_reserved','sending','waiting_reply','ended','held','send_unknown','accepted']);
 const internalOutcomes=new Set(['created_assigned','created_unassigned','existing_lead','already_processed','processed','ignored','unsupported_mobile','identity_review_required','sequence_review_required','signed_context_changed']);
-const reasonLabels=new Set(['crm_internal_held','signed_stop','signed_context_changed','send_time_control_changed','attempt_payload_integrity_changed','provider_acceptance_unknown','provider_binding_conflict','signed_provider_failed','runtime_inactive','media_asset_changed','media_upload_context_changed','media_message_context_changed','media_upload_unknown','media_upload_unverified']);
+const reasonLabels=new Set(['crm_internal_held','signed_stop','signed_context_changed','send_time_control_changed','attempt_payload_integrity_changed','provider_acceptance_unknown','provider_binding_conflict','signed_provider_failed','runtime_inactive','media_asset_changed','media_upload_context_changed','media_message_context_changed','media_upload_unknown','media_upload_unverified','native_form_binding_changed']);
 const nodeId=(x:unknown)=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(x);
 export async function readVisualRunLogs(db:Firestore,uid:string,role:string,s:Scope,w:string,beforeId:string|null){
  check(uid,role,s,w);if(beforeId!==null&&!hex(beforeId))throw invalid();
@@ -149,7 +150,8 @@ async function ownerTestCore(db:Firestore,uid:string,role:string,scope:Scope,i:O
    tx.create(resultRef,{fingerprint,result,createdAt:stamp,actorUid:uid});return {...result,replayed:false};
   }
   if(head?.enabled===true||root.activationState!=='off'||root.activeVersion!==null||root.draftRevision!==root.publishedDraftRevision)throw held('Publish current saved configuration and stop any previous test before starting.');
-  if(pub.capability===VISUAL_VIDEO_RUNTIME_CAPABILITY&&!allowMedia)throw held('Video test runtime is OFF.');
+  if(pub.capability===VISUAL_ADDRESS_RUNTIME_CAPABILITY&&!visualAddressRuntimeAvailable())throw held('Native address form test runtime is OFF.');
+  if([VISUAL_VIDEO_RUNTIME_CAPABILITY,VISUAL_ADDRESS_RUNTIME_CAPABILITY].includes(pub.capability)&&!allowMedia)throw held('Video test runtime is OFF.');
   if(i.action==='issueOwnerTest'){
    const previous=(await tx.get(db.doc('whatsappOwnerSignedChallengeSlots/'+hash(['owner-signed-challenge-v1',scope.accountId,scope.phoneNumberId])))).data();
    if(previous?.purpose==='marketing_messages_pilot'&&previous.state==='consumed'){

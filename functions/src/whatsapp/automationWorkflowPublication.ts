@@ -1,6 +1,10 @@
 /** Offline publication foundation. Configuration review only; never imported by inbound or provider workers.
  * No provider upload/send, activation, scheduling, or customer access. Publication is an immutable
  * review snapshot, not a runnable version. The future worker must enforce each limit again. */
+import {ADDRESS_FLOW_KIND,ADDRESS_FLOW_SCREEN,parseAddressFormConfig} from './automationAddressFormModel.js';
+import {addressFormConfigDigest,buildAddressFlowSchema,type AddressFlowAsset} from './visualAddressForm.js';
+import {canonicalAddressFlowDigest,attestAddressFlowAsset} from './visualAddressFlowAsset.js';
+import {visualAddressRuntimeAvailable} from './visualAddressRelease.js';
 import {createHash} from 'node:crypto';
 import {FieldValue,type Firestore,type DocumentSnapshot} from 'firebase-admin/firestore';
 import {HttpsError} from 'firebase-functions/v2/https';
@@ -12,16 +16,18 @@ import {reviewOwnerWorkflowVideo,workflowVideoDigest,workflowVideoRecordStillMat
 export const VISUAL_RUNTIME_LIMITS=Object.freeze({nodes:32,edges:80,hopsPerSignedEvent:8,hopsPerSession:32,sessionAgeSeconds:86400,outboundPerSignedEvent:1});
 export const VISUAL_RUNTIME_CAPABILITY='visual_text_buttons_v1';
 export const VISUAL_VIDEO_RUNTIME_CAPABILITY='visual_text_buttons_mp4_v2';
+export const VISUAL_ADDRESS_RUNTIME_CAPABILITY='visual_text_buttons_address_v3';
+const pinnedCapability=(v:unknown)=>v===VISUAL_VIDEO_RUNTIME_CAPABILITY||v===VISUAL_ADDRESS_RUNTIME_CAPABILITY;
 const MAX_VIDEO_NODES=4;
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
 const text=(v:unknown):v is string=>typeof v==='string'&&!!v.trim()&&!v.includes('{{')&&!v.includes('}}');
-const boundary=(n:WorkflowNode)=>n.data.kind==='whatsapp.interactive';
+const boundary=(n:WorkflowNode)=>n.data.kind==='whatsapp.interactive'||n.data.kind===ADDRESS_FLOW_KIND;
 const outbound=(n:WorkflowNode)=>boundary(n)||n.data.kind==='whatsapp.reply_text';
 
 export function reviewVisualRuntime(input:unknown,capability:unknown=VISUAL_RUNTIME_CAPABILITY):{graph:WorkflowGraph|null;issues:string[];executionEnabled:false}{
  const graph=parseGraph(input);
- if(![VISUAL_RUNTIME_CAPABILITY,VISUAL_VIDEO_RUNTIME_CAPABILITY,VISUAL_CRM_RUNTIME_CAPABILITY].includes(capability as string))return {graph:null,issues:['Unknown runtime capability.'],executionEnabled:false};
+ if(![VISUAL_RUNTIME_CAPABILITY,VISUAL_VIDEO_RUNTIME_CAPABILITY,VISUAL_ADDRESS_RUNTIME_CAPABILITY,VISUAL_CRM_RUNTIME_CAPABILITY].includes(capability as string))return {graph:null,issues:['Unknown runtime capability.'],executionEnabled:false};
  if(!graph)return {graph:null,issues:['Invalid workflow graph.'],executionEnabled:false};
  if(capability===VISUAL_CRM_RUNTIME_CAPABILITY)return {graph,issues:readVisualCrmPlan(graph)?[]:['CRM runtime requires Incoming WhatsApp (any) → Assign lead (existing round-robin) → Call follow-up (60 minutes) → End.'],executionEnabled:false};
  // Authoring permits cycles only through a fresh interactive reply boundary.
@@ -29,6 +35,7 @@ export function reviewVisualRuntime(input:unknown,capability:unknown=VISUAL_RUNT
  const byId=new Map(graph.nodes.map(n=>[n.id,n]));
  const videoNodes=graph.nodes.filter(n=>n.data.kind==='whatsapp.interactive'&&(n.data.config as any).header?.kind==='video');
  if(capability===VISUAL_VIDEO_RUNTIME_CAPABILITY&&(videoNodes.length<1||videoNodes.length>MAX_VIDEO_NODES))issues.push('MP4 capability requires one to four video header nodes.');
+ if(capability===VISUAL_ADDRESS_RUNTIME_CAPABILITY&&(graph.nodes.filter(n=>n.data.kind===ADDRESS_FLOW_KIND).length!==1||videoNodes.length>MAX_VIDEO_NODES))issues.push('Address capability requires exactly one delivery address form and at most four saved MP4 headers.');
  for(const n of graph.nodes){
   const c=n.data.config as any;
   switch(n.data.kind){
@@ -41,13 +48,17 @@ export function reviewVisualRuntime(input:unknown,capability:unknown=VISUAL_RUNT
    case 'whatsapp.interactive':
     // Both authoring formats, if recognized by parseGraph. Only v2 permits a
     // saved MP4 header. Lists, other headers, products, footer/variables are authoring-only.
-    const headerOk=c.header?.kind==='none'&&c.header.mediaId===''||capability===VISUAL_VIDEO_RUNTIME_CAPABILITY&&c.header?.kind==='video'&&typeof c.header.mediaId==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(c.header.mediaId)&&!/^__.*__$/.test(c.header.mediaId);
+    const headerOk=c.header?.kind==='none'&&c.header.mediaId===''||pinnedCapability(capability)&&c.header?.kind==='video'&&typeof c.header.mediaId==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(c.header.mediaId)&&!/^__.*__$/.test(c.header.mediaId);
     if(!text(c.body)||c.productId!==''||!headerOk||
        (c.format!==undefined&&(c.format!=='buttons'||c.footer!==''||c.header.text!==''||c.listButton!==''||c.sections.length!==0))||
        !Array.isArray(c.buttons)||c.buttons.length<1||c.buttons.length>3||
        c.buttons.some((b:any)=>!text(b.title))||
        new Set(c.buttons.map((b:any)=>b.title.trim().toLowerCase())).size!==c.buttons.length)
       issues.push(n.id+': only literal text with one to three unique reply buttons'+(capability===VISUAL_VIDEO_RUNTIME_CAPABILITY?' and a saved MP4 header':'')+' is supported.');
+    break;
+   case ADDRESS_FLOW_KIND:
+    if(capability!==VISUAL_ADDRESS_RUNTIME_CAPABILITY)issues.push(n.id+': action is authoring-only: '+n.data.kind);
+    else if(!parseAddressFormConfig(c)||!c.providerFlowId)issues.push(n.id+': connect a verified published native delivery form.');
     break;
    case 'compare':
     if(!['conversation.windowOpen','reply.choice'].includes(c.field)||c.op!=='eq'||(c.field==='reply.choice'&&!text(c.value)))
@@ -79,21 +90,26 @@ export function reviewVisualRuntime(input:unknown,capability:unknown=VISUAL_RUNT
 
 type Scope={accountId:string;phoneNumberId:string};
 export type VisualVideoPin={nodeId:string;binding:WorkflowVideoBinding};
-export type VisualRuntimeManifest={graph:WorkflowGraph;videoAssets:VisualVideoPin[];runtimeDigest:string};
+export type VisualAddressPin={nodeId:string;binding:AddressFlowAsset};
+export type VisualRuntimeManifest={graph:WorkflowGraph;videoAssets:VisualVideoPin[];runtimeDigest:string;formAssets?:VisualAddressPin[]};
+const addressNodes=(g:WorkflowGraph)=>g.nodes.filter(n=>n.data.kind===ADDRESS_FLOW_KIND).sort((a,b)=>a.id.localeCompare(b.id));
 const videoNodes=(g:WorkflowGraph)=>g.nodes.filter(n=>n.data.kind==='whatsapp.interactive'&&(n.data.config as any).header?.kind==='video').sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
-const capabilityFor=(g:WorkflowGraph)=>readVisualCrmPlan(g)?VISUAL_CRM_RUNTIME_CAPABILITY:videoNodes(g).length?VISUAL_VIDEO_RUNTIME_CAPABILITY:VISUAL_RUNTIME_CAPABILITY;
-export function readVisualRuntimeManifest(input:unknown,capability:unknown,assets:unknown,scope:Scope):VisualRuntimeManifest|null{
+const capabilityFor=(g:WorkflowGraph)=>readVisualCrmPlan(g)?VISUAL_CRM_RUNTIME_CAPABILITY:visualAddressRuntimeAvailable()&&addressNodes(g).length?VISUAL_ADDRESS_RUNTIME_CAPABILITY:videoNodes(g).length?VISUAL_VIDEO_RUNTIME_CAPABILITY:VISUAL_RUNTIME_CAPABILITY;
+export function readVisualRuntimeManifest(input:unknown,capability:unknown,assets:unknown,scope:Scope,forms?:unknown):VisualRuntimeManifest|null{
  try{
   const review=reviewVisualRuntime(input,capability);
   if(!review.graph||review.issues.length||scope?.accountId!=='1024692244044681'||!/^[1-9]\d{0,31}$/.test(scope.phoneNumberId))return null;
   const graph=review.graph,graphDigest=hash(graph);
-  if(capability===VISUAL_RUNTIME_CAPABILITY||capability===VISUAL_CRM_RUNTIME_CAPABILITY)return assets===undefined?{graph,videoAssets:[],runtimeDigest:graphDigest}:null;
+  if(capability===VISUAL_RUNTIME_CAPABILITY||capability===VISUAL_CRM_RUNTIME_CAPABILITY)return assets===undefined&&forms===undefined?{graph,videoAssets:[],runtimeDigest:graphDigest}:null;
   const nodes=videoNodes(graph);if(!Array.isArray(assets)||assets.length!==nodes.length)return null;
   const pins:VisualVideoPin[]=assets.map((pin,i)=>{
    const n=nodes[i];if(!pin||typeof pin!=='object'||Object.keys(pin).length!==2||pin.nodeId!==n.id||pin.binding?.id!==(n.data.config as any).header.mediaId||pin.binding?.scope?.accountId!==scope.accountId||pin.binding?.scope?.phoneNumberId!==scope.phoneNumberId)throw Error('Invalid asset manifest');
    workflowVideoDigest(pin.binding);return {nodeId:pin.nodeId,binding:pin.binding};
   });
-  return {graph,videoAssets:pins,runtimeDigest:hash([VISUAL_VIDEO_RUNTIME_CAPABILITY,graphDigest,...pins.map(p=>[p.nodeId,workflowVideoDigest(p.binding)])])};
+  if(capability===VISUAL_VIDEO_RUNTIME_CAPABILITY)return forms===undefined?{graph,videoAssets:pins,runtimeDigest:hash([VISUAL_VIDEO_RUNTIME_CAPABILITY,graphDigest,...pins.map(p=>[p.nodeId,workflowVideoDigest(p.binding)])])}:null;
+  const formNodes=addressNodes(graph);if(capability!==VISUAL_ADDRESS_RUNTIME_CAPABILITY||!Array.isArray(forms)||forms.length!==formNodes.length)return null;
+  const formAssets:VisualAddressPin[]=forms.map((pin,i)=>{const n=formNodes[i],c=parseAddressFormConfig(n.data.config),binding=pin?.binding as AddressFlowAsset|undefined;if(!c||!pin||Object.keys(pin).length!==2||pin.nodeId!==n.id||!binding||Object.keys(binding).length!==5||binding.accountId!==scope.accountId||binding.flowId!==c.providerFlowId||binding.screen!==ADDRESS_FLOW_SCREEN||binding.configDigest!==addressFormConfigDigest(c)||binding.schemaDigest!==canonicalAddressFlowDigest(buildAddressFlowSchema(c)))throw Error('Invalid form asset manifest');return {nodeId:n.id,binding:{accountId:binding.accountId,flowId:binding.flowId,schemaDigest:binding.schemaDigest,configDigest:binding.configDigest,screen:binding.screen}};});
+  return {graph,videoAssets:pins,formAssets,runtimeDigest:hash([VISUAL_ADDRESS_RUNTIME_CAPABILITY,graphDigest,pins.map(p=>[p.nodeId,workflowVideoDigest(p.binding)]),formAssets.map(p=>[p.nodeId,p.binding.accountId,p.binding.flowId,p.binding.schemaDigest,p.binding.configDigest,p.binding.screen])])};
  }catch{return null;}
 }
 async function pinVideoNodes(db:Firestore,uid:string,role:string,scope:Scope,graph:WorkflowGraph,reader?:VideoObjectReader){
@@ -105,10 +121,11 @@ async function pinVideoNodes(db:Firestore,uid:string,role:string,scope:Scope,gra
  }
  return pins;
 }
+async function pinAddressNodes(scope:Scope,graph:WorkflowGraph,access:()=>string){const pins:VisualAddressPin[]=[];for(const n of addressNodes(graph)){const c=parseAddressFormConfig(n.data.config);if(!c||!c.providerFlowId)throw held('Connect a published delivery form.');try{const binding=await attestAddressFlowAsset({accountId:scope.accountId,flowId:c.providerFlowId,config:c,access:access()});pins.push({nodeId:n.id,binding});}catch{throw held('Native form provider binding needs review.');}}return pins;}
 const held=(message:string)=>new HttpsError('failed-precondition',message);
 const denied=()=>new HttpsError('permission-denied','Verified owner required.');
 const invalid=()=>new HttpsError('invalid-argument','Invalid publication request.');
-type PublishRequest={workflowId:string;requestId:string;expectedRevision:number;expectedDigest:string;expectedPublicationVersion:number;expectedRuntimeDigest?:string;expectedCapability?:typeof VISUAL_CRM_RUNTIME_CAPABILITY};
+type PublishRequest={workflowId:string;requestId:string;expectedRevision:number;expectedDigest:string;expectedPublicationVersion:number;expectedRuntimeDigest?:string;expectedCapability?:typeof VISUAL_CRM_RUNTIME_CAPABILITY|typeof VISUAL_ADDRESS_RUNTIME_CAPABILITY};
 const isHash=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const rootOff=(r:DocumentSnapshot,scope:Scope,scopeKey:string)=>r.exists&&r.get('scopeKey')===scopeKey&&r.get('scope.accountId')===scope.accountId&&r.get('scope.phoneNumberId')===scope.phoneNumberId&&r.get('activationState')==='off'&&r.get('activeVersion')===null&&Number.isSafeInteger(r.get('activationEpoch'))&&r.get('activationEpoch')>=0&&r.get('activationEpoch')<1000000&&r.get('archived')!==true&&r.get('deletionLocked')!==true;
 const draftExact=(r:DocumentSnapshot,d:DocumentSnapshot,scopeKey:string,revision:number,digest:string)=>r.get('draftRevision')===revision&&r.get('draftDigest')===digest&&d.exists&&d.get('kind')==='draft_snapshot'&&d.get('scopeKey')===scopeKey&&d.get('revision')===revision&&d.get('publicationEnabled')===false&&d.get('executionEnabled')===false&&d.get('digest')===digest&&hash(d.get('graph'))===digest&&hash(r.get('draftGraph'))===digest;
@@ -121,10 +138,10 @@ function checkOwnerScope(uid:string,role:string,scope:Scope){
 /** Configuration-only publish. Video bytes are reviewed outside Firestore txn;
  * exact actor, current draft, asset record revision and publication CAS are
  * rechecked inside the committing transaction. No provider upload or execution. */
-export async function publishVisualWorkflowReview(db:Firestore,uid:string,role:string,scope:Scope,input:PublishRequest,reader?:VideoObjectReader){
+export async function publishVisualWorkflowReview(db:Firestore,uid:string,role:string,scope:Scope,input:PublishRequest,reader?:VideoObjectReader,providerAccess?:()=>string){
  checkOwnerScope(uid,role,scope);
- const v2=input?.expectedRuntimeDigest!==undefined,crm=input?.expectedCapability===VISUAL_CRM_RUNTIME_CAPABILITY,capability=crm?VISUAL_CRM_RUNTIME_CAPABILITY:v2?VISUAL_VIDEO_RUNTIME_CAPABILITY:VISUAL_RUNTIME_CAPABILITY;
- if(!input||v2&&crm||input.expectedCapability!==undefined&&!crm||Object.keys(input).length!==(v2||crm?6:5)||!uuid(input.workflowId)||!uuid(input.requestId)||
+ const v2=input?.expectedRuntimeDigest!==undefined,crm=input?.expectedCapability===VISUAL_CRM_RUNTIME_CAPABILITY,address=input?.expectedCapability===VISUAL_ADDRESS_RUNTIME_CAPABILITY,capability=crm?VISUAL_CRM_RUNTIME_CAPABILITY:address?VISUAL_ADDRESS_RUNTIME_CAPABILITY:v2?VISUAL_VIDEO_RUNTIME_CAPABILITY:VISUAL_RUNTIME_CAPABILITY;
+ if(!input||v2&&crm||address&&(!v2||!visualAddressRuntimeAvailable()||!providerAccess)||input.expectedCapability!==undefined&&!crm&&!address||Object.keys(input).length!==(address?7:v2||crm?6:5)||!uuid(input.workflowId)||!uuid(input.requestId)||
     !Number.isSafeInteger(input.expectedRevision)||input.expectedRevision<1||input.expectedRevision>999999||
     !isHash(input.expectedDigest)||v2&&!isHash(input.expectedRuntimeDigest)||!Number.isSafeInteger(input.expectedPublicationVersion)||
     input.expectedPublicationVersion<0||input.expectedPublicationVersion>=999999)throw invalid();
@@ -135,10 +152,10 @@ export async function publishVisualWorkflowReview(db:Firestore,uid:string,role:s
  const fingerprint=hash(['visual-publication-review-v1',scopeKey,input.workflowId,input.expectedRevision,input.expectedDigest,input.expectedPublicationVersion,capability,...(v2?[input.expectedRuntimeDigest]:[])]);
  const safeVersion=(p:DocumentSnapshot)=>{
   if(!p.exists||p.get('kind')!=='published_review'||p.get('scopeKey')!==scopeKey||p.get('sourceDraftRevision')!==input.expectedRevision||p.get('publicationVersion')!==publicationNumber||p.get('digest')!==input.expectedDigest||p.get('capability')!==capability||p.get('executionEnabled')!==false||hash(p.get('graph'))!==input.expectedDigest)return false;
-  const manifest=readVisualRuntimeManifest(p.get('graph'),capability,p.get('videoAssets'),scope);
+  const manifest=readVisualRuntimeManifest(p.get('graph'),capability,p.get('videoAssets'),scope,p.get('formAssets'));
   return !!manifest&&(v2?p.get('runtimeDigest')===input.expectedRuntimeDigest&&manifest.runtimeDigest===input.expectedRuntimeDigest:p.get('runtimeDigest')===undefined);
  };
- let pins:VisualVideoPin[]|undefined;
+ let pins:VisualVideoPin[]|undefined,forms:VisualAddressPin[]|undefined;
  if(v2){
   const pre=await db.runTransaction(async tx=>{
    const [a,r,d,p,prior]=await Promise.all([tx.get(actor),tx.get(ref),tx.get(draft),tx.get(version),tx.get(receipt)]);
@@ -148,7 +165,7 @@ export async function publishVisualWorkflowReview(db:Firestore,uid:string,role:s
    const reviewed=reviewVisualRuntime(d.get('graph'),capability);if(!reviewed.graph||reviewed.issues.length||hash(reviewed.graph)!==input.expectedDigest)throw held('Runtime capability validation failed.');
    return reviewed.graph;
   });
-  if(pre){pins=await pinVideoNodes(db,uid,role,scope,pre,reader);const manifest=readVisualRuntimeManifest(pre,capability,pins,scope);if(!manifest||manifest.runtimeDigest!==input.expectedRuntimeDigest)throw held('MP4 review changed. Reopen the saved configuration.');}
+  if(pre){pins=await pinVideoNodes(db,uid,role,scope,pre,reader);if(address)forms=await pinAddressNodes(scope,pre,providerAccess!);const manifest=readVisualRuntimeManifest(pre,capability,pins,scope,forms);if(!manifest||manifest.runtimeDigest!==input.expectedRuntimeDigest)throw held('MP4 review changed. Reopen the saved configuration.');}
  }
  return db.runTransaction(async tx=>{
   const [a,r,d,p,prior]=await Promise.all([tx.get(actor),tx.get(ref),tx.get(draft),tx.get(version),tx.get(receipt)]);
@@ -156,13 +173,13 @@ export async function publishVisualWorkflowReview(db:Firestore,uid:string,role:s
   if(!rootOff(r,scope,scopeKey))throw held('Draft scope or runtime state changed.');
   if(prior.exists){if(prior.get('fingerprint')!==fingerprint||!safeVersion(p))throw held('Publication receipt integrity needs review.');return {id:ref.id,draftRevision:input.expectedRevision,publicationVersion:publicationNumber,executionEnabled:false as const,replayed:true};}
   if(p.exists||r.get('publishedDraftRevision')===input.expectedRevision||r.get('publicationVersion')!==input.expectedPublicationVersion||!draftExact(r,d,scopeKey,input.expectedRevision,input.expectedDigest))throw held('Draft changed or integrity needs review.');
-  const manifest=readVisualRuntimeManifest(d.get('graph'),capability,pins,scope);
+  const manifest=readVisualRuntimeManifest(d.get('graph'),capability,pins,scope,forms);
   if(!manifest||hash(manifest.graph)!==input.expectedDigest||v2&&manifest.runtimeDigest!==input.expectedRuntimeDigest)throw held('Runtime capability validation failed.');
   for(const pin of manifest.videoAssets)if(!workflowVideoRecordStillMatches(await tx.get(db.doc('whatsappMedia/'+pin.binding.id)),pin.binding))throw held('MP4 reference changed. Reopen the saved configuration.');
   const stamp=FieldValue.serverTimestamp();
   tx.create(version,{schemaVersion:1,kind:'published_review',scopeKey,sourceDraftRevision:input.expectedRevision,publicationVersion:publicationNumber,
     graph:manifest.graph,digest:input.expectedDigest,capability,limits:VISUAL_RUNTIME_LIMITS,publicationEnabled:false,executionEnabled:false,createdAt:stamp,createdBy:uid,
-    ...(v2?{videoAssets:manifest.videoAssets,runtimeDigest:manifest.runtimeDigest}:{})});
+    ...(v2?{videoAssets:manifest.videoAssets,runtimeDigest:manifest.runtimeDigest}:{}),...(address?{formAssets:manifest.formAssets}:{})});
   const clearV2=!v2&&r.get('publishedRuntimeDigest')!==undefined;
   tx.update(ref,{publicationVersion:publicationNumber,publishedDraftRevision:input.expectedRevision,publishedDigest:input.expectedDigest,updatedAt:stamp,updatedBy:uid,
     ...(v2?{publishedRuntimeDigest:manifest.runtimeDigest}:clearV2?{publishedRuntimeDigest:FieldValue.delete()}:{} )});
@@ -174,7 +191,7 @@ export async function publishVisualWorkflowReview(db:Firestore,uid:string,role:s
 /** Read-only exact revision review; v2 additionally resolves the private asset
  * proof and returns only its aggregate digest. The next explicit publish CAS
  * re-resolves every pin; no bytes or storage paths are exposed to the browser. */
-export async function reviewVisualWorkflowPublication(db:Firestore,uid:string,role:string,scope:Scope,workflowId:string,expectedRevision:number,reader?:VideoObjectReader){
+export async function reviewVisualWorkflowPublication(db:Firestore,uid:string,role:string,scope:Scope,workflowId:string,expectedRevision:number,reader?:VideoObjectReader,providerAccess?:()=>string){
  checkOwnerScope(uid,role,scope);
  if(!uuid(workflowId)||!Number.isSafeInteger(expectedRevision)||expectedRevision<1||expectedRevision>999999)throw invalid();
  const scopeKey=scopeKeyFor(scope),ref=db.collection('automationWorkflows').doc(workflowId),actor=db.doc('users/'+uid),draft=ref.collection('versions').doc('draft-'+expectedRevision);
@@ -189,9 +206,9 @@ export async function reviewVisualWorkflowPublication(db:Firestore,uid:string,ro
   return {graph:reviewed.graph,result:{id:ref.id,draftRevision:expectedRevision,digest,publicationVersion,capability,issues,executionEnabled:false as const}};
  });
  const before=await snapshot(),result=before.result;
- if(result.capability!==VISUAL_VIDEO_RUNTIME_CAPABILITY||!before.graph||result.issues.length)return result;
- let pins:VisualVideoPin[];try{pins=await pinVideoNodes(db,uid,role,scope,before.graph,reader);}catch(e){if(e instanceof HttpsError&&e.code==='permission-denied')throw e;return {...result,issues:['Saved MP4 is unavailable or changed. Select a valid registered video.']};}
- const manifest=readVisualRuntimeManifest(before.graph,result.capability,pins,scope);
+ if(!pinnedCapability(result.capability)||!before.graph||result.issues.length)return result;
+ let pins:VisualVideoPin[],forms:VisualAddressPin[]|undefined;try{pins=await pinVideoNodes(db,uid,role,scope,before.graph,reader);if(result.capability===VISUAL_ADDRESS_RUNTIME_CAPABILITY){if(!providerAccess||!visualAddressRuntimeAvailable())throw held('Native form runtime unavailable.');forms=await pinAddressNodes(scope,before.graph,providerAccess);}}catch(e){if(e instanceof HttpsError&&e.code==='permission-denied')throw e;return {...result,issues:[result.capability===VISUAL_ADDRESS_RUNTIME_CAPABILITY?'Native form or saved video is unavailable, not published, or changed. Reconnect the exact form.':'Saved MP4 is unavailable or changed. Select a valid registered video.']};}
+ const manifest=readVisualRuntimeManifest(before.graph,result.capability,pins,scope,forms);
  if(!manifest)throw held('MP4 review integrity needs attention.');
  // No write; ensure exact asset record remained current after byte reads.
  await db.runTransaction(async tx=>{

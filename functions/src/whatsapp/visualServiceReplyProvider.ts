@@ -1,5 +1,6 @@
 /** Sealed visual service attempt. No calls except via the injected transport
  * in tests or the one existing dispatcher after its independent release gate. */
+import {buildAddressFlowMessage,type AddressFlowAsset} from './visualAddressForm.js';
 import {createHash} from 'node:crypto';
 import {buildVisualServicePayload,type Scope,type ChoiceProof} from './visualSignedReplyAdapter.js';
 import {workflowVideoDigest,type WorkflowVideoBinding} from './visualWorkflowVideoAsset.js';
@@ -9,13 +10,20 @@ type Row=Record<string,any>;
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 export const VISUAL_CALLBACK_PREFIX='ww-visual-v1:';
-export type SealedVisualAttempt={jobId:string;attemptId:string;scope:Scope;waId:string;conversationId:string;workflowId:string;version:number;epoch:number;runId:string;nodeId:string;eventAtMs:number;controlRevision:number;payload:Row;choices:ChoiceProof[];step:VisualPlan;payloadDigest:string;sendPayloadDigest:string;wirePayload:Row;providerMediaId?:string;runtimeDigest?:string};
+export type SealedVisualAttempt={jobId:string;attemptId:string;scope:Scope;waId:string;conversationId:string;workflowId:string;version:number;epoch:number;runId:string;nodeId:string;eventAtMs:number;controlRevision:number;payload:Row;choices:ChoiceProof[];step:VisualPlan;payloadDigest:string;sendPayloadDigest:string;wirePayload:Row;providerMediaId?:string;runtimeDigest?:string;addressProof?:{tokenHash:string;flowId:string;schemaDigest:string;configDigest:string}};
 /** The private attempt seal binds the exact reviewed payload, provider callback
  * token, scope and job. Visual buttons never pass the legacy CTWA allowlist. */
+export function visualPayloadDigest(payload:unknown,choices:ChoiceProof[],step:VisualPlan,addressProof?:SealedVisualAttempt['addressProof']){return hash(addressProof?[payload,choices,step,addressProof]:[payload,choices,step]);}
+export function buildReviewedVisualStepPayload(recipient:string,step:NonNullable<VisualPlan['outbound']>,nonce?:()=>string){
+ if(step.action==='address'){if(!step.addressBinding||!step.addressConfig||step.buttons.length||step.videoBinding)return null;const built=buildAddressFlowMessage(step.addressConfig,step.addressBinding,recipient,nonce);return built?{payload:built.payload,choices:[] as ChoiceProof[],addressProof:built.proof}:null;}
+ if(step.addressBinding||step.addressConfig)return null;return {...buildVisualServicePayload(recipient,step.body,step.buttons,nonce),addressProof:undefined};
+}
 export function reviewedVisualBase(a:Omit<SealedVisualAttempt,'sendPayloadDigest'|'wirePayload'>){
  try{
   if(!a||!hex(a.jobId)||!hex(a.attemptId)||!hex(a.payloadDigest)||a.scope?.accountId!=='1024692244044681'||!/^[1-9]\d{0,31}$/.test(a.scope.phoneNumberId)||!a.step?.outbound||a.step.outbound.nodeId!==a.nodeId)return null;
-  const step=a.step.outbound,button=step.action==='buttons';
+  const step=a.step.outbound,button=step.action==='buttons',address=step.action==='address';
+  if(address){const token=a.payload?.interactive?.action?.parameters?.flow_token;if(typeof token!=='string'||!/^vaf1_[a-f0-9]{48}$/.test(token)||!hex(a.runtimeDigest)||!a.addressProof||step.addressBinding?.accountId!==a.scope.accountId)return null;const built=buildReviewedVisualStepPayload(a.waId,step,()=>token.slice(5));if(!built||hash(built.payload)!==hash(a.payload)||hash(built.choices)!==hash(a.choices)||hash(built.addressProof)!==hash(a.addressProof)||visualPayloadDigest(built.payload,built.choices,a.step,built.addressProof)!==a.payloadDigest)return null;return built.payload;}
+  if(a.addressProof!==undefined||step.addressBinding||step.addressConfig)return null;
   if(!button&&step.action!=='text'||!Array.isArray(step.buttons)||button&&(step.buttons.length<1||step.buttons.length>3)||!button&&step.buttons.length!==0)return null;
   const tokens=button?a.payload?.interactive?.action?.buttons?.map((x:Row)=>x.reply?.id):[];
   if(!Array.isArray(tokens)||tokens.some(x=>typeof x!=='string'||!/^vw1_[a-f0-9]{32}$/.test(x)))return null;
