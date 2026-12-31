@@ -1,0 +1,38 @@
+name: Detached order lifecycle canvas runtime
+on:
+  push:
+    branches: ['dot/validation-order-lifecycle-canvas-runtime']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci --no-audit --no-fund
+      - run: npm --prefix functions install --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: npm run check
+      - run: node --test functions/test/automationWorkflowModel.test.mjs functions/test/automationWorkflowPhase11.test.mjs functions/test/orderLifecycleCanvasModel.test.mjs functions/test/orderStageCatalogue.test.mjs functions/test/orderStatusOutboxPlan.test.mjs functions/test/orderServiceDeliveryProvider.test.mjs functions/test/orderEnrollmentChallengePlan.test.mjs
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          node tests/automation-workflow-phase1.browser.mjs
+          node tests/automation-workflow-phase11.browser.mjs
+          node tests/automation-workflow-management.browser.mjs
+          node tests/workflow-editor-stability.browser.mjs
+      - run: npm install --global firebase-tools@15.38.1
+      - run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18517},"ui":{"enabled":false},"singleProjectMode":true}}' > .order-lifecycle-ci.json
+          firebase emulators:exec --config .order-lifecycle-ci.json --project demo-wa-order-service --only firestore "GCLOUD_PROJECT=demo-wa-order-service node --test functions/test/orderStatusOutboxPrivate.emulator.mjs"
+          firebase emulators:exec --config .order-lifecycle-ci.json --project demo-wa-order-service --only firestore "GCLOUD_PROJECT=demo-wa-order-service node --test functions/test/orderLifecycleCanvasRuntime.emulator.mjs"
