@@ -5,6 +5,7 @@ import {defineSecret} from 'firebase-functions/params';
 import {fetchMetaAdsReport} from '../marketing/readMetaAdsInsights.js';
 import {readExactHistoricalCrmAdAcquisition,CRM_META_ACCOUNT} from './crmAcquisitionEvidence.js';
 import {callableCors} from '../config/cors.js';
+import {callDoc,readCrmStatusEvidence,readCrmLeadStatusesCore} from './crmStatusEvidence.js';
 import {dedupeCalls,hourlyLeaderboard,leadStatus,sourceReport,callConnection,callWorkAt,isWhatsAppLead,saleChannels,CRM_STATUS_BUCKETS,type CallEvidence,type LeadEvidence,type SaleEvidence,type Acquisition,type OrderEvidence} from './crmReportingModel.js';
 const metaToken=defineSecret('META_ADS_READ_TOKEN');
 const managerRoles=new Set(['super_admin','owner','manager','marketing']);
@@ -18,13 +19,6 @@ const paise=(v:unknown):number|null=>{if(typeof v!=='number'||!Number.isFinite(v
 const sourceFilters=new Set(['all','meta_verified','ad_unverified']);
 const denied=()=>{throw new HttpsError('permission-denied','Current CRM reporting authorization required.');};
 const held=(message:string)=>{throw new HttpsError('failed-precondition',message);};
-function callDoc(d:QueryDocumentSnapshot):CallEvidence|null{
- const x=d.data(),lead=d.ref.parent.parent;
- const timestamp=ms(x.createdAt);
- if(x.type!=='call'||!lead||lead.parent.path!=='leads'||timestamp===null)return null;
- const provider=x.provider==='manual'?'manual':typeof x.provider==='string'?x.provider:null;
- return {key:d.ref.path,leadId:lead.id,staffId:validId(x.createdBy)?x.createdBy:null,staffName:str(x.createdByName),recordedAtMs:timestamp,...(provider==='manual'&&x.timingVersion===1&&x.leadId===lead.id&&x.staffId===x.createdBy&&ms(x.startedAt)!==null?{manualStartedAtMs:ms(x.startedAt)!}:{}),outcome:str(x.outcome,40),provider,connectedReported:typeof x.connectedReported==='boolean'?x.connectedReported:null,talkSeconds:Number.isSafeInteger(x.talkDurationSeconds)&&x.talkDurationSeconds>=0?x.talkDurationSeconds:null};
-}
 async function parallel<T,R>(items:readonly T[],width:number,fn:(v:T)=>Promise<R>):Promise<R[]>{
  const out:R[]=[];let p=0;
  await Promise.all(Array.from({length:Math.min(width,items.length)},async()=>{while(p<items.length){const i=p++;out[i]=await fn(items[i]);}}));
@@ -63,35 +57,12 @@ export async function readCrmReportingCore(db:Firestore,uid:string,role:string,i
   const leads=q.docs.filter(d=>isWhatsAppLead(d.data())&&(!assignee||d.get('assignedToUid')===assignee));
   const parts=await parallel(leads,8,async d=>{
    const data=d.data();
-   const [history,disposition,sales,orders]=await Promise.all([
-    d.ref.collection('activities').orderBy('createdAt','desc').limit(13).get(),
-    db.doc('crmLeadDispositions/'+d.id).get(),
-    db.collection('sales').where('sourceLeadId','==',d.id).limit(21).get(),
-    db.collection('customerReorderOrders').where('leadId','==',d.id).limit(21).get()
-   ]);
-   const historyCalls=history.docs.map(callDoc).filter((v):v is CallEvidence=>v!==null);
-   let complete=history.size<13&&Number.isSafeInteger(data.callCount)&&data.callCount===historyCalls.length;
-   let count=data.callCount;
-   // A truly empty activity subcollection, together with no stored call markers, is
-   // evidence of no logged call; do not infer zero for other legacy records.
-   if(data.stage==='new'&&count===undefined&&!data.lastCallActivityId&&!data.lastCallAt&&!data.lastCallOutcome&&history.empty){
-    if((await d.ref.collection('activities').limit(1).get()).empty){count=0;complete=true;}
-   }
-   const hasContemporaryAnchor=typeof data.lastCallActivityId==='string'&&historyCalls.length>0&&historyCalls[0].key===d.ref.path+'/activities/'+data.lastCallActivityId;
+   const proof=await readCrmStatusEvidence(db,d),{lead:le,historyCalls,complete,status,saleRows,orderRows,partial,dispositionVersion}=proof;
    const verified=data.createdByAutomation==='whatsapp_crm_lead'||typeof data.whatsappConversationId==='string'&&data.whatsappConversationId.length>0?await readExactHistoricalCrmAdAcquisition(db,d.id):null;
    const acq:Acquisition|null=verified?.version===1&&verified.source==='Meta WhatsApp'&&verified.accountId===CRM_META_ACCOUNT&&typeof verified.adId==='string'&&/^[1-9]\d{0,31}$/.test(verified.adId)&&typeof verified.sourceRunId==='string'&&typeof verified.evidenceId==='string'?{leadId:d.id,source:'Meta WhatsApp',adId:verified.adId,verified:true}:null;
-   const partial=sales.size>20||orders.size>20;
-   // POS's actual protected source link contains the exact lead ID, lead number
-   // and an attribution capture timestamp; no mobile matching or draft billing.
-   const saleRows:SaleEvidence[]=partial?[]:sales.docs.map(s=>{const v=s.data();return{id:s.id,leadId:d.id,staffId:validId(v.sourceLeadAssignedToUid)?v.sourceLeadAssignedToUid:null,completed:v.status==='completed'&&v.source==='crm'&&v.sourceLeadId===d.id&&v.sourceLeadNo===data.leadNo&&ms(v.sourceLeadAttributionCapturedAt)!==null&&saleChannels.has(v.channel),grossPaise:paise(v.total),channel:str(v.channel,40),issuedAtMs:ms(v.invoiceIssuedAt)??ms(v.createdAt)};});
-   // A Sales Desk request is only Won after the protected owner/manager/dispatch
-   // review accepts it; it contributes no billed revenue until an invoice exists.
-   const orderRows:OrderEvidence[]=partial?[]:orders.docs.map(o=>{const v=o.data();return{id:o.id,leadId:d.id,confirmed:/^wa_[a-f0-9-]{36}$/i.test(o.id)&&v.source==='whatsapp_staff'&&v.channel==='customer_reorder_store'&&v.leadId===d.id&&validId(data.customerId)&&data.customerId===v.customerId&&typeof data.whatsappConversationId==='string'&&data.whatsappConversationId.length>0&&v.conversationId===data.whatsappConversationId&&['accepted','ready_for_fulfilment'].includes(v.status)&&ms(v.reviewedAt)!==null&&validId(v.reviewedBy)};});
-   const le:LeadEvidence={id:d.id,stage:data.stage,callCount:count,disposition:disposition.get('value'),dispositionAtMs:ms(disposition.get('updatedAt'))??undefined,lostReason:data.lostReason,source:data.source,confirmedOrder:partial?null:saleRows.some(s=>s.completed)||orderRows.some(o=>o.confirmed)};
-   const status=leadStatus(le,complete||hasContemporaryAnchor?historyCalls:[],complete);
    const acquiredAtMs=ms(verified?.acquiredAt);
    const connected=historyCalls.some(v=>callConnection(v)==='reported'||callConnection(v)==='provider');
-   return {lead:le,acq,acquiredAtMs,connected,saleRows,orderRows,partial,historyComplete:complete,status,row:{id:d.id,name:str(data.name),leadNo:str(data.leadNo,50),assignedTo:str(data.assignedTo),status,dispositionVersion:Number.isSafeInteger(disposition.get('version'))?disposition.get('version'):0,stage:str(data.stage,40)}};
+   return {lead:le,acq,acquiredAtMs,connected,saleRows,orderRows,partial,historyComplete:complete,status,row:{id:d.id,name:str(data.name),leadNo:str(data.leadNo,50),assignedTo:str(data.assignedTo),status,dispositionVersion,stage:str(data.stage,40)}};
   });
   const selected=parts.filter(p=>sourceFilter==='all'||sourceFilter==='meta_verified'&&p.acq!==null||sourceFilter==='ad_unverified'&&p.acq===null);
   const partialSales=selected.filter(p=>p.partial).length;
@@ -139,6 +110,7 @@ export async function readCrmReportingCore(db:Firestore,uid:string,role:string,i
 const options={region:'asia-south1',cors:callableCors,serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com',timeoutSeconds:540,maxInstances:2,concurrency:1} as const;
 export const readCrmReporting=onCall({...options,secrets:[metaToken]},async req=>{
  if(!req.auth?.uid)throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');
+ if(req.data?.action==='leadStatuses')return readCrmLeadStatusesCore(getFirestore(),req.auth.uid,String(req.auth.token.role??''),req.data);
  return readCrmReportingCore(getFirestore(),req.auth.uid,String(req.auth.token.role??''),req.data,Date.now(),async()=>metaToken.value());
 });
 export async function setCrmLeadDispositionCore(db:Firestore,uid:string,role:string,input:unknown){

@@ -3,12 +3,14 @@
  import {onIdTokenChanged} from 'firebase/auth';
  import {httpsCallable} from 'firebase/functions';
  import {auth,functions} from '../../services/firebase/client';
+ import CrmStatusPill from '../crm/components/CrmStatusPill.svelte';
+ import {isCrmStatus,type CrmStatus} from '../crm/crmStatusLabels';
  import {requestLinkedCrmLead} from './crmLeadLink';
 
  let {conversationId,actorUid,visible,online}:{conversationId:string;actorUid:string;visible:boolean;online:boolean}=$props();
  const stages:Record<string,string>={new:'Fresh',contacted:'Contacted',follow_up:'Follow-up',converted:'Converted',lost:'Lost'};
  const outcomes:Record<string,string>={answered:'Answered',no_answer:'Not answered',busy:'Busy',switched_off:'Switched off',interested:'Interested',not_interested:'Not interested',callback:'Callback'};
- type LeadContext={leadId:string;stage:string;lastCallOutcome:string|null};
+ type LeadContext={leadId:string;stage:string;lastCallOutcome:string|null;verifiedStatus?:CrmStatus};
  let lead:LeadContext|null=$state(null),status=$state<'idle'|'loading'|'ready'|'unavailable'|'error'|'expired'>('idle');
  let activeUid=$state(''),generation=0,timer:ReturnType<typeof setTimeout>|undefined;
  let mounted=false;
@@ -18,7 +20,7 @@
  function valid(value:unknown):value is LeadContext{
   if(!value||typeof value!=='object')return false;
   const x=value as Record<string,unknown>;
-  return typeof x.leadId==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(x.leadId)&&typeof x.stage==='string'&&Object.hasOwn(stages,x.stage)&&(x.lastCallOutcome===null||typeof x.lastCallOutcome==='string'&&Object.hasOwn(outcomes,x.lastCallOutcome));
+  return typeof x.leadId==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(x.leadId)&&typeof x.stage==='string'&&Object.hasOwn(stages,x.stage)&&(x.lastCallOutcome===null||typeof x.lastCallOutcome==='string'&&Object.hasOwn(outcomes,x.lastCallOutcome))&&(x.verifiedStatus===undefined||isCrmStatus(x.verifiedStatus));
  }
  async function refresh(navigateId?:string){
   if(!mounted||!visible||!online||!auth||!functions||activeUid!==actorUid||auth.currentUser?.uid!==actorUid||!actorUid)return;
@@ -57,6 +59,7 @@
 <section class="crm-link-card" aria-label="CRM lead status">
  <div class="crm-link-title"><strong>CRM lead</strong><button type="button" class="crm-link-refresh" aria-label="Refresh CRM lead" title="Refresh CRM lead" disabled={!online||!visible||status==='loading'||activeUid!==actorUid} onclick={()=>void refresh()}>↻</button></div>
  {#if visible&&online&&activeUid===actorUid&&status==='ready'&&lead}
+  <div class="crm-link-row"><span>Lead status</span><CrmStatusPill status={lead.verifiedStatus??null}/></div>
   <div class="crm-link-row"><span>Pipeline</span><b>{stages[lead.stage]}</b></div>
   <div class="crm-link-row"><span>Last call</span><b>{lead.lastCallOutcome?outcomes[lead.lastCallOutcome]:'No recognized result'}</b></div>
   <button type="button" class="crm-link-open" onclick={()=>void refresh(lead?.leadId)}>Open CRM lead →</button>

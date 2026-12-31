@@ -20,6 +20,11 @@ try{
  await db.doc('customerReorderOrders/wa_035d1508-becd-4917-bbc6-57e71a903118').set({source:'whatsapp_staff',channel:'customer_reorder_store',leadId:'ordered',customerId:'fixture-customer',conversationId:'synthetic-conversation',status:'accepted',reviewedAt:when,reviewedBy:'owner'});
  deny(await rpc('readCrmReporting',opts),'UNAUTHENTICATED');deny(await rpc('readCrmReporting',opts,inactive),'PERMISSION_DENIED');deny(await rpc('readCrmReporting',opts,caller),'PERMISSION_DENIED');
  const result=ok(await rpc('readCrmReporting',opts,owner));assert.equal(result.cohort.total,2);assert.equal(result.cohort.won,1);assert.equal(result.cohort.wonRatio,.5);assert.equal(result.cohort.completedInvoices,0);assert.equal(result.cohort.confirmedRequests,1);assert.equal(result.callCount,0);assert.equal(result.excludedArchivedOrNonWhatsAppActivityCount,1);
+ const batch={action:'leadStatuses',leadIds:['fresh','ordered','purchase','archived']};
+ assert.deepEqual(ok(await rpc('readCrmReporting',batch,caller)).rows.map(x=>[x.id,x.status]),[['fresh','fresh'],['ordered','won']]);
+ assert.deepEqual(ok(await rpc('readCrmReporting',batch,other)).rows,[]);
+ deny(await rpc('readCrmReporting',batch,inactive),'PERMISSION_DENIED');
+ deny(await rpc('readCrmReporting',{...batch,leadIds:Array.from({length:26},(_,i)=>'lead'+i)},owner),'INVALID_ARGUMENT');
  const mine=ok(await rpc('readCrmReporting',{...opts,includeCohort:false},caller));assert.equal(mine.cohort,null);assert.equal(mine.callCount,0);
  assert.equal((await db.collection('crmLeadDispositions').get()).size,0);
  const action={leadId:'fresh',expectedStage:'new',expectedVersion:0,value:'cold',reason:'Synthetic explicit request',requestId:randomUUID()};
