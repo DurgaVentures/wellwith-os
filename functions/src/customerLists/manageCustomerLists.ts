@@ -130,6 +130,20 @@ export async function resolveListBroadcastAudience(db:Firestore,tx:Transaction,u
  const digest=hash(JSON.stringify(['list-broadcast-review-v1',uid,filter,campaignId??null,revision,identities]));
  return {filter,revision,campaignId,digest,selectedCount:candidates.length,identityHeld,inactiveHeld,duplicateRows,identities,deliveryPolicyHeld:identities.filter(x=>x.sourceHeld).length};
 }
+/** Exact active Customer Master audience for the customer-wide campaign.
+ * Store/Exhibition/Online are exclusive CRM segments; Leads and B2B never
+ * become this audience. Reuse the ordinary directory/identity resolver. */
+export async function resolveCustomerMasterBroadcastAudience(db:Firestore,tx:Transaction,uid:string,claim:string){
+ if(!owner((await tx.get(db.doc('users/'+uid))).data(),claim))throw new HttpsError('permission-denied','Active Owner required.');
+ const f={kind:'customers' as const,status:'all',channel:'all'},selected=await selectDirectory(db,tx,f),a=await resolveListBroadcastAudience(db,tx,uid,claim,f,selected.revision);
+ const channels=['store','exhibition','online'] as const,source=selected.rows.filter(r=>channels.some(c=>r.detail.toLowerCase()===c)),byId=new Map(source.map(r=>[r.id,r.detail.toLowerCase() as typeof channels[number]]));
+ const identities=a.identities.filter(r=>byId.has(r.customerId)).map(r=>({...r,channel:byId.get(r.customerId)!})).sort((a,b)=>a.customerId.localeCompare(b.customerId));
+ if(new Set(identities.map(x=>x.customerId)).size!==identities.length||new Set(identities.map(x=>x.mobile)).size!==identities.length)throw new HttpsError('failed-precondition','Customer Master identity changed.');
+ const inactiveHeld=source.filter(r=>r.status!=='active').length,identityHeld=source.length-inactiveHeld-identities.length;
+ if(identityHeld<0)throw new HttpsError('failed-precondition','Exact Customer Master status changed.');
+ const sources=channels.map(channel=>({channel,selected:source.filter(r=>r.detail.toLowerCase()===channel).length}));
+ return {identities,selectedCount:source.length,identityHeld,inactiveHeld,duplicateRows:0,sources,digest:hash(JSON.stringify(['customer-master-broadcast-v1',uid,a.digest,source,identities]))};
+}
 async function reviewListBroadcastAudience(db:Firestore,uid:string,claim:string,i:any){
  const result=await db.runTransaction(tx=>resolveListBroadcastAudience(db,tx,uid,claim,i.filter,i.revision,i.campaignId),{readOnly:true});
  return {state:'review_only' as const,revision:result.revision,...(result.campaignId?{campaignId:result.campaignId}:{}),digest:result.digest,selectedCount:result.selectedCount,matchedCustomers:result.identities.length,identityHeld:result.identityHeld,inactiveHeld:result.inactiveHeld,duplicateRows:result.duplicateRows,deliveryPolicyHeld:result.deliveryPolicyHeld,sendEnabled:false,permissionVerified:false};
