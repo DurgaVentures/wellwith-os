@@ -37,7 +37,7 @@
     "functions/src/whatsapp/linearKeywordReplyWorker.ts": "733a743115f0f45b6073c9b1a0f584c3ab890210",
     "functions/src/whatsapp/visualOwnerPilotModel.ts": "36b3cb711b3318c0c8e15f23f4821d735f12fb54",
     "functions/src/whatsapp/visualOwnerPilotRelease.ts": "58105597dfc264b2af6351b126ff605c556a5050",
-    "functions/src/whatsapp/visualRuntimeControl.ts": "aa8f2575c8f466a78fe6288961ae12a18079f892",
+    "functions/src/whatsapp/visualRuntimeControl.ts": "9d0ff60508f6d5351128908346628d38846a037e",
     "functions/src/whatsapp/visualSignedWorkflowRuntime.ts": "5e61b64abd3dbe05106ee22b19d79f1baba5c9e7",
     "functions/src/whatsapp/webhook.ts": "723a57c2c1a70a82881b71a68ad0408c41ce8a28",
     "functions/test/visualOwnerPilot.transport.mjs": "62e0f856fd1fde9f4b4433e1a9cd32b481583d18",
