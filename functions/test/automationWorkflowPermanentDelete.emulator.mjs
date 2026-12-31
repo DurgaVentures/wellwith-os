@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import {test,after} from 'node:test';
+import {initializeApp,deleteApp} from 'firebase-admin/app';
+import {getFirestore,FieldValue} from 'firebase-admin/firestore';
+import {manageAutomationWorkflowDraft} from '../lib/whatsapp/automationWorkflowDrafts.js';
+import {WHATSAPP_BUSINESS_ACCOUNT_ID} from '../lib/whatsapp/templateSync.js';
+if(process.env.GCLOUD_PROJECT!=='demo-automation-workflow-phase1'||process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:8080')throw Error('Exact isolated emulator only');
+const app=initializeApp({projectId:'demo-automation-workflow-phase1'}),db=getFirestore(app),scope={accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:'1234'},id=n=>'50000000-0000-4000-8000-'+String(n).padStart(12,'0');
+after(async()=>{await db.terminate();await deleteApp(app)});
+const actor='delete-owner',role='owner',call=i=>manageAutomationWorkflowDraft(db,actor,role,scope,i),root=w=>db.doc('automationWorkflows/'+w),graph={schemaVersion:1,name:'Synthetic inactive draft',nodes:[],edges:[]};
+const save=(w,r,n,g=graph)=>call({action:'save',workflowId:w,requestId:id(n),expectedRevision:r,graph:g});
+const review=(w,r)=>call({action:'reviewPermanentDelete',workflowId:w,expectedRevision:r});
+const command=(r,n)=>({action:'deletePermanent',workflowId:r.workflowId,expectedRevision:r.expectedRevision,expectedDigest:r.expectedDigest,reviewToken:r.reviewToken,reviewedAtMs:r.reviewedAtMs,requestId:id(n),confirmed:true});
+test('exact creation-marker and historical draft chains delete only own verified draft docs; tombstone replay and resurrection denied',async()=>{
+ await db.doc('users/'+actor).set({status:'active',role});await db.doc('users/delete-cashier').set({status:'active',role:'cashier'});
+ const w=id(1);await save(w,0,2);assert.equal((await root(w).get()).get('draftOnlyProvenance.kind'),'never_published_authoring');
+ const r=await review(w,1);assert.equal(r.eligible,true,JSON.stringify(r));assert.equal(r.source,'creation_marker');assert.equal(r.deletionAvailable,true);
+ await assert.rejects(()=>manageAutomationWorkflowDraft(db,'delete-cashier','cashier',scope,command(r,3)));
+ const request=command(r,4);const rs=await Promise.all([call(request),call(request)]);assert.equal(rs.filter(x=>x.replayed===true).length,1);assert.equal((await root(w).get()).exists,false);assert.equal((await root(w).collection('versions').get()).size,0);assert.equal((await root(w).collection('receipts').get()).size,0);
+ const tomb=await db.doc('automationWorkflowTombstones/'+w).get();assert.equal(tomb.get('deletedVersions'),1);assert.equal(tomb.get('deletedReceipts'),1);assert.equal(tomb.get('graph'),undefined);assert.equal(tomb.get('name'),undefined);assert.equal((await call(request)).replayed,true);
+ await assert.rejects(()=>save(w,0,5),/permanently deleted/);await assert.rejects(()=>call({...request,requestId:id(6)}));
+ const legacy=id(10);await save(legacy,0,11);await save(legacy,1,12,{...graph,name:'Synthetic old draft v2'});await call({action:'restore',workflowId:legacy,requestId:id(13),expectedRevision:2,sourceRevision:1});await call({action:'setArchived',workflowId:legacy,requestId:id(14),expectedRevision:3,expectedArchived:false,archived:true});
+ await root(legacy).update({draftOnlyProvenance:FieldValue.delete()});
+ const old=await review(legacy,3);assert.equal(old.eligible,true,JSON.stringify(old));assert.equal(old.source,'verified_legacy_history');assert.equal(old.versions,3);assert.equal(old.receipts,4);
+ assert.equal((await call(command(old,15))).deleted,true);assert.equal((await root(legacy).get()).exists,false);assert.equal((await db.doc('automationWorkflowTombstones/'+legacy).get()).get('proofSource'),'verified_legacy_history');
+ const noAuth=await fetch('http://127.0.0.1:8080/v1/projects/demo-automation-workflow-phase1/databases/(default)/documents/automationWorkflowTombstones/'+w);assert.equal(noAuth.status,403);
+});
+test('stale revision, missing receipt, unknown nested collection, runtime reference and published history all held',async()=>{
+ const stale=id(20);await save(stale,0,21);const r=await review(stale,1);assert.equal(r.eligible,true);await save(stale,1,22,{...graph,name:'Changed'});await assert.rejects(()=>call(command(r,23)));assert.equal((await root(stale).get()).exists,true);
+ const broken=id(24);await save(broken,0,25);const receipts=await root(broken).collection('receipts').get();await receipts.docs[0].ref.delete();assert.equal((await review(broken,1)).eligible,false);
+ const nested=id(26);await save(nested,0,27);await root(nested).collection('versions').doc('ghost').collection('private').doc('unknown').set({fixture:true});const unknown=await review(nested,1);assert.equal(unknown.eligible,false);assert.equal(unknown.reason,'unknown_descendants');assert.equal((await root(nested).get()).exists,true);
+ const referenced=id(28);await save(referenced,0,29);await db.doc('whatsappLinearWorkflowOutbox/synthetic-ref').set({workflowId:referenced});assert.equal((await review(referenced,1)).reason,'reference_exists');
+ const pub=id(30),g={schemaVersion:1,name:'Synthetic published workflow',nodes:[{id:'t',type:'trigger',position:{x:0,y:0},data:{kind:'whatsapp.inbound',config:{match:'any',value:''}}},{id:'a',type:'action',position:{x:250,y:0},data:{kind:'whatsapp.reply_text',config:{body:'Synthetic hello'}}},{id:'end',type:'action',position:{x:500,y:0},data:{kind:'end',config:{}}}],edges:[{id:'e1',source:'t',sourceHandle:'next',target:'a',targetHandle:'in'},{id:'e2',source:'a',sourceHandle:'next',target:'end',targetHandle:'in'}]};
+ await save(pub,0,31,g);const p=await call({action:'reviewPublication',workflowId:pub,expectedRevision:1});await call({action:'publish',workflowId:pub,requestId:id(32),expectedRevision:1,expectedDigest:p.digest,expectedPublicationVersion:0,confirmed:true});
+ assert.equal((await root(pub).get()).get('draftOnlyProvenance'),undefined);assert.equal((await review(pub,1)).reason,'published_or_active');assert.equal((await root(pub).collection('versions').doc('published-1').get()).exists,true);
+ await root(pub).update({activationState:'active',activeVersion:1,activationEpoch:1});assert.equal((await review(pub,1)).reason,'published_or_active');assert.equal((await root(pub).get()).exists,true);
+});
