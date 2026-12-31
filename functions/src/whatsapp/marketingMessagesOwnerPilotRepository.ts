@@ -3,7 +3,7 @@
 import {createHash} from 'node:crypto';
 import {FieldValue,type Firestore,type Transaction,type DocumentSnapshot} from 'firebase-admin/firestore';
 import {HttpsError} from 'firebase-functions/v2/https';
-import {issueOwnerSignedChallenge,consumeOwnerSignedChallenge,readOwnerSignedChallengeCurrent,OWNER_SIGNED_CHALLENGE_RELEASE_ENABLED,type OwnerSignedProof} from './ownerSignedChallenge.js';
+import {issueOwnerSignedChallenge,consumeOwnerSignedChallenge,readOwnerSignedChallengeCurrent,readOwnerSignedChallengeState,OWNER_SIGNED_CHALLENGE_RELEASE_ENABLED,type OwnerSignedProof} from './ownerSignedChallenge.js';
 import {readBroadcastImage,imageRecordStillMatches,broadcastImageDigest,type ImageObjectReader,type BroadcastImageBinding} from './exhibitionBroadcastImage.js';
 import {uploadProviderBroadcastImage} from './exhibitionBroadcastProvider.js';
 import type {PrivateOwnerAuthReader} from './privateOwnerPilotProof.js';
@@ -47,7 +47,7 @@ export async function issueMarketingPilotChallenge(db:Firestore,input:Input,now:
 }
 export async function readMarketingPilotAttempt(db:Firestore,input:Input,challengeId:unknown){
  if(!hex(challengeId))return fail('Exact owner test ID required.');
- return db.runTransaction(async tx=>{await requireOwner(db,tx,input.actorUid);const x=readAttempt(await tx.get(db.doc(attemptPath(attemptKey(input.scope,challengeId)))));if(!x)return {state:'not_started'};if(x.ownerUid!==input.actorUid||!sameScope(x.scope,input.scope))return fail('Exact owner test unavailable.');return publicAttempt(x);});
+ return db.runTransaction(async tx=>{await requireOwner(db,tx,input.actorUid);const x=readAttempt(await tx.get(db.doc(attemptPath(attemptKey(input.scope,challengeId)))));if(!x)return readOwnerSignedChallengeState(db,tx,{scope:input.scope,actorUid:input.actorUid,challengeId,purpose});if(x.ownerUid!==input.actorUid||!sameScope(x.scope,input.scope))return fail('Exact owner test unavailable.');return publicAttempt(x);});
 }
 /** Core is testable with injected clock/fetch. Production wrapper must keep OFF
  * unless both release flags intentionally reviewed. One request may execute once.

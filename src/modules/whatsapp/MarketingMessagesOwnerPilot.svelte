@@ -42,7 +42,7 @@
    <button disabled={disabled||busy} onclick={status}>Check test status</button>
   {/if}
  {/if}
- {#if result}<p role="status">Own-number attempt: {result.state.replaceAll('_',' ')}{result.deliveryStatus?' · '+result.deliveryStatus:''}{result.providerCode?' · Meta '+result.providerCode:''}.</p>{#if result.state==='image_upload_unknown'}<small>Image upload could not be confirmed; no WhatsApp message was sent. No automatic retry.</small>{:else if ['unknown','message_started','claimed','reserved','image_uploading'].includes(result.state)}<small>Do not retry. Wait for signed delivery status; no automatic resend.</small>{/if}{/if}
+ {#if result}<p role="status">Own-number attempt: {result.state.replaceAll('_',' ')}{result.deliveryStatus?' · '+result.deliveryStatus:''}{result.providerCode?' · Meta '+result.providerCode:''}.</p>{#if result.state==='verification_held'}<small>Verification was held because another automation or owner context changed. No message sent. Wait for the code to expire.</small>{:else if result.state==='image_upload_unknown'}<small>Image upload could not be confirmed; no WhatsApp message was sent. No automatic retry.</small>{:else if ['unknown','message_started','claimed','reserved','image_uploading'].includes(result.state)}<small>Do not retry. Wait for signed delivery status; no automatic resend.</small>{/if}{/if}
  {#if error}<p role="alert">{error}</p>{#if challenge&&!result}<button disabled={disabled||busy} onclick={status}>Check test status</button>{/if}{/if}
 </div>
 <style>

@@ -34,6 +34,7 @@ const proofDigest=(p:OwnerSignedProof)=>hash([p.schema,p.challengeId,p.purpose,p
 const lineKey=(s:Scope)=>hash(['owner-signed-challenge-v1',s.accountId,s.phoneNumberId]);
 const slotPath=(s:Scope)=>'whatsappOwnerSignedChallengeSlots/'+lineKey(s);
 const receiptPath=(c:string)=>'whatsappOwnerSignedChallengeReceipts/'+c;
+const heldPath=(id:string)=>'whatsappOwnerSignedChallengeHeldEvents/'+id;
 export function isOwnerSignedChallengeText(message:Row){return message?.type==='text'&&typeof message.text?.body==='string'&&bodyPattern.test(message.text.body);}
 async function identity(db:Firestore,tx:Transaction,input:Identity){
  if(!scopeOk(input.scope)||!uid(input.actorUid)||!purposeOk(input.purpose)||!positive(input.now))return fail('Exact owner test scope required.');
@@ -77,19 +78,23 @@ export async function issueOwnerSignedChallenge(db:Firestore,tx:Transaction,inpu
  tx.set(slot,{schema:1,state:'issued',scope:input.scope,purpose:input.purpose,challengeId,ownerUid:owner.ownerUid,ownerRevision:owner.ownerRevision,recipient:owner.recipient,recipientHash:owner.recipientHash,conversationId:owner.conversationId,nonceHash:sha(challengeText),issuedAtMs:input.now,expiresAtMs,automationRevision:ctx.control.revision,createdAt:stamp()});
  return {challengeId,challengeText,ownerPhoneLast4:owner.recipient.slice(-4),expiresAtMs};
 }
-export type OwnerChallengeCapture={challengeId:string;slotPath:string;sourceMessageId:string;sourceAtMs:number;blocked?:true};
+export type OwnerChallengeCapture={challengeId:string;slotPath:string;sourceMessageId:string;sourceAtMs:number;blocked?:true;replay?:true;heldMarker?:{scope:Scope;recipientHash:string;nonceHash:string}};
 type Inbound={scope:Scope;accountId:unknown;phoneNumberId:string;waId:string;conversationId:string;messageId:string;wamid:string;message:Row;now:number;claimedByOther:boolean};
 export async function inspectSignedOwnerChallenge(db:Firestore,tx:Transaction,i:Inbound):Promise<OwnerChallengeCapture|null>{
  if(!isOwnerSignedChallengeText(i.message)||!scopeOk(i.scope)||i.accountId!==i.scope.accountId||i.phoneNumberId!==i.scope.phoneNumberId||!wamid(i.wamid)||i.message.from!==i.waId||i.message.id!==i.wamid||i.messageId!==sha(i.phoneNumberId+':'+i.wamid)||i.conversationId!==sha(i.phoneNumberId+':'+i.waId)||i.message.referral!==undefined||i.message.context!==undefined||i.claimedByOther||!positive(i.now)||typeof i.message.timestamp!=='string'||!/^\d{10}$/.test(i.message.timestamp))return null;
- const at=Number(i.message.timestamp)*1000,ref=slotPath(i.scope),s=(await tx.get(db.doc(ref))).data();
+ const at=Number(i.message.timestamp)*1000,ref=slotPath(i.scope),[slot,held]=await Promise.all([tx.get(db.doc(ref)),tx.get(db.doc(heldPath(i.messageId)))]),s=slot.data(),h=held.data();
+ // Preserve a held exact owner nonce across Meta duplicate delivery, slot expiry
+ // or a newer challenge. Match every signed source identity; never suppress an
+ // unrelated or mismatched message just because its text resembles the code.
+ if(h?.schema===1&&same(h.scope,i.scope)&&h.sourceMessageId===i.messageId&&h.sourceAtMs===at&&h.recipientHash===sha(i.waId)&&h.nonceHash===sha(i.message.text.body)&&hex(h.challengeId))return {challengeId:h.challengeId,slotPath:ref,sourceMessageId:i.messageId,sourceAtMs:at,blocked:true,replay:true};
  if(!s||s.schema!==1||s.state!=='issued'||!same(s.scope,i.scope)||!purposeOk(s.purpose)||!hex(s.challengeId)||!hex(s.ownerRevision)||s.recipient!==i.waId||s.recipientHash!==sha(i.waId)||s.conversationId!==i.conversationId||s.nonceHash!==sha(i.message.text.body)||!positive(s.issuedAtMs)||s.expiresAtMs!==s.issuedAtMs+TTL||at<=s.issuedAtMs||at>i.now||i.now-at>fresh||i.now>=s.expiresAtMs)return null;
  const ctx=await safeContext(db,tx,i.scope,i.conversationId,i.waId,i.now);
- if(!ctx||ctx.control.revision!==s.automationRevision||!automationEventAllowed(ctx.control,at)||ctx.conversation?.lastInboundAt instanceof Timestamp&&ctx.conversation.lastInboundAt.toMillis()>=at)return {challengeId:s.challengeId,slotPath:ref,sourceMessageId:i.messageId,sourceAtMs:at,blocked:true};
+ if(!ctx||ctx.control.revision!==s.automationRevision||!automationEventAllowed(ctx.control,at)||ctx.conversation?.lastInboundAt instanceof Timestamp&&ctx.conversation.lastInboundAt.toMillis()>=at)return {challengeId:s.challengeId,slotPath:ref,sourceMessageId:i.messageId,sourceAtMs:at,blocked:true,heldMarker:{scope:i.scope,recipientHash:sha(i.waId),nonceHash:sha(i.message.text.body)}};
  // Exact signed ingress captured atomically with its ordinary history message.
  return {challengeId:s.challengeId,slotPath:ref,sourceMessageId:i.messageId,sourceAtMs:at};
 }
 export function writeSignedOwnerChallenge(db:Firestore,tx:Transaction,p:OwnerChallengeCapture){
- if(p.blocked){tx.update(db.doc(p.slotPath),{state:'held',heldAt:stamp(),heldReason:'competing_or_changed_owner_context'});return;}
+ if(p.blocked){if(p.replay)return;if(!p.heldMarker)throw Error('Held owner nonce evidence unavailable');tx.create(db.doc(heldPath(p.sourceMessageId)),{schema:1,...p.heldMarker,challengeId:p.challengeId,sourceMessageId:p.sourceMessageId,sourceAtMs:p.sourceAtMs,heldAt:stamp(),heldReason:'competing_or_changed_owner_context'});tx.update(db.doc(p.slotPath),{state:'held',heldAt:stamp(),heldReason:'competing_or_changed_owner_context'});return;}
  tx.update(db.doc(p.slotPath),{state:'captured',sourceMessageId:p.sourceMessageId,sourceAtMs:p.sourceAtMs,capturedAt:stamp()});
 }
 export async function consumeOwnerSignedChallenge(db:Firestore,tx:Transaction,input:Identity&{challengeId:string}):Promise<OwnerSignedProof>{
@@ -105,6 +110,12 @@ export async function consumeOwnerSignedChallenge(db:Firestore,tx:Transaction,in
  tx.create(receipt,{proof,proofDigest:proofDigest(proof),createdAt:stamp()});
  tx.update(slot,{state:'consumed',consumedAtMs:input.now,expiresAtMs:proof.expiresAtMs,updatedAt:stamp()});
  return proof;
+}
+/** Owner-only caller projects exact held verification without recipient or nonce. */
+export async function readOwnerSignedChallengeState(db:Firestore,tx:Transaction,input:{scope:Scope;actorUid:string;challengeId:string;purpose:OwnerChallengePurpose}){
+ if(!scopeOk(input.scope)||!uid(input.actorUid)||!hex(input.challengeId)||!purposeOk(input.purpose))return {state:'not_started'};
+ const s=(await tx.get(db.doc(slotPath(input.scope)))).data();
+ return s?.schema===1&&same(s.scope,input.scope)&&s.ownerUid===input.actorUid&&s.challengeId===input.challengeId&&s.purpose===input.purpose&&s.state==='held'?{state:'verification_held',reason:'competing_or_changed_owner_context'}:{state:'not_started'};
 }
 export async function readOwnerSignedChallengeCurrent(db:Firestore,tx:Transaction,input:{scope:Scope;proof:OwnerSignedProof;now:number;auth:PrivateOwnerAuthReader;purpose:OwnerChallengePurpose}){
  const {proof:p,scope,now,purpose}=input;
