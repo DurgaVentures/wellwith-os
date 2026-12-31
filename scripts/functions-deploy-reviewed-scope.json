@@ -26,6 +26,7 @@
     "functions/test/automationWorkflowPublication.emulator.mjs",
     "functions/test/automationWorkflowPublication.test.mjs",
     "functions/test/linearWorkflowRuntime.transport.mjs",
+    "functions/test/visualServiceReplyProvider.test.mjs",
     "functions/test/visualSignedWorkflowRuntime.emulator.mjs",
     "functions/test/visualWorkflowVideoAsset.emulator.mjs",
     "functions/test/visualWorkflowVideoAsset.test.mjs",
@@ -59,6 +60,7 @@
     "scripts/deploy-functions-serial.mjs": "6c6a65f25647f8c010cdebd4f3edcd40cec35d82",
     "src/modules/whatsapp/AutomationWorkflowStudio.svelte": "83e9a03a25122a19ae1865358d1c5f567741ad8d",
     "tests/automation-workflow-management.browser.mjs": "c0792acbf8b34469ee0b9c9909f0c9ea09cc354e",
-    "tests/functions-deploy-serial.test.mjs": "0e4d1b3d4fe4a2310140884616242114865c1ccb"
+    "tests/functions-deploy-serial.test.mjs": "c29b943e2ebd91e8e6001578fbb67ed1cda04a2a",
+    "functions/test/visualServiceReplyProvider.test.mjs": "ddae30d23a58c7ddd9a3ea06dc2bedd1ee9f2aa8"
   }
 }
