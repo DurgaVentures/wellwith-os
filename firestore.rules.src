@@ -40,6 +40,15 @@ service cloud.firestore {
     function isAccounts() { return hasAnyRole(['accounts']); }
 
     // Shared authorization predicate for the WhatsApp live inbox and message thread.
+    // Owner and Super Admin have an all-conversation view. Ordinary active
+    // WhatsApp staff may only read a conversation currently assigned to them.
+    function isWhatsAppOwner() {
+      return hasAnyRole(['owner','super_admin']);
+    }
+    function canReadWhatsAppAssignment(data) {
+      return isWhatsAppStaff() && (isWhatsAppOwner() ||
+        (signedIn() && data.get('assignedToUid','') == request.auth.uid));
+    }
     function isWhatsAppStaff() { return hasAnyRole(['super_admin', 'owner', 'manager', 'marketing', 'telecaller', 'cashier']); }
 
     // Compute the changed-field set through one shared helper.
@@ -99,10 +108,11 @@ service cloud.firestore {
         }
 
         function canReadAssignedLeadRecord(leadId) {
-          return isManagementMarketing()
-            || (isTelecaller()
-              && beforeDocLeads(leadId).get('assignedToUid', '') == request.auth.uid);
-        }
+      let lead = beforeDocLeads(leadId);
+      return lead.get('source','') == 'WhatsApp'
+        ? canReadWhatsAppAssignment(lead)
+        : (isManagementMarketing() || (isTelecaller() && lead.get('assignedToUid','') == request.auth.uid) || isCashier());
+    }
     
         function isTelecaller() { return hasAnyRole(['telecaller']); }
     
@@ -1839,7 +1849,7 @@ service cloud.firestore {
       }
 
       // Authorized by owner: cashier can read all CRM leads.
-      allow read: if canReadLead() || isCashier();
+      allow read: if resource.data.get('source','') == 'WhatsApp' ? canReadWhatsAppAssignment(resource.data) : (canReadLead() || isCashier());
       // Only trusted server-side WhatsApp intake creates new lead records.
       // Client direct writes cannot establish verified inbound provenance.
       allow create: if false;
@@ -1923,17 +1933,19 @@ service cloud.firestore {
         ]));
       }
 
-      allow update: if request.resource.data.get('source','') == resource.data.get('source','') && validLeadUpdate();
+      allow update: if request.resource.data.get('source','') == resource.data.get('source','') && validLeadUpdate()
+        && (resource.data.get('source','') != 'WhatsApp' || (canReadWhatsAppAssignment(resource.data)
+          && !getChangedKeys().hasAny(['assignedToUid','assignedTo','lastAssignmentHistoryId'])));
 
       // Only the root Super Admin may delete a lead document. Child history
       // subcollections remain immutable and are intentionally retained.
       allow delete: if isSuperAdmin();
 
       match /assignmentHistory/{historyId} {
-        allow read: if isManagementMarketing();
+        allow read: if beforeDocLeads(leadId).get('source','') == 'WhatsApp' ? isWhatsAppOwner() : isManagementMarketing();
         // Manager-only transfer record must be committed atomically with the
         // parent lead ownership update. It is immutable after creation.
-        allow create: if isManagementMarketing()
+        allow create: if beforeDocLeads(leadId).get('source','') != 'WhatsApp' && isManagementMarketing()
           && request.resource.data.previousAssignedToUid is string
           && request.resource.data.newAssignedToUid is string
           && validReason(request.resource.data.reason, 3, 500)
@@ -1945,22 +1957,22 @@ service cloud.firestore {
 
       match /dataCorrectionHistory/{historyId} {
         // Existing authenticated callable owns appends; preserve read scope.
-        allow read: if isManagementMarketing();
+        allow read: if beforeDocLeads(leadId).get('source','') == 'WhatsApp' ? isWhatsAppOwner() : isManagementMarketing();
       }
 
       match /internalNotes/{noteId} {
         // Existing authenticated callable owns appends; preserve read scope.
-        allow read: if canReadAssignedLeadRecord(leadId) || isCashier();
+        allow read: if canReadAssignedLeadRecord(leadId);
       }
 
       match /communications/{communicationId} {
         // Existing authenticated callable owns appends; preserve read scope.
-        allow read: if canReadAssignedLeadRecord(leadId) || isCashier();
+        allow read: if canReadAssignedLeadRecord(leadId);
       }
 
       match /activities/{activityId} {
         // Existing authenticated callable owns appends; preserve read scope.
-        allow read: if canReadAssignedLeadRecord(leadId) || isCashier();
+        allow read: if canReadAssignedLeadRecord(leadId);
       }
     }
 
@@ -2293,10 +2305,10 @@ service cloud.firestore {
     }
 
     match /whatsappConversations/{conversationId} {
-      allow read: if isWhatsAppStaff();
+      allow read: if canReadWhatsAppAssignment(resource.data);
 
       match /messages/{messageId} {
-        allow read: if isWhatsAppStaff();
+        allow read: if canReadWhatsAppAssignment(get(/databases/$(database)/documents/whatsappConversations/$(conversationId)).data);
       }
     }
 
