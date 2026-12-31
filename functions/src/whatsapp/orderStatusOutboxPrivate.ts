@@ -5,6 +5,7 @@ import {ORDER_ONLY_PERMISSION_TEXT,challengeHash} from './orderEnrollmentChallen
 import {validStorePreference,preferenceMobileHash,whatsappServiceDeclined,STORE_COMMUNICATION_COLLECTION} from '../customerStore/communicationPreferenceModel.js';
 import {verifiedCrmCtwaOrderServiceConsent} from './ctwaOrderServiceGrantProof.js';
 import {type StageCatalogueReview} from './orderStageCatalogue.js';
+import {readExactOrderLifecycleCanvasGate,ORDER_LIFECYCLE_CANVAS_MODE} from './orderLifecycleCanvasProof.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 /** Private review-only adapter. These order-service collections are reserved
  * proposed records, not existing grants. No registered trigger, sender, config
@@ -32,8 +33,12 @@ export async function reviewPrivateOrderStage(db:Firestore,tx:Transaction,event:
  ]);
  const c=config.data(),o=latest.data(),g=grant.data(),f=epoch.data(),k=customer.data(),p=credential.data(),pre=pref.data(),t=templateProof.data();
  const crmOnly=g?.identityMode==='ctwa_crm_only';
+ // Only the exact immutable canvas gate permits a future non-confirmation
+ // transition on an earlier verified prepaid order. Legacy behavior unchanged.
+ let canvasEarlierPayment=false;
+ if(c?.activationMode!==undefined){const gate=await tx.get(db.doc('whatsappOrderServiceRuntime/activation'));const proof=await readExactOrderLifecycleCanvasGate(db,tx,c,gate.data(),scope,event.eventAtMs);if(c.activationMode!==ORDER_LIFECYCLE_CANVAS_MODE||proof?.mode!=='canvas')return blocked('canvas_activation_unverified');canvasEarlierPayment=n.stage!=='confirmation';}
  const paidAt=millis(o?.paidAt),verifiedAt=millis(o?.payment?.verifiedAt),eventPaidAt=millis(event.after.paidAt),eventVerifiedAt=millis(event.after.payment?.verifiedAt);
- if(!c||c.enabled!==true||c.stopIntakeReviewed!==true||!Number.isSafeInteger(c.enabledAtMs)||paidAt===null||verifiedAt!==paidAt||eventPaidAt!==paidAt||eventVerifiedAt!==verifiedAt||c.enabledAtMs>=paidAt||paidAt>event.eventAtMs||!o||o.source!==event.after.source||o.payment?.orderId!==event.after.payment?.orderId||! /^order_[A-Za-z0-9]{4,100}$/.test(o.payment?.orderId??'')||o.payment?.status!=='captured')return blocked('capture_or_activation_unverified');
+ if(!c||c.enabled!==true||c.stopIntakeReviewed!==true||!Number.isSafeInteger(c.enabledAtMs)||paidAt===null||verifiedAt!==paidAt||eventPaidAt!==paidAt||eventVerifiedAt!==verifiedAt||!canvasEarlierPayment&&c.enabledAtMs>=paidAt||paidAt>event.eventAtMs||!o||o.source!==event.after.source||o.payment?.orderId!==event.after.payment?.orderId||! /^order_[A-Za-z0-9]{4,100}$/.test(o.payment?.orderId??'')||o.payment?.status!=='captured')return blocked('capture_or_activation_unverified');
  if(!g||!hex(g.consentEvidenceDigest)||!Number.isSafeInteger(g.grantedAtMs)||g.grantedAtMs>=paidAt||!Number.isSafeInteger(g.epoch)||serviceStop.exists||invoiceStop.exists||adStop.exists||!k||k.mobileNormalized!==n.recipient.slice(2)||normalize(k.mobile)!==n.recipient.slice(2)||(crmOnly?credential.exists:!p||p.mustChangePin!==false||normalize(p.mobile)!==n.recipient.slice(2)))return blocked('enrollment_or_identity_unverified');
  const [proof,customers,credentials]=await Promise.all([tx.get(db.doc('whatsappOrderServiceConsentEvidence/'+g.consentEvidenceDigest)),tx.get(dir.select('mobile','mobileNormalized','alternateMobile').limit(5001)),tx.get(db.collection('customerStoreCredentials').where('mobile','==',n.recipient.slice(2)).limit(2))]);
  const evidence=proof.data(),number=n.recipient.slice(2),matches=customers.docs.filter(d=>['mobile','mobileNormalized','alternateMobile'].some(field=>normalize(d.data()[field])===number));

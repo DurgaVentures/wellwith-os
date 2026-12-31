@@ -6,6 +6,7 @@ import {defineSecret} from 'firebase-functions/params';
 import {orderStageTransition} from './orderStatusOutboxPlan.js';
 import {reviewPrivateOrderStage,type StageEvent} from './orderStatusOutboxPrivate.js';
 import {readExactOrderServiceProvider,postReviewedOrderServiceDelivery,type OrderServiceDelivery} from './orderServiceDeliveryProvider.js';
+import {readExactOrderLifecycleCanvasGate} from './orderLifecycleCanvasProof.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 const token=defineSecret('WHATSAPP_ACCESS_TOKEN'),line=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
 const runtime='wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
@@ -16,7 +17,7 @@ const activeOwner=(r:Row|undefined)=>r?.status==='active'&&['owner','super_admin
 type Scope={accountId:string;phoneNumberId:string};
 type Row=Record<string,any>;
 function currentGate(config:Row|undefined,gate:Row|undefined,scope:Scope,eventAtMs:number){
- return !!config&&!!gate&&config.schema===1&&gate.schema===1&&config.enabled===true&&config.stopIntakeReviewed===true&&gate.enabled===true&&positive(gate.generation)&&positive(config.version)&&gate.mappingVersion===config.version&&config.accountId===scope.accountId&&config.phoneNumberId===scope.phoneNumberId&&gate.accountId===scope.accountId&&gate.phoneNumberId===scope.phoneNumberId&&positive(gate.enabledAtMs)&&config.enabledAtMs===gate.enabledAtMs&&actorUid(gate.enabledBy)&&config.enabledBy===gate.enabledBy&&eventAtMs>gate.enabledAtMs;
+ return !!config&&!!gate&&config.schema===1&&gate.schema===1&&config.enabled===true&&config.activationMode===gate.activationMode&&config.stopIntakeReviewed===true&&gate.enabled===true&&positive(gate.generation)&&positive(config.version)&&gate.mappingVersion===config.version&&config.accountId===scope.accountId&&config.phoneNumberId===scope.phoneNumberId&&gate.accountId===scope.accountId&&gate.phoneNumberId===scope.phoneNumberId&&positive(gate.enabledAtMs)&&config.enabledAtMs===gate.enabledAtMs&&actorUid(gate.enabledBy)&&config.enabledBy===gate.enabledBy&&eventAtMs>gate.enabledAtMs;
 }
 /** Actual future-transition worker. No scans, retries, replay or caller-supplied
  * recipient/template. Gate absent/off exits before any provider read. The only
@@ -31,6 +32,7 @@ export async function dispatchFutureOrderService(db:Firestore,event:StageEvent,s
  const [c,g,p,grant]=await db.getAll(config,activation,receipt,db.doc('whatsappOrderServiceEnrollments/'+n.customerId));
  if(p.exists)return {state:'held',reason:'duplicate'};
  if(!currentGate(c.data(),g.data(),scope,event.eventAtMs))return {state:'held',reason:'off'};
+ const canvas=await db.runTransaction(tx=>readExactOrderLifecycleCanvasGate(db,tx,c.data(),g.data(),scope,event.eventAtMs));if(!canvas)return {state:'held',reason:'canvas_activation_unverified'};
  if(grant.data()?.state!=='granted')return {state:'held',reason:'no_verified_consent'};
  const ownerRef=db.doc('users/'+g.data()!.enabledBy);if(!activeOwner((await ownerRef.get()).data()))return {state:'held',reason:'owner_inactive'};
  const generation=Number(g.data()!.generation),version=Number(c.data()!.version);
@@ -40,16 +42,18 @@ export async function dispatchFutureOrderService(db:Firestore,event:StageEvent,s
  const review=await db.runTransaction(async tx=>{
   const [cfg,gate,prior,owner]=await tx.getAll(config,activation,receipt,ownerRef);
   if(prior.exists||!activeOwner(owner.data())||gate.data()?.enabledBy!==ownerRef.id||!currentGate(cfg.data(),gate.data(),scope,event.eventAtMs)||gate.data()?.generation!==generation||cfg.data()?.version!==version||gate.data()?.contactMobile!==live.contactMobile)return null;
+  const current=await readExactOrderLifecycleCanvasGate(db,tx,cfg.data(),gate.data(),scope,event.eventAtMs);if(!current||JSON.stringify(current)!==JSON.stringify(canvas))return null;
   if(!automationRevisionAllowed(await readAutomationControl(db,tx,conversationId),automation.revision,event.eventAtMs))return null;
   const v=await reviewPrivateOrderStage(db,tx,event,{...scope,nowMs:clock()},{row,verifiedAtMs});
   if(!v.eligible)return null;
-  tx.create(receipt,{...v.record,state:'reserved',automationClaimRevision:automation.revision,activationGeneration:generation,eventAtMs:event.eventAtMs,providerCheckedAtMs:verifiedAtMs,createdAt:FieldValue.serverTimestamp()});return v;
+  tx.create(receipt,{...v.record,state:'reserved',automationClaimRevision:automation.revision,activationGeneration:generation,...(canvas.mode==='canvas'?{activationMode:'visual_order_lifecycle_v1',workflowId:canvas.workflowId,graphDigest:canvas.graphDigest,draftRevision:canvas.revision}:{}),eventAtMs:event.eventAtMs,providerCheckedAtMs:verifiedAtMs,createdAt:FieldValue.serverTimestamp()});return v;
  });
  if(!review)return {state:'held',reason:'proof_or_reservation'};
  const record=review.record;
  const guard=()=>db.runTransaction(async tx=>{
   const [cfg,gate,prior,owner]=await tx.getAll(config,activation,receipt,ownerRef);
   const p=prior.data();if(!p||!activeOwner(owner.data())||gate.data()?.enabledBy!==ownerRef.id||p.state!=='reserved'||p.activationGeneration!==generation||p.configVersion!==version||p.parameterDigest!==record.parameterDigest||!currentGate(cfg.data(),gate.data(),scope,event.eventAtMs)||gate.data()?.generation!==generation||cfg.data()?.version!==version||gate.data()?.contactMobile!==live.contactMobile)return false;
+  const current=await readExactOrderLifecycleCanvasGate(db,tx,cfg.data(),gate.data(),scope,event.eventAtMs);if(!current||JSON.stringify(current)!==JSON.stringify(canvas)||canvas.mode==='canvas'&&(p.activationMode!=='visual_order_lifecycle_v1'||p.workflowId!==canvas.workflowId||p.graphDigest!==canvas.graphDigest||p.draftRevision!==canvas.revision))return false;
   if(!automationRevisionAllowed(await readAutomationControl(db,tx,conversationId),automation.revision,event.eventAtMs))return false;
   const v=await reviewPrivateOrderStage(db,tx,event,{...scope,nowMs:clock()},{row,verifiedAtMs});
   if(!v.eligible||v.record.parameterDigest!==record.parameterDigest||v.record.epoch!==record.epoch||v.record.enrollmentRevision!==record.enrollmentRevision||v.record.templateId!==record.templateId||v.record.componentDigest!==record.componentDigest)return false;
