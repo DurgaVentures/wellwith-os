@@ -12,6 +12,8 @@ on:
       - 'src/modules/whatsapp/whatsappImageFile.ts'
       - 'tests/whatsapp-reviewed-templates.browser.mjs'
       - 'functions/src/whatsapp/exhibitionBroadcast*.ts'
+      - 'functions/src/whatsapp/newYearExhibitionAudience.ts'
+      - 'functions/test/newYearExhibitionAudience.emulator.mjs'
       - 'functions/src/whatsapp/reusableBroadcast*.ts'
       - 'functions/src/whatsapp/marketingMessagesTransport.ts'
       - 'functions/test/reusableBroadcast.emulator.mjs'
@@ -51,6 +53,10 @@ jobs:
         run: |
           printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18496},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/broadcast-roster.json
           ./node_modules/.bin/firebase emulators:exec --config /tmp/broadcast-roster.json --project demo-broadcast-roster --only firestore "GCLOUD_PROJECT=demo-broadcast-roster node --test functions/test/exhibitionBroadcastRosterReader.emulator.mjs"
+      - name: Isolated exact New Year read-only audience
+        run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18496},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/new-year-audience.json
+          ./node_modules/.bin/firebase emulators:exec --config /tmp/new-year-audience.json --project demo-new-year-audience --only firestore "GCLOUD_PROJECT=demo-new-year-audience node --test functions/test/newYearExhibitionAudience.emulator.mjs"
       - name: Isolated reusable list campaign scope and one-attempt transport
         run: |
           printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18496},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/reusable-broadcast.json
