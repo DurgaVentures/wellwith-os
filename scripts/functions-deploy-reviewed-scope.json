@@ -33,7 +33,7 @@
     ".github/workflows/visual-checkout-config-review-validation.yml": "7ea0504f1e606c06cb79a7bc1b6fa40cc8ca5910",
     "docs/visual-checkout-configuration-review.md": "308a60b8c806c5cc07a01406281d79c43f392635",
     "scripts/deploy-functions-serial.mjs": "dd9d88987b216e88ed5b49662881329527e31151",
-    "tests/functions-deploy-serial.test.mjs": "4e3321add795b13cfdf37303d039b66c84a64bc5",
+    "tests/functions-deploy-serial.test.mjs": "62d6fbefe98760d50c1da933989869e9cf95d765",
     "tests/mm-owner-pilot-scope.test.mjs": "a72bb854cc6380319903e96a49e1a794e5069546",
     "tests/visual-owner-pilot-scope.test.mjs": "abb780f9e7b3f6b0f00e7754c753073d4f9206c1"
   },
