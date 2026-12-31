@@ -37,7 +37,7 @@
     "docs/visual-checkout-current-merchant.md": "5fdf40eda5b45bfc37b3c0367c7f374b89b5fb52",
     "tests/visual-checkout-merchant-scope.test.mjs": "243315e13c5da2360f55d3bb1670633c17f17b79",
     "functions/test/visualCheckoutMerchant.transport.mjs": "7214929d595e91878a19a00987fc1ebe8f1f90f7",
-    "tests/functions-deploy-serial.test.mjs": "398b24dff0a79dbc9bf63ffbe0092b6f08bd3248"
+    "tests/functions-deploy-serial.test.mjs": "043dde7718b159471ea9e919ab31bc3963cc62fb"
   },
   "unchangedBlobs": {
     "functions/src/index.ts": "f7e84e19a6658492e75addc45b9fb7d257cf2337",
