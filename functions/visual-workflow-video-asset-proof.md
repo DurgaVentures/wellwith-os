@@ -1,0 +1,13 @@
+# Visual workflow video-header proof (isolated, not wired)
+Scope: existing WhatsApp Business account, exact server-resolved phone line, registered private library MP4 <=16 MiB. Owner/super-admin with matching active profile may review a reference; owner metadata list is not proof of bytes. No arbitrary URLs, provider IDs, client upload content, public links or persistent provider ID cache.
+
+Review proof contains {schema:1,scope:{accountId,phoneNumberId},id,recordRevision,generation,sha256,mimeType:'video/mp4',size,name}. Digest binds every field. Firestore record must retain exact update revision, uploader-owned object path (single private object), supported MIME, metadata and byte length; Storage generation is pinned at fetch and bytes hash compared. MP4 ftyp envelope checks are not codec validation. Meta may reject unsupported codecs. Recheck owner's active profile after read. No private file bytes exposed to UI.
+
+Later integration gates (not implemented here):
+1. Owner review/publish binds per-node asset proof into exact immutable revision digest. No actual upload in review. Transaction rechecks exact library record revision before publishing.
+2. Existing signed planner/linear Outbox carries private proof (not URL, not provider ID). Keep one outbound per signed event, never loops without fresh signed response.
+3. Existing reservation validates published proof and current signed controls; resolve pinned video again, then one bounded /media upload, no /messages call. Any pre-send error holds without sending. Provider ID is fresh and bound to attempt; never persist a public URL or stale cached ID.
+4. Transaction immediately before /messages must recheck current active scope/version/epoch, STOP, pause, opt-out, 24h window, immutable graph and library reference revision. Seal the final provider video ID with existing callback binding and exact final wire digest. Existing uncertain acceptance reconciliation remains; no blind retry after possible /messages POST. If pause occurs during upload, extra provider asset may have been uploaded but no customer message is sent.
+5. History stores accepted message body/buttons and only proven media reference/ID; logs no customer PII or credentials. No new queue, engine, indexes, rules or release flag widening.
+
+Tests: pure/mock verify generation/digest, invalid asset/line/bytes, one multipart /media request, bounded response and no retry; isolated Firestore emulator validates role, exact doc revision, generation/hash, owner revocation, wrong prefix and deleted record. Tests use synthetic fake bytes and mock responses only. No production data reads or writes. This stage does not make a video node publishable or executable.

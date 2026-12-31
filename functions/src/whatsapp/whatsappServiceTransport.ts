@@ -1,7 +1,7 @@
 /** Shared internal bounded HTTP acceptance transport. The caller must validate
  * its exact reviewed payload with its own allowlist. No retries or logging. */
 const unknown=()=>Error('Provider acceptance unverified.');
-async function boundedJson(response:Response){
+export async function boundedJson(response:Response){
  if(!response.ok||response.redirected){await response.body?.cancel().catch(()=>undefined);throw unknown();}
  const reader=response.body?.getReader();if(!reader)throw unknown();
  const chunks:Uint8Array[]=[];let bytes=0;
