@@ -1,0 +1,69 @@
+name: Visual CRM internal workflow validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'functions/src/whatsapp/visualCrm*'
+      - 'functions/src/whatsapp/crmLeadWorkflow.ts'
+      - 'functions/src/whatsapp/automationWorkflow*'
+      - 'functions/src/whatsapp/webhook.ts'
+      - 'functions/src/whatsapp/linearKeywordReplyWorker.ts'
+      - 'functions/src/whatsapp/visualRuntimeControl.ts'
+      - 'functions/test/visualCrm*'
+      - 'src/modules/whatsapp/AutomationWorkflow*'
+      - 'tests/visual-crm-*'
+      - '.github/workflows/visual-crm-internal-validation.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm --prefix functions install --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: npm run check
+      - name: Print exact changed-source registered reverse imports
+        run: node tests/visual-crm-internal-scope.test.mjs
+      - name: Canonical CRM adapter unchanged legacy and exact new-lead behavior
+        run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":8787},"auth":{"host":"127.0.0.1","port":9099},"ui":{"enabled":false},"singleProjectMode":true}}' > .crm-adapter-ci.json
+          trap 'rm -f .crm-adapter-ci.json' EXIT
+          npx firebase emulators:exec --config .crm-adapter-ci.json --project demo-visual-crm-adapter --only auth,firestore "node --test functions/test/visualCrmAdapter.emulator.mjs"
+      - name: Real Firestore queue race fences
+        run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":18595},"ui":{"enabled":false},"singleProjectMode":true}}' > .crm-visual-ci.json
+          trap 'rm -f .crm-visual-ci.json' EXIT
+          npx firebase emulators:exec --config .crm-visual-ci.json --project demo-visual-crm-internal --only firestore "GCLOUD_PROJECT=demo-visual-crm-internal node --test functions/test/visualCrmRuntime.emulator.mjs"
+      - name: Native signed webhook and actual existing Firestore worker only
+        run: |
+          echo '127.0.0.1 graph.facebook.com' | sudo tee -a /etc/hosts >/dev/null
+          getent hosts graph.facebook.com | grep -q '^127.0.0.1 '
+          printf '%s\n' 'WHATSAPP_PHONE_NUMBER_ID=999' 'WHATSAPP_ACCESS_TOKEN=synthetic-fixture' 'WHATSAPP_APP_SECRET=synthetic-webhook-secret' 'WHATSAPP_VERIFY_TOKEN=synthetic-verify-token' > functions/.secret.local
+          export GCLOUD_PROJECT=demo-visual-crm-transport CRM_VISUAL_GRAPH_MOCK=1 CRM_GRAPH_TRACE="$RUNNER_TEMP/crm-visual-trace.jsonl"
+          export NODE_OPTIONS="--import=file://$PWD/functions/test/visualCrmGraphMock.mjs"
+          trap 'rm -f functions/.secret.local "$CRM_GRAPH_TRACE"' EXIT
+          npx firebase emulators:exec --config firebase.json --project demo-visual-crm-transport --only auth,firestore,functions "node functions/test/visualCrmRuntime.transport.mjs"
+          test ! -s "$CRM_GRAPH_TRACE"
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/visual-crm-runtime.browser.mjs

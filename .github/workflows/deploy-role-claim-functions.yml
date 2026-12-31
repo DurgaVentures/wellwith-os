@@ -124,7 +124,7 @@ jobs:
         run: node scripts/ensure-automation-workflow-index.mjs verify
 
       - name: Set up Google Cloud CLI for workflow authoring readiness
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.deploy-plan.outputs.mode != 'scoped' || steps.deploy-plan.outputs.review_kind == 'reviewed_automation_workflow_phase1' || steps.deploy-plan.outputs.review_kind == 'reviewed_automation_workflow_phase11' || steps.deploy-plan.outputs.review_kind == 'reviewed_automation_workflow_draft_management' || steps.deploy-plan.outputs.review_kind == 'reviewed_automation_workflow_archive' || steps.deploy-plan.outputs.review_kind == 'reviewed_automation_workflow_publication' || steps.deploy-plan.outputs.review_kind == 'reviewed_visual_runtime_readiness_off' || steps.deploy-plan.outputs.review_kind == 'reviewed_visual_mp4_runtime_off')
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.deploy-plan.outputs.mode != 'scoped' || steps.deploy-plan.outputs.review_kind == 'reviewed_automation_workflow_phase1' || steps.deploy-plan.outputs.review_kind == 'reviewed_automation_workflow_phase11' || steps.deploy-plan.outputs.review_kind == 'reviewed_automation_workflow_draft_management' || steps.deploy-plan.outputs.review_kind == 'reviewed_automation_workflow_archive' || steps.deploy-plan.outputs.review_kind == 'reviewed_automation_workflow_publication' || steps.deploy-plan.outputs.review_kind == 'reviewed_visual_runtime_readiness_off' || steps.deploy-plan.outputs.review_kind == 'reviewed_visual_mp4_runtime_off' || steps.deploy-plan.outputs.review_kind == 'reviewed_visual_crm_internal')
         uses: google-github-actions/setup-gcloud@v2
 
       - name: Ensure exact reviewed workflow authoring index READY before callable release
@@ -135,7 +135,7 @@ jobs:
         run: node scripts/ensure-automation-workflow-index.mjs ensure
 
       - name: Verify workflow authoring index READY on full fallback or reviewed authoring/management without creating indexes
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.deploy-plan.outputs.mode != 'scoped' || steps.deploy-plan.outputs.review_kind == 'reviewed_automation_workflow_phase11' || steps.deploy-plan.outputs.review_kind == 'reviewed_automation_workflow_draft_management' || steps.deploy-plan.outputs.review_kind == 'reviewed_automation_workflow_archive' || steps.deploy-plan.outputs.review_kind == 'reviewed_automation_workflow_publication' || steps.deploy-plan.outputs.review_kind == 'reviewed_visual_runtime_readiness_off' || steps.deploy-plan.outputs.review_kind == 'reviewed_visual_mp4_runtime_off')
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.deploy-plan.outputs.mode != 'scoped' || steps.deploy-plan.outputs.review_kind == 'reviewed_automation_workflow_phase11' || steps.deploy-plan.outputs.review_kind == 'reviewed_automation_workflow_draft_management' || steps.deploy-plan.outputs.review_kind == 'reviewed_automation_workflow_archive' || steps.deploy-plan.outputs.review_kind == 'reviewed_automation_workflow_publication' || steps.deploy-plan.outputs.review_kind == 'reviewed_visual_runtime_readiness_off' || steps.deploy-plan.outputs.review_kind == 'reviewed_visual_mp4_runtime_off' || steps.deploy-plan.outputs.review_kind == 'reviewed_visual_crm_internal')
         run: node scripts/ensure-automation-workflow-index.mjs verify-live
 
       # The marked-sale CRM trigger must exist before the updated prepare action
