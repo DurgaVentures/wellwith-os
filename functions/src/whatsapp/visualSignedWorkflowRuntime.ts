@@ -6,6 +6,10 @@ import {pinVisualCheckoutProduct,sameProductPricePin} from './visualCheckoutProd
 import {checkoutDigest} from './visualCheckoutQuote.js';
 import {prepareVisualCheckoutReview,bindVisualCheckoutQuote} from './visualCheckoutReviewBinding.js';
 import {visualCheckoutRuntimeAvailable} from './visualCheckoutRelease.js';
+import {visualCheckoutCustomerRuntimeAvailable} from './visualCheckoutCustomerRelease.js';
+import {CUSTOMER_CHECKOUT_EXECUTION_SCOPE,customerActivationPath,exactCustomerCheckoutActivation,readCurrentCustomerCheckoutActivation} from './visualCheckoutCustomerExecution.js';
+import {readVisualCheckoutIntakePrefix} from './visualCheckoutIntakePrefix.js';
+import {executeVisualCrmNodesInTransaction} from './visualCrmLeadAdapter.js';
 import type {SubmittedAddress} from './visualAddressForm.js';
 import {adoptVisualCheckoutCustomerInTransaction} from './visualCheckoutCustomerAdoption.js';
 import {visualCheckoutAdoptionId} from './visualCheckoutAdoptionReceipt.js';
@@ -36,7 +40,7 @@ export {VISUAL_SIGNED_PLANNING_ENABLED,VISUAL_SIGNED_DISPATCH_ENABLED,VISUAL_SIG
 type Row=Record<string,any>;
 type Scope={accountId:string;phoneNumberId:string};
 type Input=SignedIngress&{conversation:Row|undefined;claimedByOther:boolean};
-type Plan={claimId:string;ownerTest?:true;writes:Array<{path:string;data:Row;create:boolean;merge?:boolean}>};
+type Plan={claimId:string;ownerTest?:true;customerCheckout?:true;crmIntake?:true;writes:Array<{path:string;data:Row;create:boolean;merge?:boolean}>};
 const hash=(v:string)=>createHash('sha256').update(v).digest('hex'),digest=(v:unknown)=>hash(JSON.stringify(v));
 const same=(a:Row|undefined,b:Scope)=>a?.accountId===b.accountId&&a?.phoneNumberId===b.phoneNumberId;
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -70,40 +74,67 @@ function checkIngress(i:Input){
  * in this change is the restricted, emulator-only test harness below. */
 async function activeGraph(db:Firestore,tx:Transaction,scope:Scope,now:number,ownerAuth?:PrivateOwnerAuthReader,recipient?:string){
  const h=(await tx.get(db.doc('automationWorkflowRuntime/'+scopeKey(scope)))).data();
- if(!h||h.schema!==1||h.mode!==VISUAL_ADAPTER_MODE||h.enabled!==true||!same(h.scope,scope)||!uuid(h.workflowId)||!pos(h.version)||!pos(h.epoch)||!hex(h.digest)||!pos(h.enabledAtMs)||h.enabledAtMs>now||h.executionScope!=='single_verified_owner'||!hex(h.recipientHash)||!hex(h.providerProofDigest)||!uid(h.activatedBy)||!pos(h.expiresAtMs)||h.expiresAtMs<=now||h.expiresAtMs-h.enabledAtMs>15*60000)return null;
- if(recipient!==undefined&&h.recipientHash!==hash(recipient))return null;
+ if(!h||h.schema!==1||h.mode!==VISUAL_ADAPTER_MODE||h.enabled!==true||!same(h.scope,scope)||!uuid(h.workflowId)||!pos(h.version)||!pos(h.epoch)||!hex(h.digest)||!pos(h.enabledAtMs)||h.enabledAtMs>now||!uid(h.activatedBy))return null;
+ const customer=h.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE;
+ const customerProof=customer?await readCurrentCustomerCheckoutActivation(db,tx,scope,h,now):null;
+ if(customer&&!customerProof)return null;
  let ownerVerified=false;
- if(ownerAuth){try{const p=h.ownerProof as OwnerSignedProof|undefined;if(!p||p.ownerUid!==h.activatedBy||p.recipientHash!==h.recipientHash||p.challengeId!==h.ownerChallengeId||p.expiresAtMs!==h.expiresAtMs||p.consumedAtMs!==h.enabledAtMs||visualOwnerProofDigest(p)!==h.providerProofDigest)return null;const owner=await readOwnerSignedChallengeCurrent(db,tx,{scope,proof:p,now,auth:ownerAuth,purpose:'visual_workflow_pilot'});if(!owner||owner.recipient!==recipient)return null;ownerVerified=true;}catch{return null;}}
+ if(!customer){
+  if(h.executionScope!=='single_verified_owner'||!hex(h.recipientHash)||!hex(h.providerProofDigest)||!pos(h.expiresAtMs)||h.expiresAtMs<=now||h.expiresAtMs-h.enabledAtMs>15*60000)return null;
+  if(recipient!==undefined&&h.recipientHash!==hash(recipient))return null;
+  if(ownerAuth){try{const p=h.ownerProof as OwnerSignedProof|undefined;if(!p||p.ownerUid!==h.activatedBy||p.recipientHash!==h.recipientHash||p.challengeId!==h.ownerChallengeId||p.expiresAtMs!==h.expiresAtMs||p.consumedAtMs!==h.enabledAtMs||visualOwnerProofDigest(p)!==h.providerProofDigest)return null;const owner=await readOwnerSignedChallengeCurrent(db,tx,{scope,proof:p,now,auth:ownerAuth,purpose:'visual_workflow_pilot'});if(!owner||owner.recipient!==recipient)return null;ownerVerified=true;}catch{return null;}}
+ }
  const ref=db.doc('automationWorkflows/'+h.workflowId),[r,p]=await Promise.all([tx.get(ref),tx.get(ref.collection('versions').doc('published-'+h.version))]);
  const root=r.data(),v=p.data();
- if(!root||root.scopeKey!==scopeKey(scope)||!same(root.scope,scope)||root.archived===true||root.deletionLocked===true||root.activationState!=='active'||root.activeVersion!==h.version||root.activationEpoch!==h.epoch||root.publicationVersion!==h.version||root.publishedDigest!==h.digest||!v||v.schemaVersion!==1||v.kind!=='published_review'||v.scopeKey!==scopeKey(scope)||v.publicationVersion!==h.version||v.sourceDraftRevision!==root.publishedDraftRevision||v.digest!==h.digest||![VISUAL_RUNTIME_CAPABILITY,VISUAL_VIDEO_RUNTIME_CAPABILITY,VISUAL_ADDRESS_RUNTIME_CAPABILITY,VISUAL_CHECKOUT_RUNTIME_CAPABILITY].includes(v.capability)||v.capability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY&&!visualCheckoutRuntimeAvailable(db)||v.capability===VISUAL_ADDRESS_RUNTIME_CAPABILITY&&ownerAuth&&!visualAddressRuntimeAvailable()||v.executionEnabled!==false||v.publicationEnabled!==false||!uid(v.createdBy))return null;
+ if(!root||root.scopeKey!==scopeKey(scope)||!same(root.scope,scope)||root.archived===true||root.deletionLocked===true||root.activationState!=='active'||root.activeVersion!==h.version||root.activationEpoch!==h.epoch||root.publicationVersion!==h.version||root.publishedDigest!==h.digest||!v||v.schemaVersion!==1||v.kind!=='published_review'||v.scopeKey!==scopeKey(scope)||v.publicationVersion!==h.version||v.sourceDraftRevision!==root.publishedDraftRevision||v.digest!==h.digest||![VISUAL_RUNTIME_CAPABILITY,VISUAL_VIDEO_RUNTIME_CAPABILITY,VISUAL_ADDRESS_RUNTIME_CAPABILITY,VISUAL_CHECKOUT_RUNTIME_CAPABILITY].includes(v.capability)||v.capability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY&&!(customerProof?visualCheckoutCustomerRuntimeAvailable(db):visualCheckoutRuntimeAvailable(db))||v.capability===VISUAL_ADDRESS_RUNTIME_CAPABILITY&&ownerAuth&&!visualAddressRuntimeAvailable()||v.executionEnabled!==false||v.publicationEnabled!==false||!uid(v.createdBy))return null;
  const [publisher,activator]=await Promise.all([tx.get(db.doc('users/'+v.createdBy)),tx.get(db.doc('users/'+h.activatedBy))]);if([publisher.data(),activator.data()].some(a=>a?.status!=='active'||!['owner','super_admin'].includes(a.role)))return null;
+ if(customerProof&&v.capability!==VISUAL_CHECKOUT_RUNTIME_CAPABILITY)return null;
  const reviewed=readVisualRuntimeManifest(v.graph,v.capability,v.videoAssets,scope,v.formAssets,v.productPrice);if(!reviewed||digest(reviewed.graph)!==h.digest||reviewed.productPrice&&!sameProductPricePin(reviewed.productPrice,await pinVisualCheckoutProduct(db,reviewed.graph,tx)))return null;
  if([VISUAL_VIDEO_RUNTIME_CAPABILITY,VISUAL_ADDRESS_RUNTIME_CAPABILITY,VISUAL_CHECKOUT_RUNTIME_CAPABILITY].includes(v.capability)){if(v.runtimeDigest!==reviewed.runtimeDigest||h.runtimeDigest!==reviewed.runtimeDigest||root.publishedRuntimeDigest!==reviewed.runtimeDigest)return null;}else if(v.runtimeDigest!==undefined||h.runtimeDigest!==undefined||root.publishedRuntimeDigest!==undefined)return null;
- return {head:h,graph:reviewed.graph,scopeKey:scopeKey(scope),capability:v.capability as string,videoAssets:reviewed.videoAssets,formAssets:reviewed.formAssets,productPrice:reviewed.productPrice,ownerVerified};
+ const intakePrefix=customerProof?readVisualCheckoutIntakePrefix(reviewed.graph):null;if(customerProof&&!intakePrefix)return null;
+ return {head:h,graph:intakePrefix?.messageGraph??reviewed.graph,scopeKey:scopeKey(scope),capability:v.capability as string,videoAssets:reviewed.videoAssets,formAssets:reviewed.formAssets,productPrice:reviewed.productPrice,ownerVerified,customerProof,intakePrefix};
 }
 const identity=(h:Row,i:Input,runId:string,nodeId:string):Identity=>({scope:i.scope,workflowId:h.workflowId,version:h.version,epoch:h.epoch,runId,nodeId,conversationId:i.conversationId,waIdHash:hash(i.waId)});
-const sameSession=(c:Row,h:Row,i:Input)=>same(c.scope,i.scope)&&c.workflowId===h.workflowId&&c.version===h.version&&c.epoch===h.epoch&&c.runtimeDigest===h.runtimeDigest&&(!h.ownerChallengeId||c.ownerChallengeId===h.ownerChallengeId&&c.ownerProofDigest===h.providerProofDigest)&&c.conversationId===i.conversationId&&c.waIdHash===hash(i.waId)&&hex(c.runId)&&pos(c.startedAtMs)&&pos(c.expiresAtMs)&&c.expiresAtMs<=c.startedAtMs+DAY&&pos(c.lastInboundAtMs)&&hex(c.lastInboundId);
+const customerBound=(h:Row,x:Row|undefined)=>!!x&&x.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE&&x.customerActivationProofDigest===h.customerActivationProofDigest&&x.ownerChallengeId===undefined&&x.ownerProofDigest===undefined;
+const runBound=(h:Row,x:Row|undefined)=>h.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE?customerBound(h,x):!!x&&x.ownerChallengeId===h.ownerChallengeId&&x.ownerProofDigest===h.providerProofDigest;
+/** Genuine ordinary customer message types already normalized by the signed
+ * webhook. No media download, transcript, recognition, or implicit context. */
+function initialCustomerEvidence(m:Row){
+ if(m.context!==undefined)return null;
+ if(m.type==='text'&&typeof m.text?.body==='string'&&m.text.body.trim()&&m.text.body.length<=4096)return {kind:'text',textDigest:hash(m.text.body)};
+ if(['image','audio','video','document','sticker'].includes(m.type)&&typeof m[m.type]?.id==='string'&&/^[1-9]\d{0,63}$/.test(m[m.type].id))return {kind:'initial_media',messageType:m.type,mediaIdDigest:hash(m[m.type].id)};
+ if(m.type==='location'&&typeof m.location?.latitude==='number'&&Number.isFinite(m.location.latitude)&&Math.abs(m.location.latitude)<=90&&typeof m.location?.longitude==='number'&&Number.isFinite(m.location.longitude)&&Math.abs(m.location.longitude)<=180)return {kind:'initial_location',locationDigest:digest([m.location.latitude,m.location.longitude])};
+ return null;
+}
+function exactCustomerInitialEvidence(proof:Row|undefined,msg:Row|undefined){
+ if(!proof||!msg)return false;
+ if(proof.kind==='text')return msg.type==='text'&&typeof msg.content?.text==='string'&&hash(msg.content.text)===proof.textDigest;
+ if(proof.kind==='initial_media')return ['image','audio','video','document','sticker'].includes(proof.messageType)&&msg.type===proof.messageType&&msg.content?.type===msg.type&&typeof msg.content?.mediaId==='string'&&/^[1-9]\d{0,63}$/.test(msg.content.mediaId)&&hash(msg.content.mediaId)===proof.mediaIdDigest;
+ if(proof.kind==='initial_location')return msg.type==='location'&&msg.content?.type==='location'&&typeof msg.content.latitude==='number'&&typeof msg.content.longitude==='number'&&Number.isFinite(msg.content.latitude)&&Number.isFinite(msg.content.longitude)&&digest([msg.content.latitude,msg.content.longitude])===proof.locationDigest;
+ return false;
+}
+const sameSession=(c:Row,h:Row,i:Input)=>same(c.scope,i.scope)&&c.workflowId===h.workflowId&&c.version===h.version&&c.epoch===h.epoch&&c.runtimeDigest===h.runtimeDigest&&(h.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE?customerBound(h,c):!h.ownerChallengeId||runBound(h,c))&&c.conversationId===i.conversationId&&c.waIdHash===hash(i.waId)&&hex(c.runId)&&pos(c.startedAtMs)&&pos(c.expiresAtMs)&&c.expiresAtMs<=c.startedAtMs+DAY&&pos(c.lastInboundAtMs)&&hex(c.lastInboundId);
 async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,ownerAuth?:PrivateOwnerAuthReader):Promise<Plan|null>{
  if(!checkIngress(i))return null;
  const at=Number(i.message.timestamp)*1000,cid=i.conversationId;
  const [prior,session,...stopRows]=await Promise.all([tx.get(db.doc(claimPath(i.messageId))),tx.get(db.doc(sessionPath(cid))),...stops(cid).map(p=>tx.get(db.doc(p)))]);
  if(prior.exists)return null;
  const current=await activeGraph(db,tx,i.scope,i.now,ownerAuth,i.waId);if(!current)return null;
- const h=current.head;if(current.capability===VISUAL_VIDEO_RUNTIME_CAPABILITY&&!allowMedia)return null;if(h.recipientHash!==hash(i.waId))return null;let c=session.data();
- if(c&&current.ownerVerified&&!sameSession(c,h,i)&&same(c.scope,i.scope)&&c.conversationId===cid&&c.waIdHash===hash(i.waId)&&['ended','held'].includes(c.state)){
+ const h=current.head;if(current.capability===VISUAL_VIDEO_RUNTIME_CAPABILITY&&!allowMedia)return null;if(!current.customerProof&&h.recipientHash!==hash(i.waId))return null;let c=session.data();
+ if(c&&(current.ownerVerified||current.customerProof)&&!sameSession(c,h,i)&&same(c.scope,i.scope)&&c.conversationId===cid&&c.waIdHash===hash(i.waId)&&['ended','held'].includes(c.state)){
   if(c.pendingJobId){if(!hex(c.pendingJobId))return null;const oldJob=(await tx.get(db.doc(jobPath(c.pendingJobId)))).data();if(!oldJob||oldJob.mode!==VISUAL_ADAPTER_MODE||oldJob.state!=='held'||oldJob.runId!==c.runId||oldJob.epoch!==c.epoch||oldJob.conversationId!==cid||oldJob.providerAttemptStarted===true&&oldJob.holdReason!=='signed_provider_failed')return null;}
   c=undefined;
  }
+ if(c&&current.customerProof&&sameSession(c,h,i)&&c.state==='waiting_reply'&&pos(c.expiresAtMs)&&c.expiresAtMs<=at&&!c.pendingJobId&&!!initialCustomerEvidence(i.message as Row))c=undefined;
  const writes:Plan['writes']=[],add=(path:string,data:Row,create=true,merge=false)=>writes.push({path,data,create,merge});
  const baseEvidence={schema:2,mode:VISUAL_ADAPTER_MODE,source:'signed_whatsapp_webhook',scope:i.scope,conversationId:cid,waIdHash:hash(i.waId),messageId:i.messageId,eventAtMs:at,...(current.capability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY?{workflowId:h.workflowId,version:h.version,epoch:h.epoch}:{}),createdAt:stamp()};
  if(i.message.type==='text'&&stopText((i.message as Row).text?.body)){
   if(!stopRows[0].exists)add(stops(cid)[0],{...baseEvidence,stop:true});
   if(c&&sameSession(c,h,i)){add(sessionPath(cid),{...c,state:'held',holdReason:'signed_stop',waiting:null,updatedAt:stamp()},false);if(c.state!=='ended')add(runPath(c.workflowId,c.runId),runProjection(c,'held','signed_stop',{event:true}),false,true);}
-  add(claimPath(i.messageId),{...baseEvidence,state:'stop'});return {claimId:i.messageId,writes,...(current.ownerVerified?{ownerTest:true as const}:{})};
+  add(claimPath(i.messageId),{...baseEvidence,state:'stop'});return {claimId:i.messageId,writes,...(current.ownerVerified?{ownerTest:true as const}:current.customerProof?{customerCheckout:true as const}:{})};
  }
  const control=await readAutomationControl(db,tx,cid);
- if(i.claimedByOther||i.conversation?.ctwaTracked&&!current.ownerVerified||stopRows.some(r=>r.exists)||!automationEventAllowed(control,at)||at<=h.enabledAtMs||i.message.context!==undefined&&i.message.context===null)return null;
+ if(i.claimedByOther||i.conversation?.ctwaTracked&&!current.ownerVerified&&!current.customerProof||stopRows.some(r=>r.exists)||!automationEventAllowed(control,at)||at<=h.enabledAtMs||i.message.context!==undefined&&i.message.context===null)return null;
  const priorAt=i.conversation?.lastInboundAt;
  if(i.conversation&&(!(priorAt instanceof Timestamp)||priorAt.toMillis()>=at))return null;
  let formEvidence:Row|undefined,signedAddress:SubmittedAddress|undefined,acceptedCheckout:Row|undefined;let entry:{mode:'initial'}|{mode:'reply';nodeId:string;sourceHandle:string}={mode:'initial'},startedAtMs=at,expiresAtMs=current.ownerVerified?Math.min(at+DAY,h.expiresAtMs):at+DAY,hops=0,runId=digest([VISUAL_ADAPTER_MODE,cid,h.version,h.epoch,i.messageId]);
@@ -113,52 +144,57 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,
    if(c.controlRevision!==control.revision||!automationEventAllowed(control,at,c.waiting?.acceptedAtMs)||!c.waiting||!wamid(c.waiting.outboundWamid))return null;
    const [b,m]=await Promise.all([tx.get(db.doc(bindingPath(i.phoneNumberId,c.waiting.outboundWamid))),tx.get(db.doc(conversationPath(cid)+'/messages/'+hash(i.phoneNumberId+':'+c.waiting.outboundWamid)))]);
    const binding=b.data(),out=m.data();
-   if(!binding||binding.schema!==2||binding.mode!==VISUAL_ADAPTER_MODE||binding.runtimeDigest!==h.runtimeDigest||!out||out.direction!=='outbound'||out.wamid!==c.waiting.outboundWamid||out.waId!==i.waId||out.phoneNumberId!==i.phoneNumberId||out.visualWorkflowJobId!==c.waiting.jobId||!['sent','delivered','read'].includes(out.status))return null;
+   if(!binding||binding.schema!==2||binding.mode!==VISUAL_ADAPTER_MODE||binding.runtimeDigest!==h.runtimeDigest||current.customerProof&&!customerBound(h,binding)||!out||out.direction!=='outbound'||out.wamid!==c.waiting.outboundWamid||out.waId!==i.waId||out.phoneNumberId!==i.phoneNumberId||out.visualWorkflowJobId!==c.waiting.jobId||!['sent','delivered','read'].includes(out.status))return null;
    const origin=current.graph.nodes.find(n=>n.id===c.nodeId);let sourceHandle:string;
    if(origin?.data.kind===ADDRESS_FLOW_KIND&&[VISUAL_ADDRESS_RUNTIME_CAPABILITY,VISUAL_CHECKOUT_RUNTIME_CAPABILITY].includes(current.capability)){const asset=current.formAssets?.find(p=>p.nodeId===origin.id)?.binding;if(!asset)return null;const chosen=resolveAddressFormReply(i,c as any,binding as any,identity(h,i,c.runId,c.nodeId),origin.data.config,asset);if(!chosen)return null;sourceHandle=chosen.sourceHandle;signedAddress=chosen.address;formEvidence={kind:'address_form',contextWamid:i.message.context?.id,tokenHash:binding.tokenHash,responseDigest:hash(String(i.message.interactive?.nfm_reply?.response_json)),addressDigest:digest(chosen.address)};}else{const chosen=resolveVisualReply(i,c as any,binding as any,identity(h,i,c.runId,c.nodeId));if(!chosen)return null;sourceHandle=chosen.sourceHandle;if(origin?.data.kind===CHECKOUT_QUOTE_KIND&&sourceHandle==='button:confirm_order'&&current.capability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY)acceptedCheckout=binding.quoteReview;}
    entry={mode:'reply',nodeId:c.nodeId,sourceHandle};startedAtMs=c.startedAtMs;expiresAtMs=c.expiresAtMs;hops=c.hops;runId=c.runId;
   }else if(c.state!=='ended')return null;
  }
- if(entry.mode==='initial'&&(i.message.type!=='text'||i.message.context!==undefined||(i.message as Row).referral!==undefined||!matchVisualText(current.graph,(i.message as Row).text?.body)))return null;
+ const initialEvidence=entry.mode==='initial'&&current.customerProof?initialCustomerEvidence(i.message as Row):null;
+ if(entry.mode==='initial'&&(current.customerProof?!initialEvidence:(i.message.type!=='text'||i.message.context!==undefined||(i.message as Row).referral!==undefined||!matchVisualText(current.graph,(i.message as Row).text?.body))))return null;
  let step=planVisualSegment(current.graph,entry,{windowOpen:true,sessionHops:hops,startedAtMs,expiresAtMs,now:i.now},current);if(!step)return null;
  // Checkout is an isolated owner-only capability. Exact quote is derived from
  // the fresh signed form event, never from client config or historical body.
  let addressReview:Row|undefined;
  if(step.outbound?.checkoutQuoteConfig){
-  if(current.capability!==VISUAL_CHECKOUT_RUNTIME_CAPABILITY||!current.ownerVerified||!signedAddress||!formEvidence||!hex(formEvidence.addressDigest))return null;
-  try{const prepared=await prepareVisualCheckoutReview(db,tx,{run:{scope:i.scope,workflowId:h.workflowId,version:h.version,epoch:h.epoch,runId,runtimeDigest:h.runtimeDigest,conversationId:cid,waIdHash:hash(i.waId),ownerChallengeId:h.ownerChallengeId,ownerProofDigest:h.providerProofDigest},waId:i.waId,eventId:i.messageId,eventAtMs:at,expiresAtMs,now:i.now,address:signedAddress,addressDigest:formEvidence.addressDigest,config:step.outbound.checkoutQuoteConfig,productPrice:current.productPrice});if(!prepared)return null;addressReview=prepared.addressReview;step={...step,outbound:{...step.outbound,body:prepared.body,buttons:prepared.buttons,quoteReview:prepared.quoteReview}};}catch{return null;}
+  if(current.capability!==VISUAL_CHECKOUT_RUNTIME_CAPABILITY||(!current.ownerVerified&&!current.customerProof)||!signedAddress||!formEvidence||!hex(formEvidence.addressDigest))return null;
+  try{const prepared=await prepareVisualCheckoutReview(db,tx,{run:{scope:i.scope,workflowId:h.workflowId,version:h.version,epoch:h.epoch,runId,runtimeDigest:h.runtimeDigest,conversationId:cid,waIdHash:hash(i.waId),...(current.customerProof?{executionScope:CUSTOMER_CHECKOUT_EXECUTION_SCOPE,customerActivationProofDigest:current.customerProof.activationProofDigest}:{ownerChallengeId:h.ownerChallengeId,ownerProofDigest:h.providerProofDigest})},waId:i.waId,eventId:i.messageId,eventAtMs:at,expiresAtMs,now:i.now,address:signedAddress,addressDigest:formEvidence.addressDigest,config:step.outbound.checkoutQuoteConfig,productPrice:current.productPrice});if(!prepared)return null;addressReview=prepared.addressReview;step={...step,outbound:{...step.outbound,body:prepared.body,buttons:prepared.buttons,quoteReview:prepared.quoteReview}};}catch{return null;}
+ }
+ if(entry.mode==='initial'&&current.customerProof){
+  const runClaim=customerActivationPath(i.scope,h.epoch)+'/runs/'+runId,claimed=await tx.get(db.doc(runClaim));if(claimed.exists||!current.intakePrefix)return null;
+  add(runClaim,{schema:1,scopeKey:current.scopeKey,workflowId:h.workflowId,version:h.version,epoch:h.epoch,executionScope:CUSTOMER_CHECKOUT_EXECUTION_SCOPE,customerActivationProofDigest:current.customerProof.activationProofDigest,runId,conversationId:cid,waIdHash:hash(i.waId),initialMessageId:i.messageId,assignNodeId:current.intakePrefix.assignNodeId,followUpNodeId:current.intakePrefix.followUpNodeId,createdAt:stamp()});
  }
  if(entry.mode==='initial'&&current.ownerVerified){
   const runClaim=visualOwnerRunPath(current.scopeKey,h.epoch),claimed=await tx.get(db.doc(runClaim));if(claimed.exists)return null;
   add(runClaim,{schema:1,scopeKey:current.scopeKey,workflowId:h.workflowId,version:h.version,epoch:h.epoch,ownerChallengeId:h.ownerChallengeId,ownerProofDigest:h.providerProofDigest,recipientHash:h.recipientHash,runId,createdAt:stamp()});
  }
  const ordinal=hops+step.hops,ident=identity(h,i,runId,step.outbound?.nodeId??step.checkoutCommit?.nodeId??current.graph.nodes.find(n=>n.type==='trigger')!.id);
- const runtimeFields={...(h.runtimeDigest?{runtimeDigest:h.runtimeDigest}:{}),...(current.ownerVerified?{ownerChallengeId:h.ownerChallengeId,ownerProofDigest:h.providerProofDigest}:{})};const cursor={...ident,...runtimeFields,schema:2,mode:VISUAL_ADAPTER_MODE,digest:h.digest,controlRevision:control.revision,lastInboundId:i.messageId,lastInboundAtMs:at,startedAtMs,expiresAtMs,hops:ordinal,waiting:null,updatedAt:stamp()};
+ const runtimeFields={...(h.runtimeDigest?{runtimeDigest:h.runtimeDigest}:{}),...(current.ownerVerified?{ownerChallengeId:h.ownerChallengeId,ownerProofDigest:h.providerProofDigest}:current.customerProof?{executionScope:CUSTOMER_CHECKOUT_EXECUTION_SCOPE,customerActivationProofDigest:current.customerProof.activationProofDigest}:{})};const cursor={...ident,...runtimeFields,schema:2,mode:VISUAL_ADAPTER_MODE,digest:h.digest,controlRevision:control.revision,lastInboundId:i.messageId,lastInboundAtMs:at,startedAtMs,expiresAtMs,hops:ordinal,waiting:null,updatedAt:stamp()};
  const log=(state:string)=>{const row=runProjection(ident,state,null,entry.mode==='reply'?{event:true}:{});if(entry.mode==='initial')add(runPath(ident.workflowId,ident.runId),{...row,events:1,attempts:0,accepted:0,createdAt:stamp()},true);else add(runPath(ident.workflowId,ident.runId),row,false,true);};
  if(step.checkoutCommit){
-  if(current.capability!==VISUAL_CHECKOUT_RUNTIME_CAPABILITY||!current.ownerVerified||!acceptedCheckout||entry.mode!=='reply'||entry.sourceHandle!=='button:confirm_order'||acceptedCheckout.paymentMode!==step.checkoutCommit.paymentMode||acceptedCheckout.ownerChallengeId!==h.ownerChallengeId||acceptedCheckout.ownerProofDigest!==h.providerProofDigest||acceptedCheckout.workflowId!==h.workflowId||acceptedCheckout.version!==h.version||acceptedCheckout.epoch!==h.epoch||acceptedCheckout.runId!==runId||acceptedCheckout.runtimeDigest!==h.runtimeDigest||acceptedCheckout.conversationId!==cid||acceptedCheckout.waIdHash!==hash(i.waId)||!hex(acceptedCheckout.addressEventId)||!hex(acceptedCheckout.quoteDigest)||acceptedCheckout.confirmNonceHash!==hash(String(i.message.interactive?.button_reply?.id))||!wamid(i.message.context?.id))return null;
-  const confirmation:VisualCheckoutConfirmation={scope:i.scope,waId:i.waId,conversationId:cid,workflowId:h.workflowId,version:h.version,epoch:h.epoch,runId,graphDigest:h.digest,runtimeDigest:h.runtimeDigest,addressEventId:acceptedCheckout.addressEventId,messageId:i.messageId,outboundWamid:i.message.context.id,eventAtMs:at,controlRevision:control.revision,quoteDigest:acceptedCheckout.quoteDigest};
+  if(current.capability!==VISUAL_CHECKOUT_RUNTIME_CAPABILITY||(!current.ownerVerified&&!current.customerProof)||!acceptedCheckout||entry.mode!=='reply'||entry.sourceHandle!=='button:confirm_order'||acceptedCheckout.paymentMode!==step.checkoutCommit.paymentMode||!runBound(h,acceptedCheckout)||acceptedCheckout.workflowId!==h.workflowId||acceptedCheckout.version!==h.version||acceptedCheckout.epoch!==h.epoch||acceptedCheckout.runId!==runId||acceptedCheckout.runtimeDigest!==h.runtimeDigest||acceptedCheckout.conversationId!==cid||acceptedCheckout.waIdHash!==hash(i.waId)||!hex(acceptedCheckout.addressEventId)||!hex(acceptedCheckout.quoteDigest)||acceptedCheckout.confirmNonceHash!==hash(String(i.message.interactive?.button_reply?.id))||!wamid(i.message.context?.id))return null;
+  const confirmation:VisualCheckoutConfirmation={...(current.customerProof?{executionScope:CUSTOMER_CHECKOUT_EXECUTION_SCOPE,customerActivationProofDigest:current.customerProof.activationProofDigest}:{}),scope:i.scope,waId:i.waId,conversationId:cid,workflowId:h.workflowId,version:h.version,epoch:h.epoch,runId,graphDigest:h.digest,runtimeDigest:h.runtimeDigest,addressEventId:acceptedCheckout.addressEventId,messageId:i.messageId,outboundWamid:i.message.context.id,eventAtMs:at,controlRevision:control.revision,quoteDigest:acceptedCheckout.quoteDigest};
   const id=visualJobId(ident,i.messageId,ordinal);if((await tx.get(db.doc(jobPath(id)))).exists)return null;
   const payloadDigest=digest(['visual-checkout-confirm-v1',confirmation,step.checkoutCommit]);
   log('queued');add(jobPath(id),{...ident,...runtimeFields,schema:2,mode:VISUAL_ADAPTER_MODE,internalCapability:VISUAL_CHECKOUT_RUNTIME_CAPABILITY,state:'queued',digest:h.digest,jobId:id,waId:i.waId,messageId:i.messageId,eventAtMs:at,entry,ordinal,baseHops:hops,startedAtMs,expiresAtMs,controlRevision:control.revision,step,checkoutConfirmation:confirmation,payloadDigest,createdAt:stamp()});
   add(sessionPath(cid),{...cursor,state:'awaiting_checkout',pendingJobId:id},false);
   add(claimPath(i.messageId),{...baseEvidence,...runtimeFields,state:'queued',jobId:id,runId,entry,payloadDigest,sourceEvidence:{kind:'button',contextWamid:i.message.context.id,nonceHash:acceptedCheckout.confirmNonceHash}});
-  return {claimId:i.messageId,writes,ownerTest:true};
+  return {claimId:i.messageId,writes,...(current.customerProof?{customerCheckout:true as const}:{ownerTest:true as const})};
  }
- if(!step.outbound){log('ended');add(sessionPath(cid),{...cursor,state:'ended',terminal:step.terminal},false);add(claimPath(i.messageId),{...baseEvidence,state:'terminal',runId,entry,terminal:step.terminal});return {claimId:i.messageId,writes,...(current.ownerVerified?{ownerTest:true as const}:{})};}
+ if(!step.outbound){log('ended');add(sessionPath(cid),{...cursor,state:'ended',terminal:step.terminal},false);add(claimPath(i.messageId),{...baseEvidence,state:'terminal',runId,entry,terminal:step.terminal});return {claimId:i.messageId,writes,...(current.ownerVerified?{ownerTest:true as const}:current.customerProof?{customerCheckout:true as const}:{})};}
  const id=visualJobId(ident,i.messageId,ordinal),old=await tx.get(db.doc(jobPath(id)));if(old.exists)return null;
  const built=buildReviewedVisualStepPayload(i.waId,step.outbound);if(!built)return null;
  const payloadDigest=visualPayloadDigest(built.payload,built.choices,step,built.addressProof);
  log('queued');
- add(jobPath(id),{...ident,...runtimeFields,schema:2,mode:VISUAL_ADAPTER_MODE,state:'queued',digest:h.digest,jobId:id,waId:i.waId,messageId:i.messageId,eventAtMs:at,entry,ordinal,baseHops:hops,startedAtMs,expiresAtMs,controlRevision:control.revision,step,payload:built.payload,choices:built.choices,...(built.addressProof?{addressProof:built.addressProof}:{}),payloadDigest,createdAt:stamp()});
+ add(jobPath(id),{...ident,...runtimeFields,...(entry.mode==='initial'&&current.intakePrefix?{crmIntake:{assignNodeId:current.intakePrefix.assignNodeId,followUpNodeId:current.intakePrefix.followUpNodeId,actorUid:h.activatedBy}}:{}),schema:2,mode:VISUAL_ADAPTER_MODE,state:'queued',digest:h.digest,jobId:id,waId:i.waId,messageId:i.messageId,eventAtMs:at,entry,ordinal,baseHops:hops,startedAtMs,expiresAtMs,controlRevision:control.revision,step,payload:built.payload,choices:built.choices,...(built.addressProof?{addressProof:built.addressProof}:{}),payloadDigest,createdAt:stamp()});
  add(sessionPath(cid),{...cursor,state:'awaiting_send',pendingJobId:id},false);
- const sourceEvidence=formEvidence??(entry.mode==='initial'?{kind:'text',textDigest:hash(String((i.message as Row).text?.body))}:{kind:'button',contextWamid:i.message.context?.id,nonceHash:hash(String(i.message.interactive?.button_reply?.id))});
+ const sourceEvidence=formEvidence??(entry.mode==='initial'?(initialEvidence??{kind:'text',textDigest:hash(String((i.message as Row).text?.body))}):{kind:'button',contextWamid:i.message.context?.id,nonceHash:hash(String(i.message.interactive?.button_reply?.id))});
  add(claimPath(i.messageId),{...baseEvidence,...runtimeFields,...(addressReview?{addressReview}:{}),state:'queued',jobId:id,runId,entry,payloadDigest,sourceEvidence});
- return {claimId:i.messageId,writes,...(current.ownerVerified?{ownerTest:true as const}:{})};
+ return {claimId:i.messageId,writes,...(current.ownerVerified?{ownerTest:true as const}:current.customerProof?{customerCheckout:true as const,...(entry.mode==='initial'?{crmIntake:true as const}:{})}:{})};
 }
 const registeredOwnerAuth=()=>{const app=getApps().find(a=>a.name==='[DEFAULT]');return app?getAuth(app):null;};
 export async function inspectSignedVisualInbound(db:Firestore,tx:Transaction,i:Input){
- if(!VISUAL_OWNER_PILOT_RELEASE_ENABLED)return null;const auth=registeredOwnerAuth();if(!auth)return null;
+ if(!VISUAL_OWNER_PILOT_RELEASE_ENABLED&&!visualCheckoutCustomerRuntimeAvailable(db))return null;const auth=registeredOwnerAuth();if(!auth)return null;
  return inspectCore(db,tx,i,true,auth);
 }
 export function writeSignedVisualInbound(db:Firestore,tx:Transaction,p:Plan){for(const w of p.writes){if(w.create)tx.create(db.doc(w.path),w.data);else if(w.merge)tx.update(db.doc(w.path),w.data);else tx.set(db.doc(w.path),w.data);}}
@@ -181,6 +217,22 @@ async function ownerAttemptProven(db:Firestore,tx:Transaction,j:Row,q?:Row,m?:Ro
  const c=claimRun.data(),r=receipt.data(),p=r?.proof as OwnerSignedProof|undefined,l=run.data(),ev=q??sourceClaim?.data(),msg=m??sourceMessage?.data();
  try{return !!c&&c.schema===1&&c.scopeKey===sk&&c.workflowId===j.workflowId&&c.version===j.version&&c.epoch===j.epoch&&c.ownerChallengeId===j.ownerChallengeId&&c.ownerProofDigest===j.ownerProofDigest&&c.recipientHash===hash(j.waId)&&c.runId===j.runId&&!!p&&p.schema===1&&p.purpose==='visual_workflow_pilot'&&p.challengeId===j.ownerChallengeId&&same(p.scope,j.scope)&&p.recipientHash===c.recipientHash&&p.conversationId===j.conversationId&&pos(p.consumedAtMs)&&p.expiresAtMs===p.consumedAtMs+15*60000&&j.eventAtMs>p.consumedAtMs&&j.eventAtMs<p.expiresAtMs&&visualOwnerProofDigest(p)===j.ownerProofDigest&&!!l&&l.schema===1&&l.scopeKey===sk&&l.workflowId===j.workflowId&&l.version===j.version&&l.epoch===j.epoch&&!!ev&&ev.schema===2&&ev.mode===VISUAL_ADAPTER_MODE&&ev.source==='signed_whatsapp_webhook'&&ev.state==='queued'&&same(ev.scope,j.scope)&&ev.ownerChallengeId===j.ownerChallengeId&&ev.ownerProofDigest===j.ownerProofDigest&&ev.jobId===j.jobId&&ev.runId===j.runId&&ev.messageId===j.messageId&&ev.conversationId===j.conversationId&&ev.waIdHash===c.recipientHash&&ev.eventAtMs===j.eventAtMs&&ev.payloadDigest===j.payloadDigest&&!!msg&&msg.direction==='inbound'&&msg.visualOwnerPilotEvidenceId===j.messageId&&msg.visualWorkflowClaimId===j.messageId&&msg.automationSuppressed!==true&&msg.waId===j.waId&&msg.phoneNumberId===j.scope.phoneNumberId&&wamid(msg.wamid)&&hash(j.scope.phoneNumberId+':'+msg.wamid)===j.messageId&&msg.messageAt instanceof Timestamp&&msg.messageAt.toMillis()===j.eventAtMs;}catch{return false;}
 }
+async function customerAttemptProven(db:Firestore,tx:Transaction,j:Row,q?:Row,m?:Row){
+ if(j.executionScope!==CUSTOMER_CHECKOUT_EXECUTION_SCOPE||!hex(j.customerActivationProofDigest)||j.ownerChallengeId!==undefined||j.ownerProofDigest!==undefined||!scopeOk(j.scope)||!uuid(j.workflowId)||!pos(j.version)||!pos(j.epoch)||!hex(j.runId)||!hex(j.jobId)||!hex(j.messageId)||!wa(j.waId)||j.conversationId!==hash(j.scope.phoneNumberId+':'+j.waId)||!pos(j.eventAtMs))return false;
+ const ap=customerActivationPath(j.scope,j.epoch),[activation,claimRun,run,sourceClaim,sourceMessage]=await Promise.all([tx.get(db.doc(ap)),tx.get(db.doc(ap+'/runs/'+j.runId)),tx.get(db.doc(runPath(j.workflowId,j.runId))),q?Promise.resolve(null):tx.get(db.doc(claimPath(j.messageId))),m?Promise.resolve(null):tx.get(db.doc(conversationPath(j.conversationId)+'/messages/'+j.messageId))]);
+ const p=exactCustomerCheckoutActivation(activation.data(),j.scope),c=claimRun.data(),l=run.data(),ev=q??sourceClaim?.data(),msg=m??sourceMessage?.data(),sk=scopeKey(j.scope);
+ if(!p||p.activationProofDigest!==j.customerActivationProofDigest||p.workflowId!==j.workflowId||p.version!==j.version||p.epoch!==j.epoch||p.graphDigest!==j.digest||p.runtimeDigest!==j.runtimeDigest||p.enabledAtMs>=j.eventAtMs||!c||c.schema!==1||c.scopeKey!==sk||c.workflowId!==j.workflowId||c.version!==j.version||c.epoch!==j.epoch||!customerBound(j,c)||c.runId!==j.runId||c.conversationId!==j.conversationId||c.waIdHash!==hash(j.waId)||!hex(c.initialMessageId)||!l||l.schema!==1||l.scopeKey!==sk||l.workflowId!==j.workflowId||l.version!==j.version||l.epoch!==j.epoch||!ev||ev.schema!==2||ev.mode!==VISUAL_ADAPTER_MODE||ev.source!=='signed_whatsapp_webhook'||ev.state!=='queued'||!same(ev.scope,j.scope)||!customerBound(j,ev)||ev.jobId!==j.jobId||ev.runId!==j.runId||ev.messageId!==j.messageId||ev.conversationId!==j.conversationId||ev.waIdHash!==c.waIdHash||ev.eventAtMs!==j.eventAtMs||ev.payloadDigest!==j.payloadDigest||!msg||msg.direction!=='inbound'||msg.visualCustomerCheckoutEvidenceId!==j.messageId||msg.visualWorkflowClaimId!==j.messageId||msg.automationSuppressed===true||msg.ownerSignedChallengeId||msg.ownerPaymentPilotEvidenceId||msg.adInquiryEvidenceId||msg.privateGraphPilotEvidenceId||msg.privateGraphPilotHeldEvidenceId||msg.linearWorkflowEvidenceId||msg.orderServiceConsentEvidenceId||msg.visualOwnerPilotEvidenceId||msg.waId!==j.waId||msg.phoneNumberId!==j.scope.phoneNumberId||!wamid(msg.wamid)||hash(j.scope.phoneNumberId+':'+msg.wamid)!==j.messageId||!(msg.messageAt instanceof Timestamp)||msg.messageAt.toMillis()!==j.eventAtMs)return false;
+ if(j.entry.mode==='initial'&&(c.initialMessageId!==j.messageId||msg.visualCrmEvidenceId!==j.messageId||j.crmIntake?.assignNodeId!==c.assignNodeId||j.crmIntake?.followUpNodeId!==c.followUpNodeId||j.crmIntake?.actorUid!==p.activatedBy))return false;
+ // Every continuation and any initial reservation after queueing is backed by
+ // the exact existing CRM receipt, not merely by a client-set marker.
+ if(j.entry.mode!=='initial'||j.state!=='queued'){
+  const r=(await tx.get(db.doc('whatsappWorkflowRuns/'+hash(j.conversationId+':'+c.initialMessageId)))).data(),receipt=hash(JSON.stringify(['visual-crm-v1',j.scope.phoneNumberId,j.workflowId,j.version,j.epoch,j.runId,c.assignNodeId,c.followUpNodeId]));
+  if(!r||r.visualCrmReceiptId!==receipt||r.visualRunId!==j.runId||r.visualAssignNodeId!==c.assignNodeId||r.visualFollowUpNodeId!==c.followUpNodeId||!['created_assigned','created_unassigned','existing_lead'].includes(r.result))return false;
+ }
+ return true;
+}
+const currentAttemptBound=async(db:Firestore,tx:Transaction,current:Awaited<ReturnType<typeof activeGraph>>,j:Row,q?:Row,m?:Row)=>!!current&&(j.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE?!!current.customerProof&&customerBound(current.head,j)&&await customerAttemptProven(db,tx,j,q,m):current.head.ownerChallengeId===j.ownerChallengeId&&current.head.providerProofDigest===j.ownerProofDigest&&await ownerAttemptProven(db,tx,j,q,m));
+const durableAttemptProven=(db:Firestore,tx:Transaction,j:Row)=>j.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE?customerAttemptProven(db,tx,j):ownerAttemptProven(db,tx,j);
 async function reserveCore(db:Firestore,id:string,scope:Scope,now:number,allowMedia=false,ownerAuth?:PrivateOwnerAuthReader){
  if(!hex(id)||!scopeOk(scope)||!pos(now))return null;
  const ref=db.doc(jobPath(id));
@@ -193,14 +245,14 @@ async function reserveCore(db:Firestore,id:string,scope:Scope,now:number,allowMe
   if(step?.outbound?.checkoutQuoteConfig){const r=q?.addressReview,proof=q?.sourceEvidence;
    try{const prepared=r&&proof?.kind==='address_form'&&await prepareVisualCheckoutReview(db,tx,{run:r,waId:j.waId,eventId:j.messageId,eventAtMs:j.eventAtMs,expiresAtMs:j.expiresAtMs,now,address:r.address,addressDigest:proof.addressDigest,config:step.outbound.checkoutQuoteConfig,productPrice:current?.productPrice});if(!prepared||checkoutDigest(prepared.addressReview)!==checkoutDigest(r))quoteSame=false;else step={...step,outbound:{...step.outbound,body:prepared.body,buttons:prepared.buttons,quoteReview:prepared.quoteReview}};}catch{quoteSame=false;}
   }
-  let good=quoteSame&&!!current&&(!ownerAuth||current.head.ownerChallengeId===j.ownerChallengeId&&current.head.providerProofDigest===j.ownerProofDigest&&await ownerAttemptProven(db,tx,j,q,m))&&(current.capability!==VISUAL_VIDEO_RUNTIME_CAPABILITY||allowMedia)&&current.head.workflowId===j.workflowId&&current.head.version===j.version&&current.head.epoch===j.epoch&&current.head.digest===j.digest&&current.head.runtimeDigest===j.runtimeDigest&&current.head.recipientHash===hash(j.waId)&&
+  let good=quoteSame&&!!current&&(!ownerAuth||await currentAttemptBound(db,tx,current,j,q,m))&&(current.capability!==VISUAL_VIDEO_RUNTIME_CAPABILITY||allowMedia)&&current.head.workflowId===j.workflowId&&current.head.version===j.version&&current.head.epoch===j.epoch&&current.head.digest===j.digest&&current.head.runtimeDigest===j.runtimeDigest&&(current.customerProof||current.head.recipientHash===hash(j.waId))&&
     now>=j.eventAtMs&&now-j.eventAtMs<DAY&&automationRevisionAllowed(control,j.controlRevision,j.eventAtMs)&&!stopRows.some(x=>x.exists)&&
     !!c&&c.state==='awaiting_send'&&c.pendingJobId===id&&c.runId===j.runId&&c.lastInboundId===j.messageId&&c.hops===j.ordinal&&c.controlRevision===j.controlRevision&&c.runtimeDigest===j.runtimeDigest&&
     q?.source==='signed_whatsapp_webhook'&&q.mode===VISUAL_ADAPTER_MODE&&q.state==='queued'&&q.jobId===id&&q.runId===j.runId&&q.messageId===j.messageId&&q.conversationId===j.conversationId&&digest(q.entry)===digest(j.entry)&&q.payloadDigest===j.payloadDigest&&q.runtimeDigest===j.runtimeDigest&&q.eventAtMs===j.eventAtMs&&q.waIdHash===hash(j.waId)&&same(q.scope,scope)&&
     m?.visualWorkflowClaimId===j.messageId&&(!current.ownerVerified||m.visualOwnerPilotEvidenceId===j.messageId)&&m.direction==='inbound'&&m.waId===j.waId&&m.phoneNumberId===scope.phoneNumberId&&wamid(m.wamid)&&hash(scope.phoneNumberId+':'+m.wamid)===j.messageId&&m.messageAt instanceof Timestamp&&m.messageAt.toMillis()===j.eventAtMs&&!m.adInquiryEvidenceId&&!m.ownerPaymentPilotEvidenceId&&!m.privateGraphPilotEvidenceId&&
-    cd?.waId===j.waId&&cd.phoneNumberId===scope.phoneNumberId&&(!cd.ctwaTracked||current.ownerVerified)&&cd.lastInboundAt instanceof Timestamp&&cd.lastInboundAt.toMillis()===j.eventAtMs&&
+    cd?.waId===j.waId&&cd.phoneNumberId===scope.phoneNumberId&&(!cd.ctwaTracked||current.ownerVerified||current.customerProof)&&cd.lastInboundAt instanceof Timestamp&&cd.lastInboundAt.toMillis()===j.eventAtMs&&
     !!step?.outbound&&digest(step)===digest(j.step)&&step.hops+j.baseHops===j.ordinal&&visualPayloadDigest(j.payload,j.choices,j.step,j.addressProof)===j.payloadDigest;
-  if(good&&j.entry.mode==='initial')good=q?.sourceEvidence?.kind==='text'&&m?.type==='text'&&typeof m.content?.text==='string'&&hash(m.content.text)===q.sourceEvidence.textDigest&&matchVisualText(current!.graph,m.content.text);
+  if(good&&j.entry.mode==='initial')good=current?.customerProof?!!current.intakePrefix&&exactCustomerInitialEvidence(q?.sourceEvidence,m):q?.sourceEvidence?.kind==='text'&&m?.type==='text'&&typeof m.content?.text==='string'&&hash(m.content.text)===q.sourceEvidence.textDigest&&matchVisualText(current!.graph,m.content.text);
   if(good&&j.entry.mode==='reply'){
    const proof=q?.sourceEvidence;
    if(proof?.kind==='address_form'){
@@ -215,15 +267,24 @@ async function reserveCore(db:Firestore,id:string,scope:Scope,now:number,allowMe
   if(!good){logTransition(db,tx,j,'held','signed_context_changed');tx.update(ref,{state:'held',holdReason:'signed_context_changed',updatedAt:stamp()});if(c?.pendingJobId===id)tx.update(db.doc(sessionPath(j.conversationId)),{state:'held',holdReason:'signed_context_changed',updatedAt:stamp()});return null;}
   const attemptId=randomBytes(32).toString('hex'),ar=db.doc(attemptPath(attemptId));if((await tx.get(ar)).exists)return null;
   const runtimeFields=j.runtimeDigest?{runtimeDigest:j.runtimeDigest}:{};
+  let crmFields:Row={};
+  if(current?.customerProof&&j.entry.mode==='initial'){
+   const prefix=current.intakePrefix; if(!prefix||j.crmIntake?.assignNodeId!==prefix.assignNodeId||j.crmIntake?.followUpNodeId!==prefix.followUpNodeId||j.crmIntake?.actorUid!==current.customerProof.activatedBy)return null;
+   // Validate every later reservation shape before the CRM adapter starts writes.
+   if(j.step?.outbound?.videoBinding?!makeMediaReservation(j,attemptId):!makeSealed(j,attemptId))return null;
+   const crm=await executeVisualCrmNodesInTransaction(db,tx,{workflowId:j.workflowId,version:j.version,epoch:j.epoch,runId:j.runId,assignNodeId:prefix.assignNodeId,followUpNodeId:prefix.followUpNodeId,conversationId:j.conversationId,messageId:j.messageId,waId:j.waId,phoneNumberId:scope.phoneNumberId,actorUid:current.customerProof.activatedBy,eventAtMs:j.eventAtMs,followUpMinutes:60});
+   if(!['created_assigned','created_unassigned','existing_lead'].includes(crm.result)){logTransition(db,tx,j,'held','crm_internal_held');tx.update(ref,{state:'held',holdReason:'crm_internal_held',updatedAt:stamp()});tx.update(db.doc(sessionPath(j.conversationId)),{state:'held',holdReason:'crm_internal_held',updatedAt:stamp()});return null;}
+   crmFields={crmIntakeCompleted:true,crmIntakeOutcome:crm.result};
+  }
   if(j.step?.outbound?.videoBinding){
    const a=makeMediaReservation(j,attemptId);if(!a)return null;const mediaReservationSeal=mediaSeal(a);
    tx.create(ar,{schema:2,mode:VISUAL_ADAPTER_MODE,attemptId,jobId:id,scope,waIdHash:hash(j.waId),conversationId:j.conversationId,payloadDigest:a.payloadDigest,...runtimeFields,mediaBindingDigest:a.mediaBindingDigest,mediaReservationSeal,reservedAtMs:now,state:'media_reserved',createdAt:stamp()});
-   logTransition(db,tx,j,'send_reserved',null);tx.update(ref,{state:'media_reserved',attemptId,mediaBindingDigest:a.mediaBindingDigest,mediaReservationSeal,reservedAtMs:now,updatedAt:stamp()});return a;
+   logTransition(db,tx,j,'send_reserved',null);tx.update(ref,{...crmFields,state:'media_reserved',attemptId,mediaBindingDigest:a.mediaBindingDigest,mediaReservationSeal,reservedAtMs:now,updatedAt:stamp()});return a;
   }
   const a=makeSealed(j,attemptId);if(!a)return null;
   const reservationSeal=seal(a);
   tx.create(ar,{schema:2,mode:VISUAL_ADAPTER_MODE,attemptId,jobId:id,scope,waIdHash:hash(j.waId),conversationId:j.conversationId,payloadDigest:a.payloadDigest,...runtimeFields,sendPayloadDigest:a.sendPayloadDigest,reservationSeal,reservedAtMs:now,state:'reserved',createdAt:stamp()});
-  logTransition(db,tx,j,'send_reserved',null);tx.update(ref,{state:'send_reserved',attemptId,sendPayloadDigest:a.sendPayloadDigest,reservationSeal,reservedAtMs:now,updatedAt:stamp()});return a;
+  logTransition(db,tx,j,'send_reserved',null);tx.update(ref,{...crmFields,state:'send_reserved',attemptId,sendPayloadDigest:a.sendPayloadDigest,reservationSeal,reservedAtMs:now,updatedAt:stamp()});return a;
  });
 }
 /** Separate media reservation seal: no provider ID or final message digest until upload returns. */
@@ -238,7 +299,7 @@ function mediaMatches(a:SealedVisualMediaReservation,j:Row,p:Row|undefined){
 async function mediaControl(db:Firestore,tx:Transaction,j:Row,a:SealedVisualMediaReservation,now:number,ownerAuth?:PrivateOwnerAuthReader){
  const sr=db.doc(sessionPath(j.conversationId)),[sess,conv,record,claim,inbound,...stopRows]=await Promise.all([tx.get(sr),tx.get(db.doc(conversationPath(j.conversationId))),tx.get(db.doc('whatsappMedia/'+a.mediaBinding.id)),tx.get(db.doc(claimPath(j.messageId))),tx.get(db.doc(conversationPath(j.conversationId)+'/messages/'+j.messageId)),...stops(j.conversationId).map(z=>tx.get(db.doc(z)))]),c=sess.data(),cd=conv.data(),current=await activeGraph(db,tx,a.scope,now,ownerAuth,j.waId),control=await readAutomationControl(db,tx,j.conversationId);
  const q=claim.data(),m=inbound.data();
- const allowed=(!ownerAuth||current?.head.ownerChallengeId===j.ownerChallengeId&&current?.head.providerProofDigest===j.ownerProofDigest&&await ownerAttemptProven(db,tx,j,q,m))&&q?.source==='signed_whatsapp_webhook'&&q.jobId===j.jobId&&q.messageId===j.messageId&&q.runtimeDigest===j.runtimeDigest&&q.payloadDigest===j.payloadDigest&&q.state==='queued'&&!!m&&m.visualWorkflowClaimId===j.messageId&&(!ownerAuth||m.visualOwnerPilotEvidenceId===j.messageId)&&m.direction==='inbound'&&m.waId===j.waId&&m.phoneNumberId===a.scope.phoneNumberId&&wamid(m.wamid)&&hash(a.scope.phoneNumberId+':'+m.wamid)===j.messageId&&m.messageAt instanceof Timestamp&&m.messageAt.toMillis()===j.eventAtMs&&!!current&&[VISUAL_VIDEO_RUNTIME_CAPABILITY,VISUAL_ADDRESS_RUNTIME_CAPABILITY,VISUAL_CHECKOUT_RUNTIME_CAPABILITY].includes(current.capability)&&current.head.workflowId===j.workflowId&&current.head.version===j.version&&current.head.epoch===j.epoch&&current.head.digest===j.digest&&current.head.runtimeDigest===j.runtimeDigest&&current.videoAssets.some(v=>v.nodeId===j.nodeId&&workflowVideoDigest(v.binding)===a.mediaBindingDigest)&&!!c&&c.pendingJobId===j.jobId&&c.state==='awaiting_send'&&c.lastInboundId===j.messageId&&c.runtimeDigest===j.runtimeDigest&&cd?.lastInboundAt instanceof Timestamp&&cd.lastInboundAt.toMillis()===j.eventAtMs&&now>=j.eventAtMs&&now-j.eventAtMs<DAY&&now<j.expiresAtMs&&automationRevisionAllowed(control,j.controlRevision,j.eventAtMs)&&!stopRows.some(x=>x.exists)&&workflowVideoRecordStillMatches(record,a.mediaBinding);
+ const allowed=(!ownerAuth||await currentAttemptBound(db,tx,current,j,q,m))&&q?.source==='signed_whatsapp_webhook'&&q.jobId===j.jobId&&q.messageId===j.messageId&&q.runtimeDigest===j.runtimeDigest&&q.payloadDigest===j.payloadDigest&&q.state==='queued'&&!!m&&m.visualWorkflowClaimId===j.messageId&&(!ownerAuth||(j.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE?m.visualCustomerCheckoutEvidenceId===j.messageId:m.visualOwnerPilotEvidenceId===j.messageId))&&m.direction==='inbound'&&m.waId===j.waId&&m.phoneNumberId===a.scope.phoneNumberId&&wamid(m.wamid)&&hash(a.scope.phoneNumberId+':'+m.wamid)===j.messageId&&m.messageAt instanceof Timestamp&&m.messageAt.toMillis()===j.eventAtMs&&!!current&&[VISUAL_VIDEO_RUNTIME_CAPABILITY,VISUAL_ADDRESS_RUNTIME_CAPABILITY,VISUAL_CHECKOUT_RUNTIME_CAPABILITY].includes(current.capability)&&current.head.workflowId===j.workflowId&&current.head.version===j.version&&current.head.epoch===j.epoch&&current.head.digest===j.digest&&current.head.runtimeDigest===j.runtimeDigest&&current.videoAssets.some(v=>v.nodeId===j.nodeId&&workflowVideoDigest(v.binding)===a.mediaBindingDigest)&&!!c&&c.pendingJobId===j.jobId&&c.state==='awaiting_send'&&c.lastInboundId===j.messageId&&c.runtimeDigest===j.runtimeDigest&&cd?.lastInboundAt instanceof Timestamp&&cd.lastInboundAt.toMillis()===j.eventAtMs&&now>=j.eventAtMs&&now-j.eventAtMs<DAY&&now<j.expiresAtMs&&automationRevisionAllowed(control,j.controlRevision,j.eventAtMs)&&!stopRows.some(x=>x.exists)&&workflowVideoRecordStillMatches(record,a.mediaBinding);
  return {allowed,sr,c};
 }
 async function holdMedia(db:Firestore,a:SealedVisualMediaReservation,reason:string){
@@ -277,7 +338,7 @@ async function finalizeMediaMessage(db:Firestore,a:SealedVisualMediaReservation,
  * verified signed callback. A callback may settle an unknown but never retry it. */
 async function settleCore(db:Firestore,tx:Transaction,a:SealedVisualAttempt,j:Row,p:Row,outbound:unknown,now:number,source:'response'|'signed_callback',status:'sent'|'delivered'|'read'|'failed'='sent',providerAtMs=now,ownerAuth?:PrivateOwnerAuthReader){
  const ref=db.doc(jobPath(a.jobId)),ar=db.doc(attemptPath(a.attemptId));
- if(ownerAuth&&!await ownerAttemptProven(db,tx,j))return false;
+ if(ownerAuth&&!await durableAttemptProven(db,tx,j))return false;
  if(!attemptMatches(a,j,p)||!reviewedVisualAttempt(a)||j.providerAttemptStarted!==true||!pos(j.providerAttemptAtMs)||j.providerAttemptAtMs!==p.providerAttemptAtMs||now<j.providerAttemptAtMs)return false;
  const currentSeal=makeSealed(j,a.attemptId);
  if(!currentSeal||seal(currentSeal)!==seal(a)){
@@ -308,7 +369,7 @@ async function settleCore(db:Firestore,tx:Transaction,a:SealedVisualAttempt,j:Ro
  const acceptedAtMs=Math.max(providerAtMs,j.providerAttemptAtMs),binding:WaitIdentity|AddressFormWait={scope:a.scope,workflowId:j.workflowId,version:j.version,epoch:j.epoch,runId:j.runId,nodeId:j.nodeId,conversationId:j.conversationId,waIdHash:j.waIdHash,jobId:a.jobId,outboundWamid:outbound,acceptedAtMs,...(j.addressProof?j.addressProof:{choices:j.choices})};
  const quoteReview=j.step.outbound.quoteReview?bindVisualCheckoutQuote(j.step.outbound.quoteReview,j.choices):undefined;
  if(j.step.outbound.quoteReview&&!quoteReview)return hold('quote_binding_invalid');
- tx.create(br,{...binding,...(quoteReview?{quoteReview}:{}),...((quoteReview||j.addressProof&&canWait&&current?.capability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY)&&hex(j.ownerChallengeId)&&hex(j.ownerProofDigest)?{ownerChallengeId:j.ownerChallengeId,ownerProofDigest:j.ownerProofDigest}:{}),...(a.runtimeDigest?{runtimeDigest:a.runtimeDigest}:{}),schema:2,mode:VISUAL_ADAPTER_MODE,attemptId:a.attemptId,payloadDigest:a.payloadDigest,sendPayloadDigest:a.sendPayloadDigest,createdAt:stamp()});
+ tx.create(br,{...binding,...(j.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE?{executionScope:j.executionScope,customerActivationProofDigest:j.customerActivationProofDigest}:{}),...(quoteReview?{quoteReview}:{}),...((quoteReview||j.addressProof&&canWait&&current?.capability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY)&&hex(j.ownerChallengeId)&&hex(j.ownerProofDigest)?{ownerChallengeId:j.ownerChallengeId,ownerProofDigest:j.ownerProofDigest}:{}),...(a.runtimeDigest?{runtimeDigest:a.runtimeDigest}:{}),schema:2,mode:VISUAL_ADAPTER_MODE,attemptId:a.attemptId,payloadDigest:a.payloadDigest,sendPayloadDigest:a.sendPayloadDigest,createdAt:stamp()});
  const isButtons=j.step.outbound.action==='buttons',isForm=j.step.outbound.action==='address',waits=isButtons||isForm,content=isForm?{type:'interactive',text:j.step.outbound.body,nativeForm:true}:isButtons?{type:'interactive',text:j.step.outbound.body,interactiveButtons:j.payload.interactive.action.buttons.map((z:Row)=>({id:z.reply.id,title:z.reply.title})),...(a.providerMediaId?{interactiveHeaderType:'video'}:{})}:{type:'text',text:j.step.outbound.body};
  tx.create(mr,{wamid:outbound,direction:'outbound',type:waits?'interactive':'text',content,status,phoneNumberId:a.scope.phoneNumberId,waId:j.waId,messageAt:Timestamp.fromMillis(acceptedAtMs),visualWorkflowJobId:a.jobId,visualWorkflowAttemptId:a.attemptId,createdAt:stamp()});
  if(!(cd?.lastMessageAt instanceof Timestamp)||cd.lastMessageAt.toMillis()<=acceptedAtMs)tx.update(db.doc(path),{lastMessageAt:Timestamp.fromMillis(acceptedAtMs),lastMessagePreview:j.step.outbound.body.slice(0,180),lastMessageDirection:'outbound',updatedAt:stamp()});
@@ -341,7 +402,7 @@ async function preflightCore(db:Firestore,a:SealedVisualAttempt,now:number,owner
   if(j.step?.outbound?.checkoutQuoteConfig){const q=claim.data(),r=q?.addressReview,proof=q?.sourceEvidence;
    try{const prepared=r&&proof?.kind==='address_form'&&await prepareVisualCheckoutReview(db,tx,{run:r,waId:j.waId,eventId:j.messageId,eventAtMs:j.eventAtMs,expiresAtMs:j.expiresAtMs,now,address:r.address,addressDigest:proof.addressDigest,config:j.step.outbound.checkoutQuoteConfig,productPrice:current?.productPrice});quoteStillCurrent=!!prepared&&checkoutDigest(prepared.addressReview)===checkoutDigest(r)&&checkoutDigest(prepared.quoteReview)===checkoutDigest(j.step.outbound.quoteReview)&&prepared.body===j.step.outbound.body;}catch{quoteStillCurrent=false;}
   }
-  const allowed=quoteStillCurrent&&(!ownerAuth||current?.head.ownerChallengeId===j.ownerChallengeId&&current?.head.providerProofDigest===j.ownerProofDigest&&await ownerAttemptProven(db,tx,j,claim.data(),inbound.data())&&inbound.get('visualOwnerPilotEvidenceId')===j.messageId&&inbound.get('visualWorkflowClaimId')===j.messageId&&inbound.get('automationSuppressed')!==true&&claim.get('source')==='signed_whatsapp_webhook'&&claim.get('state')==='queued'&&claim.get('jobId')===id&&claim.get('payloadDigest')===j.payloadDigest)&&!!current&&current.head.workflowId===j.workflowId&&current.head.version===j.version&&current.head.epoch===j.epoch&&current.head.digest===j.digest&&current.head.runtimeDigest===j.runtimeDigest&&c?.pendingJobId===id&&c.state==='awaiting_send'&&c.lastInboundId===j.messageId&&cd?.lastInboundAt instanceof Timestamp&&cd.lastInboundAt.toMillis()===j.eventAtMs&&now-j.eventAtMs<DAY&&now<j.expiresAtMs&&automationRevisionAllowed(control,j.controlRevision,j.eventAtMs)&&!stopRows.some(x=>x.exists);
+  const allowed=quoteStillCurrent&&(!ownerAuth||await currentAttemptBound(db,tx,current,j,claim.data(),inbound.data())&&inbound.get(j.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE?'visualCustomerCheckoutEvidenceId':'visualOwnerPilotEvidenceId')===j.messageId&&inbound.get('visualWorkflowClaimId')===j.messageId&&inbound.get('automationSuppressed')!==true&&claim.get('source')==='signed_whatsapp_webhook'&&claim.get('state')==='queued'&&claim.get('jobId')===id&&claim.get('payloadDigest')===j.payloadDigest)&&!!current&&current.head.workflowId===j.workflowId&&current.head.version===j.version&&current.head.epoch===j.epoch&&current.head.digest===j.digest&&current.head.runtimeDigest===j.runtimeDigest&&c?.pendingJobId===id&&c.state==='awaiting_send'&&c.lastInboundId===j.messageId&&cd?.lastInboundAt instanceof Timestamp&&cd.lastInboundAt.toMillis()===j.eventAtMs&&now-j.eventAtMs<DAY&&now<j.expiresAtMs&&automationRevisionAllowed(control,j.controlRevision,j.eventAtMs)&&!stopRows.some(x=>x.exists);
   if(!allowed){logTransition(db,tx,j,'held','send_time_control_changed');tx.update(ref,{state:'held',holdReason:'send_time_control_changed',updatedAt:stamp()});tx.update(ar,{state:'held',updatedAt:stamp()});if(c?.pendingJobId===id)tx.update(sr,{state:'held',holdReason:'send_time_control_changed',waiting:null,updatedAt:stamp()});return false;}
   logTransition(db,tx,j,'sending',null,{attempt:true});tx.update(ref,{providerAttemptStarted:true,providerAttemptAtMs:now,updatedAt:stamp()});tx.update(ar,{state:'sending',providerAttemptAtMs:now,updatedAt:stamp()});return true;
  });
@@ -354,15 +415,15 @@ type MediaDispatch={reader?:VideoObjectReader;upload:(binding:WorkflowVideoBindi
  * Availability is hard OFF outside the exact isolated registered transport.
  * No generic provider use and no second queue. */
 type CheckoutProvider=Parameters<typeof rehearseVisualCheckoutPipeline>[2];
-export async function dispatchVisualCheckoutJob(db:Firestore,id:string,scope:Scope,provider?:CheckoutProvider,clock:()=>number=Date.now){
- if(!visualCheckoutRuntimeAvailable(db)||!hex(id)||!scopeOk(scope))return false;
+export async function dispatchVisualCheckoutJob(db:Firestore,id:string,scope:Scope,provider?:CheckoutProvider,clock:()=>number=Date.now,keyId?:string){
+ if((!visualCheckoutRuntimeAvailable(db)&&!visualCheckoutCustomerRuntimeAvailable(db))||!hex(id)||!scopeOk(scope))return false;
  const auth=registeredOwnerAuth();if(!auth)return false;const ref=db.doc(jobPath(id));
  const preflight=async(tx:Transaction,now:number)=>{
   const j=(await tx.get(ref)).data();if(!j||j.schema!==2||j.mode!==VISUAL_ADAPTER_MODE||j.internalCapability!==VISUAL_CHECKOUT_RUNTIME_CAPABILITY||j.state!=='queued'||j.jobId!==id||!same(j.scope,scope)||!hex(j.conversationId)||!wa(j.waId)||!hex(j.messageId)||!validVisualCheckoutConfirmation(j.checkoutConfirmation))return null;
    const current=await activeGraph(db,tx,scope,now,auth,j.waId),sessionRef=db.doc(sessionPath(j.conversationId)),session=(await tx.get(sessionRef)).data();
-   if(!current||current.capability!==VISUAL_CHECKOUT_RUNTIME_CAPABILITY||!current.ownerVerified||!session||session.state!=='awaiting_checkout'||session.pendingJobId!==id||session.lastInboundId!==j.messageId||session.controlRevision!==j.controlRevision||session.runtimeDigest!==j.runtimeDigest||session.hops!==j.ordinal||current.head.digest!==j.digest||current.head.runtimeDigest!==j.runtimeDigest||current.head.epoch!==j.epoch||current.head.workflowId!==j.workflowId||current.head.version!==j.version)return null;
+   if(!current||current.capability!==VISUAL_CHECKOUT_RUNTIME_CAPABILITY||(current.customerProof?(!keyId||hash('owner-inr1-key-v1:'+keyId)!==current.customerProof.keyBindingDigest):!current.ownerVerified)||!session||session.state!=='awaiting_checkout'||session.pendingJobId!==id||session.lastInboundId!==j.messageId||session.controlRevision!==j.controlRevision||session.runtimeDigest!==j.runtimeDigest||session.hops!==j.ordinal||current.head.digest!==j.digest||current.head.runtimeDigest!==j.runtimeDigest||current.head.epoch!==j.epoch||current.head.workflowId!==j.workflowId||current.head.version!==j.version)return null;
    const step=planVisualSegment(current.graph,j.entry,{windowOpen:now-j.eventAtMs<DAY,sessionHops:j.baseHops,startedAtMs:j.startedAtMs,expiresAtMs:j.expiresAtMs,now},current),c=j.checkoutConfirmation as VisualCheckoutConfirmation;
-   if(!step?.checkoutCommit||step.outbound||digest(step)!==digest(j.step)||step.checkoutCommit.nodeId!==j.nodeId||step.hops+j.baseHops!==j.ordinal||visualJobId(j as Identity,j.messageId,j.ordinal)!==id||c.messageId!==j.messageId||c.eventAtMs!==j.eventAtMs||c.controlRevision!==j.controlRevision||c.graphDigest!==j.digest||c.runtimeDigest!==j.runtimeDigest||c.workflowId!==j.workflowId||c.version!==j.version||c.epoch!==j.epoch||c.runId!==j.runId||c.conversationId!==j.conversationId||c.waId!==j.waId||!same(c.scope,scope)||digest(['visual-checkout-confirm-v1',c,step.checkoutCommit])!==j.payloadDigest||!await ownerAttemptProven(db,tx,j))return null;
+   if(!step?.checkoutCommit||step.outbound||digest(step)!==digest(j.step)||step.checkoutCommit.nodeId!==j.nodeId||step.hops+j.baseHops!==j.ordinal||visualJobId(j as Identity,j.messageId,j.ordinal)!==id||c.messageId!==j.messageId||c.eventAtMs!==j.eventAtMs||c.controlRevision!==j.controlRevision||c.graphDigest!==j.digest||c.runtimeDigest!==j.runtimeDigest||c.workflowId!==j.workflowId||c.version!==j.version||c.epoch!==j.epoch||c.runId!==j.runId||c.conversationId!==j.conversationId||c.waId!==j.waId||!same(c.scope,scope)||digest(['visual-checkout-confirm-v1',c,step.checkoutCommit])!==j.payloadDigest||!await durableAttemptProven(db,tx,j))return null;
   return {j,sessionRef,step,c};
  };
  let reserved:{reference:string;state:string}|null=null;
@@ -398,7 +459,7 @@ export async function dispatchVisualCheckoutJob(db:Firestore,id:string,scope:Sco
   });
  }catch{reserved=null;}
  if(reserved&&provider){
-  let result:string;try{result=await rehearseVisualCheckoutPipeline(db,reserved.reference,provider,auth,clock);}catch{result='held';}
+  let result:string;try{result=await rehearseVisualCheckoutPipeline(db,reserved.reference,provider,auth,clock,keyId);}catch{result='held';}
   await db.runTransaction(async tx=>{const j=(await tx.get(ref)).data();if(!j||j.state!=='queued'||j.checkoutReference!==reserved!.reference)return;const sr=db.doc(sessionPath(j.conversationId)),s=(await tx.get(sr)).data();
    const completed=result==='sent',state=completed?'completed':'held',reason=completed?'payment_link_sent':['create_unknown','send_unknown'].includes(result)?result:'checkout_review_required';
    tx.update(ref,{state,checkoutOutcome:reason,updatedAt:stamp()});if(s?.pendingJobId===id)tx.update(sr,{state:completed?'ended':'held',pendingJobId:null,waiting:null,updatedAt:stamp()});logTransition(db,tx,j,completed?'ended':'held',reason);
@@ -412,7 +473,7 @@ export async function dispatchVisualCheckoutJob(db:Firestore,id:string,scope:Sco
  return false;
 }
 export async function dispatchVisualSignedReply(db:Firestore,id:string,scope:Scope,sender:(a:SealedVisualAttempt)=>Promise<string>,clock:()=>number=Date.now,media?:MediaDispatch,address?:AddressDispatch){
- if(!VISUAL_OWNER_PILOT_RELEASE_ENABLED)return false;const auth=registeredOwnerAuth();if(!auth)return false;
+ if(!VISUAL_OWNER_PILOT_RELEASE_ENABLED&&!visualCheckoutCustomerRuntimeAvailable(db))return false;const auth=registeredOwnerAuth();if(!auth)return false;
  return dispatchCore(db,id,scope,sender,clock,media,auth,address);
 }
 async function dispatchCore(db:Firestore,id:string,scope:Scope,sender:(a:SealedVisualAttempt)=>Promise<string>,clock:()=>number,media?:MediaDispatch,ownerAuth?:PrivateOwnerAuthReader,address?:AddressDispatch){
@@ -449,7 +510,7 @@ async function reconcileCore(db:Firestore,tx:Transaction,accountId:unknown,line:
  return settleCore(db,tx,a,j,p,w,now,'signed_callback',state,at,ownerAuth);
 }
 export async function captureVisualSignedProviderStatus(db:Firestore,tx:Transaction,accountId:unknown,line:string,status:Row,now:number=Date.now()){
- if(!VISUAL_OWNER_PILOT_RELEASE_ENABLED)return false;const auth=registeredOwnerAuth();if(!auth)return false;
+ if(!VISUAL_OWNER_PILOT_RELEASE_ENABLED&&!visualCheckoutCustomerRuntimeAvailable(db))return false;const auth=registeredOwnerAuth();if(!auth)return false;
  return reconcileCore(db,tx,accountId,line,status,now,auth);
 }
 /** Exact isolated emulator entry; no dependency injection into production.

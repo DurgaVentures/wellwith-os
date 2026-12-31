@@ -16,6 +16,7 @@ import {reviewOwnerWorkflowVideo,workflowVideoDigest,workflowVideoRecordStillMat
 export const VISUAL_RUNTIME_LIMITS=Object.freeze({nodes:32,edges:80,hopsPerSignedEvent:8,hopsPerSession:32,sessionAgeSeconds:86400,outboundPerSignedEvent:1});
 export const VISUAL_RUNTIME_CAPABILITY='visual_text_buttons_v1';
 export const VISUAL_VIDEO_RUNTIME_CAPABILITY='visual_text_buttons_mp4_v2';
+import {readVisualCheckoutIntakePrefix} from './visualCheckoutIntakePrefix.js';
 import {checkoutProductId,validProductBody,parseProductPricePin,pinVisualCheckoutProduct,sameProductPricePin,type ProductPricePin} from './visualCheckoutProductPrice.js';
 import {visualCheckoutConfigurationReviewAvailable} from './visualCheckoutConfigurationReview.js';
 import {CHECKOUT_QUOTE_KIND,CHECKOUT_CONFIRM_KIND} from './automationCheckoutModel.js';
@@ -38,6 +39,7 @@ export function reviewVisualRuntime(input:unknown,capability:unknown=VISUAL_RUNT
  // Authoring permits cycles only through a fresh interactive reply boundary.
  const issues=validateGraph(graph).map(x=>x.startsWith('Cycle without a fresh interactive reply: ')?x.replace('Cycle without a fresh interactive reply:', 'Automatic cycle at'):x);
  const byId=new Map(graph.nodes.map(n=>[n.id,n]));
+ const checkoutCrmPrefix=capability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY?readVisualCheckoutIntakePrefix(graph):null;
  const videoNodes=graph.nodes.filter(n=>n.data.kind==='whatsapp.interactive'&&(n.data.config as any).header?.kind==='video');
  if(capability===VISUAL_VIDEO_RUNTIME_CAPABILITY&&(videoNodes.length<1||videoNodes.length>MAX_VIDEO_NODES))issues.push('MP4 capability requires one to four video header nodes.');
  if(capability===VISUAL_ADDRESS_RUNTIME_CAPABILITY&&(graph.nodes.filter(n=>n.data.kind===ADDRESS_FLOW_KIND).length!==1||videoNodes.length>MAX_VIDEO_NODES))issues.push('Address capability requires exactly one delivery address form and at most four saved MP4 headers.');
@@ -72,6 +74,7 @@ export function reviewVisualRuntime(input:unknown,capability:unknown=VISUAL_RUNT
     if(!['conversation.windowOpen','reply.choice'].includes(c.field)||c.op!=='eq'||(c.field==='reply.choice'&&!text(c.value)))
       issues.push(n.id+': unsupported runtime condition.');
     break;
+   case 'crm.assign':case 'crm.create_follow_up':if(!checkoutCrmPrefix||![checkoutCrmPrefix.assignNodeId,checkoutCrmPrefix.followUpNodeId].includes(n.id))issues.push(n.id+': only exact initial CRM assignment and 60-minute follow-up are supported in checkout.');break;
    case 'end':case 'handoff':break; // handoff is only a terminal stop, not staff assignment.
    default:issues.push(n.id+': action is authoring-only: '+n.data.kind);
   }

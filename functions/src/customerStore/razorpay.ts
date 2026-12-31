@@ -230,7 +230,7 @@ export const razorpayCustomerWebhook = onRequest(
     const eventId = String(req.get('x-razorpay-event-id') ?? '');
     const event = JSON.parse(raw.toString('utf8')) as Record<string, any>;
     const name = String(event.event ?? '');
-    if(isVisualCheckoutPaymentEvent(event)){const visual=await handleVisualCheckoutPaymentEvent(getFirestore(),event,raw,signature,webhookSecret.value(),eventId);res.status(visual==='provider_unavailable'?503:200).send(visual==='provider_unavailable'?'Try again':'OK');return;}
+    if(isVisualCheckoutPaymentEvent(event)){const visual=await handleVisualCheckoutPaymentEvent(getFirestore(),event,raw,signature,webhookSecret.value(),eventId,Date.now(),{keyId:keyId.value(),keySecret:keySecret.value(),fetcher:fetch});res.status(visual==='provider_unavailable'?503:200).send(visual==='provider_unavailable'?'Try again':'OK');return;}
     const ownerVerification=await handleOwnerVerificationEvent(event,raw,signature,webhookSecret.value(),eventId);
     if(ownerVerification!==null){res.status(ownerVerification==='provider_unavailable'?503:200).send(ownerVerification==='provider_unavailable'?'Try again':'OK');return;}
     const linkResult=await handleWhatsAppPaymentLinkEvent(event,raw,signature,webhookSecret.value(),eventId);
