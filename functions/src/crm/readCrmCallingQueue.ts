@@ -3,6 +3,7 @@ import {FieldPath,Timestamp,getFirestore,type Firestore,type QueryDocumentSnapsh
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
 import {CRM_OPEN_STAGES} from './crmTelecallingSchema.js';
+import {readCrmCheckoutPriorityQueue,readCrmPriorityLead} from './readCrmCheckoutPriorityQueue.js';
 const roles=new Set(['super_admin','owner','manager','marketing','telecaller','cashier']),PAGE=25,SCAN=100;
 type Tier='overdue'|'today'|'new';
 type Position={value:number|string;id:string;nanos?:number};
@@ -63,5 +64,8 @@ export async function readCrmCallingQueue(db:Firestore,uid:string,claim:string,t
 }
 export const readCrmCallingQueuePage=onCall({cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'},async request=>{
  const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in to CRM.');
- return readCrmCallingQueue(getFirestore(),uid,String(request.auth?.token?.role??''),request.data?.tier,request.data?.cursor);
+ const db=getFirestore(),role=String(request.auth?.token?.role??''),d=request.data??{};
+ if(d.action==='priorityQueue')return readCrmCheckoutPriorityQueue(db,uid,role,{scope:d.scope,filter:d.filter,cursor:d.cursor});
+ if(d.action==='priorityLead')return readCrmPriorityLead(db,uid,role,d.leadId);
+ return readCrmCallingQueue(db,uid,role,d.tier,d.cursor);
 });
