@@ -1,7 +1,8 @@
 /** Pure visual plan: a signed ingress can produce at most one outbound action.
  * No queue, provider, activation, CRM, order or payment side effects. */
-import {reviewVisualRuntime} from './automationWorkflowPublication.js';
+import {reviewVisualRuntime,VISUAL_RUNTIME_CAPABILITY} from './automationWorkflowPublication.js';
 import {visualBudgetAllows,type Choice} from './visualSignedReplyAdapter.js';
+import type {WorkflowVideoBinding} from './visualWorkflowVideoAsset.js';
 import type {WorkflowGraph,WorkflowNode} from './automationWorkflowModel.js';
 const normal=(s:string)=>s.normalize('NFKC').trim().toLocaleLowerCase('en-IN').replace(/\s+/gu,' ');
 const esc=(s:string)=>s.replace(/[.*+?^\$\{\}()|[\]\\]/g,'\\$&');
@@ -12,10 +13,10 @@ export function matchVisualText(graph:WorkflowGraph,text:unknown){
  if(['stop','unsubscribe','stop messages','stop invoices','stop all'].includes(n)||/^ww owner inr1 test\b/i.test(n)||/^ww_test_/i.test(n))return false;
  if(c.match==='any')return true;const v=normal(String(c.value??''));return !!v&&(c.match==='keyword'?word(n,v):c.match==='exact'&&n===v);
 }
-export type VisualStep={action:'text'|'buttons';nodeId:string;body:string;buttons:Choice[]};
+export type VisualStep={action:'text'|'buttons';nodeId:string;body:string;buttons:Choice[];videoBinding?:WorkflowVideoBinding};
 export type VisualPlan={hops:number;outbound:VisualStep|null;terminal:'end'|'handoff'|null;awaitingReply:boolean};
-export function planVisualSegment(input:unknown,entry:{mode:'initial'}|{mode:'reply';nodeId:string;sourceHandle:string},context:{windowOpen:boolean;sessionHops:number;startedAtMs:number;expiresAtMs:number;now:number}):VisualPlan|null{
- const review=reviewVisualRuntime(input);if(review.issues.length||!review.graph||context.windowOpen!==true)return null;const g=review.graph;
+export function planVisualSegment(input:unknown,entry:{mode:'initial'}|{mode:'reply';nodeId:string;sourceHandle:string},context:{windowOpen:boolean;sessionHops:number;startedAtMs:number;expiresAtMs:number;now:number},runtime?:{capability:string;videoAssets:readonly {nodeId:string;binding:WorkflowVideoBinding}[]}):VisualPlan|null{
+ const review=reviewVisualRuntime(input,runtime?.capability??VISUAL_RUNTIME_CAPABILITY);if(review.issues.length||!review.graph||context.windowOpen!==true)return null;const g=review.graph;
  const next=(n:WorkflowNode,h:string)=>g.nodes.find(v=>v.id===g.edges.find(e=>e.source===n.id&&e.sourceHandle===h)?.target);
  let node:WorkflowNode|undefined=g.nodes.find(n=>n.type==='trigger'),reply:string|null=null;
  if(entry.mode==='reply'){
@@ -34,7 +35,7 @@ export function planVisualSegment(input:unknown,entry:{mode:'initial'}|{mode:'re
   if(k==='whatsapp.interactive'||k==='whatsapp.reply_text'){
    if(outbound)return null;
    outbound={action:k==='whatsapp.interactive'?'buttons':'text',nodeId:node.id,body:c.body,buttons:k==='whatsapp.interactive'?c.buttons.map((x:Choice)=>({id:x.id,title:x.title})):[]};
-   if(k==='whatsapp.interactive'){awaitingReply=true;break;}node=next(node,'next');continue;
+   if(k==='whatsapp.interactive'){if(c.header?.kind==='video'){const binding=runtime?.videoAssets.find(a=>a.nodeId===node!.id)?.binding;if(!binding||binding.id!==c.header.mediaId)return null;outbound.videoBinding=binding;}awaitingReply=true;break;}node=next(node,'next');continue;
   }
   return null;
  }

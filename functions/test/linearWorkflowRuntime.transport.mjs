@@ -8,6 +8,8 @@ import {linearInboundClaimedByOther} from '../lib/whatsapp/linearWorkflowRuntime
 import {ORDER_ONLY_PERMISSION_TEXT} from '../lib/whatsapp/orderEnrollmentChallengePlan.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from '../lib/whatsapp/templateSync.js';
 import {VISUAL_SIGNED_PLANNING_ENABLED,VISUAL_SIGNED_DISPATCH_ENABLED,VISUAL_SIGNED_RECONCILIATION_ENABLED} from '../lib/whatsapp/visualSignedWorkflowRuntime.js';
+import {VISUAL_MEDIA_RUNTIME_ENABLED} from '../lib/whatsapp/visualRuntimeRelease.js';
+import {VISUAL_VIDEO_RUNTIME_CAPABILITY,readVisualRuntimeManifest} from '../lib/whatsapp/automationWorkflowPublication.js';
 import {buildVisualServicePayload} from '../lib/whatsapp/visualSignedReplyAdapter.js';
 import {VISUAL_CALLBACK_PREFIX} from '../lib/whatsapp/visualServiceReplyProvider.js';
 const project='demo-wa-linear-protected-transport';
@@ -68,6 +70,17 @@ try{
  // cannot queue a real send. No activation callable is committed in this test.
  const scope={accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:line},scopeId=hash(['linear-scope-v1',scope.accountId,line]),activation=db.doc('whatsappLinearWorkflowActivations/'+scopeId);
  const sendFresh=async(suffix,text='sea buckthorn')=>{const obj=JSON.parse(raw),m=obj.entry[0].changes[0].value.messages[0];m.id='wamid.synthetic_'+suffix;m.text.body=text;m.timestamp=String(Math.floor(Date.now()/1000));const body=JSON.stringify(obj),sig='sha256='+createHmac('sha256','synthetic-webhook-secret').update(body).digest('hex');const res=await fetch(url+'whatsappWebhook',{method:'POST',headers:{'Content-Type':'application/json','x-hub-signature-256':sig},body});assert.equal(res.status,200);return sha(line+':'+m.id);};
+ // A complete v2 configuration still cannot claim actual registered signed ingress.
+ assert.equal(VISUAL_MEDIA_RUNTIME_ENABLED,false);
+ const videoGraph=structuredClone(visualGraph);videoGraph.nodes[1].data={kind:'whatsapp.interactive',config:{body:'Synthetic video only',productId:'',header:{kind:'video',mediaId:'fixture-media'},buttons:[{id:'next',title:'Next'}]}};
+ videoGraph.edges[1].sourceHandle='button:next';
+ const pin={schema:1,scope:visualScope,id:'fixture-media',recordRevision:'a'.repeat(64),generation:'12345',sha256:'b'.repeat(64),mimeType:'video/mp4',size:28,name:'fixture.mp4'},videoAssets=[{nodeId:'r',binding:pin}],manifest=readVisualRuntimeManifest(videoGraph,VISUAL_VIDEO_RUNTIME_CAPABILITY,videoAssets,visualScope);assert.ok(manifest);
+ const videoDigest=hash(manifest.graph),runtimeDigest=manifest.runtimeDigest;
+ await visualRef.update({activeVersion:2,activationEpoch:2,publicationVersion:2,publishedDraftRevision:2,publishedDigest:videoDigest,publishedRuntimeDigest:runtimeDigest});
+ await visualRef.collection('versions').doc('published-2').set({schemaVersion:1,kind:'published_review',scopeKey:visualKey,publicationVersion:2,sourceDraftRevision:2,digest:videoDigest,runtimeDigest,graph:manifest.graph,videoAssets,createdBy:'owner-fixture',capability:VISUAL_VIDEO_RUNTIME_CAPABILITY,executionEnabled:false,publicationEnabled:false});
+ await db.doc('automationWorkflowRuntime/'+visualKey).update({version:2,epoch:2,digest:videoDigest,runtimeDigest});
+ const videoOff=await sendFresh('mp4_off');assert.equal((await db.doc('whatsappConversations/'+sha(line+':'+recipient)+'/messages/'+videoOff).get()).get('visualWorkflowClaimId'),undefined);
+ assert.equal((await db.collection('whatsappLinearWorkflowOutbox').limit(1).get()).empty,true);
  await activation.set({schema:1,enabled:true,mode:'single_verified_recipient',scope,recipientHash:sha(recipient)});
  const oldGate=await sendFresh('old_gate');assert.equal((await db.doc('whatsappLinearWorkflowEvidence/'+oldGate).get()).exists,false);
  // Existing generic greeting configuration is enabled only in isolated emulator;
@@ -117,5 +130,9 @@ try{
  const response=await fetch(url+'whatsappWebhook',{method:'POST',headers:{'Content-Type':'application/json','x-hub-signature-256':statusSig},body:statusBody});assert.equal(response.status,200);
  assert.equal((await qref.get()).get('state'),'send_unknown');assert.equal((await aref.get()).get('state'),'unknown');assert.equal((await db.doc('whatsappLinearWorkflowAccepted/'+sha(line+':'+w)).get()).exists,false);
  assert.equal((await db.doc('whatsappConversations/'+visualCid+'/messages/'+sha(line+':'+w)).get()).exists,false);
+ const videoQueue=db.doc('whatsappLinearWorkflowOutbox/'+sha('visual-video-off-queued'));
+ const videoStep={hops:2,outbound:{action:'buttons',nodeId:'r',body:'Synthetic video only',buttons:[{id:'next',title:'Next'}],videoBinding:pin},terminal:null,awaitingReply:true},videoBuilt=buildVisualServicePayload(recipient,videoStep.outbound.body,videoStep.outbound.buttons);
+ await videoQueue.set({schema:2,mode:'visual_graph_v1',state:'queued',scope:visualScope,jobId:videoQueue.id,waId:recipient,waIdHash:sha(recipient),conversationId:visualCid,workflowId:visualId,version:2,epoch:2,runtimeDigest,runId:visualRun,nodeId:'r',eventAtMs:at,controlRevision:0,step:videoStep,payload:videoBuilt.payload,choices:videoBuilt.choices,payloadDigest:hash([videoBuilt.payload,videoBuilt.choices,videoStep])});
+ await new Promise(resolve=>setTimeout(resolve,1000));assert.equal((await videoQueue.get()).get('state'),'queued');assert.equal((await videoQueue.get()).get('providerAttemptStarted'),undefined);assert.equal((await videoQueue.get()).get('mediaUploadStarted'),undefined);
  console.log('Registered linear configuration owner/denied/replay/stale, direct-rule deny and actual signed webhook with private activation absent/OFF transport PASS.');
 }finally{await deleteApp(app);}

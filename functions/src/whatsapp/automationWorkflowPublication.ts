@@ -1,25 +1,31 @@
 /** Offline publication foundation. Configuration review only; never imported by inbound or provider workers.
- * No transport, activation, scheduling, or customer access. Publication is an immutable
+ * No provider upload/send, activation, scheduling, or customer access. Publication is an immutable
  * review snapshot, not a runnable version. The future worker must enforce each limit again. */
 import {createHash} from 'node:crypto';
-import {FieldValue,type Firestore} from 'firebase-admin/firestore';
+import {FieldValue,type Firestore,type DocumentSnapshot} from 'firebase-admin/firestore';
 import {HttpsError} from 'firebase-functions/v2/https';
 import {parseGraph,validateGraph,type WorkflowGraph,type WorkflowNode} from './automationWorkflowModel.js';
+import {reviewOwnerWorkflowVideo,workflowVideoDigest,workflowVideoRecordStillMatches,type WorkflowVideoBinding,type VideoObjectReader} from './visualWorkflowVideoAsset.js';
 
 export const VISUAL_RUNTIME_LIMITS=Object.freeze({nodes:32,edges:80,hopsPerSignedEvent:8,hopsPerSession:32,sessionAgeSeconds:86400,outboundPerSignedEvent:1});
 export const VISUAL_RUNTIME_CAPABILITY='visual_text_buttons_v1';
+export const VISUAL_VIDEO_RUNTIME_CAPABILITY='visual_text_buttons_mp4_v2';
+const MAX_VIDEO_NODES=4;
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
 const text=(v:unknown):v is string=>typeof v==='string'&&!!v.trim()&&!v.includes('{{')&&!v.includes('}}');
 const boundary=(n:WorkflowNode)=>n.data.kind==='whatsapp.interactive';
 const outbound=(n:WorkflowNode)=>boundary(n)||n.data.kind==='whatsapp.reply_text';
 
-export function reviewVisualRuntime(input:unknown):{graph:WorkflowGraph|null;issues:string[];executionEnabled:false}{
+export function reviewVisualRuntime(input:unknown,capability:unknown=VISUAL_RUNTIME_CAPABILITY):{graph:WorkflowGraph|null;issues:string[];executionEnabled:false}{
  const graph=parseGraph(input);
+ if(![VISUAL_RUNTIME_CAPABILITY,VISUAL_VIDEO_RUNTIME_CAPABILITY].includes(capability as string))return {graph:null,issues:['Unknown runtime capability.'],executionEnabled:false};
  if(!graph)return {graph:null,issues:['Invalid workflow graph.'],executionEnabled:false};
  // Authoring permits cycles only through a fresh interactive reply boundary.
  const issues=validateGraph(graph).map(x=>x.startsWith('Cycle without a fresh interactive reply: ')?x.replace('Cycle without a fresh interactive reply:', 'Automatic cycle at'):x);
  const byId=new Map(graph.nodes.map(n=>[n.id,n]));
+ const videoNodes=graph.nodes.filter(n=>n.data.kind==='whatsapp.interactive'&&(n.data.config as any).header?.kind==='video');
+ if(capability===VISUAL_VIDEO_RUNTIME_CAPABILITY&&(videoNodes.length<1||videoNodes.length>MAX_VIDEO_NODES))issues.push('MP4 capability requires one to four video header nodes.');
  for(const n of graph.nodes){
   const c=n.data.config as any;
   switch(n.data.kind){
@@ -30,14 +36,15 @@ export function reviewVisualRuntime(input:unknown):{graph:WorkflowGraph|null;iss
     if(!text(c.body))issues.push(n.id+': only literal text is supported.');
     break;
    case 'whatsapp.interactive':
-    // Both authoring formats, if recognized by parseGraph. No media, list, product,
-    // header/footer or dynamic expansion yet; these remain authoring-only.
-    if(!text(c.body)||c.productId!==''||c.header?.kind!=='none'||c.header.mediaId!==''||
+    // Both authoring formats, if recognized by parseGraph. Only v2 permits a
+    // saved MP4 header. Lists, other headers, products, footer/variables are authoring-only.
+    const headerOk=c.header?.kind==='none'&&c.header.mediaId===''||capability===VISUAL_VIDEO_RUNTIME_CAPABILITY&&c.header?.kind==='video'&&typeof c.header.mediaId==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(c.header.mediaId)&&!/^__.*__$/.test(c.header.mediaId);
+    if(!text(c.body)||c.productId!==''||!headerOk||
        (c.format!==undefined&&(c.format!=='buttons'||c.footer!==''||c.header.text!==''||c.listButton!==''||c.sections.length!==0))||
        !Array.isArray(c.buttons)||c.buttons.length<1||c.buttons.length>3||
        c.buttons.some((b:any)=>!text(b.title))||
        new Set(c.buttons.map((b:any)=>b.title.trim().toLowerCase())).size!==c.buttons.length)
-      issues.push(n.id+': only literal text with one to three unique reply buttons is supported.');
+      issues.push(n.id+': only literal text with one to three unique reply buttons'+(capability===VISUAL_VIDEO_RUNTIME_CAPABILITY?' and a saved MP4 header':'')+' is supported.');
     break;
    case 'compare':
     if(!['conversation.windowOpen','reply.choice'].includes(c.field)||c.op!=='eq'||(c.field==='reply.choice'&&!text(c.value)))
@@ -68,70 +75,127 @@ export function reviewVisualRuntime(input:unknown):{graph:WorkflowGraph|null;iss
 }
 
 type Scope={accountId:string;phoneNumberId:string};
+export type VisualVideoPin={nodeId:string;binding:WorkflowVideoBinding};
+export type VisualRuntimeManifest={graph:WorkflowGraph;videoAssets:VisualVideoPin[];runtimeDigest:string};
+const videoNodes=(g:WorkflowGraph)=>g.nodes.filter(n=>n.data.kind==='whatsapp.interactive'&&(n.data.config as any).header?.kind==='video').sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+const capabilityFor=(g:WorkflowGraph)=>videoNodes(g).length?VISUAL_VIDEO_RUNTIME_CAPABILITY:VISUAL_RUNTIME_CAPABILITY;
+export function readVisualRuntimeManifest(input:unknown,capability:unknown,assets:unknown,scope:Scope):VisualRuntimeManifest|null{
+ try{
+  const review=reviewVisualRuntime(input,capability);
+  if(!review.graph||review.issues.length||scope?.accountId!=='1024692244044681'||!/^[1-9]\d{0,31}$/.test(scope.phoneNumberId))return null;
+  const graph=review.graph,graphDigest=hash(graph);
+  if(capability===VISUAL_RUNTIME_CAPABILITY)return assets===undefined?{graph,videoAssets:[],runtimeDigest:graphDigest}:null;
+  const nodes=videoNodes(graph);if(!Array.isArray(assets)||assets.length!==nodes.length)return null;
+  const pins:VisualVideoPin[]=assets.map((pin,i)=>{
+   const n=nodes[i];if(!pin||typeof pin!=='object'||Object.keys(pin).length!==2||pin.nodeId!==n.id||pin.binding?.id!==(n.data.config as any).header.mediaId||pin.binding?.scope?.accountId!==scope.accountId||pin.binding?.scope?.phoneNumberId!==scope.phoneNumberId)throw Error('Invalid asset manifest');
+   workflowVideoDigest(pin.binding);return {nodeId:pin.nodeId,binding:pin.binding};
+  });
+  return {graph,videoAssets:pins,runtimeDigest:hash([VISUAL_VIDEO_RUNTIME_CAPABILITY,graphDigest,...pins.map(p=>[p.nodeId,workflowVideoDigest(p.binding)])])};
+ }catch{return null;}
+}
+async function pinVideoNodes(db:Firestore,uid:string,role:string,scope:Scope,graph:WorkflowGraph,reader?:VideoObjectReader){
+ const pins:VisualVideoPin[]=[],known=new Map<string,WorkflowVideoBinding>();
+ for(const n of videoNodes(graph)){
+  const id=(n.data.config as any).header.mediaId as string;
+  let binding=known.get(id);if(!binding){binding=await reviewOwnerWorkflowVideo(db,uid,role,scope,id,reader);known.set(id,binding);}
+  pins.push({nodeId:n.id,binding});
+ }
+ return pins;
+}
 const held=(message:string)=>new HttpsError('failed-precondition',message);
 const denied=()=>new HttpsError('permission-denied','Verified owner required.');
 const invalid=()=>new HttpsError('invalid-argument','Invalid publication request.');
-type PublishRequest={workflowId:string;requestId:string;expectedRevision:number;expectedDigest:string;expectedPublicationVersion:number};
-/**
- * Configuration-only transaction helper. Requires exact authenticated server scope and role.
- * Never activates or creates queue records.
- */
-export async function publishVisualWorkflowReview(db:Firestore,uid:string,role:string,scope:Scope,input:PublishRequest){
+type PublishRequest={workflowId:string;requestId:string;expectedRevision:number;expectedDigest:string;expectedPublicationVersion:number;expectedRuntimeDigest?:string};
+const isHash=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const rootOff=(r:DocumentSnapshot,scope:Scope,scopeKey:string)=>r.exists&&r.get('scopeKey')===scopeKey&&r.get('scope.accountId')===scope.accountId&&r.get('scope.phoneNumberId')===scope.phoneNumberId&&r.get('activationState')==='off'&&r.get('activeVersion')===null&&Number.isSafeInteger(r.get('activationEpoch'))&&r.get('activationEpoch')>=0&&r.get('activationEpoch')<1000000&&r.get('archived')!==true&&r.get('deletionLocked')!==true;
+const draftExact=(r:DocumentSnapshot,d:DocumentSnapshot,scopeKey:string,revision:number,digest:string)=>r.get('draftRevision')===revision&&r.get('draftDigest')===digest&&d.exists&&d.get('kind')==='draft_snapshot'&&d.get('scopeKey')===scopeKey&&d.get('revision')===revision&&d.get('publicationEnabled')===false&&d.get('executionEnabled')===false&&d.get('digest')===digest&&hash(d.get('graph'))===digest&&hash(r.get('draftGraph'))===digest;
+const ownerCurrent=(a:DocumentSnapshot,role:string)=>a.get('status')==='active'&&a.get('role')===role;
+const scopeKeyFor=(scope:Scope)=>hash(['automation-authoring-v1',scope.accountId,scope.phoneNumberId]);
+function checkOwnerScope(uid:string,role:string,scope:Scope){
  if(!uid||uid.includes('/')||uid.length>128||!['owner','super_admin'].includes(role))throw denied();
- if(scope.accountId!=='1024692244044681'||!/^[1-9]\d{0,31}$/.test(scope.phoneNumberId))throw held('Account scope requires review.');
- if(!input||Object.keys(input).length!==5||!uuid(input.workflowId)||!uuid(input.requestId)||
+ if(scope?.accountId!=='1024692244044681'||!/^[1-9]\d{0,31}$/.test(scope.phoneNumberId))throw held('Account scope requires review.');
+}
+/** Configuration-only publish. Video bytes are reviewed outside Firestore txn;
+ * exact actor, current draft, asset record revision and publication CAS are
+ * rechecked inside the committing transaction. No provider upload or execution. */
+export async function publishVisualWorkflowReview(db:Firestore,uid:string,role:string,scope:Scope,input:PublishRequest,reader?:VideoObjectReader){
+ checkOwnerScope(uid,role,scope);
+ const v2=input?.expectedRuntimeDigest!==undefined,capability=v2?VISUAL_VIDEO_RUNTIME_CAPABILITY:VISUAL_RUNTIME_CAPABILITY;
+ if(!input||Object.keys(input).length!==(v2?6:5)||!uuid(input.workflowId)||!uuid(input.requestId)||
     !Number.isSafeInteger(input.expectedRevision)||input.expectedRevision<1||input.expectedRevision>999999||
-    !/^[0-9a-f]{64}$/.test(input.expectedDigest)||!Number.isSafeInteger(input.expectedPublicationVersion)||
+    !isHash(input.expectedDigest)||v2&&!isHash(input.expectedRuntimeDigest)||!Number.isSafeInteger(input.expectedPublicationVersion)||
     input.expectedPublicationVersion<0||input.expectedPublicationVersion>=999999)throw invalid();
- const scopeKey=hash(['automation-authoring-v1',scope.accountId,scope.phoneNumberId]);
- const ref=db.collection('automationWorkflows').doc(input.workflowId),actor=db.doc('users/'+uid);
+ const scopeKey=scopeKeyFor(scope),ref=db.collection('automationWorkflows').doc(input.workflowId),actor=db.doc('users/'+uid);
  const publicationNumber=input.expectedPublicationVersion+1;
- const version=ref.collection('versions').doc('published-'+publicationNumber);
- const draft=ref.collection('versions').doc('draft-'+input.expectedRevision);
- const receipt=ref.collection('receipts').doc(hash([uid,input.requestId]));
- const fingerprint=hash(['visual-publication-review-v1',scopeKey,input.workflowId,input.expectedRevision,input.expectedDigest,input.expectedPublicationVersion,VISUAL_RUNTIME_CAPABILITY]);
+ const version=ref.collection('versions').doc('published-'+publicationNumber),draft=ref.collection('versions').doc('draft-'+input.expectedRevision),receipt=ref.collection('receipts').doc(hash([uid,input.requestId]));
+ // Preserve exact historical v1 receipt fingerprint.
+ const fingerprint=hash(['visual-publication-review-v1',scopeKey,input.workflowId,input.expectedRevision,input.expectedDigest,input.expectedPublicationVersion,capability,...(v2?[input.expectedRuntimeDigest]:[])]);
+ const safeVersion=(p:DocumentSnapshot)=>{
+  if(!p.exists||p.get('kind')!=='published_review'||p.get('scopeKey')!==scopeKey||p.get('sourceDraftRevision')!==input.expectedRevision||p.get('publicationVersion')!==publicationNumber||p.get('digest')!==input.expectedDigest||p.get('capability')!==capability||p.get('executionEnabled')!==false||hash(p.get('graph'))!==input.expectedDigest)return false;
+  const manifest=readVisualRuntimeManifest(p.get('graph'),capability,p.get('videoAssets'),scope);
+  return !!manifest&&(v2?p.get('runtimeDigest')===input.expectedRuntimeDigest&&manifest.runtimeDigest===input.expectedRuntimeDigest:p.get('runtimeDigest')===undefined);
+ };
+ let pins:VisualVideoPin[]|undefined;
+ if(v2){
+  const pre=await db.runTransaction(async tx=>{
+   const [a,r,d,p,prior]=await Promise.all([tx.get(actor),tx.get(ref),tx.get(draft),tx.get(version),tx.get(receipt)]);
+   if(!ownerCurrent(a,role))throw denied();if(!rootOff(r,scope,scopeKey))throw held('Draft scope or runtime state changed.');
+   if(prior.exists){if(prior.get('fingerprint')!==fingerprint||!safeVersion(p))throw held('Publication receipt integrity needs review.');return null;}
+   if(p.exists||r.get('publishedDraftRevision')===input.expectedRevision||r.get('publicationVersion')!==input.expectedPublicationVersion||!draftExact(r,d,scopeKey,input.expectedRevision,input.expectedDigest))throw held('Draft changed or integrity needs review.');
+   const reviewed=reviewVisualRuntime(d.get('graph'),capability);if(!reviewed.graph||reviewed.issues.length||hash(reviewed.graph)!==input.expectedDigest)throw held('Runtime capability validation failed.');
+   return reviewed.graph;
+  });
+  if(pre){pins=await pinVideoNodes(db,uid,role,scope,pre,reader);const manifest=readVisualRuntimeManifest(pre,capability,pins,scope);if(!manifest||manifest.runtimeDigest!==input.expectedRuntimeDigest)throw held('MP4 review changed. Reopen the saved configuration.');}
+ }
  return db.runTransaction(async tx=>{
   const [a,r,d,p,prior]=await Promise.all([tx.get(actor),tx.get(ref),tx.get(draft),tx.get(version),tx.get(receipt)]);
-  if(a.get('status')!=='active'||a.get('role')!==role)throw denied();
-  if(!r.exists||r.get('scopeKey')!==scopeKey||r.get('scope.accountId')!==scope.accountId||r.get('scope.phoneNumberId')!==scope.phoneNumberId||
-     r.get('activationState')!=='off'||r.get('activeVersion')!==null||(!Number.isSafeInteger(r.get('activationEpoch'))||r.get('activationEpoch')<0||r.get('activationEpoch')>=1000000)||r.get('archived')===true||r.get('deletionLocked')===true)throw held('Draft scope or runtime state changed.');
-  const safeVersion=()=>p.exists&&p.get('kind')==='published_review'&&p.get('scopeKey')===scopeKey&&p.get('sourceDraftRevision')===input.expectedRevision&&p.get('publicationVersion')===publicationNumber&&p.get('digest')===input.expectedDigest&&p.get('capability')===VISUAL_RUNTIME_CAPABILITY&&p.get('executionEnabled')===false&&hash(p.get('graph'))===input.expectedDigest;
-  if(prior.exists){if(prior.get('fingerprint')!==fingerprint||!safeVersion())throw held('Publication receipt integrity needs review.');return {id:ref.id,draftRevision:input.expectedRevision,publicationVersion:publicationNumber,executionEnabled:false as const,replayed:true};}
-  if(p.exists||r.get('publishedDraftRevision')===input.expectedRevision||r.get('publicationVersion')!==input.expectedPublicationVersion||r.get('draftRevision')!==input.expectedRevision||r.get('draftDigest')!==input.expectedDigest||
-     !d.exists||d.get('kind')!=='draft_snapshot'||d.get('scopeKey')!==scopeKey||d.get('revision')!==input.expectedRevision||
-     d.get('publicationEnabled')!==false||d.get('executionEnabled')!==false||d.get('digest')!==input.expectedDigest||
-     hash(d.get('graph'))!==input.expectedDigest||hash(r.get('draftGraph'))!==input.expectedDigest)throw held('Draft changed or integrity needs review.');
-  const reviewed=reviewVisualRuntime(d.get('graph'));
-  if(!reviewed.graph||reviewed.issues.length||hash(reviewed.graph)!==input.expectedDigest)throw held('Runtime capability validation failed.');
+  if(!ownerCurrent(a,role))throw denied();
+  if(!rootOff(r,scope,scopeKey))throw held('Draft scope or runtime state changed.');
+  if(prior.exists){if(prior.get('fingerprint')!==fingerprint||!safeVersion(p))throw held('Publication receipt integrity needs review.');return {id:ref.id,draftRevision:input.expectedRevision,publicationVersion:publicationNumber,executionEnabled:false as const,replayed:true};}
+  if(p.exists||r.get('publishedDraftRevision')===input.expectedRevision||r.get('publicationVersion')!==input.expectedPublicationVersion||!draftExact(r,d,scopeKey,input.expectedRevision,input.expectedDigest))throw held('Draft changed or integrity needs review.');
+  const manifest=readVisualRuntimeManifest(d.get('graph'),capability,pins,scope);
+  if(!manifest||hash(manifest.graph)!==input.expectedDigest||v2&&manifest.runtimeDigest!==input.expectedRuntimeDigest)throw held('Runtime capability validation failed.');
+  for(const pin of manifest.videoAssets)if(!workflowVideoRecordStillMatches(await tx.get(db.doc('whatsappMedia/'+pin.binding.id)),pin.binding))throw held('MP4 reference changed. Reopen the saved configuration.');
   const stamp=FieldValue.serverTimestamp();
-  // Deliberately do not set activeVersion, activationEpoch or any active runtime pointer.
-  // No revision field here: legacy draft history orders only draft snapshot revisions.
   tx.create(version,{schemaVersion:1,kind:'published_review',scopeKey,sourceDraftRevision:input.expectedRevision,publicationVersion:publicationNumber,
-    graph:reviewed.graph,digest:input.expectedDigest,capability:VISUAL_RUNTIME_CAPABILITY,limits:VISUAL_RUNTIME_LIMITS,publicationEnabled:false,executionEnabled:false,createdAt:stamp,createdBy:uid});
-  tx.update(ref,{publicationVersion:publicationNumber,publishedDraftRevision:input.expectedRevision,publishedDigest:input.expectedDigest,updatedAt:stamp,updatedBy:uid});
+    graph:manifest.graph,digest:input.expectedDigest,capability,limits:VISUAL_RUNTIME_LIMITS,publicationEnabled:false,executionEnabled:false,createdAt:stamp,createdBy:uid,
+    ...(v2?{videoAssets:manifest.videoAssets,runtimeDigest:manifest.runtimeDigest}:{})});
+  const clearV2=!v2&&r.get('publishedRuntimeDigest')!==undefined;
+  tx.update(ref,{publicationVersion:publicationNumber,publishedDraftRevision:input.expectedRevision,publishedDigest:input.expectedDigest,updatedAt:stamp,updatedBy:uid,
+    ...(v2?{publishedRuntimeDigest:manifest.runtimeDigest}:clearV2?{publishedRuntimeDigest:FieldValue.delete()}:{} )});
   tx.create(receipt,{fingerprint,publicationVersion:publicationNumber,createdAt:stamp,actorUid:uid});
   return {id:ref.id,draftRevision:input.expectedRevision,publicationVersion:publicationNumber,executionEnabled:false as const,replayed:false};
  });
 }
 
-/** Read-only exact revision review; next explicit request must CAS the returned digest. */
-export async function reviewVisualWorkflowPublication(db:Firestore,uid:string,role:string,scope:Scope,workflowId:string,expectedRevision:number){
- if(!uid||uid.includes('/')||uid.length>128||!['owner','super_admin'].includes(role))throw denied();
- if(scope.accountId!=='1024692244044681'||!/^[1-9]\d{0,31}$/.test(scope.phoneNumberId))throw held('Account scope requires review.');
+/** Read-only exact revision review; v2 additionally resolves the private asset
+ * proof and returns only its aggregate digest. The next explicit publish CAS
+ * re-resolves every pin; no bytes or storage paths are exposed to the browser. */
+export async function reviewVisualWorkflowPublication(db:Firestore,uid:string,role:string,scope:Scope,workflowId:string,expectedRevision:number,reader?:VideoObjectReader){
+ checkOwnerScope(uid,role,scope);
  if(!uuid(workflowId)||!Number.isSafeInteger(expectedRevision)||expectedRevision<1||expectedRevision>999999)throw invalid();
- const scopeKey=hash(['automation-authoring-v1',scope.accountId,scope.phoneNumberId]),ref=db.collection('automationWorkflows').doc(workflowId);
- return db.runTransaction(async tx=>{
-  const [a,r,d]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(ref),tx.get(ref.collection('versions').doc('draft-'+expectedRevision))]);
-  if(a.get('status')!=='active'||a.get('role')!==role)throw denied();
+ const scopeKey=scopeKeyFor(scope),ref=db.collection('automationWorkflows').doc(workflowId),actor=db.doc('users/'+uid),draft=ref.collection('versions').doc('draft-'+expectedRevision);
+ const snapshot=async()=>db.runTransaction(async tx=>{
+  const [a,r,d]=await Promise.all([tx.get(actor),tx.get(ref),tx.get(draft)]);
+  if(!ownerCurrent(a,role))throw denied();
   const publicationVersion=r.get('publicationVersion'),digest=r.get('draftDigest');
-  if(!r.exists||r.get('scopeKey')!==scopeKey||r.get('scope.accountId')!==scope.accountId||r.get('scope.phoneNumberId')!==scope.phoneNumberId||
-     r.get('activationState')!=='off'||(!Number.isSafeInteger(r.get('activationEpoch'))||r.get('activationEpoch')<0||r.get('activationEpoch')>=1000000)||r.get('activeVersion')!==null||r.get('archived')===true||r.get('deletionLocked')===true||
-     r.get('draftRevision')!==expectedRevision||!Number.isSafeInteger(publicationVersion)||publicationVersion<0||publicationVersion>=999999||typeof digest!=='string'||!/^[0-9a-f]{64}$/.test(digest)||
-     !d.exists||d.get('kind')!=='draft_snapshot'||d.get('scopeKey')!==scopeKey||d.get('revision')!==expectedRevision||
-     d.get('executionEnabled')!==false||d.get('publicationEnabled')!==false||d.get('digest')!==digest||hash(d.get('graph'))!==digest||hash(r.get('draftGraph'))!==digest)
-      throw held('Draft scope, revision or integrity changed. Reopen it.');
-  const reviewed=reviewVisualRuntime(d.get('graph')),issues=[...reviewed.issues];
+  if(!rootOff(r,scope,scopeKey)||!Number.isSafeInteger(publicationVersion)||publicationVersion<0||publicationVersion>=999999||!isHash(digest)||!draftExact(r,d,scopeKey,expectedRevision,digest))throw held('Draft scope, revision or integrity changed. Reopen it.');
+  const g=parseGraph(d.get('graph')),capability=g?capabilityFor(g):VISUAL_RUNTIME_CAPABILITY;
+  const reviewed=reviewVisualRuntime(d.get('graph'),capability),issues=[...reviewed.issues];
   if(r.get('publishedDraftRevision')===expectedRevision)issues.push('This draft revision is already published.');
-  return {id:ref.id,draftRevision:expectedRevision,digest,publicationVersion,capability:VISUAL_RUNTIME_CAPABILITY,issues,executionEnabled:false as const};
+  return {graph:reviewed.graph,result:{id:ref.id,draftRevision:expectedRevision,digest,publicationVersion,capability,issues,executionEnabled:false as const}};
  });
+ const before=await snapshot(),result=before.result;
+ if(result.capability!==VISUAL_VIDEO_RUNTIME_CAPABILITY||!before.graph||result.issues.length)return result;
+ let pins:VisualVideoPin[];try{pins=await pinVideoNodes(db,uid,role,scope,before.graph,reader);}catch(e){if(e instanceof HttpsError&&e.code==='permission-denied')throw e;return {...result,issues:['Saved MP4 is unavailable or changed. Select a valid registered video.']};}
+ const manifest=readVisualRuntimeManifest(before.graph,result.capability,pins,scope);
+ if(!manifest)throw held('MP4 review integrity needs attention.');
+ // No write; ensure exact asset record remained current after byte reads.
+ await db.runTransaction(async tx=>{
+  const [a,r,d]=await Promise.all([tx.get(actor),tx.get(ref),tx.get(draft)]);
+  if(!ownerCurrent(a,role))throw denied();
+  if(!rootOff(r,scope,scopeKey)||!draftExact(r,d,scopeKey,expectedRevision,result.digest)||r.get('publicationVersion')!==result.publicationVersion||r.get('publishedDraftRevision')===expectedRevision)throw held('Draft changed. Reopen review.');
+  for(const p of pins)if(!workflowVideoRecordStillMatches(await tx.get(db.doc('whatsappMedia/'+p.binding.id)),p.binding))throw held('MP4 reference changed. Reopen review.');
+ });
+ return {...result,runtimeDigest:manifest.runtimeDigest};
 }

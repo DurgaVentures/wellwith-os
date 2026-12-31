@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {reviewVisualRuntime,VISUAL_RUNTIME_LIMITS} from '../lib/whatsapp/automationWorkflowPublication.js';
+import {reviewVisualRuntime,VISUAL_RUNTIME_LIMITS,readVisualRuntimeManifest,VISUAL_VIDEO_RUNTIME_CAPABILITY,VISUAL_RUNTIME_CAPABILITY} from '../lib/whatsapp/automationWorkflowPublication.js';
 const n=(id,type,kind,config={})=>({id,type,position:{x:0,y:0},data:{kind,config}});
 const e=(source,sourceHandle,target,id=source+sourceHandle.replace(':','_'))=>({id,source,sourceHandle,target,targetHandle:'in'});
 const trigger=n('start','trigger','whatsapp.inbound',{match:'any',value:''});
@@ -40,4 +40,18 @@ test('unconnected or duplicate ports denied',()=>{
 test('rich text-only buttons accepted; list and dynamic fields held',()=>{
  const g=safe();for(const node of g.nodes.filter(x=>x.data.kind==='whatsapp.interactive')){const c=node.data.config;node.data.config={format:'buttons',body:c.body,footer:'',productId:'',header:{kind:'none',text:'',mediaId:''},buttons:c.buttons,listButton:'',sections:[]};}
  assert.deepEqual(reviewVisualRuntime(g).issues,[]);g.nodes[1].data.config.footer='Footer';assert.match(reviewVisualRuntime(g).issues.join(' '),/literal text/);
+});
+
+test('v1 manifest remains graph-only; v2 permits exact saved MP4 headers with no other capabilities',()=>{
+ const scope={accountId:'1024692244044681',phoneNumberId:'1234'};
+ const old=safe(),v1=readVisualRuntimeManifest(old,VISUAL_RUNTIME_CAPABILITY,undefined,scope);assert.ok(v1);assert.deepEqual(v1.videoAssets,[]);assert.equal(readVisualRuntimeManifest(old,VISUAL_RUNTIME_CAPABILITY,[],scope),null);
+ const g=safe();g.nodes[1].data.config.header={kind:'video',mediaId:'saved-video'};
+ assert.match(reviewVisualRuntime(g).issues.join(' '),/literal text/);
+ assert.deepEqual(reviewVisualRuntime(g,VISUAL_VIDEO_RUNTIME_CAPABILITY).issues,[]);
+ const binding={schema:1,scope,id:'saved-video',recordRevision:'0'.repeat(64),generation:'12345',sha256:'1'.repeat(64),mimeType:'video/mp4',size:28,name:'sample.mp4'};
+ const assets=[{nodeId:'a',binding}],m=readVisualRuntimeManifest(g,VISUAL_VIDEO_RUNTIME_CAPABILITY,assets,scope);assert.ok(m);assert.equal(m.videoAssets.length,1);assert.notEqual(m.runtimeDigest,v1.runtimeDigest);
+ for(const a of [undefined,[],[...assets,...assets],[{nodeId:'b',binding}],[{nodeId:'a',binding:{...binding,id:'other'}}],[{nodeId:'a',binding:{...binding,scope:{...scope,phoneNumberId:'999'}}}],[{nodeId:'a',binding:{...binding,url:'https://example.com'}}]])assert.equal(readVisualRuntimeManifest(g,VISUAL_VIDEO_RUNTIME_CAPABILITY,a,scope),null);
+ const changed=readVisualRuntimeManifest(g,VISUAL_VIDEO_RUNTIME_CAPABILITY,[{nodeId:'a',binding:{...binding,generation:'12346'}}],scope);assert.notEqual(changed.runtimeDigest,m.runtimeDigest);
+ g.nodes[2].data.config.header={kind:'image',mediaId:'other'};assert.match(reviewVisualRuntime(g,VISUAL_VIDEO_RUNTIME_CAPABILITY).issues.join(' '),/literal text/);
+ g.nodes[2].data.config.header={kind:'none',mediaId:''};g.nodes[1].data.config.body='Hello {{customer.name}}';assert.match(reviewVisualRuntime(g,VISUAL_VIDEO_RUNTIME_CAPABILITY).issues.join(' '),/literal text/);
 });

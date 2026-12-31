@@ -45,9 +45,10 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   return reviewVisualWorkflowPublication(db,uid,role,scope,i.workflowId,i.expectedRevision);
  }
  if(i.action==='publish'){
-  if(!exact(i,['action','workflowId','requestId','expectedRevision','expectedDigest','expectedPublicationVersion','confirmed'])||i.confirmed!==true)throw invalid();
+  const video=Object.hasOwn(i,'expectedRuntimeDigest');
+  if(!exact(i,['action','workflowId','requestId','expectedRevision','expectedDigest','expectedPublicationVersion','confirmed',...(video?['expectedRuntimeDigest']:[])])||i.confirmed!==true||video&&(typeof i.expectedRuntimeDigest!=='string'||!/^[a-f0-9]{64}$/.test(i.expectedRuntimeDigest)))throw invalid();
   try{await root.where('scopeKey','==',scopeKey).orderBy('updatedAt','desc').limit(1).get();}catch{throw held('Workflow draft storage or index is not ready.');}
-  return publishVisualWorkflowReview(db,uid,role,scope,{workflowId:i.workflowId,requestId:i.requestId,expectedRevision:i.expectedRevision,expectedDigest:i.expectedDigest,expectedPublicationVersion:i.expectedPublicationVersion});
+  return publishVisualWorkflowReview(db,uid,role,scope,{workflowId:i.workflowId,requestId:i.requestId,expectedRevision:i.expectedRevision,expectedDigest:i.expectedDigest,expectedPublicationVersion:i.expectedPublicationVersion,...(video?{expectedRuntimeDigest:i.expectedRuntimeDigest}:{})});
  }
  if(i.action==='setArchived'){
   if(!exact(i,['action','workflowId','requestId','expectedRevision','expectedArchived','archived'])||!uuid(i.requestId)||!Number.isSafeInteger(i.expectedRevision)||i.expectedRevision<1||typeof i.archived!=='boolean'||typeof i.expectedArchived!=='boolean'||i.archived===i.expectedArchived)throw invalid();
