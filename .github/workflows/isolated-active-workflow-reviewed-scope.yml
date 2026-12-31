@@ -1,0 +1,17 @@
+name: Detached active canvas reviewed scope
+on:
+  push:
+    branches: ['dot/validation-active-workflow-reviewed-scope']
+permissions:
+  contents: read
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test tests/functions-deploy-serial.test.mjs tests/active-workflow-canvas-scope.test.mjs
