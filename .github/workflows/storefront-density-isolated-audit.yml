@@ -13,9 +13,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - run: npx playwright-core install chromium --with-deps
-      - run: CHROMIUM_PATH="$(node -e 'console.log(require("playwright-core").chromium.executablePath())')" node tests/storefront-density-audit.browser.mjs
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/storefront-density-audit.browser.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
