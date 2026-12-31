@@ -1,19 +1,19 @@
 <script lang="ts">
   import {onMount} from 'svelte';
   type Details={name:string;alternateMobile:string;address:string;pincode:string;city:string;state:string};
-  type Profile={leadId:string;primaryMobile:string;version:string;details:Details;orderReady:boolean;missingLead?:boolean};
+  type Profile={leadId:string;primaryMobile:string;version:string;details:Details;orderReady:boolean;missingLead?:boolean;readOnly?:boolean};
   type Product={id:string;name:string;sku:string};
   type Intent={conversationId:string;requestId:string;items:Array<{productId:string;quantity:number}>;payment:'prepaid';details:Details};
   type Quote={quoteHash:string;items:Array<{productId:string;name:string;quantity:number;unitPrice:number;lineTotal:number}>;subtotal:number;total:number;deliveryCharge:number;codFee:number};
   type Confirm=Intent&{quoteHash:string};
   type Result={orderId:string;status:string;total:number};
-  let {conversationId,actorUid,call,back,mode='order',suggestedName='',online=true,initialItems=[],onDirtyChange=()=>{},onSaved=()=>{}}:{conversationId:string;actorUid:string;call:(action:string,input:Record<string,unknown>)=>Promise<unknown>;back:()=>void;mode?:'order'|'profile';suggestedName?:string;online?:boolean;initialItems?:Array<{productId:string;quantity:number}>;onDirtyChange?:(dirty:boolean)=>void;onSaved?:()=>void}=$props();
+  let {conversationId,actorUid,call,back,mode='order',suggestedName='',refreshHint='',online=true,initialItems=[],onDirtyChange=()=>{},onSaved=()=>{}}:{conversationId:string;actorUid:string;call:(action:string,input:Record<string,unknown>)=>Promise<unknown>;back:()=>void;mode?:'order'|'profile';suggestedName?:string;refreshHint?:string;online?:boolean;initialItems?:Array<{productId:string;quantity:number}>;onDirtyChange?:(dirty:boolean)=>void;onSaved?:()=>void}=$props();
   let profile=$state<Profile|null>(null),details=$state<Details>({name:'',alternateMobile:'',address:'',pincode:'',city:'',state:''}),saved=$state('');
   let products=$state<Product[]>([]),selected=$state<Array<{productId:string;quantity:number}>>([]),search=$state(''),cursor=$state<string|null>(null);
   let openOrder=$state(false),detailsExpanded=$state(false),loading=$state(false),saving=$state(false),quoting=$state(false),creating=$state(false),catalogueLoading=$state(false);
   let pendingSave=$state<{conversationId:string;requestId:string;version?:string;details:Details}|null>(null);
   let preview=$state<{intent:Intent;quote:Quote}|null>(null),pending=$state<Confirm|null>(null),recoveryId=$state(''),result=$state<Result|null>(null);
-  let error=$state(''),notice=$state(''); let alive=false;
+  let error=$state(''),notice=$state(''),lastRefreshHint=$state(''); let alive=false;
   const storageKey=$derived('wellwith:wa-order-recovery:'+actorUid+':'+conversationId);
   const dirty=$derived(JSON.stringify(details)!==saved);
   const validProfile=$derived(details.name.trim().length>=2&&(!details.pincode||/^[1-9]\d{5}$/.test(details.pincode))&&(!details.alternateMobile||/^[6-9]\d{9}$/.test(details.alternateMobile)));
@@ -27,7 +27,7 @@
   function clearRecovery(){try{localStorage.removeItem(storageKey)}catch{} recoveryId='';}
   async function loadProfile(){
     loading=true;error='';
-    try{const r=await call('profile',{conversationId}) as Profile;if(!r.primaryMobile||(!r.missingLead&&(!r.leadId||!r.version)))throw Error('Customer identity unavailable.');profile=r;details={...r.details};saved=JSON.stringify(details);if(mode==='profile'&&r.missingLead&&!details.name.trim()&&suggestedName.trim().length>=2&&!/^\+?[\d\s-]+$/.test(suggestedName.trim()))details.name=suggestedName.trim().slice(0,100);}
+    try{let r:Profile;try{r=await call('profile',{conversationId}) as Profile;}catch(e){if(!definitive(e)||!['Customer identity needs review.','Customer link needs review.','Customer lead link needs review.','Multiple customer records match this WhatsApp number. Review CRM before continuing.'].includes(message(e,'')))throw e;const fallback=await call('readOnlyProfile',{conversationId}) as Profile|null;if(!fallback?.readOnly||fallback.orderReady!==false)throw e;r=fallback;}if(!r.primaryMobile||(!r.missingLead&&(!r.leadId||!r.version)))throw Error('Customer identity unavailable.');profile=r;details={...r.details};saved=JSON.stringify(details);if(mode==='profile'&&r.missingLead&&!details.name.trim()&&suggestedName.trim().length>=2&&!/^\+?[\d\s-]+$/.test(suggestedName.trim()))details.name=suggestedName.trim().slice(0,100);}
     catch(e){profile=null;error=message(e,'Could not load the linked CRM lead.');}finally{loading=false;}
   }
   async function catalogue(more=false){
@@ -44,7 +44,7 @@
     selected=wanted;notice='Reviewed reorder items selected. Preview uses today’s verified price; no order has been created.';
   }
   async function save(){
-    if(!online||!profile||saving||locked||(!pendingSave&&(!validProfile||!dirty)))return;saving=true;error='';notice='';
+    if(!online||!profile||profile.readOnly||saving||locked||(!pendingSave&&(!validProfile||!dirty)))return;saving=true;error='';notice='';
     const isNew=profile.missingLead===true;
     const input=pendingSave??{conversationId,requestId:crypto.randomUUID(),...(isNew?{}:{version:profile.version}),details:{...details}};pendingSave=JSON.parse(JSON.stringify(input));
     try{const r=await call(isNew?'createProfile':'saveProfile',input) as {saved:boolean};if(!r.saved)throw Error('Save not confirmed');
@@ -83,7 +83,8 @@
     finally{creating=false;}
   }
   function another(){if(locked)return;result=null;preview=null;selected=[];search='';notice='';error='';openOrder=true;}
-  onMount(()=>{alive=true;try{recoveryId=localStorage.getItem(storageKey)??'';}catch{}void loadProfile().then(()=>prefillReviewedReorder());if(recoveryId&&mode==='order')void recover();return()=>{alive=false;};});
+  onMount(()=>{alive=true;lastRefreshHint=refreshHint;try{recoveryId=localStorage.getItem(storageKey)??'';}catch{}void loadProfile().then(()=>prefillReviewedReorder());if(recoveryId&&mode==='order')void recover();return()=>{alive=false;};});
+  $effect(()=>{if(alive&&mode==='profile'&&online&&refreshHint&&refreshHint!==lastRefreshHint&&!loading&&!saving&&!dirty&&!pendingSave){lastRefreshHint=refreshHint;void loadProfile();}});
   $effect(()=>{if(mode==='profile')onDirtyChange(!!profile&&(dirty||!!pendingSave||saving));});
 </script>
 <section class="sales-desk" class:profile-only={mode==='profile'} aria-label={mode==='profile'?'WhatsApp lead fields':'WhatsApp sales desk'}>
@@ -95,7 +96,8 @@
  <div class="card-heading"><div><h2>{details.name}</h2><p>{profile.primaryMobile} · Verified number</p></div><button class="mini-edit" disabled={locked||!!preview||!!result} onclick={()=>detailsExpanded=true}>Edit</button></div><p class="address-summary">{details.address}, {details.city}, {details.state} {details.pincode}</p>
  {:else}
  <div class="card-heading"><div><h2>{mode==='profile'?'Lead fields':'Customer details'}</h2><p>{profile.missingLead?'No linked lead · verified WhatsApp number':mode==='profile'?'Verified CRM lead details':'Linked CRM lead'}</p></div><span class="chip">{profile.missingLead?'New':dirty?'Unsaved':'✓ Saved'}</span></div>
- <fieldset disabled={!online||saving||locked||!!pendingSave||!!preview||!!result}>
+ {#if profile.readOnly}<p role="status">Verified CRM lead fields · read only. Order identity requires review; no order can be created from these details.</p>{/if}
+ <fieldset disabled={profile.readOnly||!online||saving||locked||!!pendingSave||!!preview||!!result}>
  <label>Name<input bind:value={details.name} placeholder="Customer name" maxlength="100" required={mode==='profile'}/></label>
  <label>WhatsApp number<input value={profile.primaryMobile} readonly aria-label="WhatsApp number"/><small>Verified conversation number · locked</small></label>
  <label>Alternate number<span class="alternate-row"><input bind:value={details.alternateMobile} placeholder="Optional" inputmode="numeric" maxlength="10"/>{#if mode==='profile'&&profile.details.alternateMobile===details.alternateMobile&&/^[6-9]\d{9}$/.test(details.alternateMobile)}<a href={'tel:+91'+details.alternateMobile} aria-label="Call saved alternate number" title="Call saved alternate number"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3H4a1 1 0 0 0-1 1c0 9.4 7.6 17 17 17a1 1 0 0 0 1-1v-3l-5-2-2 2a15 15 0 0 1-7-7l2-2z"/></svg></a>{/if}</span></label>
@@ -103,7 +105,8 @@
  <div class="field-grid"><label>City<input bind:value={details.city} maxlength="70"/></label><label>PIN code<input bind:value={details.pincode} inputmode="numeric" maxlength="6"/></label></div>
  <label>State<input bind:value={details.state} maxlength="70" placeholder="State"/></label>
  </fieldset>
- <button class="secondary wide" disabled={!online||saving||locked||!!preview||!!result||(!pendingSave&&(!validProfile||!dirty))} onclick={()=>void save()}>{saving?'Saving…':pendingSave?'Retry same save':profile.missingLead?(mode==='profile'?'＋ Create CRM Lead':'Create CRM lead'):'Save to CRM'}</button>
+ <button class="secondary wide" disabled={profile.readOnly||!online||saving||locked||!!preview||!!result||(!pendingSave&&(!validProfile||!dirty))} onclick={()=>void save()}>{saving?'Saving…':pendingSave?'Retry same save':profile.missingLead?(mode==='profile'?'＋ Create CRM Lead':'Create CRM lead'):'Save to CRM'}</button>
+ {#if mode==='profile'}<button type="button" class="secondary wide" disabled={!online||saving||loading||dirty||!!pendingSave} onclick={()=>void loadProfile()}>Refresh lead fields</button>{#if refreshHint&&refreshHint!==lastRefreshHint&&dirty}<small>New form submitted. Save or discard your edits before refreshing.</small>{/if}{/if}
  {#if openOrder&&!dirty}<button class="secondary wide" onclick={()=>detailsExpanded=false} disabled={saving||locked||!!pendingSave}>Done editing</button>{/if}
  {/if}
  </div>

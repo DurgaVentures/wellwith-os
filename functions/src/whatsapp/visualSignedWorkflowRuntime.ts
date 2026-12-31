@@ -10,6 +10,7 @@ import {visualCheckoutCustomerRuntimeAvailable} from './visualCheckoutCustomerRe
 import {CUSTOMER_CHECKOUT_EXECUTION_SCOPE,customerActivationPath,exactCustomerCheckoutActivation,readCurrentCustomerCheckoutActivation} from './visualCheckoutCustomerExecution.js';
 import {readVisualCheckoutIntakePrefix} from './visualCheckoutIntakePrefix.js';
 import {executeVisualCrmNodesInTransaction} from './visualCrmLeadAdapter.js';
+import {planSignedLeadFormFields,verifySignedLeadFormApplied,type LeadFormCapture} from './visualSignedLeadFormFields.js';
 import type {SubmittedAddress} from './visualAddressForm.js';
 import {adoptVisualCheckoutCustomerInTransaction} from './visualCheckoutCustomerAdoption.js';
 import {visualCheckoutAdoptionId} from './visualCheckoutAdoptionReceipt.js';
@@ -96,9 +97,9 @@ async function activeGraph(db:Firestore,tx:Transaction,scope:Scope,now:number,ow
 }
 /** A verified address response with unresolved checkout identity/terms may
  * produce one nonfinancial handoff message instead of silently blocking. */
-function checkoutQuoteFallbackPlan(step:NonNullable<ReturnType<typeof planVisualSegment>>):NonNullable<ReturnType<typeof planVisualSegment>>|null{
+function checkoutQuoteFallbackPlan(step:NonNullable<ReturnType<typeof planVisualSegment>>,pendingPayment=false):NonNullable<ReturnType<typeof planVisualSegment>>|null{
  if(!step.outbound?.checkoutQuoteConfig||step.outbound.action!=='buttons'||!step.awaitingReply||step.checkoutCommit)return null;
- return {hops:step.hops,outbound:{action:'text',nodeId:step.outbound.nodeId,body:'Thank you. Our team will help you complete your order. No payment or order has been created yet.\nಧನ್ಯವಾದಗಳು. ನಿಮ್ಮ ಆರ್ಡರ್ ಪೂರ್ಣಗೊಳಿಸಲು ನಮ್ಮ ತಂಡ ಸಹಾಯ ಮಾಡುತ್ತದೆ.',buttons:[]},terminal:'handoff',awaitingReply:false};
+ return {hops:step.hops,outbound:{action:'text',nodeId:step.outbound.nodeId,body:pendingPayment?'An earlier payment link needs review. Our team will help you before creating a new payment or order.\nಹಿಂದಿನ ಪಾವತಿ ಲಿಂಕ್ ಪರಿಶೀಲಿಸಬೇಕಿದೆ. ನಮ್ಮ ತಂಡ ಸಹಾಯ ಮಾಡುತ್ತದೆ.':'Thank you. Our team will help you complete your order. No payment or order has been created yet.\nಧನ್ಯವಾದಗಳು. ನಿಮ್ಮ ಆರ್ಡರ್ ಪೂರ್ಣಗೊಳಿಸಲು ನಮ್ಮ ತಂಡ ಸಹಾಯ ಮಾಡುತ್ತದೆ.',buttons:[]},terminal:'handoff',awaitingReply:false};
 }
 const identity=(h:Row,i:Input,runId:string,nodeId:string):Identity=>({scope:i.scope,workflowId:h.workflowId,version:h.version,epoch:h.epoch,runId,nodeId,conversationId:i.conversationId,waIdHash:hash(i.waId)});
 const customerBound=(h:Row,x:Row|undefined)=>!!x&&x.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE&&x.customerActivationProofDigest===h.customerActivationProofDigest&&x.ownerChallengeId===undefined&&x.ownerProofDigest===undefined;
@@ -162,7 +163,7 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,
   const retired=await inspectPriorEpochPrecheckoutWait(db,tx,c,i,h,at);
   if(retired){add(runPath(retired.workflowId,retired.runId),runProjection(retired,'held','runtime_inactive'),false,true);c=undefined;}
  }
- let formEvidence:Row|undefined,signedAddress:SubmittedAddress|undefined,acceptedCheckout:Row|undefined;let entry:{mode:'initial'}|{mode:'reply';nodeId:string;sourceHandle:string}={mode:'initial'},startedAtMs=at,expiresAtMs=current.ownerVerified?Math.min(at+DAY,h.expiresAtMs):at+DAY,hops=0,runId=digest([VISUAL_ADAPTER_MODE,cid,h.version,h.epoch,i.messageId]);
+ let formEvidence:Row|undefined,signedAddress:SubmittedAddress|undefined,acceptedFormBinding:Row|undefined,acceptedCheckout:Row|undefined;let entry:{mode:'initial'}|{mode:'reply';nodeId:string;sourceHandle:string}={mode:'initial'},startedAtMs=at,expiresAtMs=current.ownerVerified?Math.min(at+DAY,h.expiresAtMs):at+DAY,hops=0,runId=digest([VISUAL_ADAPTER_MODE,cid,h.version,h.epoch,i.messageId]);
  if(c){
   if(!sameSession(c,h,i)||at<=c.lastInboundAtMs||c.state==='awaiting_send'||c.state==='held'||c.state==='send_unknown')return null;
   if(c.state==='waiting_reply'){
@@ -171,7 +172,7 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,
    const binding=b.data(),out=m.data();
    if(!binding||binding.schema!==2||binding.mode!==VISUAL_ADAPTER_MODE||binding.runtimeDigest!==h.runtimeDigest||current.customerProof&&!customerBound(h,binding)||!out||out.direction!=='outbound'||out.wamid!==c.waiting.outboundWamid||out.waId!==i.waId||out.phoneNumberId!==i.phoneNumberId||out.visualWorkflowJobId!==c.waiting.jobId||!['sent','delivered','read'].includes(out.status))return null;
    const origin=current.graph.nodes.find(n=>n.id===c.nodeId);let sourceHandle:string;
-   if(origin?.data.kind===ADDRESS_FLOW_KIND&&[VISUAL_ADDRESS_RUNTIME_CAPABILITY,VISUAL_CHECKOUT_RUNTIME_CAPABILITY].includes(current.capability)){const asset=current.formAssets?.find(p=>p.nodeId===origin.id)?.binding;if(!asset)return null;const chosen=resolveAddressFormReply(i,c as any,binding as any,identity(h,i,c.runId,c.nodeId),origin.data.config,asset);if(!chosen)return null;sourceHandle=chosen.sourceHandle;signedAddress=chosen.address;formEvidence={kind:'address_form',contextWamid:i.message.context?.id,tokenHash:binding.tokenHash,responseDigest:hash(String(i.message.interactive?.nfm_reply?.response_json)),addressDigest:digest(chosen.address)};}else{const chosen=resolveVisualReply(i,c as any,binding as any,identity(h,i,c.runId,c.nodeId));if(!chosen)return null;sourceHandle=chosen.sourceHandle;if(origin?.data.kind===CHECKOUT_QUOTE_KIND&&sourceHandle==='button:confirm_order'&&current.capability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY)acceptedCheckout=binding.quoteReview;}
+   if(origin?.data.kind===ADDRESS_FLOW_KIND&&[VISUAL_ADDRESS_RUNTIME_CAPABILITY,VISUAL_CHECKOUT_RUNTIME_CAPABILITY].includes(current.capability)){const asset=current.formAssets?.find(p=>p.nodeId===origin.id)?.binding;if(!asset)return null;const chosen=resolveAddressFormReply(i,c as any,binding as any,identity(h,i,c.runId,c.nodeId),origin.data.config,asset);if(!chosen)return null;sourceHandle=chosen.sourceHandle;signedAddress=chosen.address;acceptedFormBinding=binding;formEvidence={kind:'address_form',contextWamid:i.message.context?.id,tokenHash:binding.tokenHash,responseDigest:hash(String(i.message.interactive?.nfm_reply?.response_json)),addressDigest:digest(chosen.address)};}else{const chosen=resolveVisualReply(i,c as any,binding as any,identity(h,i,c.runId,c.nodeId));if(!chosen)return null;sourceHandle=chosen.sourceHandle;if(origin?.data.kind===CHECKOUT_QUOTE_KIND&&sourceHandle==='button:confirm_order'&&current.capability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY)acceptedCheckout=binding.quoteReview;}
    entry={mode:'reply',nodeId:c.nodeId,sourceHandle};startedAtMs=c.startedAtMs;expiresAtMs=c.expiresAtMs;hops=c.hops;runId=c.runId;
   }else if(c.state!=='ended')return null;
  }
@@ -180,6 +181,7 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,
  let step=planVisualSegment(current.graph,entry,{windowOpen:true,sessionHops:hops,startedAtMs,expiresAtMs,now:i.now},current);if(!step)return null;
  // Checkout is an isolated owner-only capability. Exact quote is derived from
  // the fresh signed form event, never from client config or historical body.
+ const unreviewedStep=step;
  let addressReview:Row|undefined,quoteFallback=false;
  if(step.outbound?.checkoutQuoteConfig){
   if(current.capability!==VISUAL_CHECKOUT_RUNTIME_CAPABILITY||(!current.ownerVerified&&!current.customerProof)||!signedAddress||!formEvidence||!hex(formEvidence.addressDigest))return null;
@@ -188,6 +190,13 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,
   if(prepared){addressReview=prepared.addressReview;step={...step,outbound:{...step.outbound,body:prepared.body,buttons:prepared.buttons,quoteReview:prepared.quoteReview}};}
   else if(current.customerProof){const fallback=checkoutQuoteFallbackPlan(step);if(!fallback)return null;step=fallback;quoteFallback=true;}
   else return null;
+ }
+ let leadCapture:LeadFormCapture|undefined,profileQuoteRefresh=false;
+ if(current.customerProof&&current.intakePrefix&&signedAddress&&formEvidence&&acceptedFormBinding&&entry.mode==='reply'&&entry.sourceHandle===ADDRESS_FORM_PORT){
+  const result=await planSignedLeadFormFields(db,tx,{scope:i.scope,workflowId:h.workflowId,version:h.version,epoch:h.epoch,runId,conversationId:cid,waId:i.waId,customerActivationProofDigest:current.customerProof.activationProofDigest,assignNodeId:current.intakePrefix.assignNodeId,followUpNodeId:current.intakePrefix.followUpNodeId,actorUid:current.customerProof.activatedBy,eventId:i.messageId,eventAtMs:at,acceptedAtMs:acceptedFormBinding.acceptedAtMs,formJobId:acceptedFormBinding.jobId},signedAddress);
+  leadCapture=result.capture;
+  if(leadCapture.state==='held_payment'){const fallback=checkoutQuoteFallbackPlan(unreviewedStep,true);if(!fallback)return null;step=fallback;quoteFallback=true;addressReview=undefined;}
+  if('update' in result&&result.update){add(result.update.path,result.update.data,false,true);profileQuoteRefresh=!!addressReview&&!quoteFallback;}
  }
  if(entry.mode==='initial'&&current.customerProof){
   const runClaim=customerActivationPath(i.scope,h.epoch)+'/runs/'+runId,claimed=await tx.get(db.doc(runClaim));if(claimed.exists||!current.intakePrefix)return null;
@@ -215,10 +224,10 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,
  const built=buildReviewedVisualStepPayload(i.waId,step.outbound);if(!built)return null;
  const payloadDigest=visualPayloadDigest(built.payload,built.choices,step,built.addressProof);
  log('queued');
- add(jobPath(id),{...ident,...runtimeFields,...(quoteFallback?{checkoutQuoteFallback:true}:{}),...(entry.mode==='initial'&&current.intakePrefix?{crmIntake:{assignNodeId:current.intakePrefix.assignNodeId,followUpNodeId:current.intakePrefix.followUpNodeId,actorUid:h.activatedBy}}:{}),schema:2,mode:VISUAL_ADAPTER_MODE,state:'queued',digest:h.digest,jobId:id,waId:i.waId,messageId:i.messageId,eventAtMs:at,entry,ordinal,baseHops:hops,startedAtMs,expiresAtMs,controlRevision:control.revision,step,payload:built.payload,choices:built.choices,...(built.addressProof?{addressProof:built.addressProof}:{}),payloadDigest,createdAt:stamp()});
+ add(jobPath(id),{...ident,...runtimeFields,...(quoteFallback?{checkoutQuoteFallback:true}:{}),...(profileQuoteRefresh?{profileQuoteRefresh:true}:{}),...(entry.mode==='initial'&&current.intakePrefix?{crmIntake:{assignNodeId:current.intakePrefix.assignNodeId,followUpNodeId:current.intakePrefix.followUpNodeId,actorUid:h.activatedBy}}:{}),schema:2,mode:VISUAL_ADAPTER_MODE,state:'queued',digest:h.digest,jobId:id,waId:i.waId,messageId:i.messageId,eventAtMs:at,entry,ordinal,baseHops:hops,startedAtMs,expiresAtMs,controlRevision:control.revision,step,payload:built.payload,choices:built.choices,...(built.addressProof?{addressProof:built.addressProof}:{}),payloadDigest,createdAt:stamp()});
  add(sessionPath(cid),{...cursor,state:'awaiting_send',pendingJobId:id},false);
  const sourceEvidence=formEvidence??(entry.mode==='initial'?(initialEvidence??{kind:'text',textDigest:hash(String((i.message as Row).text?.body))}):{kind:'button',contextWamid:i.message.context?.id,nonceHash:hash(String(i.message.interactive?.button_reply?.id))});
- add(claimPath(i.messageId),{...baseEvidence,...runtimeFields,...(quoteFallback?{checkoutQuoteFallback:true}:{}),...(addressReview?{addressReview}:{}),state:'queued',jobId:id,runId,entry,payloadDigest,sourceEvidence});
+ add(claimPath(i.messageId),{...baseEvidence,...runtimeFields,...(quoteFallback?{checkoutQuoteFallback:true}:{}),...(profileQuoteRefresh?{profileQuoteRefresh:true}:{}),...(leadCapture?{leadProfileCapture:leadCapture}:{}),...(addressReview?{addressReview}:{}),state:'queued',jobId:id,runId,entry,payloadDigest,sourceEvidence});
  return {claimId:i.messageId,writes,...(current.ownerVerified?{ownerTest:true as const}:current.customerProof?{customerCheckout:true as const,...(entry.mode==='initial'?{crmIntake:true as const}:{})}:{})};
 }
 const registeredOwnerAuth=()=>{const app=getApps().find(a=>a.name==='[DEFAULT]');return app?getAuth(app):null;};
@@ -262,6 +271,39 @@ async function customerAttemptProven(db:Firestore,tx:Transaction,j:Row,q?:Row,m?
 }
 const currentAttemptBound=async(db:Firestore,tx:Transaction,current:Awaited<ReturnType<typeof activeGraph>>,j:Row,q?:Row,m?:Row)=>!!current&&(j.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE?!!current.customerProof&&customerBound(current.head,j)&&await customerAttemptProven(db,tx,j,q,m):current.head.ownerChallengeId===j.ownerChallengeId&&current.head.providerProofDigest===j.ownerProofDigest&&await ownerAttemptProven(db,tx,j,q,m));
 const durableAttemptProven=(db:Firestore,tx:Transaction,j:Row)=>j.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE?customerAttemptProven(db,tx,j):ownerAttemptProven(db,tx,j);
+/** The form event had atomically updated exactly one canonical lead.
+ * Rebuild the unexposed quote against that committed revision before sealing
+ * the original outbox job. No provider call or extra queue. Old quotes and
+ * already-reserved/accepted attempts can never enter this path. */
+async function refreshCheckoutQuoteAfterLeadProfile(db:Firestore,id:string,scope:Scope,now:number,ownerAuth?:PrivateOwnerAuthReader){
+ if(!ownerAuth||!hex(id)||!scopeOk(scope)||!pos(now))return;
+ const ref=db.doc(jobPath(id));
+ await db.runTransaction(async tx=>{
+  const snapshot=await tx.get(ref),j=snapshot.data();
+  if(!j||j.profileQuoteRefresh!==true||j.schema!==2||j.mode!==VISUAL_ADAPTER_MODE||j.state!=='queued'||j.executionScope!==CUSTOMER_CHECKOUT_EXECUTION_SCOPE||!same(j.scope,scope)||j.jobId!==id||!wa(j.waId)||!hex(j.messageId)||j.conversationId!==hash(scope.phoneNumberId+':'+j.waId)||j.attemptId!==undefined||j.providerAttemptStarted!==undefined||j.entry?.mode!=='reply'||j.entry.sourceHandle!==ADDRESS_FORM_PORT||!j.step?.outbound?.checkoutQuoteConfig||!j.step.outbound.quoteReview||visualPayloadDigest(j.payload,j.choices,j.step,j.addressProof)!==j.payloadDigest)return;
+  const current=await activeGraph(db,tx,scope,now,ownerAuth,j.waId),sr=db.doc(sessionPath(j.conversationId)),qr=db.doc(claimPath(j.messageId));
+  const [sess,claim,conv,msg,...stopRows]=await Promise.all([tx.get(sr),tx.get(qr),tx.get(db.doc(conversationPath(j.conversationId))),tx.get(db.doc(conversationPath(j.conversationId)+'/messages/'+j.messageId)),...stops(j.conversationId).map(p=>tx.get(db.doc(p)))]);
+  const c=sess.data(),q=claim.data(),cd=conv.data(),m=msg.data(),control=await readAutomationControl(db,tx,j.conversationId),proof=q?.sourceEvidence,r=q?.addressReview,marker=q?.leadProfileCapture;
+  if(!current?.customerProof||current.capability!==VISUAL_CHECKOUT_RUNTIME_CAPABILITY||current.head.workflowId!==j.workflowId||current.head.version!==j.version||current.head.epoch!==j.epoch||current.head.digest!==j.digest||current.head.runtimeDigest!==j.runtimeDigest||!await currentAttemptBound(db,tx,current,j,q,m)||now<j.eventAtMs||now-j.eventAtMs>=DAY||now>=j.expiresAtMs||!automationRevisionAllowed(control,j.controlRevision,j.eventAtMs)||stopRows.some(x=>x.exists)||!c||c.state!=='awaiting_send'||c.pendingJobId!==id||c.runId!==j.runId||c.lastInboundId!==j.messageId||c.hops!==j.ordinal||c.controlRevision!==j.controlRevision||c.runtimeDigest!==j.runtimeDigest||cd?.waId!==j.waId||cd?.phoneNumberId!==scope.phoneNumberId||!(cd.lastInboundAt instanceof Timestamp)||cd.lastInboundAt.toMillis()!==j.eventAtMs||q?.profileQuoteRefresh!==true||q.checkoutQuoteFallback===true||digest(q.entry)!==digest(j.entry)||!proof||proof.kind!=='address_form'||!wamid(proof.contextWamid)||!hex(proof.tokenHash)||!hex(proof.responseDigest)||!hex(proof.addressDigest)||m?.type!=='interactive'||m.content?.flowResponseDigest!==proof.responseDigest||!r||!r.address||digest(r.address)!==proof.addressDigest||marker?.schema!==1||marker.state!=='saved'||!hex(marker.formJobId)||!pos(marker.acceptedAtMs))return;
+  const prior=(await tx.get(db.doc(bindingPath(scope.phoneNumberId,proof.contextWamid)))).data(),asset=current.formAssets?.find(p=>p.nodeId===j.entry.nodeId)?.binding;
+  if(!prior||!asset||prior.schema!==2||prior.mode!==VISUAL_ADAPTER_MODE||!same(prior.scope,scope)||!customerBound(j,prior)||prior.runId!==j.runId||prior.workflowId!==j.workflowId||prior.version!==j.version||prior.epoch!==j.epoch||prior.runtimeDigest!==j.runtimeDigest||prior.nodeId!==j.entry.nodeId||prior.conversationId!==j.conversationId||prior.waIdHash!==hash(j.waId)||prior.tokenHash!==proof.tokenHash||prior.flowId!==asset.flowId||prior.schemaDigest!==asset.schemaDigest||prior.configDigest!==asset.configDigest||prior.jobId!==marker.formJobId||prior.acceptedAtMs!==marker.acceptedAtMs)return;
+  const planned=planVisualSegment(current.graph,j.entry,{windowOpen:true,sessionHops:j.baseHops,startedAtMs:j.startedAtMs,expiresAtMs:j.expiresAtMs,now},current);
+  if(!planned?.outbound?.checkoutQuoteConfig||planned.hops+j.baseHops!==j.ordinal||visualJobId(j as Identity,j.messageId,j.ordinal)!==id)return;
+  // The existing unexposed quote's only legitimate divergence is the
+  // immutable lead-version digest changed by this exact form write.
+  const stripAddress=(x:Row)=>{const {identityPlanDigest,...rest}=x;return rest;};
+  const stripQuote=(x:Row)=>{const {identityPlanDigest,quoteDigest,...rest}=x;return rest;};
+  let prepared:Awaited<ReturnType<typeof prepareVisualCheckoutReview>>=null;
+  if(await verifySignedLeadFormApplied(db,tx,claim,marker,r.address))try{prepared=await prepareVisualCheckoutReview(db,tx,{run:r,waId:j.waId,eventId:j.messageId,eventAtMs:j.eventAtMs,expiresAtMs:j.expiresAtMs,now,address:r.address,addressDigest:proof.addressDigest,config:planned.outbound.checkoutQuoteConfig,productPrice:current.productPrice});}catch{/* safe nonfinancial handoff below */}
+  const sameReview=!!prepared&&prepared.body===j.step.outbound.body&&digest(stripAddress(prepared.addressReview))===digest(stripAddress(r))&&digest(stripQuote(prepared.quoteReview))===digest(stripQuote(j.step.outbound.quoteReview))&&digest(prepared.buttons)===digest(j.step.outbound.buttons);
+  let step,payload=j.payload,choices=j.choices;
+  if(sameReview&&prepared)step={...planned,outbound:{...planned.outbound,body:prepared.body,buttons:prepared.buttons,quoteReview:prepared.quoteReview}};
+  else{step=checkoutQuoteFallbackPlan(planned);if(!step?.outbound)return;const built=buildReviewedVisualStepPayload(j.waId,step.outbound);if(!built)return;payload=built.payload;choices=built.choices;}
+  const payloadDigest=visualPayloadDigest(payload,choices,step,j.addressProof);
+  tx.update(ref,{step,payload,choices,payloadDigest,profileQuoteRefresh:FieldValue.delete(),...(sameReview?{}:{checkoutQuoteFallback:true}),updatedAt:stamp()});
+  tx.update(qr,{payloadDigest,profileQuoteRefresh:FieldValue.delete(),addressReview:sameReview&&prepared?prepared.addressReview:FieldValue.delete(),...(sameReview?{}:{checkoutQuoteFallback:true})});
+ });
+}
 async function reserveCore(db:Firestore,id:string,scope:Scope,now:number,allowMedia=false,ownerAuth?:PrivateOwnerAuthReader){
  if(!hex(id)||!scopeOk(scope)||!pos(now))return null;
  const ref=db.doc(jobPath(id));
@@ -270,9 +312,9 @@ async function reserveCore(db:Firestore,id:string,scope:Scope,now:number,allowMe
   const current=await activeGraph(db,tx,scope,now,ownerAuth,j.waId),[sess,claim,conv,msg,...stopRows]=await Promise.all([tx.get(db.doc(sessionPath(j.conversationId))),tx.get(db.doc(claimPath(j.messageId))),tx.get(db.doc(conversationPath(j.conversationId))),tx.get(db.doc(conversationPath(j.conversationId)+'/messages/'+j.messageId)),...stops(j.conversationId).map(p=>tx.get(db.doc(p)))]);
   const c=sess.data(),q=claim.data(),cd=conv.data(),m=msg.data(),control=await readAutomationControl(db,tx,j.conversationId);
   let step=current&&planVisualSegment(current.graph,j.entry,{windowOpen:now-j.eventAtMs<DAY,sessionHops:j.baseHops,startedAtMs:j.startedAtMs,expiresAtMs:j.expiresAtMs,now},current);
-  let quoteSame=true;
+  let quoteSame=j.profileQuoteRefresh!==true&&q?.profileQuoteRefresh!==true;
   if(j.checkoutQuoteFallback===true||q?.checkoutQuoteFallback===true){
-   const source=q?.sourceEvidence,fallback=step&&checkoutQuoteFallbackPlan(step);
+   const source=q?.sourceEvidence,fallback=step&&checkoutQuoteFallbackPlan(step,q?.leadProfileCapture?.state==='held_payment');
    if(!current?.customerProof||j.checkoutQuoteFallback!==true||q?.checkoutQuoteFallback!==true||q.addressReview!==undefined||j.entry?.mode!=='reply'||j.entry.sourceHandle!==ADDRESS_FORM_PORT||source?.kind!=='address_form'||!hex(source.addressDigest)||!fallback)quoteSame=false;
    else step=fallback;
   }
@@ -546,6 +588,7 @@ export async function dispatchVisualSignedReply(db:Firestore,id:string,scope:Sco
  return dispatchCore(db,id,scope,sender,clock,media,auth,address);
 }
 async function dispatchCore(db:Firestore,id:string,scope:Scope,sender:(a:SealedVisualAttempt)=>Promise<string>,clock:()=>number,media?:MediaDispatch,ownerAuth?:PrivateOwnerAuthReader,address?:AddressDispatch){
+ await refreshCheckoutQuoteAfterLeadProfile(db,id,scope,clock(),ownerAuth);
  const reserved=await reserveCore(db,id,scope,clock(),!!media,ownerAuth);if(!reserved)return false;
  let a:SealedVisualAttempt;
  if('mediaBinding' in reserved){
