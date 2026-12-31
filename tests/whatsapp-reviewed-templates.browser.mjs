@@ -128,7 +128,7 @@ const broadcastVite=await createServer({configFile:false,cacheDir:'/tmp/wellwith
    if(id.endsWith('/WhatsAppHub.svelte'))return source.replace("import { httpsCallable } from 'firebase/functions';",broadcastFixture);
    if(id.endsWith('/WhatsAppMediaLibrary.svelte'))return source.replace("import { httpsCallable } from 'firebase/functions';",broadcastFixture);
    if(id.endsWith('/CustomerLists.svelte'))return source.replace("import {httpsCallable} from 'firebase/functions';",listsFixture).replace("import {onAuthStateChanged} from 'firebase/auth';",'const onAuthStateChanged=(auth:any,listener:any)=>{listener(auth.currentUser);return ()=>{}};');
-   if(id.endsWith('/ReusableListCampaign.svelte'))return source.replace("import {httpsCallable} from 'firebase/functions';",broadcastFixture);
+   if(id.endsWith('/MarketingMessagesReadiness.svelte')||id.endsWith('/ReusableListCampaign.svelte'))return source.replace("import {httpsCallable} from 'firebase/functions';",broadcastFixture);
    if(id.endsWith('/WhatsAppBroadcastCentre.svelte'))return source.replace("import {httpsCallable} from 'firebase/functions';",broadcastFixture).replace("import {onAuthStateChanged} from 'firebase/auth';",'const onAuthStateChanged=(auth:any,listener:any)=>{listener(auth.currentUser);return ()=>{}};');
    if(id.endsWith('/WhatsAppWorkflows.svelte')||id.endsWith('/WhatsAppInvoiceDeliveryConfig.svelte'))return '<script>let {call}=$props();</script>';
  }},svelte()]});
