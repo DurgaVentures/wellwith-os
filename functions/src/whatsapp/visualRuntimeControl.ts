@@ -4,8 +4,8 @@ import {createHash} from 'node:crypto';
 import {getApps} from 'firebase-admin/app';
 import {FieldValue,getFirestore,Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {HttpsError} from 'firebase-functions/v2/https';
-import {reviewVisualRuntime,VISUAL_RUNTIME_CAPABILITY} from './automationWorkflowPublication.js';
-import {VISUAL_SIGNED_PLANNING_ENABLED,VISUAL_SIGNED_DISPATCH_ENABLED,VISUAL_SIGNED_RECONCILIATION_ENABLED,VISUAL_OWNER_ACTIVATION_ENABLED} from './visualRuntimeRelease.js';
+import {readVisualRuntimeManifest,VISUAL_RUNTIME_CAPABILITY,VISUAL_VIDEO_RUNTIME_CAPABILITY} from './automationWorkflowPublication.js';
+import {VISUAL_MEDIA_RUNTIME_ENABLED,VISUAL_SIGNED_PLANNING_ENABLED,VISUAL_SIGNED_DISPATCH_ENABLED,VISUAL_SIGNED_RECONCILIATION_ENABLED,VISUAL_OWNER_ACTIVATION_ENABLED} from './visualRuntimeRelease.js';
 type Scope={accountId:string;phoneNumberId:string};
 type Row=Record<string,any>;
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -29,10 +29,11 @@ async function selected(db:Firestore,tx:Transaction,uid:string,role:string,s:Sco
  const [a,r,h]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(ref),tx.get(headRef)]);
  if(!active(a.data(),role))throw denied();const root=r.data(),head=h.data(),v=root?.publicationVersion;
  if(!root||root.scopeKey!==key(s)||!same(root.scope,s)||!integer(v)||v<1||!integer(root.activationEpoch)||root.archived===true||root.deletionLocked===true||!hex(root.publishedDigest)||!integer(root.publishedDraftRevision)||root.publishedDraftRevision<1)throw held('Published configuration unavailable.');
- const pub=(await tx.get(ref.collection('versions').doc('published-'+v))).data(),review=reviewVisualRuntime(pub?.graph);
- if(!pub||pub.kind!=='published_review'||pub.schemaVersion!==1||pub.scopeKey!==key(s)||pub.publicationVersion!==v||pub.sourceDraftRevision!==root.publishedDraftRevision||pub.digest!==root.publishedDigest||pub.capability!==VISUAL_RUNTIME_CAPABILITY||pub.executionEnabled!==false||pub.publicationEnabled!==false||!review.graph||hash(review.graph)!==pub.digest)throw held('Published configuration integrity needs review.');
+ const pub=(await tx.get(ref.collection('versions').doc('published-'+v))).data(),review=readVisualRuntimeManifest(pub?.graph,pub?.capability,pub?.videoAssets,s);
+ if(!pub||pub.kind!=='published_review'||pub.schemaVersion!==1||pub.scopeKey!==key(s)||pub.publicationVersion!==v||pub.sourceDraftRevision!==root.publishedDraftRevision||pub.digest!==root.publishedDigest||![VISUAL_RUNTIME_CAPABILITY,VISUAL_VIDEO_RUNTIME_CAPABILITY].includes(pub.capability)||pub.executionEnabled!==false||pub.publicationEnabled!==false||!review||hash(review.graph)!==pub.digest)throw held('Published configuration integrity needs review.');
+ if(pub.capability===VISUAL_VIDEO_RUNTIME_CAPABILITY){if(pub.runtimeDigest!==review.runtimeDigest||root.publishedRuntimeDigest!==review.runtimeDigest)throw held('Published video pin integrity needs review.');}else if(pub.runtimeDigest!==undefined||root.publishedRuntimeDigest!==undefined)throw held('Unexpected video pin.');
  if(head&&(!same(head.scope,s)||head.schema!==1||head.mode!=='visual_graph_v1'||typeof head.enabled!=='boolean'||!integer(head.epoch)||!uuid(head.workflowId)||!integer(head.version)||head.version<1||!hex(head.digest)))throw held('Line runtime state needs review.');
- const isSelected=!!head&&head.workflowId===w,consistent=root.activationState==='active'?isSelected&&head!.enabled===true&&root.activeVersion===head!.version&&root.activationEpoch===head!.epoch&&root.publicationVersion===head!.version&&root.publishedDigest===head!.digest:root.activationState==='off'&&root.activeVersion===null&&!(isSelected&&head!.enabled);
+ const isSelected=!!head&&head.workflowId===w,consistent=root.activationState==='active'?isSelected&&head!.enabled===true&&root.activeVersion===head!.version&&root.activationEpoch===head!.epoch&&root.publicationVersion===head!.version&&root.publishedDigest===head!.digest&&root.publishedRuntimeDigest===head!.runtimeDigest:root.activationState==='off'&&root.activeVersion===null&&!(isSelected&&head!.enabled);
  if(!consistent)throw held('Runtime state changed or needs review.');
  return {ref,headRef,root,head,pub,review,isSelected};
 }
@@ -47,12 +48,12 @@ export async function readVisualRuntimeStatus(db:Firestore,uid:string,role:strin
   reasons.push('Verified owner-recipient provider proof and explicit pilot authorization are not available in this release.');
   reasons.push('Existing WhatsApp/CRM routing must be reviewed before live activation.');
   if(head?.enabled===true&&!isSelected)reasons.push('Another workflow already holds this WhatsApp line.');
-  if(review.issues.length)reasons.push(...review.issues);
-  return {workflowId:w,publicationVersion:root.publicationVersion,publishedDraftRevision:root.publishedDraftRevision,publishedDigest:pub.digest,lineEpoch:head?.epoch??0,storedState:isSelected&&head?.enabled?'configured_active':'off',lineOccupied:head?.enabled===true,activeVersion:isSelected&&head?.enabled?head.version:null,runtimeEnabled:false,activationAvailable:false,deactivationAvailable:false,reasons};
+  if(pub.capability===VISUAL_VIDEO_RUNTIME_CAPABILITY&&!VISUAL_MEDIA_RUNTIME_ENABLED)reasons.push('Video header runtime release is OFF.');
+  return {workflowId:w,publicationVersion:root.publicationVersion,publishedDraftRevision:root.publishedDraftRevision,publishedDigest:pub.digest,...(pub.runtimeDigest?{publishedRuntimeDigest:pub.runtimeDigest}:{}),lineEpoch:head?.epoch??0,storedState:isSelected&&head?.enabled?'configured_active':'off',lineOccupied:head?.enabled===true,activeVersion:isSelected&&head?.enabled?head.version:null,runtimeEnabled:false,activationAvailable:false,deactivationAvailable:false,reasons};
  });
 }
 const states=new Set(['queued','send_reserved','sending','waiting_reply','ended','held','send_unknown','accepted']);
-const reasonLabels=new Set(['signed_stop','signed_context_changed','send_time_control_changed','attempt_payload_integrity_changed','provider_acceptance_unknown','provider_binding_conflict','signed_provider_failed','runtime_inactive']);
+const reasonLabels=new Set(['signed_stop','signed_context_changed','send_time_control_changed','attempt_payload_integrity_changed','provider_acceptance_unknown','provider_binding_conflict','signed_provider_failed','runtime_inactive','media_asset_changed','media_upload_context_changed','media_message_context_changed','media_upload_unknown','media_upload_unverified']);
 const nodeId=(x:unknown)=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(x);
 export async function readVisualRunLogs(db:Firestore,uid:string,role:string,s:Scope,w:string,beforeId:string|null){
  check(uid,role,s,w);if(beforeId!==null&&!hex(beforeId))throw invalid();
@@ -67,23 +68,23 @@ export async function readVisualRunLogs(db:Firestore,uid:string,role:string,s:Sc
   return {workflowId:w,rows,nextBeforeId:page.size>50?docs.at(-1)!.id:null,runtimeEnabled:false};
  });
 }
-type Transition={action:'activate'|'deactivate';workflowId:string;requestId:string;expectedEpoch:number;expectedVersion:number;expectedDigest:string;confirmed:true};
+type Transition={action:'activate'|'deactivate';workflowId:string;requestId:string;expectedEpoch:number;expectedVersion:number;expectedDigest:string;expectedRuntimeDigest?:string;confirmed:true};
 type SyntheticProof={recipientHash:string;providerProofDigest:string;expiresAtMs:number};
 /** Strict transition core is intentionally NOT exported or reachable via a
  * registered callable. Its only entry is the isolated named emulator below. */
 async function transitionCore(db:Firestore,uid:string,role:string,s:Scope,i:Transition,now:number,proof?:SyntheticProof){
  check(uid,role,s,i.workflowId);if(!['activate','deactivate'].includes(i.action)||i.confirmed!==true||!uuid(i.requestId)||!integer(i.expectedEpoch)||!integer(i.expectedVersion)||i.expectedVersion<1||!hex(i.expectedDigest)||!Number.isSafeInteger(now)||now<=0)throw invalid();
- const fingerprint=hash(['visual-control-v1',key(s),uid,i.action,i.expectedEpoch,i.expectedVersion,i.expectedDigest,i.workflowId,proof??null]);
+ const fingerprint=hash(['visual-control-v1',key(s),uid,i.action,i.expectedEpoch,i.expectedVersion,i.expectedDigest,i.workflowId,proof??null,...(i.expectedRuntimeDigest?[i.expectedRuntimeDigest]:[])]);
  return db.runTransaction(async tx=>{
   const {ref,headRef,root,head,pub,review,isSelected}=await selected(db,tx,uid,role,s,i.workflowId),receipt=ref.collection('receipts').doc(hash([uid,i.requestId])),prior=await tx.get(receipt);
   if(prior.exists){if(prior.get('fingerprint')!==fingerprint)throw held('Request ID already used.');return {...prior.get('result'),replayed:true};}
-  if(root.publicationVersion!==i.expectedVersion||pub.digest!==i.expectedDigest||(head?.epoch??0)!==i.expectedEpoch||i.expectedEpoch>=999998)throw held('Line/runtime revision changed. Reopen review.');
+  if(root.publicationVersion!==i.expectedVersion||pub.digest!==i.expectedDigest||pub.runtimeDigest!==i.expectedRuntimeDigest||(head?.epoch??0)!==i.expectedEpoch||i.expectedEpoch>=999998)throw held('Line/runtime revision changed. Reopen review.');
   const epoch=i.expectedEpoch+1,enabled=i.action==='activate';
   if(enabled){
-   if(head?.enabled===true||root.activationState!=='off'||root.activeVersion!==null||review.issues.length||!proof||!hex(proof.recipientHash)||!hex(proof.providerProofDigest)||!Number.isSafeInteger(proof.expiresAtMs)||proof.expiresAtMs<=now||proof.expiresAtMs-now>15*60000)throw held('Exact pilot proof or line availability is missing.');
+   if(head?.enabled===true||root.activationState!=='off'||root.activeVersion!==null||!proof||!hex(proof.recipientHash)||!hex(proof.providerProofDigest)||!Number.isSafeInteger(proof.expiresAtMs)||proof.expiresAtMs<=now||proof.expiresAtMs-now>15*60000)throw held('Exact pilot proof or line availability is missing.');
   }else if(!head?.enabled||!isSelected||root.activationState!=='active'||root.activeVersion!==i.expectedVersion||root.activationEpoch!==i.expectedEpoch)throw held('No exact active configuration to deactivate.');
   const stamp=FieldValue.serverTimestamp();
-  const next={schema:1,mode:'visual_graph_v1',scope:s,workflowId:i.workflowId,version:i.expectedVersion,digest:i.expectedDigest,epoch,enabled,...(enabled?{executionScope:'single_verified_owner',recipientHash:proof!.recipientHash,providerProofDigest:proof!.providerProofDigest,expiresAtMs:proof!.expiresAtMs,activatedBy:uid,enabledAtMs:now}:{disabledAtMs:now,disabledBy:uid}),updatedAt:stamp};
+  const next={schema:1,mode:'visual_graph_v1',scope:s,workflowId:i.workflowId,version:i.expectedVersion,digest:i.expectedDigest,...(pub.runtimeDigest?{runtimeDigest:pub.runtimeDigest}:{}),epoch,enabled,...(enabled?{executionScope:'single_verified_owner',recipientHash:proof!.recipientHash,providerProofDigest:proof!.providerProofDigest,expiresAtMs:proof!.expiresAtMs,activatedBy:uid,enabledAtMs:now}:{disabledAtMs:now,disabledBy:uid}),updatedAt:stamp};
   tx.set(headRef,next);tx.update(ref,{activationEpoch:epoch,activationState:enabled?'active':'off',activeVersion:enabled?i.expectedVersion:null,updatedAt:stamp,updatedBy:uid});
   const result={workflowId:i.workflowId,epoch,storedState:enabled?'configured_active':'off',activeVersion:enabled?i.expectedVersion:null,runtimeEnabled:false};
   tx.create(receipt,{fingerprint,result,createdAt:stamp,actorUid:uid});return {...result,replayed:false};
