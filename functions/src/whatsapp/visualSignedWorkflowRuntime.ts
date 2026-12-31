@@ -94,6 +94,12 @@ async function activeGraph(db:Firestore,tx:Transaction,scope:Scope,now:number,ow
  const intakePrefix=customerProof?readVisualCheckoutIntakePrefix(reviewed.graph):null;if(customerProof&&!intakePrefix)return null;
  return {head:h,graph:intakePrefix?.messageGraph??reviewed.graph,scopeKey:scopeKey(scope),capability:v.capability as string,videoAssets:reviewed.videoAssets,formAssets:reviewed.formAssets,productPrice:reviewed.productPrice,ownerVerified,customerProof,intakePrefix};
 }
+/** A verified address response with unresolved checkout identity/terms may
+ * produce one nonfinancial handoff message instead of silently blocking. */
+function checkoutQuoteFallbackPlan(step:NonNullable<ReturnType<typeof planVisualSegment>>):NonNullable<ReturnType<typeof planVisualSegment>>|null{
+ if(!step.outbound?.checkoutQuoteConfig||step.outbound.action!=='buttons'||!step.awaitingReply||step.checkoutCommit)return null;
+ return {hops:step.hops,outbound:{action:'text',nodeId:step.outbound.nodeId,body:'Thank you. Our team will help you complete your order. No payment or order has been created yet.\nಧನ್ಯವಾದಗಳು. ನಿಮ್ಮ ಆರ್ಡರ್ ಪೂರ್ಣಗೊಳಿಸಲು ನಮ್ಮ ತಂಡ ಸಹಾಯ ಮಾಡುತ್ತದೆ.',buttons:[]},terminal:'handoff',awaitingReply:false};
+}
 const identity=(h:Row,i:Input,runId:string,nodeId:string):Identity=>({scope:i.scope,workflowId:h.workflowId,version:h.version,epoch:h.epoch,runId,nodeId,conversationId:i.conversationId,waIdHash:hash(i.waId)});
 const customerBound=(h:Row,x:Row|undefined)=>!!x&&x.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE&&x.customerActivationProofDigest===h.customerActivationProofDigest&&x.ownerChallengeId===undefined&&x.ownerProofDigest===undefined;
 const runBound=(h:Row,x:Row|undefined)=>h.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE?customerBound(h,x):!!x&&x.ownerChallengeId===h.ownerChallengeId&&x.ownerProofDigest===h.providerProofDigest;
@@ -121,7 +127,7 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,
  if(prior.exists)return null;
  const current=await activeGraph(db,tx,i.scope,i.now,ownerAuth,i.waId);if(!current)return null;
  const h=current.head;if(current.capability===VISUAL_VIDEO_RUNTIME_CAPABILITY&&!allowMedia)return null;if(!current.customerProof&&h.recipientHash!==hash(i.waId))return null;let c=session.data();
- if(c&&(current.ownerVerified||current.customerProof)&&!sameSession(c,h,i)&&same(c.scope,i.scope)&&c.conversationId===cid&&c.waIdHash===hash(i.waId)&&['ended','held'].includes(c.state)){
+ if(c&&(current.ownerVerified||current.customerProof)&&!sameSession(c,h,i)&&same(c.scope,i.scope)&&c.conversationId===cid&&c.waIdHash===hash(i.waId)&&(current.customerProof?c.state==='ended':['ended','held'].includes(c.state))){
   if(c.pendingJobId){if(!hex(c.pendingJobId))return null;const oldJob=(await tx.get(db.doc(jobPath(c.pendingJobId)))).data();if(!oldJob||oldJob.mode!==VISUAL_ADAPTER_MODE||oldJob.state!=='held'||oldJob.runId!==c.runId||oldJob.epoch!==c.epoch||oldJob.conversationId!==cid||oldJob.providerAttemptStarted===true&&oldJob.holdReason!=='signed_provider_failed')return null;}
   c=undefined;
  }
@@ -137,6 +143,25 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,
  if(i.claimedByOther||i.conversation?.ctwaTracked&&!current.ownerVerified&&!current.customerProof||stopRows.some(r=>r.exists)||!automationEventAllowed(control,at)||at<=h.enabledAtMs||i.message.context!==undefined&&i.message.context===null)return null;
  const priorAt=i.conversation?.lastInboundAt;
  if(i.conversation&&(!(priorAt instanceof Timestamp)||priorAt.toMillis()>=at))return null;
+ // A killed worker may have left an initial welcome upload reservation with
+ // no external message attempt. Only a genuinely NEW ordinary signed inbound
+ // can abandon that exact old media-only attempt; never replay it.
+ if(c&&current.customerProof&&['awaiting_send','held'].includes(c.state)&&initialCustomerEvidence(i.message as Row)){
+  const retired=await inspectRecoverableWelcomeMediaReservation(db,tx,c,i,h,at);
+  if(retired){
+   const {job,attemptId,alreadyHeld}=retired,reason='media_reservation_abandoned';
+   if(!alreadyHeld){
+    add(jobPath(job.jobId),{state:'held',holdReason:reason,updatedAt:stamp()},false,true);
+    add(attemptPath(attemptId),{state:'held',holdReason:reason,updatedAt:stamp()},false,true);
+    add(runPath(job.workflowId,job.runId),runProjection(job,'held',reason),false,true);
+   }
+   c=undefined;
+  }
+ }
+ if(c&&current.customerProof&&c.state==='waiting_reply'&&initialCustomerEvidence(i.message as Row)){
+  const retired=await inspectPriorEpochPrecheckoutWait(db,tx,c,i,h,at);
+  if(retired){add(runPath(retired.workflowId,retired.runId),runProjection(retired,'held','runtime_inactive'),false,true);c=undefined;}
+ }
  let formEvidence:Row|undefined,signedAddress:SubmittedAddress|undefined,acceptedCheckout:Row|undefined;let entry:{mode:'initial'}|{mode:'reply';nodeId:string;sourceHandle:string}={mode:'initial'},startedAtMs=at,expiresAtMs=current.ownerVerified?Math.min(at+DAY,h.expiresAtMs):at+DAY,hops=0,runId=digest([VISUAL_ADAPTER_MODE,cid,h.version,h.epoch,i.messageId]);
  if(c){
   if(!sameSession(c,h,i)||at<=c.lastInboundAtMs||c.state==='awaiting_send'||c.state==='held'||c.state==='send_unknown')return null;
@@ -155,10 +180,14 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,
  let step=planVisualSegment(current.graph,entry,{windowOpen:true,sessionHops:hops,startedAtMs,expiresAtMs,now:i.now},current);if(!step)return null;
  // Checkout is an isolated owner-only capability. Exact quote is derived from
  // the fresh signed form event, never from client config or historical body.
- let addressReview:Row|undefined;
+ let addressReview:Row|undefined,quoteFallback=false;
  if(step.outbound?.checkoutQuoteConfig){
   if(current.capability!==VISUAL_CHECKOUT_RUNTIME_CAPABILITY||(!current.ownerVerified&&!current.customerProof)||!signedAddress||!formEvidence||!hex(formEvidence.addressDigest))return null;
-  try{const prepared=await prepareVisualCheckoutReview(db,tx,{run:{scope:i.scope,workflowId:h.workflowId,version:h.version,epoch:h.epoch,runId,runtimeDigest:h.runtimeDigest,conversationId:cid,waIdHash:hash(i.waId),...(current.customerProof?{executionScope:CUSTOMER_CHECKOUT_EXECUTION_SCOPE,customerActivationProofDigest:current.customerProof.activationProofDigest}:{ownerChallengeId:h.ownerChallengeId,ownerProofDigest:h.providerProofDigest})},waId:i.waId,eventId:i.messageId,eventAtMs:at,expiresAtMs,now:i.now,address:signedAddress,addressDigest:formEvidence.addressDigest,config:step.outbound.checkoutQuoteConfig,productPrice:current.productPrice});if(!prepared)return null;addressReview=prepared.addressReview;step={...step,outbound:{...step.outbound,body:prepared.body,buttons:prepared.buttons,quoteReview:prepared.quoteReview}};}catch{return null;}
+  let prepared:Awaited<ReturnType<typeof prepareVisualCheckoutReview>>=null;
+  try{prepared=await prepareVisualCheckoutReview(db,tx,{run:{scope:i.scope,workflowId:h.workflowId,version:h.version,epoch:h.epoch,runId,runtimeDigest:h.runtimeDigest,conversationId:cid,waIdHash:hash(i.waId),...(current.customerProof?{executionScope:CUSTOMER_CHECKOUT_EXECUTION_SCOPE,customerActivationProofDigest:current.customerProof.activationProofDigest}:{ownerChallengeId:h.ownerChallengeId,ownerProofDigest:h.providerProofDigest})},waId:i.waId,eventId:i.messageId,eventAtMs:at,expiresAtMs,now:i.now,address:signedAddress,addressDigest:formEvidence.addressDigest,config:step.outbound.checkoutQuoteConfig,productPrice:current.productPrice});}catch{/* Exact quote not available. No order/payment link. */}
+  if(prepared){addressReview=prepared.addressReview;step={...step,outbound:{...step.outbound,body:prepared.body,buttons:prepared.buttons,quoteReview:prepared.quoteReview}};}
+  else if(current.customerProof){const fallback=checkoutQuoteFallbackPlan(step);if(!fallback)return null;step=fallback;quoteFallback=true;}
+  else return null;
  }
  if(entry.mode==='initial'&&current.customerProof){
   const runClaim=customerActivationPath(i.scope,h.epoch)+'/runs/'+runId,claimed=await tx.get(db.doc(runClaim));if(claimed.exists||!current.intakePrefix)return null;
@@ -186,10 +215,10 @@ async function inspectCore(db:Firestore,tx:Transaction,i:Input,allowMedia=false,
  const built=buildReviewedVisualStepPayload(i.waId,step.outbound);if(!built)return null;
  const payloadDigest=visualPayloadDigest(built.payload,built.choices,step,built.addressProof);
  log('queued');
- add(jobPath(id),{...ident,...runtimeFields,...(entry.mode==='initial'&&current.intakePrefix?{crmIntake:{assignNodeId:current.intakePrefix.assignNodeId,followUpNodeId:current.intakePrefix.followUpNodeId,actorUid:h.activatedBy}}:{}),schema:2,mode:VISUAL_ADAPTER_MODE,state:'queued',digest:h.digest,jobId:id,waId:i.waId,messageId:i.messageId,eventAtMs:at,entry,ordinal,baseHops:hops,startedAtMs,expiresAtMs,controlRevision:control.revision,step,payload:built.payload,choices:built.choices,...(built.addressProof?{addressProof:built.addressProof}:{}),payloadDigest,createdAt:stamp()});
+ add(jobPath(id),{...ident,...runtimeFields,...(quoteFallback?{checkoutQuoteFallback:true}:{}),...(entry.mode==='initial'&&current.intakePrefix?{crmIntake:{assignNodeId:current.intakePrefix.assignNodeId,followUpNodeId:current.intakePrefix.followUpNodeId,actorUid:h.activatedBy}}:{}),schema:2,mode:VISUAL_ADAPTER_MODE,state:'queued',digest:h.digest,jobId:id,waId:i.waId,messageId:i.messageId,eventAtMs:at,entry,ordinal,baseHops:hops,startedAtMs,expiresAtMs,controlRevision:control.revision,step,payload:built.payload,choices:built.choices,...(built.addressProof?{addressProof:built.addressProof}:{}),payloadDigest,createdAt:stamp()});
  add(sessionPath(cid),{...cursor,state:'awaiting_send',pendingJobId:id},false);
  const sourceEvidence=formEvidence??(entry.mode==='initial'?(initialEvidence??{kind:'text',textDigest:hash(String((i.message as Row).text?.body))}):{kind:'button',contextWamid:i.message.context?.id,nonceHash:hash(String(i.message.interactive?.button_reply?.id))});
- add(claimPath(i.messageId),{...baseEvidence,...runtimeFields,...(addressReview?{addressReview}:{}),state:'queued',jobId:id,runId,entry,payloadDigest,sourceEvidence});
+ add(claimPath(i.messageId),{...baseEvidence,...runtimeFields,...(quoteFallback?{checkoutQuoteFallback:true}:{}),...(addressReview?{addressReview}:{}),state:'queued',jobId:id,runId,entry,payloadDigest,sourceEvidence});
  return {claimId:i.messageId,writes,...(current.ownerVerified?{ownerTest:true as const}:current.customerProof?{customerCheckout:true as const,...(entry.mode==='initial'?{crmIntake:true as const}:{})}:{})};
 }
 const registeredOwnerAuth=()=>{const app=getApps().find(a=>a.name==='[DEFAULT]');return app?getAuth(app):null;};
@@ -242,6 +271,11 @@ async function reserveCore(db:Firestore,id:string,scope:Scope,now:number,allowMe
   const c=sess.data(),q=claim.data(),cd=conv.data(),m=msg.data(),control=await readAutomationControl(db,tx,j.conversationId);
   let step=current&&planVisualSegment(current.graph,j.entry,{windowOpen:now-j.eventAtMs<DAY,sessionHops:j.baseHops,startedAtMs:j.startedAtMs,expiresAtMs:j.expiresAtMs,now},current);
   let quoteSame=true;
+  if(j.checkoutQuoteFallback===true||q?.checkoutQuoteFallback===true){
+   const source=q?.sourceEvidence,fallback=step&&checkoutQuoteFallbackPlan(step);
+   if(!current?.customerProof||j.checkoutQuoteFallback!==true||q?.checkoutQuoteFallback!==true||q.addressReview!==undefined||j.entry?.mode!=='reply'||j.entry.sourceHandle!==ADDRESS_FORM_PORT||source?.kind!=='address_form'||!hex(source.addressDigest)||!fallback)quoteSame=false;
+   else step=fallback;
+  }
   if(step?.outbound?.checkoutQuoteConfig){const r=q?.addressReview,proof=q?.sourceEvidence;
    try{const prepared=r&&proof?.kind==='address_form'&&await prepareVisualCheckoutReview(db,tx,{run:r,waId:j.waId,eventId:j.messageId,eventAtMs:j.eventAtMs,expiresAtMs:j.expiresAtMs,now,address:r.address,addressDigest:proof.addressDigest,config:step.outbound.checkoutQuoteConfig,productPrice:current?.productPrice});if(!prepared||checkoutDigest(prepared.addressReview)!==checkoutDigest(r))quoteSame=false;else step={...step,outbound:{...step.outbound,body:prepared.body,buttons:prepared.buttons,quoteReview:prepared.quoteReview}};}catch{quoteSame=false;}
   }
@@ -295,6 +329,41 @@ const mediaSeal=(a:SealedVisualMediaReservation)=>digest(['visual-mp4-reservatio
 function mediaMatches(a:SealedVisualMediaReservation,j:Row,p:Row|undefined){
  try{const exact=makeMediaReservation(j,a.attemptId);
  return !!p&&!!exact&&reviewedVisualBase(a)&&mediaSeal(exact)===mediaSeal(a)&&workflowVideoDigest(a.mediaBinding)===a.mediaBindingDigest&&p.schema===2&&p.mode===VISUAL_ADAPTER_MODE&&p.jobId===a.jobId&&p.attemptId===a.attemptId&&same(p.scope,a.scope)&&p.waIdHash===hash(a.waId)&&p.conversationId===a.conversationId&&p.payloadDigest===a.payloadDigest&&p.runtimeDigest===a.runtimeDigest&&p.mediaBindingDigest===a.mediaBindingDigest&&p.mediaReservationSeal===mediaSeal(a)&&j.jobId===a.jobId&&j.attemptId===a.attemptId&&j.payloadDigest===a.payloadDigest&&j.runtimeDigest===a.runtimeDigest&&j.mediaBindingDigest===a.mediaBindingDigest&&j.mediaReservationSeal===mediaSeal(a)&&j.reservedAtMs===p.reservedAtMs;}catch{return false;}
+}
+/** Read-only proof for retiring an abandoned initial MP4 reservation. The
+ * worker timeout is 60 seconds; require 180 seconds from last media reservation/
+ * upload start, and exact durable no-message-attempt state on both records.
+ * A new inbound creates a new run; no old upload or send is resumed. */
+const STALE_INITIAL_MEDIA_GRACE_MS=180000;
+/** A revised line configuration cannot inherit an obsolete actionable card.
+ * Only a new ordinary signed inbound can retire an earlier epoch that was
+ * demonstrably waiting for a non-financial provider-accepted message. */
+async function inspectPriorEpochPrecheckoutWait(db:Firestore,tx:Transaction,c:Row,i:Input,h:Row,at:number){
+ if(c.state!=='waiting_reply'||c.pendingJobId||!same(c.scope,i.scope)||c.conversationId!==i.conversationId||c.waIdHash!==hash(i.waId)||c.workflowId!==h.workflowId||c.executionScope!==CUSTOMER_CHECKOUT_EXECUTION_SCOPE||!pos(c.epoch)||c.epoch>=h.epoch||!hex(c.lastInboundId)||!pos(c.lastInboundAtMs)||at<=c.lastInboundAtMs||!hex(c.runId)||!hex(c.runtimeDigest)||!hex(c.customerActivationProofDigest)||!c.waiting||!hex(c.waiting.jobId)||!wamid(c.waiting.outboundWamid))return null;
+ const [job,bind,out]=await Promise.all([tx.get(db.doc(jobPath(c.waiting.jobId))),tx.get(db.doc(bindingPath(i.phoneNumberId,c.waiting.outboundWamid))),tx.get(db.doc(conversationPath(c.conversationId)+'/messages/'+hash(i.phoneNumberId+':'+c.waiting.outboundWamid)))]);
+ const j=job.data(),b=bind.data(),m=out.data();
+ if(!j||j.schema!==2||j.mode!==VISUAL_ADAPTER_MODE||j.state!=='accepted'||j.executionScope!==CUSTOMER_CHECKOUT_EXECUTION_SCOPE||j.workflowId!==c.workflowId||j.version!==c.version||j.epoch!==c.epoch||j.runtimeDigest!==c.runtimeDigest||j.customerActivationProofDigest!==c.customerActivationProofDigest||j.conversationId!==c.conversationId||j.waId!==i.waId||j.runId!==c.runId||j.messageId!==c.lastInboundId||j.eventAtMs!==c.lastInboundAtMs||j.jobId!==c.waiting.jobId||j.nodeId!==c.nodeId||j.outboundWamid!==c.waiting.outboundWamid||j.providerAttemptStarted!==true||!pos(j.providerAttemptAtMs)||!hex(j.attemptId)||j.checkoutConfirmation!==undefined||j.internalCapability!==undefined||!['buttons','address'].includes(j.step?.outbound?.action))return null;
+ const p=(await tx.get(db.doc(attemptPath(j.attemptId)))).data(),a=makeSealed(j,j.attemptId);
+ if(!a||!p||p.state!=='accepted'||p.providerAttemptStarted!==undefined&&p.providerAttemptStarted!==true||p.providerAttemptAtMs!==j.providerAttemptAtMs||p.outboundWamid!==j.outboundWamid||!attemptMatches(a,j,p)||!b||b.schema!==2||b.mode!==VISUAL_ADAPTER_MODE||!same(b.scope,j.scope)||!customerBound(j,b)||b.workflowId!==j.workflowId||b.version!==j.version||b.epoch!==j.epoch||b.runId!==j.runId||b.nodeId!==j.nodeId||b.conversationId!==j.conversationId||b.waIdHash!==c.waIdHash||b.jobId!==j.jobId||b.attemptId!==j.attemptId||b.runtimeDigest!==j.runtimeDigest||b.payloadDigest!==j.payloadDigest||b.sendPayloadDigest!==j.sendPayloadDigest||b.outboundWamid!==j.outboundWamid||b.acceptedAtMs!==c.waiting.acceptedAtMs||!m||m.direction!=='outbound'||m.wamid!==j.outboundWamid||m.phoneNumberId!==i.phoneNumberId||m.waId!==i.waId||m.visualWorkflowJobId!==j.jobId||m.visualWorkflowAttemptId!==j.attemptId||!['sent','delivered','read'].includes(m.status)||!await customerAttemptProven(db,tx,j))return null;
+ return j;
+}
+async function inspectRecoverableWelcomeMediaReservation(db:Firestore,tx:Transaction,c:Row,i:Input,h:Row,at:number){
+ if(!['awaiting_send','held'].includes(c.state)||c.waiting!==null||!same(c.scope,i.scope)||c.conversationId!==i.conversationId||c.waIdHash!==hash(i.waId)||c.workflowId!==h.workflowId||c.executionScope!==CUSTOMER_CHECKOUT_EXECUTION_SCOPE||!pos(c.epoch)||c.epoch>h.epoch||!hex(c.pendingJobId)||!hex(c.lastInboundId)||!pos(c.lastInboundAtMs)||at<=c.lastInboundAtMs||!hex(c.runId)||!hex(c.runtimeDigest)||!hex(c.customerActivationProofDigest))return null;
+ const j=(await tx.get(db.doc(jobPath(c.pendingJobId)))).data();
+ if(!j||j.schema!==2||j.mode!==VISUAL_ADAPTER_MODE||j.executionScope!==CUSTOMER_CHECKOUT_EXECUTION_SCOPE||j.workflowId!==c.workflowId||j.version!==c.version||j.epoch!==c.epoch||j.runtimeDigest!==c.runtimeDigest||j.customerActivationProofDigest!==c.customerActivationProofDigest||j.conversationId!==c.conversationId||j.waId!==i.waId||j.runId!==c.runId||j.messageId!==c.lastInboundId||j.eventAtMs!==c.lastInboundAtMs||j.jobId!==c.pendingJobId||!hex(j.attemptId)||!['media_reserved','media_uploading','held'].includes(j.state)||j.providerAttemptStarted===true||j.providerAttemptAtMs!==undefined||j.outboundWamid!==undefined||j.providerMediaId!==undefined||j.sendPayloadDigest!==undefined||j.reservationSeal!==undefined||!pos(j.reservedAtMs))return null;
+ const alreadyHeld=c.state==='held';
+ if(alreadyHeld?j.state!=='held'||!['media_message_context_changed','media_upload_context_changed'].includes(j.holdReason)||c.holdReason!==j.holdReason||!(j.entry?.mode==='initial'&&j.crmIntakeCompleted===true||j.entry?.mode==='reply'&&['button:menu','button:main_menu'].includes(j.entry.sourceHandle)):j.state==='held'||j.entry?.mode!=='initial'||j.crmIntakeCompleted!==true)return null;
+ const p=(await tx.get(db.doc(attemptPath(j.attemptId)))).data();
+ if(!p||p.state!==j.state||p.providerAttemptStarted===true||p.providerAttemptAtMs!==undefined||p.outboundWamid!==undefined||p.providerMediaId!==undefined||p.sendPayloadDigest!==undefined||p.reservationSeal!==undefined)return null;
+ let last=j.reservedAtMs;
+ if(j.state==='media_uploading'||alreadyHeld&&j.mediaUploadStarted===true){
+  if(j.mediaUploadStarted!==true||p.mediaUploadStarted!==true||!pos(j.mediaUploadAtMs)||j.mediaUploadAtMs!==p.mediaUploadAtMs||j.mediaUploadAtMs<j.reservedAtMs)return null;
+  last=j.mediaUploadAtMs;
+ }else if(j.mediaUploadStarted===true||p.mediaUploadStarted===true||j.mediaUploadAtMs!==undefined||p.mediaUploadAtMs!==undefined)return null;
+ if(!alreadyHeld&&i.now-last<STALE_INITIAL_MEDIA_GRACE_MS||at<=last)return null;
+ const a=makeMediaReservation(j,j.attemptId);
+ if(!a||!mediaMatches(a,j,p)||!await customerAttemptProven(db,tx,j))return null;
+ return {job:j,attemptId:j.attemptId,alreadyHeld};
 }
 async function mediaControl(db:Firestore,tx:Transaction,j:Row,a:SealedVisualMediaReservation,now:number,ownerAuth?:PrivateOwnerAuthReader){
  const sr=db.doc(sessionPath(j.conversationId)),[sess,conv,record,claim,inbound,...stopRows]=await Promise.all([tx.get(sr),tx.get(db.doc(conversationPath(j.conversationId))),tx.get(db.doc('whatsappMedia/'+a.mediaBinding.id)),tx.get(db.doc(claimPath(j.messageId))),tx.get(db.doc(conversationPath(j.conversationId)+'/messages/'+j.messageId)),...stops(j.conversationId).map(z=>tx.get(db.doc(z)))]),c=sess.data(),cd=conv.data(),current=await activeGraph(db,tx,a.scope,now,ownerAuth,j.waId),control=await readAutomationControl(db,tx,j.conversationId);
@@ -374,7 +443,7 @@ async function settleCore(db:Firestore,tx:Transaction,a:SealedVisualAttempt,j:Ro
  tx.create(mr,{wamid:outbound,direction:'outbound',type:waits?'interactive':'text',content,status,phoneNumberId:a.scope.phoneNumberId,waId:j.waId,messageAt:Timestamp.fromMillis(acceptedAtMs),visualWorkflowJobId:a.jobId,visualWorkflowAttemptId:a.attemptId,createdAt:stamp()});
  if(!(cd?.lastMessageAt instanceof Timestamp)||cd.lastMessageAt.toMillis()<=acceptedAtMs)tx.update(db.doc(path),{lastMessageAt:Timestamp.fromMillis(acceptedAtMs),lastMessagePreview:j.step.outbound.body.slice(0,180),lastMessageDirection:'outbound',updatedAt:stamp()});
  if(c?.pendingJobId===a.jobId)tx.update(sr,{state:canWait?(waits?'waiting_reply':'ended'):'held',waiting:canWait&&waits?binding:null,pendingJobId:null,updatedAt:stamp()});
- logTransition(db,tx,j,canWait?(waits?'waiting_reply':'ended'):'held',canWait?null:'runtime_inactive',{accepted:true});
+ logTransition(db,tx,j,canWait?(waits?'waiting_reply':'ended'):'held',canWait?(j.checkoutQuoteFallback===true?'checkout_review_required':null):'runtime_inactive',{accepted:true});
  tx.update(ref,{state:'accepted',outboundWamid:outbound,acceptedVia:source,updatedAt:stamp()});
  tx.update(ar,{state:'accepted',outboundWamid:outbound,acceptedVia:source,providerStatus:status,providerStatusAt:Timestamp.fromMillis(providerAtMs),updatedAt:stamp()});return true;
 }
