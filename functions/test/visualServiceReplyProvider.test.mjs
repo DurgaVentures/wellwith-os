@@ -29,13 +29,13 @@ test('shared transport accepts only 1 verified recipient and WAMID, bounded JSON
  }
 });
 
-test('complete reverse import closure is exactly the five reviewed registered exports',async()=>{
+test('complete reverse import closure is exactly the six reviewed registered exports',async()=>{
  const {readFileSync,readdirSync}=await import('node:fs'),{resolve,dirname,relative}=await import('node:path'),{fileURLToPath}=await import('node:url');
  const root=fileURLToPath(new URL('../src/',import.meta.url)),all=[];
  const walk=dir=>{for(const entry of readdirSync(dir,{withFileTypes:true})){const p=resolve(dir,entry.name);if(entry.isDirectory())walk(p);else if(entry.name.endsWith('.ts'))all.push(p);}};walk(root);
  const map=new Map(all.map(p=>[p,readFileSync(p,'utf8')]));
- const changed=new Set(['whatsapp/ctwaReplyWorker.ts','whatsapp/linearKeywordReplyWorker.ts','whatsapp/webhook.ts','whatsapp/visualSignedWorkflowRuntime.ts','whatsapp/visualServiceReplyProvider.ts','whatsapp/whatsappServiceTransport.ts'].map(p=>resolve(root,p)));
+ const changed=new Set(['whatsapp/automationWorkflowDrafts.ts','whatsapp/automationWorkflowPublication.ts','whatsapp/linearKeywordReplyWorker.ts','whatsapp/visualRuntimeControl.ts','whatsapp/visualRuntimeRelease.ts','whatsapp/visualServiceReplyProvider.ts','whatsapp/visualSignedSegmentPlan.ts','whatsapp/visualSignedWorkflowRuntime.ts','whatsapp/visualWorkflowVideoAsset.ts','whatsapp/whatsappServiceTransport.ts'].map(p=>resolve(root,p)));
  let grew=true;while(grew){grew=false;for(const [p,s] of map){if(changed.has(p)||relative(root,p)==='index.ts')continue;for(const m of s.matchAll(/(?:from\s+|import\s*\(\s*)['"](\.[^'"]+)['"]/g)){const dest=resolve(dirname(p),m[1].replace(/\.js$/,'.ts'));if(changed.has(dest)){changed.add(p);grew=true;break;}}}}
  const registered=[...changed].flatMap(p=>[...(map.get(p)??'').matchAll(/export\s+const\s+(\w+)\s*=\s*on(?:Call|Request|DocumentCreated|DocumentUpdated|DocumentWritten)\s*\(/g)].map(m=>m[1])).sort();
- assert.deepEqual(registered,['dispatchQueuedCtwaReply','dispatchQueuedLinearKeywordReply','dispatchQueuedPrivateGraphReply','manageWhatsAppPrivateGraphPilot','whatsappWebhook'].sort());
+ assert.deepEqual(registered,['dispatchQueuedCtwaReply','dispatchQueuedLinearKeywordReply','dispatchQueuedPrivateGraphReply','manageAutomationWorkflowDrafts','manageWhatsAppPrivateGraphPilot','whatsappWebhook'].sort());
 });
