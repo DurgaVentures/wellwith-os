@@ -21,7 +21,7 @@
     "src/modules/whatsapp/WhatsAppBroadcastCentre.svelte": "b9fac07045cbcfb7465772c82a532accaa2f821b",
     "tests/whatsapp-reviewed-templates.browser.mjs": "7a8c5ba7466cc2e9520f43144309b5c068985df4",
     "scripts/deploy-functions-serial.mjs": "7a84ebb74f1f0bff3530fb675ca6edeb098dfc8a",
-    "tests/functions-deploy-serial.test.mjs": "4a3157d08901cdd4a38dd4c837db191c98be8789",
+    "tests/functions-deploy-serial.test.mjs": "56262eab611a7b84c4fad6d3e811b1d8541a9573",
     "functions/src/whatsapp/newYearExhibitionAudience.ts": "db6a8fc1816881c35ce652eaffd3818a1828be47",
     "functions/test/newYearExhibitionAudience.emulator.mjs": "dc87fd01d9108ee572e6719682e91f6e72c75877"
   },
