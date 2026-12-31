@@ -1,0 +1,54 @@
+name: Visual checkout current merchant validation
+on:
+  pull_request:
+    paths:
+      - 'functions/src/whatsapp/visualCheckoutHistoricalMerchant.ts'
+      - 'functions/src/whatsapp/visualCheckoutMerchantReadiness.ts'
+      - 'functions/src/whatsapp/automationWorkflowDrafts.ts'
+      - 'functions/src/whatsapp/visualRuntimeControl.ts'
+      - 'functions/test/visualCheckoutMerchant*'
+      - 'tests/visual-checkout-merchant*'
+      - 'src/modules/whatsapp/AutomationWorkflowDraftManager.svelte'
+      - '.github/workflows/visual-checkout-current-merchant-validation.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'functions/src/whatsapp/visualCheckoutHistoricalMerchant.ts'
+      - 'functions/src/whatsapp/visualCheckoutMerchantReadiness.ts'
+      - 'functions/src/whatsapp/automationWorkflowDrafts.ts'
+      - 'functions/src/whatsapp/visualRuntimeControl.ts'
+      - 'functions/test/visualCheckoutMerchant*'
+      - 'tests/visual-checkout-merchant*'
+      - 'src/modules/whatsapp/AutomationWorkflowDraftManager.svelte'
+      - '.github/workflows/visual-checkout-current-merchant-validation.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm run build --prefix functions
+      - run: npm run check
+      - run: node --test tests/visual-checkout-merchant-scope.test.mjs
+      - run: node --test functions/test/visualCheckoutHistoricalMerchant.test.mjs functions/test/paymentLinkProvider.test.mjs
+      - run: |
+          export GCLOUD_PROJECT=demo-visual-merchant-readiness
+          npx firebase emulators:exec --config firebase.json --project demo-visual-merchant-readiness --only firestore "node --test functions/test/visualCheckoutMerchantReadiness.emulator.mjs"
+      - name: Registered GET-only owner credential and expected account proof
+        run: |
+          printf '%s\n' '127.0.0.1 graph.facebook.com' '::1 graph.facebook.com' '127.0.0.1 api.razorpay.com' '::1 api.razorpay.com' | sudo tee -a /etc/hosts >/dev/null
+          for host in graph.facebook.com api.razorpay.com; do getent ahosts "$host" | awk 'BEGIN{n=0} {n++;if($1!="127.0.0.1"&&$1!="::1") exit 1} END{if(n==0) exit 1}'; done
+          printf '%s\n' 'WHATSAPP_PHONE_NUMBER_ID=999' 'WHATSAPP_ACCESS_TOKEN=synthetic-fixture' 'WHATSAPP_APP_SECRET=synthetic-webhook-secret' 'WHATSAPP_VERIFY_TOKEN=synthetic-verify-token' 'RAZORPAY_WEBHOOK_SECRET=webhook-test-only' 'RAZORPAY_KEY_ID=rzp_live_fixture' 'RAZORPAY_KEY_SECRET=key-test-only' > functions/.secret.local
+          export GCLOUD_PROJECT=demo-visual-merchant-transport VISUAL_MERCHANT_REPLAY_MOCK=1
+          export NODE_OPTIONS="--import=file://$PWD/functions/test/visualCheckoutMerchantMock.mjs"
+          trap 'rm -f functions/.secret.local' EXIT
+          npx firebase emulators:exec --config firebase.json --project demo-visual-merchant-transport --only auth,firestore,functions "node functions/test/visualCheckoutMerchant.transport.mjs"
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: CHROMIUM_PATH="$(command -v google-chrome)" node tests/visual-checkout-merchant.browser.mjs
