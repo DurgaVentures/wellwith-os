@@ -4,7 +4,8 @@
  * is accepted. No provider calls here. */
 import {reviewBroadcastQueue,stageBroadcastQueue,approveBroadcastQueue,sendBroadcastQueueBatch} from './exhibitionBroadcastQueue.js';
 import {readRecordedBroadcastScope} from './exhibitionBroadcastRecordedScope.js';
-import {readBroadcastImagePreview} from './exhibitionBroadcastImage.js';
+import {reviewNewYearExhibitionAudience} from './newYearExhibitionAudience.js';
+import {readBroadcastImagePreview,readBroadcastImage,broadcastImageDigest} from './exhibitionBroadcastImage.js';
 import {readPromisedDatedCounts} from './exhibitionBroadcastDatedMembers.js';
 import {readExactBroadcastTemplate,BroadcastTemplateReadError,diagnoseBroadcastTemplate} from './exhibitionBroadcastProvider.js';
 import {getAuth} from 'firebase-admin/auth';
@@ -63,6 +64,12 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
   let t;try{t=await readReusableApprovedTemplate(token,i.input?.templateId,i.input?.mapping);}catch{return {state:'review_required',reason:'exact_approved_template_missing_or_unsupported',sendEnabled:false};}await requireOwner();
   if(i.action==='reviewReusableCampaign')return checked(reviewReusableQueue(db,uid,claim,line,i.input,t));return stageReusableQueue(db,uid,claim,line,i.input,t,i.review);
  }
+ if(i.action==='previewApprovedTemplateDetails'){
+  if(typeof i.templateId!=='string'||!/^[0-9]{1,64}$/.test(i.templateId))throw new HttpsError('invalid-argument','Select exact approved template.');
+  const token=BROADCAST_TOKEN.value();
+  try{const p=await checked(readExactBroadcastTemplate(token,fetch,i.templateId));return {state:'approved_details',templateId:p.templateId,templateName:p.templateName,language:p.language,templatePresentation:p.presentation,buttonType:p.presentation.installationUrl?'URL':'QUICK_REPLY',sendEnabled:false};}
+  catch(e){await requireOwner();return {state:'review_required',reason:e instanceof BroadcastTemplateReadError?e.reason:'provider_catalog_unavailable',diagnostic:e instanceof BroadcastTemplateReadError?(e.diagnostic??null):null,sendEnabled:false};}
+ }
  if(i.action==='previewCampaignImage')return checked(readBroadcastImagePreview(db,i.imageId));
  if(i.action==='resultRows')return checked(readBroadcastResultRows(db,uid,claim,i));
  if(i.action==='results'){if(typeof i.campaignId!=='string'||!/^[a-f0-9]{64}$/.test(i.campaignId))throw new HttpsError('invalid-argument','Select a campaign.');return checked(readBroadcastResults(db,uid,i.campaignId));}
@@ -84,7 +91,19 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
   if(typeof selectedId!=='string'||!/^\d{1,64}$/.test(selectedId))throw new HttpsError('invalid-argument','Select exact approved template.');
   const provider=await readExactBroadcastTemplate(token,fetch,selectedId).catch(async error=>{if(i.action!=='reviewCampaign')throw error;await requireOwner();if(!(error instanceof BroadcastTemplateReadError))return {heldReason:'provider_catalog_unavailable',diagnostic:null};const diagnostic=error.diagnostic??(error.reason==='provider_catalog_request_rejected'?await diagnoseBroadcastTemplate(token,fetch,selectedId):undefined);return {heldReason:error.reason,diagnostic:diagnostic??null};});await requireOwner();
   if('heldReason' in provider)return {state:'review_required',reason:provider.heldReason,diagnostic:provider.diagnostic,count:0,sendEnabled:false};
-  if(provider.templateName==='new_year_2027_exhibition_offer'&&i.action!=='reviewCampaign')return {state:'release_disabled',reason:'marketing_messages_bulk_release_pending',sendEnabled:false};
+  if(provider.templateName==='new_year_2027_exhibition_offer'){
+   if(i.action!=='reviewCampaign')return {state:'release_disabled',reason:'marketing_messages_bulk_release_pending',sendEnabled:false};
+   // A new promotion must not inherit the previous promised app-link receipt.
+   // Review the exact canonical purchase roster against independently recorded
+   // future-offers or exact new-year paper evidence. No write or send is possible.
+   const presentation=provider.presentation;
+   if(!Array.isArray(i.mapping)||i.mapping.length!==1||i.mapping[0]?.index!==1||i.mapping[0]?.source!=='exhibition_name')return {state:'review_required',reason:'exact_template_mapping_and_manifest_required',count:0,sendEnabled:false};
+   if(!presentation||presentation.headerType!=='image'||typeof i.imageDigest!=='string'||!/^[a-f0-9]{64}$/.test(i.imageDigest)||typeof i.imageId!=='string')return {state:'review_required',reason:'provider_image_header_requires_selection',templatePresentation:presentation,count:0,sendEnabled:false};
+   let image;try{image=await readBroadcastImage(db,i.imageId);}catch{return {state:'review_required',reason:'current_image_unavailable_or_changed',count:0,sendEnabled:false};}
+   if(broadcastImageDigest(image.binding)!==i.imageDigest)return {state:'review_required',reason:'current_image_unavailable_or_changed',count:0,sendEnabled:false};
+   const result=await checked(reviewNewYearExhibitionAudience(db,uid,claim,line,{manifest:{audience:i.audience,events:i.events},requestId:i.requestId,...(!i.promisedLink&&!i.useRecordedEvidence&&Array.isArray(i.sources)?{physicalSources:i.sources}:{})}));
+   return {...result,templatePresentation:presentation,templateName:provider.templateName,imageReview:{id:image.binding.id,name:image.binding.name,digest:i.imageDigest},websiteButton:presentation.installationUrl?'verified_static_url':'quick_reply_link_not_live',sendEnabled:false};
+  }
   if(i.action==='approveCampaign')return approveBroadcastQueue(db,uid,claim,i.campaignId,i.review,line,provider);
   const input:Parameters<typeof reviewBroadcastQueue>[3]={physical:{manifest:{audience:i.audience,events:i.events},sources:i.sources,...(i.aliasReview?{aliasReview:i.aliasReview}:{}),...(i.promisedLink?{promisedLink:i.promisedLink,...(i.datedRoster===true?{datedRoster:true}:{})}:{})},requestId:i.requestId,templateId:i.templateId,mapping:i.mapping,...(i.imageId!==undefined||i.imageDigest!==undefined?{imageId:i.imageId,imageDigest:i.imageDigest}:{})};
   let recordedEvidenceKey:string|undefined;
