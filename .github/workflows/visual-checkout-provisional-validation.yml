@@ -1,0 +1,31 @@
+name: Visual checkout provisional signed proof validation
+on:
+  workflow_dispatch:
+  push:
+    branches: ['dot/validation-checkout-provisional-proof']
+permissions:
+  contents: read
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: node --test functions/test/paymentLinkProvider.test.mjs
+      - run: npm install -g firebase-tools@15.38.1
+      - run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18571},"ui":{"enabled":false}}}' > /tmp/visual-checkout.json
+          firebase emulators:exec --config /tmp/visual-checkout.json --project demo-wa-visual-checkout --only firestore "GCLOUD_PROJECT=demo-wa-visual-checkout node --test functions/test/visualCheckoutIntent.emulator.mjs"
+      - run: firebase emulators:exec --config /tmp/visual-checkout.json --project demo-wa-visual-checkout --only firestore "GCLOUD_PROJECT=demo-wa-visual-checkout node --test functions/test/visualFullCodConfirmation.emulator.mjs"
+      - run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18497},"ui":{"enabled":false}}}' > /tmp/legacy-payment-link.json
+          firebase emulators:exec --config /tmp/legacy-payment-link.json --project demo-wa-payment-link --only firestore "GCLOUD_PROJECT=demo-wa-payment-link node --test functions/test/paymentLinkIntent.emulator.mjs"
