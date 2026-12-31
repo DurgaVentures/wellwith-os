@@ -31,8 +31,15 @@ try{
  assert.equal((await head.get()).exists,false);assert.equal(trace().length,0);
  const cmd={workflowId:wid,expectedVersion:1,expectedDigest:review.body.result.digest,expectedRuntimeDigest:review.body.result.runtimeDigest,expectedEpoch:0};
  const request={action:'issueOwnerTest',requestId:randomUUID(),...cmd};assert.equal((await call(cashier,request)).body.error.status,'PERMISSION_DENIED');
- await head.set({schema:1,mode:'visual_graph_v1',scope:{accountId,phoneNumberId:line},workflowId:randomUUID(),version:1,digest:'a'.repeat(64),epoch:1,enabled:true,executionScope:'crm_internal_only'});
- assert.equal((await call(owner,{...request,expectedEpoch:1})).body.error.status,'FAILED_PRECONDITION');assert.equal((await head.get()).get('executionScope'),'crm_internal_only');await head.delete(); // synthetic competing head fixture only
+ const crmWid=randomUUID(),crmGraph={schemaVersion:1,name:'Synthetic CRM only',nodes:[n('start','trigger','whatsapp.inbound',{match:'any',value:''}),n('assign','action','crm.assign',{policy:'existing_round_robin',staffUid:''}),n('follow','action','crm.create_follow_up',{minutes:60}),n('end','action','end')],edges:[e('start','next','assign','c1'),e('assign','next','follow','c2'),e('follow','next','end','c3')]};
+ const crmSaved=await call(owner,{action:'save',workflowId:crmWid,requestId:randomUUID(),expectedRevision:0,graph:crmGraph});assert.equal(crmSaved.status,200,JSON.stringify(crmSaved.body));
+ const crmReview=await call(owner,{action:'reviewPublication',workflowId:crmWid,expectedRevision:1});assert.equal(crmReview.body.result.capability,'visual_crm_assign_followup_v1');
+ const crmPub=await call(owner,{action:'publish',workflowId:crmWid,requestId:randomUUID(),expectedRevision:1,expectedDigest:crmReview.body.result.digest,expectedPublicationVersion:0,expectedCapability:'visual_crm_assign_followup_v1',confirmed:true});assert.equal(crmPub.status,200,JSON.stringify(crmPub.body));
+ const crmStatus=await call(owner,{action:'runtimeStatus',workflowId:crmWid});assert.equal(crmStatus.body.result.crmActivationAvailable,true);assert.equal(crmStatus.body.result.ownerTestAvailable,undefined);
+ const crmCmd={workflowId:crmWid,expectedVersion:1,expectedDigest:crmReview.body.result.digest,confirmed:true};const crmStart=await call(owner,{action:'activateCrmWorkflow',requestId:randomUUID(),expectedEpoch:0,...crmCmd});assert.equal(crmStart.body.result.crmExecutionEnabled,true);
+ assert.equal((await call(owner,{...request,expectedEpoch:1})).body.error.status,'FAILED_PRECONDITION');assert.equal((await head.get()).get('executionScope'),'crm_internal_only');
+ const crmStop=await call(owner,{action:'stopCrmWorkflow',requestId:randomUUID(),expectedEpoch:1,...crmCmd});assert.equal(crmStop.body.result.crmExecutionEnabled,false);assert.equal((await head.get()).get('enabled'),false);
+ cmd.expectedEpoch=2;request.expectedEpoch=2;
  const issue=await call(owner,request);assert.equal(issue.status,200,JSON.stringify(issue.body));assert.equal(issue.body.result.ownerPhoneLast4,'0001');const ch=issue.body.result.challengeId,code=issue.body.result.challengeText;
  const start={action:'startOwnerTest',requestId:randomUUID(),challengeId:ch,confirmed:true,...cmd};assert.equal((await call(owner,start)).body.error.status,'FAILED_PRECONDITION');
  await setTimeout(1400);const nonce=msg(recipient,code);assert.notEqual((await signed({messages:[nonce]},false)).status,200);assert.equal((await db.doc('whatsappConversations/'+cid(recipient)+'/messages/'+mid(nonce.id)).get()).exists,false);
@@ -50,7 +57,7 @@ try{
  assert.equal(uploads().length,1);assert.ok(messages().every(x=>x.wire.to===recipient));assert.equal((await db.collection('leads').get()).empty,true);
  const status=await call(owner,{action:'runtimeStatus',workflowId:wid});assert.equal(status.body.result.ownerTestState,'armed');assert.equal(status.body.result.runtimeEnabled,false);
  await setTimeout(1300);await send(msg(recipient,'STOP'));assert.equal((await db.doc('automationVisualWorkflowStops/'+cid(recipient)).get()).exists,true);await setTimeout(1300);await send(msg(recipient,'No reply after STOP'));assert.equal(messages().length,4);const heldStatus=await call(owner,{action:'runtimeStatus',workflowId:wid});assert.equal(heldStatus.body.result.ownerTestState,'held');assert.equal(heldStatus.body.result.ownerTestStopAvailable,true);
- const stop=await call(owner,{action:'stopOwnerTest',requestId:randomUUID(),confirmed:true,...cmd,expectedEpoch:1});assert.equal(stop.status,200,JSON.stringify(stop.body));assert.equal(stop.body.result.ownerTestState,'off');
+ const stop=await call(owner,{action:'stopOwnerTest',requestId:randomUUID(),confirmed:true,...cmd,expectedEpoch:3});assert.equal(stop.status,200,JSON.stringify(stop.body));assert.equal(stop.body.result.ownerTestState,'off');
  await setTimeout(1400);await send(msg(recipient,'After stop'));assert.equal(messages().length,4);assert.equal((await head.get()).get('enabled'),false);
 
  const legacyId=randomUUID(),legacyAt=Timestamp.fromMillis(Date.now()-10000);
