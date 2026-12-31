@@ -1,0 +1,16 @@
+name: Detached final bulk scope proof only
+on:
+  push:
+    branches: [dot/new-year-gated-scope-isolated-20270101]
+permissions:
+  contents: read
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/functions-deploy-serial.test.mjs
+      - run: node tests/new-year-mm-sample-scope.test.mjs && node tests/customer-master-offer-scope.test.mjs && node tests/new-year-shared-bulk-scope.test.mjs && node tests/customer-crm-canonical-signed-sample-scope.test.mjs && node tests/new-year-gated-bulk-release-scope.test.mjs
