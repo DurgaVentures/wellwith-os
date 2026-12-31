@@ -24,6 +24,7 @@ import {reviewReusableQueue,stageReusableQueue,approveReusableQueue,sendReusable
 import {MM_MARKETING_RELEASE_ENABLED,MARKETING_MESSAGES_TRANSPORT,validCampaignTransport,readMarketingMessagesOnboarding} from './marketingMessagesTransport.js';
 import {readReusableApprovedTemplate} from './reusableBroadcastProvider.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
+import {resumeMarketingPilot} from './marketingMessagesOwnerPilotResume.js';
 import {ownerMarketingPilotAvailable,ownerMarketingPilotReview,issueMarketingPilotChallenge,readMarketingPilotAttempt,executeMarketingPilot} from './marketingMessagesOwnerPilotRepository.js';
 const matchingOwner=(d:any,claim:string)=>d?.status==='active'&&['owner','super_admin'].includes(claim)&&d.role===claim;
 const safe=(v:any)=>typeof v==='string'?v:'';
@@ -40,9 +41,10 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
   const status=await checked(readMarketingMessagesOnboarding(BROADCAST_TOKEN.value(),BROADCAST_LINE.value()));
   return {...status,releaseEnabled:MM_MARKETING_RELEASE_ENABLED,...(claim==='super_admin'?{ownerPilotEnabled:ownerMarketingPilotAvailable()}:{}),sendEnabled:false};
  }
- if(['ownerMarketingPilotReview','ownerMarketingPilotIssue','ownerMarketingPilotSend','ownerMarketingPilotStatus'].includes(i.action)){
+ if(['ownerMarketingPilotReview','ownerMarketingPilotIssue','ownerMarketingPilotSend','ownerMarketingPilotStatus','ownerMarketingPilotResume'].includes(i.action)){
   if(claim!=='super_admin')throw new HttpsError('permission-denied','Active Super Admin only.');
   const input={scope:{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId:BROADCAST_LINE.value()},actorUid:uid,auth:getAuth(),token:BROADCAST_TOKEN.value()};
+  if(i.action==='ownerMarketingPilotResume')return checked(resumeMarketingPilot(db,input,Date.now()));
   if(i.action==='ownerMarketingPilotStatus')return i.challengeId?checked(readMarketingPilotAttempt(db,input,i.challengeId)):{sendEnabled:ownerMarketingPilotAvailable()};
   if(i.action==='ownerMarketingPilotIssue')return checked(issueMarketingPilotChallenge(db,input,Date.now()));
   if(i.action==='ownerMarketingPilotReview')try{return await checked(ownerMarketingPilotReview(db,input,i.templateId,i.eventId,fetch,i.imageId));}catch(e){if(e instanceof HttpsError)throw e;const message=e instanceof Error?e.message:'';throw new HttpsError('failed-precondition',message==='template_image_required'?'This approved template requires an image header. Choose a registered saved image for this test.':'The exact approved marketing template is not supported for this test.');}

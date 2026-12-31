@@ -111,18 +111,31 @@ test('exact historical internal CRM scope, worker before webhook before owner ac
  assert.deepEqual(deploymentBatches(raw,'scoped',actual.reviewKind),exports.map(x=>['functions:'+x]));assert.throws(()=>requireScopedAutomaticMode('push','full'));assert.throws(()=>requireScopedAutomaticMode('pull_request','full'));
 });
 
-test('own Super Admin phone release changes only the existing staff profile callable',()=>{
+test('historical own Super Admin phone scope and existing staff profile reverse closure',()=>{
  const root=fileURLToPath(new URL('../functions/src/',import.meta.url)),all=[];const walk=dir=>{for(const e of readdirSync(dir,{withFileTypes:true})){const p=resolve(dir,e.name);if(e.isDirectory())walk(p);else if(e.name.endsWith('.ts'))all.push(p);}};walk(root);
  const map=new Map(all.map(p=>[p,readFileSync(p,'utf8')]));
  const changed=new Set(['administration/manageStaffProfiles.ts','administration/manageOwnSuperAdminPhone.ts'].map(p=>resolve(root,p)));let grew=true;while(grew){grew=false;for(const [p,s] of map){if(changed.has(p)||relative(root,p)==='index.ts')continue;for(const m of s.matchAll(/(?:from\s+|import\s*\(\s*)['"](\.[^'"]+)['"]/g)){const dest=resolve(dirname(p),m[1].replace(/\.js$/,'.ts'));if(changed.has(dest)){changed.add(p);grew=true;break;}}}}
  const registered=[...changed].flatMap(p=>[...(map.get(p)??'').matchAll(/export\s+const\s+(\w+)\s*=\s*on(?:Call|Request|DocumentCreated|DocumentUpdated|DocumentWritten|Schedule)\s*\(/g)].map(m=>m[1])).sort();assert.deepEqual(registered,['manageStaffProfiles']);
- const current=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
- const own=current;assert.equal(own.reviewKind,'reviewed_own_super_admin_phone');assert.equal(own.before,'4b2dd1862dd5ef8d21045ec741a24f023bcd2ac1');assert.deepEqual(own.reviewedExports,['manageStaffProfiles']);
- const blobs={};for(const p of Object.keys(own.blobs)){const bytes=readFileSync(new URL('../'+p,import.meta.url));blobs[p]=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');assert.equal(blobs[p],own.blobs[p],p);}
+ const own={"before":"4b2dd1862dd5ef8d21045ec741a24f023bcd2ac1","reviewKind":"reviewed_own_super_admin_phone","reviewedExports":["manageStaffProfiles"],"paths":["functions/src/administration/manageOwnSuperAdminPhone.ts","functions/src/administration/manageStaffProfiles.ts","functions/test/manageStaffProfiles.auth.emulator.mjs","scripts/deploy-functions-serial.mjs","scripts/functions-deploy-reviewed-scope.json","src/modules/administration/OwnSuperAdminPhone.svelte","src/modules/administration/SuperAdmin.svelte","tests/functions-deploy-serial.test.mjs","tests/super-admin-control-centre.browser.mjs"],"blobs":{"functions/src/administration/manageOwnSuperAdminPhone.ts":"09f5042f89159be8d19db473b0a1e605fc5df005","functions/src/administration/manageStaffProfiles.ts":"3d0916e35cf07389bd8ee6a3bc483ebbfe38b0da","functions/test/manageStaffProfiles.auth.emulator.mjs":"85920e64545e1eef6afcb414e932b5aa615c6fdb","scripts/deploy-functions-serial.mjs":"0be46fda22ec36fc3acc188e5059e30e8b135379","src/modules/administration/OwnSuperAdminPhone.svelte":"cc1b0c300d77f7d7d1cadbd0c48f26ae2203be95","src/modules/administration/SuperAdmin.svelte":"02716ade5d915a0a682adc64109a66501274a176","tests/functions-deploy-serial.test.mjs":"2b31a5ff5e54d8b6de82be152f20ff06a617ee7c","tests/super-admin-control-centre.browser.mjs":"9753c95edbf7c5c09fec18cf3169bacb866568e9"}};assert.equal(own.reviewKind,'reviewed_own_super_admin_phone');assert.equal(own.before,'4b2dd1862dd5ef8d21045ec741a24f023bcd2ac1');assert.deepEqual(own.reviewedExports,['manageStaffProfiles']);
+ const blobs={...own.blobs};
  const e={...evidence,event:{...evidence.event,before:own.before},files:own.paths,blobs,manifest:own};
  for(const p of Object.keys(blobs))assert.equal(classifyReviewedScope({...e,blobs:{...blobs,[p]:'0'.repeat(40)}}),'full',p);
  assert.equal(classifyReviewedScope(e),'scoped');
  assert.equal(classifyReviewedScope({...e,files:[...e.files,'firestore.rules']}),'full');
  assert.deepEqual(deploymentBatches(raw,'scoped',own.reviewKind),[['functions:manageStaffProfiles']]);
- if(current.reviewKind===own.reviewKind)assert.deepEqual(current.reviewedExports,own.reviewedExports);
+});
+
+test('owner MM verification recovery only updates Broadcast Centre; exact release source closure',()=>{
+ const root=fileURLToPath(new URL('../functions/src/',import.meta.url)),all=[];const walk=dir=>{for(const e of readdirSync(dir,{withFileTypes:true})){const p=resolve(dir,e.name);if(e.isDirectory())walk(p);else if(e.name.endsWith('.ts'))all.push(p);}};walk(root);
+ const map=new Map(all.map(p=>[p,readFileSync(p,'utf8')]));
+ const changed=new Set(['whatsapp/exhibitionBroadcastCallable.ts','whatsapp/marketingMessagesOwnerPilotResume.ts'].map(p=>resolve(root,p)));let grew=true;while(grew){grew=false;for(const [p,s] of map){if(changed.has(p)||relative(root,p)==='index.ts')continue;for(const m of s.matchAll(/(?:from\s+|import\s*\(\s*)['"](\.[^'"]+)['"]/g)){const dest=resolve(dirname(p),m[1].replace(/\.js$/,'.ts'));if(changed.has(dest)){changed.add(p);grew=true;break;}}}}
+ const registered=[...changed].flatMap(p=>[...(map.get(p)??'').matchAll(/export\s+const\s+(\w+)\s*=\s*on(?:Call|Request|DocumentCreated|DocumentUpdated|DocumentWritten|Schedule)\s*\(/g)].map(m=>m[1])).sort();assert.deepEqual(registered,['manageWhatsAppBroadcastCentre']);
+ const own=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
+ assert.equal(own.reviewKind,'reviewed_owner_mm_resume');assert.equal(own.before,'606d48d2e5c8a5b6e4981ed59804627c1aad1d8c');assert.deepEqual(own.reviewedExports,['manageWhatsAppBroadcastCentre']);
+ const blobs={};for(const p of Object.keys(own.blobs)){const bytes=readFileSync(new URL('../'+p,import.meta.url));blobs[p]=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');assert.equal(blobs[p],own.blobs[p],p);}
+ const e={...evidence,event:{...evidence.event,before:own.before},files:own.paths,blobs,manifest:own};
+ for(const p of Object.keys(blobs))assert.equal(classifyReviewedScope({...e,blobs:{...blobs,[p]:'0'.repeat(40)}}),'full',p);
+ assert.equal(classifyReviewedScope(e),'scoped');
+ for(const p of ['firestore.rules','firestore.indexes.json','functions/src/whatsapp/ownerSignedChallenge.ts','functions/src/whatsapp/webhook.ts'])assert.equal(classifyReviewedScope({...e,files:[...e.files,p]}),'full');
+ assert.deepEqual(deploymentBatches(raw,'scoped',own.reviewKind),[['functions:manageWhatsAppBroadcastCentre']]);
 });

@@ -56,8 +56,8 @@ jobs:
       - run: npm --prefix functions run build
       - name: Native registered owner callable and HMAC ingress/status (synthetic HTTP mock only)
         run: |
-          echo '127.0.0.1 graph.facebook.com' | sudo tee -a /etc/hosts >/dev/null
-          getent hosts graph.facebook.com | grep -q '^127.0.0.1 '
+          printf '%s\n' '127.0.0.1 graph.facebook.com' '::1 graph.facebook.com' | sudo tee -a /etc/hosts >/dev/null
+          getent ahostsv4 graph.facebook.com | awk 'BEGIN{ok=0} $1=="127.0.0.1"{ok=1;next} {exit 1} END{if(!ok)exit 1}'
           printf '%s\n' 'WHATSAPP_PHONE_NUMBER_ID=999' 'WHATSAPP_ACCESS_TOKEN=synthetic-fixture' 'WHATSAPP_APP_SECRET=synthetic-webhook-secret' 'WHATSAPP_VERIFY_TOKEN=synthetic-verify-token' > functions/.secret.local
           export GCLOUD_PROJECT=demo-mm-pilot-transport MM_PILOT_GRAPH_MOCK=1 MM_MOCK_TRACE="$RUNNER_TEMP/mm-pilot-trace.jsonl"
           export NODE_OPTIONS="--import=file://$PWD/functions/test/mmOwnerPilotGraphMock.mjs"

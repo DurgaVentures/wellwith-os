@@ -1,28 +1,28 @@
 {
-  "before": "4b2dd1862dd5ef8d21045ec741a24f023bcd2ac1",
-  "reviewKind": "reviewed_own_super_admin_phone",
+  "before": "606d48d2e5c8a5b6e4981ed59804627c1aad1d8c",
+  "reviewKind": "reviewed_owner_mm_resume",
   "reviewedExports": [
-    "manageStaffProfiles"
+    "manageWhatsAppBroadcastCentre"
   ],
   "paths": [
-    "functions/src/administration/manageOwnSuperAdminPhone.ts",
-    "functions/src/administration/manageStaffProfiles.ts",
-    "functions/test/manageStaffProfiles.auth.emulator.mjs",
+    ".github/workflows/marketing-messages-owner-pilot-validation.yml",
+    "functions/src/whatsapp/exhibitionBroadcastCallable.ts",
+    "functions/src/whatsapp/marketingMessagesOwnerPilotResume.ts",
+    "functions/test/marketingMessagesOwnerPilot.transport.mjs",
     "scripts/deploy-functions-serial.mjs",
     "scripts/functions-deploy-reviewed-scope.json",
-    "src/modules/administration/OwnSuperAdminPhone.svelte",
-    "src/modules/administration/SuperAdmin.svelte",
+    "src/modules/whatsapp/MarketingMessagesOwnerPilot.svelte",
     "tests/functions-deploy-serial.test.mjs",
-    "tests/super-admin-control-centre.browser.mjs"
+    "tests/marketing-messages-owner-pilot.browser.mjs"
   ],
   "blobs": {
-    "functions/src/administration/manageOwnSuperAdminPhone.ts": "09f5042f89159be8d19db473b0a1e605fc5df005",
-    "functions/src/administration/manageStaffProfiles.ts": "3d0916e35cf07389bd8ee6a3bc483ebbfe38b0da",
-    "functions/test/manageStaffProfiles.auth.emulator.mjs": "85920e64545e1eef6afcb414e932b5aa615c6fdb",
-    "scripts/deploy-functions-serial.mjs": "0be46fda22ec36fc3acc188e5059e30e8b135379",
-    "src/modules/administration/OwnSuperAdminPhone.svelte": "cc1b0c300d77f7d7d1cadbd0c48f26ae2203be95",
-    "src/modules/administration/SuperAdmin.svelte": "02716ade5d915a0a682adc64109a66501274a176",
-    "tests/functions-deploy-serial.test.mjs": "2b31a5ff5e54d8b6de82be152f20ff06a617ee7c",
-    "tests/super-admin-control-centre.browser.mjs": "9753c95edbf7c5c09fec18cf3169bacb866568e9"
+    ".github/workflows/marketing-messages-owner-pilot-validation.yml": "4b65207ae9e662bd04ddaa9a706717303d21d060",
+    "functions/src/whatsapp/exhibitionBroadcastCallable.ts": "155c02d2ae073312393a4ca7f0e3be429641ea1e",
+    "functions/src/whatsapp/marketingMessagesOwnerPilotResume.ts": "a0f520b6faa8df8f9ca8a14eeb1329a81d51f245",
+    "functions/test/marketingMessagesOwnerPilot.transport.mjs": "f951f97dbab447cb7473b4b2b280eda1d7e9a070",
+    "scripts/deploy-functions-serial.mjs": "1880910a9bf279f526ff684476339511e94498a5",
+    "src/modules/whatsapp/MarketingMessagesOwnerPilot.svelte": "4df25f3a6c3bf77e0a38181a84f9bef2572a65da",
+    "tests/functions-deploy-serial.test.mjs": "9bd7d030c4112ccebed84b191a00cc7ea3339735",
+    "tests/marketing-messages-owner-pilot.browser.mjs": "6e95c3bb21e4f9b00d2cc245015bcdc3e154e9b3"
   }
 }
