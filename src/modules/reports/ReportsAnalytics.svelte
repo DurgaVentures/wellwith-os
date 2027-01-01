@@ -50,7 +50,8 @@
 
   let {readStaffSession}:{readStaffSession?:StaffSessionReader}=$props();
   const crmRoles=['super_admin','owner','manager','marketing'];
-  let reportEpoch=0,crmEpoch=0,reportAccess:VerifiedStaffSession|null=null;
+  let reportEpoch=0,crmEpoch=0,profitEpoch=0,reportAccess:VerifiedStaffSession|null=null;
+  let profitLoading=$state(false),profitLoaded=$state(false),profitError=$state(''),profitLoadedAt=$state('');
   let crmLoading=$state(false),crmLoaded=$state(false),crmError=$state(''),crmCapped=$state(false),crmLoadedAt=$state(''),coreLoadedAt=$state('');
   let loading = $state(true);
   let authorized = $state(false);
@@ -378,8 +379,9 @@
   function resetCrm(){
     crmEpoch++;crmLeads=[];crmLoading=false;crmLoaded=false;crmError='';crmCapped=false;crmLoadedAt='';
   }
+  function resetProfit(){profitEpoch++;movements=[];profitLoading=false;profitLoaded=false;profitError='';profitLoadedAt='';}
   function invalidateReports(message:string){
-    reportEpoch++;reportAccess=null;resetCrm();authorized=false;loading=false;crmMetricsAvailable=false;payrollMetricsAvailable=false;coreLoadedAt='';error=message;
+    reportEpoch++;reportAccess=null;resetCrm();resetProfit();authorized=false;loading=false;crmMetricsAvailable=false;payrollMetricsAvailable=false;coreLoadedAt='';error=message;
     sales=[];salesReturns=[];products=[];batches=[];movements=[];expenses=[];purchases=[];purchaseReturns=[];customerRecords=[];campaigns=[];payrollEntries=[];payrollTestEntries=[];voidedRunIds=new Set();customersCount=0;suppliersCount=0;activeEmployeesCount=0;
   }
   const sessionMatches=(access:VerifiedStaffSession|null)=>!!access&&navigator.onLine&&auth?.currentUser?.uid===access.uid&&(!readStaffSession||readStaffSession()?.uid===access.uid&&readStaffSession()?.role===access.role);
@@ -414,14 +416,36 @@
     }catch(e){if(current()){crmLeads=[];crmError=e instanceof Error?e.message:'CRM report data unavailable.';}}
     finally{if(current())crmLoading=false;}
   }
+  async function loadProfit(){
+    const access=reportAccess,epoch=reportEpoch;
+    if(!db||!authorized||loading||activeTab!=='profitability'||profitLoaded||profitLoading)return;
+    if(!access||!sessionMatches(access)){profitError='Verified online profitability report access is unavailable. Reconnect and refresh.';return;}
+    const generation=++profitEpoch;
+    const current=()=>reportEpoch===epoch&&profitEpoch===generation&&authorized&&activeTab==='profitability'&&sessionMatches(access);
+    profitLoading=true;profitError='';movements=[];
+    try{
+      // Retain the exact existing first-5,000 collection query and matching
+      // rules; never paint provisional zero COGS or export until it is verified.
+      if(!readStaffSession){const fresh=await standaloneRole(access.uid);if(!current())return;if(fresh?.role!==access.role)throw Error('Profitability reporting access changed. Refresh reports.');}
+      const snap=await getDocsFromServer(query(collection(db,'inventoryMovements'),limit(5000)));
+      if(!current())return;
+      if(!readStaffSession){const fresh=await standaloneRole(access.uid);if(!current())return;if(fresh?.role!==access.role)throw Error('Profitability reporting access changed. Refresh reports.');}
+      if(snap.metadata.fromCache!==false||snap.metadata.hasPendingWrites!==false)throw Error('Current server inventory movement records could not be confirmed.');
+      movements=snap.docs.map(d=>({id:d.id,data:d.data() as Record<string,unknown>}));
+      profitLoadedAt=reportTime();profitLoaded=true;
+    }catch(e){if(current()){movements=[];profitError=e instanceof Error?e.message:'Profitability movement data unavailable.';}}
+    finally{if(current())profitLoading=false;}
+  }
   function selectTab(tab:Tab){
     if(activeTab==='crm'&&tab!=='crm'&&crmLoading)resetCrm();
+    if(activeTab==='profitability'&&tab!=='profitability'&&profitLoading)resetProfit();
     activeTab=tab;
     if(tab==='crm'&&!crmLoaded&&!crmLoading)void loadCrm();
+    if(tab==='profitability'&&!profitLoaded&&!profitLoading)void loadProfit();
   }
 
   async function load() {
-    const epoch=++reportEpoch,uid=auth?.currentUser?.uid;reportAccess=null;resetCrm();authorized=false;coreLoadedAt='';
+    const epoch=++reportEpoch,uid=auth?.currentUser?.uid;reportAccess=null;resetCrm();resetProfit();authorized=false;coreLoadedAt='';
     loading = true; error = ''; notice = '';
     const shared=readStaffSession?.();
     const current=()=>reportEpoch===epoch&&auth?.currentUser?.uid===uid&&navigator.onLine&&(!readStaffSession||readStaffSession()===shared);
@@ -435,15 +459,15 @@
       payrollMetricsAvailable = includePayroll;
       crmMetricsAvailable = includeCrm;
       const names = [
-        'sales', 'salesReturns', 'products', 'inventoryBatches', 'inventoryMovements',
+        'sales', 'salesReturns', 'products', 'inventoryBatches',
         'expenses', 'purchaseInvoices', 'purchaseReturns', 'customers', 'suppliers',
         'marketingCampaigns'
       ];
       if (includePayroll) names.push('hrRecords');
       const snapshots=await Promise.all(names.map(name=>getDocs(query(collection(db!,name),limit(5000)))));
       if(!current())return;
-      const rows = (index: number): RawDoc[] => snapshots[index]?.docs.map(d => ({ id: d.id, data: d.data() as Record<string, unknown> })) ?? [];
-      const saleRows = rows(0);
+      const rows = (name: string): RawDoc[] => snapshots[names.indexOf(name)]?.docs.map(d => ({ id: d.id, data: d.data() as Record<string, unknown> })) ?? [];
+      const saleRows = rows('sales');
       sales = saleRows.map(({ id, data }) => ({
         id, invoiceNo: s(data.invoiceNo || id), date: s(data.saleDate) || dateFromUnknown(data.createdAt),
         channel: s(data.channel || 'store'), status: s(data.status || 'unknown'), customerName: s(data.customerName), customerId:s(data.customerId), customerMobile:s(data.customerMobile),
@@ -454,30 +478,29 @@
           lineTotal: n(item.lineTotal ?? n(item.unitPrice) * n(item.quantity)), gstRate: n(item.gstRate)
         })) : []
       }));
-      salesReturns = rows(1).map(({ id, data }) => ({
+      salesReturns = rows('salesReturns').map(({ id, data }) => ({
         id, date: s(data.returnDate) || dateFromUnknown(data.createdAt), saleId: s(data.saleId), invoiceNo: s(data.invoiceNo),
         productId: s(data.productId), productName: s(data.productName), sku: s(data.sku), quantity: n(data.quantity),
         taxableAmount: n(data.taxableAmount), totalAmount: n(data.totalAmount), restockStatus: s(data.restockStatus), batchId: s(data.batchId)
       }));
-      products = rows(2).map(({ id, data }) => ({ id, sku: s(data.sku), name: s(data.name), category: s(data.category || 'Uncategorised'), reorderLevel: n(data.reorderLevel), status: s(data.status || 'active') }));
-      batches = rows(3).map(({ id, data }) => ({ id, productId: s(data.productId), productName: s(data.productName), sku: s(data.sku), batchNo: s(data.batchNo), expiryDate: s(data.expiryDate), remainingQty: n(data.remainingQty), unitCost: n(data.unitCost), status: s(data.status || 'active') }));
-      movements = rows(4);
-      expenses = rows(5).filter(r=>!counterExpenseDuplicateVoid(r.data)).map(({ id, data }) => ({ id, date: s(data.expenseDate) || dateFromUnknown(data.createdAt), expenseNo: s(data.expenseNo || id), category: s(data.category || 'Other'), description: s(data.description), taxableAmount: n(data.taxableAmount), gstAmount: n(data.gstAmount), totalAmount: n(data.totalAmount), itcEligible: Boolean(data.itcEligible), paymentMode: s(data.paymentMode) }));
-      purchases = rows(6).map(({ id, data }) => {
+      products = rows('products').map(({ id, data }) => ({ id, sku: s(data.sku), name: s(data.name), category: s(data.category || 'Uncategorised'), reorderLevel: n(data.reorderLevel), status: s(data.status || 'active') }));
+      batches = rows('inventoryBatches').map(({ id, data }) => ({ id, productId: s(data.productId), productName: s(data.productName), sku: s(data.sku), batchNo: s(data.batchNo), expiryDate: s(data.expiryDate), remainingQty: n(data.remainingQty), unitCost: n(data.unitCost), status: s(data.status || 'active') }));
+      expenses = rows('expenses').filter(r=>!counterExpenseDuplicateVoid(r.data)).map(({ id, data }) => ({ id, date: s(data.expenseDate) || dateFromUnknown(data.createdAt), expenseNo: s(data.expenseNo || id), category: s(data.category || 'Other'), description: s(data.description), taxableAmount: n(data.taxableAmount), gstAmount: n(data.gstAmount), totalAmount: n(data.totalAmount), itcEligible: Boolean(data.itcEligible), paymentMode: s(data.paymentMode) }));
+      purchases = rows('purchaseInvoices').map(({ id, data }) => {
         const balance = n(data.balanceDue);
         const ret = n(data.purchaseReturnAmount);
         return { id, date: s(data.invoiceDate) || dateFromUnknown(data.createdAt), purchaseNo: s(data.purchaseNo || id), supplierName: s(data.supplierName), totalAmount: n(data.totalAmount), balanceDue: balance, netBalanceDue: data.netBalanceDue === undefined ? balance - ret : n(data.netBalanceDue), status: s(data.status || 'active') };
       });
-      purchaseReturns = rows(7).map(({ id, data }) => ({ id, date: s(data.returnDate) || dateFromUnknown(data.createdAt), supplierName: s(data.supplierName), totalAmount: n(data.totalAmount), quantity: n(data.quantity) }));
-      customerRecords = rows(8).map(({id,data}) => ({
+      purchaseReturns = rows('purchaseReturns').map(({ id, data }) => ({ id, date: s(data.returnDate) || dateFromUnknown(data.createdAt), supplierName: s(data.supplierName), totalAmount: n(data.totalAmount), quantity: n(data.quantity) }));
+      customerRecords = rows('customers').map(({id,data}) => ({
         id, name:s(data.name), mobile:s(data.mobile), mobileNormalized:s(data.mobileNormalized || data.mobile),
         acquisitionChannel:s(data.acquisitionChannel || data.acquisitionSource), lastInvoiceNo:s(data.lastInvoiceNo), type:s(data.type || 'retail'),
         status:s(data.status || 'active'), createdAt:dateFromUnknown(data.createdAt)
       }));
       customersCount = customerRecords.filter(x => x.status === 'active').length;
-      suppliersCount = rows(9).filter(x => s(x.data.status || 'active') === 'active').length;
-      campaigns = rows(10).map(({ id, data }) => ({ id, name: s(data.name), platform: s(data.platform), status: s(data.status), startDate: s(data.startDate), endDate: s(data.endDate), spend: n(data.spend), revenue: n(data.revenue), conversations: n(data.conversations), leads: n(data.leads), orders: n(data.orders), clicks: n(data.clicks), impressions: n(data.impressions) }));
-      const hrRows = includePayroll ? rows(11) : [];
+      suppliersCount = rows('suppliers').filter(x => s(x.data.status || 'active') === 'active').length;
+      campaigns = rows('marketingCampaigns').map(({ id, data }) => ({ id, name: s(data.name), platform: s(data.platform), status: s(data.status), startDate: s(data.startDate), endDate: s(data.endDate), spend: n(data.spend), revenue: n(data.revenue), conversations: n(data.conversations), leads: n(data.leads), orders: n(data.orders), clicks: n(data.clicks), impressions: n(data.impressions) }));
+      const hrRows = includePayroll ? rows('hrRecords') : [];
       activeEmployeesCount = hrRows.filter(x => s(x.data.recordType) === 'employee' && s(x.data.status || 'active') === 'active').length;
       const voids = hrRows.filter(x => s(x.data.recordType) === 'payrollVoid').map(x => s(x.data.runId));
       voidedRunIds = new Set(voids);
@@ -496,11 +519,12 @@
       if(current()){authorized=false;error=e instanceof Error?e.message:'Unable to load reporting data.';}
     } finally {if(current())loading=false;}
     if(current()&&authorized&&activeTab==='crm')void loadCrm();
+    if(current()&&authorized&&activeTab==='profitability')void loadProfit();
   }
 
   function resetDates() { fromDate = monthStart(); toDate = today(); }
   function exportCsv() {
-    if(!authorized||loading||!sessionMatches(reportAccess)||(activeTab==='crm'&&(!crmLoaded||crmLoading||crmCapped)))return;
+    if(!authorized||loading||!sessionMatches(reportAccess)||(activeTab==='crm'&&(!crmLoaded||crmLoading||crmCapped))||(activeTab==='profitability'&&(!profitLoaded||profitLoading)))return;
     let rows: unknown[][] = [];
     let filename = 'wellwith-reports-overview';
     if (activeTab === 'crm') {
@@ -554,7 +578,7 @@
 
   $effect(()=>{if(readStaffSession){const session=readStaffSession();untrack(()=>{if(session)void load();else invalidateReports('Verified online Reports & Analytics access is unavailable. Reconnect or sign in again.');});}});
   if(!readStaffSession){if(auth)observeComponentAuth(auth,user=>{if(user)void load();else invalidateReports('Sign in with an active account assigned to Reports & Analytics.');});else invalidateReports('Firebase Authentication is not configured.');}
-  onMount(()=>{const offline=()=>invalidateReports('Connect online and refresh to review Reports & Analytics.');window.addEventListener('offline',offline);return()=>{reportEpoch++;crmEpoch++;window.removeEventListener('offline',offline);};});
+  onMount(()=>{const offline=()=>invalidateReports('Connect online and refresh to review Reports & Analytics.');window.addEventListener('offline',offline);return()=>{reportEpoch++;crmEpoch++;profitEpoch++;window.removeEventListener('offline',offline);};});
   import './ReportsAnalytics.css';
   // These limits apply to displayed rows only, never report calculations or CSV exports.
   let reportPages=$state<Record<string,number>>({});const reportPageSize=20;
@@ -586,7 +610,7 @@
     <button class="text-button" onclick={resetDates}>This month</button>
     <span class="filter-spacer"></span>
     <span class="period-label">{periodLabel}</span>
-    <button class="secondary" onclick={exportCsv} disabled={activeTab==='crm'&&(!crmLoaded||crmLoading||crmCapped)}>Export {activeTab === 'overview' ? 'summary' : activeTab} CSV</button>
+    <button class="secondary" onclick={exportCsv} disabled={(activeTab==='crm'&&(!crmLoaded||crmLoading||crmCapped))||(activeTab==='profitability'&&(!profitLoaded||profitLoading))}>Export {activeTab === 'overview' ? 'summary' : activeTab} CSV</button>
   </section>
 
   <nav class="tabs reports-tabs" aria-label="Reporting sections">
@@ -716,6 +740,11 @@
       {#each displayReportRows("stock",stockRows) as row (row.productId)}<tr><td><b>{row.name}</b></td><td>{row.sku || '—'}</td><td class="num">{integer(row.units)}</td><td class="num">{integer(row.expiredUnits)}</td><td class="num">{integer(row.batches)}</td><td class="num">{integer(row.reorderLevel)}</td><td class="num">{money(row.value)}</td><td>{row.reorderLevel > 0 && row.units <= row.reorderLevel ? 'Low stock' : row.expiredUnits > 0 ? 'Expiry stock present' : 'Available'}</td></tr>{:else}<tr><td colspan="8" class="empty-cell">No inventory batches or products found.</td></tr>{/each}
     </tbody></table></div><RecordPager page={currentReportPage("stock",stockRows.length)} pageSize={reportPageSize} total={stockRows.length} onPage={(next)=>setReportPage("stock",next)} label="products"/></section>
   {:else if activeTab === 'profitability'}
+    {#if profitLoading}<section class="panel empty" role="status">Loading verified inventory movements for profitability…</section>
+    {:else if profitError}<section class="panel"><p role="alert">{profitError}</p><button class="secondary" onclick={loadProfit}>Retry profitability report</button></section>
+    {:else if !profitLoaded}<section class="panel empty">Profitability movement data is not verified. <button class="secondary" onclick={loadProfit}>Load profitability report</button></section>
+    {:else}
+    <p class="hint">Core report records loaded {coreLoadedAt} IST · inventory movements loaded {profitLoadedAt} IST. Separate source snapshots, not a simultaneous accounting close.</p>
     <div class="dev-banner"><b>COST BASIS</b><span>COGS is matched to POS sales_out inventory movements and their recorded batch unit costs. Revenue is GST-exclusive where an item GST rate is recorded. Figures are before sales returns and operating expenses. Unmatched units are excluded from cost and contribution is therefore incomplete.</span></div>
     <div class="metric-grid">
       <div class="metric-card"><span>Taxable sales value</span><strong>{money(profitability.productRows.reduce((sum,x)=>sum+x.taxableRevenue,0))}</strong><small>Completed POS invoices · before returns</small></div>
@@ -726,6 +755,7 @@
     <section class="panel"><div class="panel-title"><div><h2>Product profitability</h2><p>Products with missing batch-cost links are shown with uncovered units; their contribution is not complete.</p></div></div><RecordPager page={currentReportPage("profitProducts",profitability.productRows.length)} pageSize={reportPageSize} total={profitability.productRows.length} onPage={(next)=>setReportPage("profitProducts",next)} label="products"/><div class="table-wrap"><table><thead><tr><th>Product</th><th class="num">Units</th><th class="num">Taxable sales</th><th class="num">Matched cost</th><th class="num">Indicative contribution</th><th class="num">Margin</th><th class="num">Cost coverage</th></tr></thead><tbody>{#each displayReportRows("profitProducts",profitability.productRows) as row}<tr><td><b>{row.product}</b><small>{row.sku}</small></td><td class="num">{integer(row.units)}</td><td class="num">{money(row.taxableRevenue)}</td><td class="num">{money(row.cost)}</td><td class="num"><b>{money(row.grossContribution)}</b></td><td class="num">{row.marginPercent.toFixed(1)}%</td><td class="num">{integer(row.coveredUnits)} / {integer(row.units)}<small>{integer(row.uncoveredUnits)} unmatched</small></td></tr>{:else}<tr><td colspan="7" class="empty-cell">No completed sales in this period.</td></tr>{/each}</tbody></table></div><RecordPager page={currentReportPage("profitProducts",profitability.productRows.length)} pageSize={reportPageSize} total={profitability.productRows.length} onPage={(next)=>setReportPage("profitProducts",next)} label="products"/></section>
     <section class="panel"><div class="panel-title"><div><h2>Channel contribution</h2><p>Store, online, B2B and exhibition sales, based on recorded inventory allocations.</p></div></div><RecordPager page={currentReportPage("profitChannels",profitability.channelRows.length)} pageSize={reportPageSize} total={profitability.channelRows.length} onPage={(next)=>setReportPage("profitChannels",next)} label="channels"/><div class="table-wrap"><table><thead><tr><th>Channel</th><th class="num">Taxable sales</th><th class="num">Matched cost</th><th class="num">Contribution</th><th class="num">Margin</th><th class="num">Unmatched units</th></tr></thead><tbody>{#each displayReportRows("profitChannels",profitability.channelRows) as row}<tr><td><b>{row.channel}</b></td><td class="num">{money(row.revenue)}</td><td class="num">{money(row.cost)}</td><td class="num"><b>{money(row.grossContribution)}</b></td><td class="num">{row.marginPercent.toFixed(1)}%</td><td class="num">{integer(row.uncoveredUnits)}</td></tr>{:else}<tr><td colspan="6" class="empty-cell">No channel data.</td></tr>{/each}</tbody></table></div><RecordPager page={currentReportPage("profitChannels",profitability.channelRows.length)} pageSize={reportPageSize} total={profitability.channelRows.length} onPage={(next)=>setReportPage("profitChannels",next)} label="channels"/></section>
     <section class="panel"><div class="panel-title"><div><h2>Cost reconciliation & limitations</h2><p>Use these controls before treating the report as a financial result.</p></div></div><div class="snapshot-grid two"><div class="snapshot-row"><span>Units sold</span><b>{integer(profitability.soldUnits)}</b></div><div class="snapshot-row"><span>Units with matched batch cost</span><b>{integer(profitability.matchedMovementUnits)}</b></div><div class="snapshot-row"><span>Units without matched cost</span><b>{integer(profitability.uncoveredUnits)}</b></div><div class="snapshot-row"><span>Sales returns taxable value</span><b>{money(profitability.returnedValue)}</b></div></div><p class="hint">This is an indicative gross-contribution report, not statutory gross profit. It uses current stored batch unit costs against historical stock-out movements; if batch costs were edited after a sale, historical COGS may differ. Sales returns are disclosed separately and not netted because return-to-stock cost reversal is not yet reconciled here. Operating expenses, freight, packaging, discounts allocation and payment fees are excluded. Movements are limited to the first 5,000 loaded records.</p></section>
+    {/if}
   {:else if activeTab === 'finance'}
     <div class="metric-grid compact-grid"><div class="metric-card"><span>Operating expenses</span><strong>{money(expenseTotal)}</strong><small>Paid expense records</small></div><div class="metric-card"><span>Expense taxable value</span><strong>{money(expenseTaxable)}</strong></div><div class="metric-card"><span>Net purchases</span><strong>{money(netPurchases)}</strong></div><div class="metric-card"><span>Regular salary payable</span><strong>{payrollMetricsAvailable ? money(payrollDue) : 'Restricted'}</strong><small>{payrollMetricsAvailable ? 'Test payroll excluded' : 'Owner / Super Admin only'}</small></div></div>
     <div class="overview-grid">
@@ -738,6 +768,6 @@
     <section class="panel"><div class="panel-title"><div><h2>Campaign performance</h2><p>Campaign metrics are cumulative manual inputs, not daily platform breakdowns.</p></div></div><RecordPager page={currentReportPage("campaigns",campaignsInPeriod.length)} pageSize={reportPageSize} total={campaignsInPeriod.length} onPage={(next)=>setReportPage("campaigns",next)} label="campaigns"/><div class="table-wrap"><table><thead><tr><th>Campaign</th><th>Platform</th><th>Status</th><th class="num">Spend</th><th class="num">Revenue</th><th class="num">Orders</th><th class="num">Conversations</th><th class="num">ROAS</th></tr></thead><tbody>{#each displayReportRows("campaigns",campaignsInPeriod) as c (c.id)}<tr><td><b>{c.name}</b><small>{c.startDate} – {c.endDate || 'Ongoing'}</small></td><td>{c.platform}</td><td>{c.status}</td><td class="num">{money(c.spend)}</td><td class="num">{money(c.revenue)}</td><td class="num">{integer(c.orders)}</td><td class="num">{integer(c.conversations)}</td><td class="num">{c.spend > 0 ? `${(c.revenue / c.spend).toFixed(2)}x` : '—'}</td></tr>{:else}<tr><td colspan="8" class="empty-cell">No campaigns overlap this date range.</td></tr>{/each}</tbody></table></div><RecordPager page={currentReportPage("campaigns",campaignsInPeriod.length)} pageSize={reportPageSize} total={campaignsInPeriod.length} onPage={(next)=>setReportPage("campaigns",next)} label="campaigns"/></section>
     <section class="panel"><div class="panel-title"><div><h2>Payroll and salary payments</h2><p>Regular payroll only; development test payroll is shown separately.</p></div></div>{#if payrollMetricsAvailable}<div class="snapshot-grid two"><div class="snapshot-row"><span>Regular processed net payroll</span><b>{money(payrollNet)}</b></div><div class="snapshot-row"><span>Regular salary payments recorded</span><b>{money(payrollPaid)}</b></div><div class="snapshot-row"><span>Regular salary payable</span><b>{money(payrollDue)}</b></div><div class="snapshot-row"><span>Test payroll entries excluded</span><b>{integer(testPayrollInPeriod.length)}</b></div></div><p class="hint">Salary payments are displayed from HR & Payroll records. V1 does not create corresponding cash/bank journal entries in Books & Accounts.</p>{:else}<p class="hint">Payroll figures are restricted to Owner and Super Admin. They are not included in this role's report.</p>{/if}</section>
   {/if}
-  <div class="source-footer">Read-only report generated from live Firestore subledgers. Date-range activity and current balance snapshots are labelled separately. {movements.length ? `${integer(movements.length)} inventory movements loaded for source coverage.` : 'No inventory movement records loaded.'}</div>
+  <div class="source-footer">Read-only report generated from live Firestore subledgers. Date-range activity and current balance snapshots are labelled separately. {activeTab==='profitability'&&profitLoaded ? (movements.length ? `${integer(movements.length)} inventory movements loaded for source coverage.` : 'No inventory movement records found in the verified query.') : 'Inventory movement source is loaded only for POS profitability.'}</div>
 {/if}
 </div>

@@ -7,6 +7,7 @@ on:
       - 'src/app/AppShell.svelte'
       - 'src/services/firebase/verifiedStaffSession.ts'
       - 'tests/reports-deferred-crm.browser.mjs'
+      - 'tests/reports-lazy-profitability.test.mjs'
       - '.github/workflows/reports-deferred-crm-validation.yml'
 permissions:
   contents: read
@@ -24,8 +25,9 @@ jobs:
           node-version: '22'
       - run: npm ci --no-audit --no-fund
       - run: npm install --no-save --no-package-lock playwright-core@1.51.1
-      - name: Reports actual browser initial read count and CRM evidence
+      - name: Reports actual browser initial read count, CRM and profitability evidence
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
           test -x "$CHROMIUM_PATH"
+          node --test tests/reports-lazy-profitability.test.mjs
           node tests/reports-deferred-crm.browser.mjs

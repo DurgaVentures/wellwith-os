@@ -1,0 +1,23 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+const s=readFileSync(new URL('../src/modules/reports/ReportsAnalytics.svelte',import.meta.url),'utf8');
+const sha=x=>createHash('sha256').update(x).digest('hex');
+test('defer only exact movement collection; original profitability arithmetic and CSV byte-identical',()=>{
+ const core=s.slice(s.indexOf('  async function load()'),s.indexOf('  function resetDates()'));
+ const names=core.match(/const names = \[([\s\S]*?)\];/)[1];
+ assert.deepEqual([...names.matchAll(/'([^']+)'/g)].map(m=>m[1]),['sales','salesReturns','products','inventoryBatches','expenses','purchaseInvoices','purchaseReturns','customers','suppliers','marketingCampaigns']);
+ assert.match(core,/if \(includePayroll\) names.push\('hrRecords'\)/);
+ assert.doesNotMatch(core,/inventoryMovements/);
+ for(const name of ['sales','salesReturns','products','inventoryBatches','expenses','purchaseInvoices','purchaseReturns','customers','suppliers','marketingCampaigns','hrRecords'])assert.match(core,new RegExp("rows\\('"+name+"'\\)"));
+ assert.equal(sha(s.slice(s.indexOf('  const profitability ='),s.indexOf('  const totalStockUnits ='))),'5678df8eba836caa5d2450b2f3914abec1b7c1e154b6c903433f4a56c71e8530');
+ assert.equal(sha(s.slice(s.indexOf("    } else if (activeTab === 'profitability') {"),s.indexOf("    } else if (activeTab === 'finance') {"))),'3812bba8880b37b1dff3c5763e6c39bd64e18dbaf33b75bbebd38f26187ddb87');
+ assert.equal((s.match(/getDocsFromServer\(query\(collection\(db,'inventoryMovements'\),limit\(5000\)\)\)/g)||[]).length,1);
+ assert.match(s,/activeTab!=='profitability'\|\|profitLoaded\|\|profitLoading/);
+ assert.match(s,/snap.metadata.fromCache!==false\|\|snap.metadata.hasPendingWrites!==false/);
+ assert.match(s,/profitEpoch===generation&&authorized&&activeTab==='profitability'&&sessionMatches\(access\)/);
+ assert.match(s,/activeTab==='profitability'&&\(!profitLoaded\|\|profitLoading\)/);
+ assert.match(s,/profitLoading\}<section.*Loading verified inventory movements/);
+ assert.match(s,/profitLoadedAt\} IST\. Separate source snapshots, not a simultaneous accounting close/);
+});
