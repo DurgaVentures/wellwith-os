@@ -24,6 +24,8 @@ on:
       - 'tests/new-year-shared-bulk-scope.test.mjs'
       - 'functions/src/whatsapp/newYearOfferRecipientLock.ts'
       - 'functions/src/customerLists/manageCustomerLists.ts'
+      - 'functions/test/allDeliveredCustomerLists.emulator.mjs'
+      - 'src/modules/customers/CustomerLists.svelte'
       - 'functions/test/customerMasterOfferAudience.emulator.mjs'
       - 'functions/test/approvedMarketingDescriptor.test.mjs'
       - 'tests/customer-master-offer-scope.test.mjs'
@@ -79,6 +81,10 @@ jobs:
         run: |
           printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18494},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/ex-install-preview.json
           ./node_modules/.bin/firebase emulators:exec --config /tmp/ex-install-preview.json --project demo-ex-install-preview --only firestore "GCLOUD_PROJECT=demo-ex-install-preview node --test functions/test/exhibitionInstallAudienceReader.emulator.mjs"
+      - name: Isolated all-campaign successful delivery list
+        run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18495},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/all-delivered-lists.json
+          ./node_modules/.bin/firebase emulators:exec --config /tmp/all-delivered-lists.json --project demo-all-delivered-lists --only firestore "GCLOUD_PROJECT=demo-all-delivered-lists node --test functions/test/allDeliveredCustomerLists.emulator.mjs"
       - name: Isolated CRM exhibition roster registered callable fixture
         run: |
           printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18496},"ui":{"enabled":false},"singleProjectMode":false}}' > /tmp/broadcast-roster.json

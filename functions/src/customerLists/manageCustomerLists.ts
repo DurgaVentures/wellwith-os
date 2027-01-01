@@ -11,7 +11,8 @@ const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(v)&&!/^__.*__$/.test(v);
 const clean=(v:unknown,max=150)=>typeof v==='string'?v.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,max):'';
 const owner=(d:any,claim:string)=>d?.status==='active'&&['owner','super_admin'].includes(claim)&&d.role===claim;
-const pageSize=25,scanCap=5000,definitionCap=100;
+const pageSize=25,scanCap=5000,definitionCap=100,allDeliveriesCampaignCap=100;
+const ALL_DELIVERED='all_delivered';
 const stageOptions=['new','contacted','follow_up','converted','lost'];
 const customerStatuses=['all','active','inactive'];
 const segments=['all','store','exhibition','online','b2b'];
@@ -20,8 +21,8 @@ type Filter={kind:'broadcast';campaignId:'latest'|string;group:Group;deliverySta
 const failureKeys=['undeliverable','marketing_limit','marketing_optout','marketing_experiment','business_block','billing','rate_limit','temporary','template','media','authorization','window','invalid_number','no_account','other'];
 function filterOf(raw:any):Filter|null{
  if(!raw||typeof raw!=='object'||Array.isArray(raw))return null;
- if(raw.kind==='broadcast'&&Object.keys(raw).every(k=>['kind','campaignId','group','deliveryState','reason'].includes(k))&&(raw.campaignId==='latest'||hex(raw.campaignId))&&typeof raw.group==='string'&&Object.hasOwn(RESULT_GROUPS,raw.group)){
-  const group=raw.group as Group;if(raw.deliveryState!==undefined&&(typeof raw.deliveryState!=='string'||!(RESULT_GROUPS[group] as readonly string[]).includes(raw.deliveryState)))return null;
+ if(raw.kind==='broadcast'&&Object.keys(raw).every(k=>['kind','campaignId','group','deliveryState','reason'].includes(k))&&(raw.campaignId==='latest'||raw.campaignId===ALL_DELIVERED||hex(raw.campaignId))&&typeof raw.group==='string'&&Object.hasOwn(RESULT_GROUPS,raw.group)){
+  const group=raw.group as Group;if(raw.campaignId===ALL_DELIVERED&&(group!=='delivered'||raw.deliveryState!==undefined||raw.reason!==undefined))return null;if(raw.deliveryState!==undefined&&(typeof raw.deliveryState!=='string'||!(RESULT_GROUPS[group] as readonly string[]).includes(raw.deliveryState)))return null;
   if(raw.reason!==undefined&&(group!=='failed'||!failureKeys.includes(raw.reason)))return null;
   return {kind:'broadcast',campaignId:raw.campaignId,group,...(raw.deliveryState?{deliveryState:raw.deliveryState}:{}),...(raw.reason?{reason:raw.reason}:{})};
  }
@@ -48,7 +49,7 @@ async function saveDefinition(db:Firestore,uid:string,claim:string,name:unknown,
  return db.runTransaction(async tx=>{
   const [actor,prior,all]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(ref),tx.get(db.collection(defCollection).limit(definitionCap+1))]);
   if(!owner(actor.data(),claim))throw new HttpsError('permission-denied','Refresh Owner or Super Admin sign-in.');
-  if(filter.kind==='broadcast'&&filter.campaignId!=='latest'){const c=await tx.get(db.doc('whatsappBroadcastCampaigns/'+filter.campaignId));if(!c.exists||!['approved','stopped'].includes(c.get('state')))throw new HttpsError('failed-precondition','Selected broadcast unavailable.');}
+  if(filter.kind==='broadcast'&&filter.campaignId!=='latest'&&filter.campaignId!==ALL_DELIVERED){const c=await tx.get(db.doc('whatsappBroadcastCampaigns/'+filter.campaignId));if(!c.exists||!['approved','stopped'].includes(c.get('state')))throw new HttpsError('failed-precondition','Selected broadcast unavailable.');}
   if(filter.kind==='customers'&&filter.exhibitionId){const e=await tx.get(db.doc('exhibitionEvents/'+filter.exhibitionId));if(!e.exists)throw new HttpsError('failed-precondition','Selected exhibition unavailable.');}
   if(prior.exists){const stored=filterOf(prior.get('filter'));if(!stored||JSON.stringify(stored)!==JSON.stringify(filter))throw new HttpsError('already-exists','Choose a different list name.');return {id:key,state:'saved',duplicate:true};}
   if(all.size>=definitionCap)throw new HttpsError('resource-exhausted','Saved list limit reached.');
@@ -56,6 +57,41 @@ async function saveDefinition(db:Firestore,uid:string,claim:string,name:unknown,
  });
 }
 const cleanMobile=(v:unknown)=>{if(typeof v!=='string'||!/^[+0-9 ()-]+$/.test(v.trim()))return '';const n=v.replace(/\D/g,'').replace(/^91(?=\d{10}$)|^0(?=\d{10}$)/,'');return /^[6-9]\d{9}$/.test(n)?n:'';};
+/** Aggregate recorded successful deliveries only, across all complete campaigns.
+ * This is a live read-only list, not a membership grant or send audience. */
+async function readAllDeliveredList(db:Firestore,uid:string,claim:string,page:number,previous?:string){
+ return db.runTransaction(async tx=>{
+  const [actor,heads]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(db.collection('whatsappBroadcastCampaigns').where('state','in',['approved','stopped']).limit(allDeliveriesCampaignCap+1))]);
+  if(!owner(actor.data(),claim))throw new HttpsError('permission-denied','Refresh Owner or Super Admin sign-in.');
+  if(heads.size>allDeliveriesCampaignCap)throw new HttpsError('resource-exhausted','Too many campaigns for a complete combined list.');
+  const campaigns=heads.docs.sort((a,b)=>a.id.localeCompare(b.id));
+  let totalRecorded=0;for(const h of campaigns){const n=h.get('count');if(!hex(h.id)||!Number.isSafeInteger(n)||n<0||n>BROADCAST_MAX_RECIPIENTS)throw new HttpsError('failed-precondition','Complete recorded campaign results unavailable.');totalRecorded+=n;}
+  if(totalRecorded>scanCap)throw new HttpsError('resource-exhausted','Too many recorded recipients for a complete combined list.');
+  type History={mobile:string;customerIds:Set<string>;campaignIds:Set<string>;read:boolean;lastAt:number};
+  const contacts=new Map<string,History>(),revisions:string[][]=[];
+  for(let offset=0;offset<campaigns.length;offset+=10){
+   const batch=campaigns.slice(offset,offset+10),results=await Promise.all(batch.map(h=>tx.get(h.ref.collection('recipients').limit(Number(h.get('count'))+1))));
+   for(let j=0;j<batch.length;j++){const h=batch[j],result=results[j];if(result.size!==h.get('count'))throw new HttpsError('failed-precondition','Complete recorded campaign results unavailable.');
+    const rows=result.docs.map(d=>d.data() as RecipientRecord);const delivered=selectBroadcastResultRecords(rows,'delivered');revisions.push([h.id,recordedBroadcastResultRevision(rows)]);
+    for(const r of delivered){let a=contacts.get(r.mobile);if(!a){a={mobile:r.mobile,customerIds:new Set(),campaignIds:new Set(),read:false,lastAt:0};contacts.set(r.mobile,a);}a.customerIds.add(r.customerId);a.campaignIds.add(h.id);a.read ||= r.state==='read';if(Number.isSafeInteger(r.providerStatusAt))a.lastAt=Math.max(a.lastAt,r.providerStatusAt!);}
+   }
+  }
+  const all=[...contacts.values()].sort((a,b)=>b.lastAt-a.lastAt||a.mobile.localeCompare(b.mobile)),revision=hash(JSON.stringify(['all-delivered-live-v1',revisions,all.map(a=>[a.mobile,[...a.customerIds].sort(),[...a.campaignIds].sort(),a.read,a.lastAt])])),total=all.length;
+  const base={revision,page,pageSize,total};if(previous&&previous!==revision||page>Math.max(1,Math.ceil(total/pageSize)))return {...base,state:'changed' as const,rows:[]};
+  const slice=all.slice((page-1)*pageSize,page*pageSize);
+  // Do not expose a historical number or name when ownership is ambiguous.
+  const ids=[...new Set(slice.flatMap(a=>[...a.customerIds]))],profiles=ids.length?await tx.getAll(...ids.map(v=>db.doc('customers/'+v))):[],byId=new Map(profiles.map(d=>[d.id,d]));
+  const rows=await Promise.all(slice.map(async a=>{
+   const matches=[...a.customerIds].map(v=>byId.get(v)).filter(d=>d?.exists&&cleanMobile(d.get('mobile'))===a.mobile&&(d.get('mobileNormalized')===undefined||d.get('mobileNormalized')===null||d.get('mobileNormalized')===''||cleanMobile(d.get('mobileNormalized'))===a.mobile));
+   const variants=[a.mobile,'91'+a.mobile,'+91'+a.mobile,'0'+a.mobile],owners=new Set<string>();
+   const collisions=await Promise.all(['mobile','mobileNormalized','alternateMobile'].map(f=>tx.get(db.collection('customers').where(f,'in',variants).limit(3))));
+   for(const q of collisions)for(const d of q.docs)owners.add(d.id);
+   const matched=a.customerIds.size===1&&matches.length===1&&owners.size===1&&owners.has(matches[0]!.id)?matches[0]:undefined;
+   return {id:hash('all-delivered:'+a.mobile),name:matched?clean(matched.get('name')):'',mobile:matched?a.mobile:null,mobileSuffix:a.mobile.slice(-4),identityMatched:!!matched,detail:a.campaignIds.size+' successful campaign'+(a.campaignIds.size===1?'':'s'),state:a.read?'read':'delivered',providerStatusAt:a.lastAt||null};
+  }));
+  return {...base,state:'ready' as const,rows};
+ },{readOnly:true});
+}
 /** The same directory selection powers rows and the private draft resolver. */
 async function selectDirectory(db:Firestore,tx:Transaction,filter:Extract<Filter,{kind:'customers'|'leads'}>){
  const base=db.collection(filter.kind==='customers'?'customers':'leads');
@@ -86,6 +122,7 @@ export async function resolveListBroadcastAudience(db:Firestore,tx:Transaction,u
  if(!owner((await tx.get(db.doc('users/'+uid))).data(),claim))throw new HttpsError('permission-denied','Refresh Owner or Super Admin sign-in.');
  let candidates:Candidate[]=[],revision:string,campaignId:string|undefined;
  if(filter.kind==='broadcast'){
+  if(filter.campaignId===ALL_DELIVERED)throw new HttpsError('failed-precondition','Combined delivery history is a read-only list, not a send audience.');
   campaignId=filter.campaignId;
   if(campaignId==='latest'){
    const offers=await tx.get(db.collection('whatsappBroadcastCampaigns').orderBy('createdAt','desc').limit(100));
@@ -160,6 +197,7 @@ export const manageCustomerLists=onCall({region:'asia-south1',timeoutSeconds:120
  const filter=filterOf(i.filter),page=Number(i.page);
  if(!filter||!Number.isSafeInteger(i.page)||page<1||page>Math.ceil(scanCap/pageSize)||i.revision!==undefined&&!hex(i.revision))throw new HttpsError('invalid-argument','Select valid list filters.');
  if(filter.kind==='broadcast'){
+  if(filter.campaignId===ALL_DELIVERED){if(i.campaignId!==undefined)throw new HttpsError('invalid-argument','Unexpected campaign.');const res=await readAllDeliveredList(db,uid,claim,page,i.revision);await requireOwner();return res;}
   let campaignId=filter.campaignId;
   if(campaignId==='latest'){const menu=await readMenu(db,uid,claim);const latest=menu.campaigns[0]?.id;if(!latest)return {state:'empty',rows:[],total:0,page:1,pageSize};campaignId=latest;}
   // A moving "latest" list cannot page across a different campaign.
