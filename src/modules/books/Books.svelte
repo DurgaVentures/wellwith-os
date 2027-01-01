@@ -11,6 +11,7 @@
   import { auth, db, functions } from '../../services/firebase/client';
   import DailyClosingDashboard from './DailyClosingDashboard.svelte';
   import MonthlyAccountingClose from './MonthlyAccountingClose.svelte';
+  import {januaryGoodsInputs,emptyMonthlyGoods,type MonthlyGoodsData} from './monthlySoldGoods';
   import GodownCostReview from './GodownCostReview.svelte';
   import { reconcileGodownCosts } from './godownCostDiagnostic';
   import { currentDrawer, type ClosingData } from './dailyClosingView';
@@ -382,6 +383,7 @@
   // a prior account or an overlapping load response for the new read-only view.
   let dailyClosingData=$state<ClosingData|null>(null);
   let godownDiagnostic=$state<ReturnType<typeof reconcileGodownCosts>|null>(null);
+  let monthlyGoods=$state.raw<MonthlyGoodsData>(emptyMonthlyGoods);
   let booksLoadGeneration=0;
   async function readDashboardSummary(uid:string,shiftId:string):Promise<unknown>{
     const snapshot=dailyClosingData, generation=booksLoadGeneration;
@@ -687,7 +689,7 @@
   }
   async function load(){
     const generation=++booksLoadGeneration;
-    dailyClosingData=null;godownDiagnostic=null;
+    dailyClosingData=null;godownDiagnostic=null;monthlyGoods=emptyMonthlyGoods;
     loading=true;error='';canManageCashShifts=false;managerControl=null;managerUid='';
     if(!db||!auth?.currentUser){authorized=false;loading=false;error='Sign in with an active WELLWITH OS account assigned to this module.';return;}
     try{
@@ -706,6 +708,7 @@
       const raw=(idx:number):Raw[]=>snaps[idx].docs.map(d=>({id:d.id,data:d.data()}));
       voidedCounterExpenseAudit=raw(6).filter(r=>!!counterExpenseDuplicateVoid(r.data));
       shiftAuditExpenses=raw(6).filter(r=>!counterExpenseDuplicateVoid(r.data)&&(r.data.recordedFrom==='cashier_shift'||Boolean(r.data.cashierShiftId)));
+      monthlyGoods=januaryGoodsInputs({sales:raw(0),receipts:raw(1),creditNotes:raw(2),purchases:raw(3),supplierPayments:raw(4)});
       const built=buildOperationalEntries({sales:raw(0),receipts:raw(1),creditNotes:raw(2),purchases:raw(3),supplierPayments:raw(4),debitNotes:raw(5),expenses:raw(6),movements:raw(7),batches:raw(8)});
       generatedEntries=built.entries;warnings=built.warnings;
       reconciliationIssues=buildReconciliationIssues({sales:raw(0),receipts:raw(1),creditNotes:raw(2),movements:raw(7)});
@@ -753,7 +756,7 @@
 {:else if tab==='godown'&&canManageCashShifts}
   <GodownCostReview diagnostic={godownDiagnostic}/>
 {:else if tab==='monthlyclose'}
-  <MonthlyAccountingClose entries={allEntries}/>
+  <MonthlyAccountingClose entries={allEntries} goods={monthlyGoods} costRows={godownDiagnostic?.rows??[]}/>
 {:else if tab==='reconcile'}
   <section class="panel">
     <div class="panel-title"><div><h2>Transaction Reconciliation Centre</h2><p>Read-only cross-checks using the operational records already loaded by Books & Accounts.</p></div><button class="secondary" onclick={load} disabled={loading}>↻ Re-run checks</button></div>
