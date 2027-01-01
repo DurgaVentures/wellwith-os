@@ -10,7 +10,6 @@
   ],
   "paths": [
     "functions/src/customerStore/acceptOnlineOrder.ts",
-    "functions/src/customerStore/checkoutPricing.ts",
     "functions/src/customerStore/newYearStoreOffer.ts",
     "functions/src/customerStore/razorpay.ts",
     "functions/test/newYearStoreOffer.emulator.mjs",
@@ -23,7 +22,6 @@
     "tests/functions-deploy-serial.test.mjs",
     "tests/new-year-mm-sample-scope.test.mjs",
     "tests/new-year-shared-bulk-scope.test.mjs",
-    "tests/new-year-store-offer-scope.test.mjs",
     "tests/visual-checkout-capture-scope.test.mjs"
   ],
   "unchangedBlobs": {
@@ -90,23 +88,23 @@
     "functions/test/customerMasterOfferAudience.emulator.mjs": "5a771cdd4837ccbc5a73274861821c8340d80e52",
     "src/modules/whatsapp/WhatsAppBroadcastCentre.svelte": "f319abfd2c1faf816843d9df7fb3723e5c8b2f23",
     ".github/workflows/exhibition-install-review-validation.yml": "9e3a9bd73eaf7fc2825e9dc94a3d3ac87f7e2c60",
-    "functions/src/whatsapp/exhibitionBroadcastResultRows.ts": "3ffd9056de054c473a04981bde23cc67774a0237"
+    "functions/src/whatsapp/exhibitionBroadcastResultRows.ts": "3ffd9056de054c473a04981bde23cc67774a0237",
+    "functions/src/customerStore/checkoutPricing.ts": "2704c9cddf2b28ee4921e7015b762ea14eed8f41",
+    "tests/new-year-store-offer-scope.test.mjs": "1464c04027c325c59ce884900d4b84e06c466d53"
   },
   "blobs": {
     "functions/src/customerStore/acceptOnlineOrder.ts": "381f6c8e281ac384e593934a723c98d6948f3ee1",
-    "functions/src/customerStore/checkoutPricing.ts": "e58687829775466d8b71f2f841b893798d543506",
     "functions/src/customerStore/newYearStoreOffer.ts": "05386681889ce5c63b05bee131b0775e0091b5dc",
     "functions/src/customerStore/razorpay.ts": "a68696f61f34136aefd40c4e20892db7ecfb6d30",
     "functions/test/newYearStoreOffer.emulator.mjs": "1430cce2379cbdd202849e503fb2b44c61cca712",
     "functions/test/newYearStoreOffer.transport.mjs": "b1db9eacfc5c16c71ffb515dc946bfdb69901669",
-    "scripts/deploy-functions-serial.mjs": "803988cd7faf46bf3dd113565f2d227068652f3a",
+    "scripts/deploy-functions-serial.mjs": "663245f209993a8b64cab4820294433125f88813",
     "src/modules/marketing/SalesRecommendations.svelte": "7b0d6378c1cc69293ae9a3a4f12106fb3cabe70f",
     "tests/customer-crm-canonical-signed-sample-scope.test.mjs": "fc653ade7a540585fdb1cab6b36150f979ddf1c6",
     "tests/customer-master-offer-scope.test.mjs": "5c27b896d11f7041409852435bf4a6c40fda4e95",
-    "tests/functions-deploy-serial.test.mjs": "14e4f9b9cbd462dc987cc7e8b475b5f21d6ba163",
+    "tests/functions-deploy-serial.test.mjs": "69a8fd76c1604af54ccf883d86b8a36ef485bafa",
     "tests/new-year-mm-sample-scope.test.mjs": "b98de1663db6481e1d042e704d3f232e31e584d8",
     "tests/new-year-shared-bulk-scope.test.mjs": "afa65a457bf26e21baf9d732a0668698b5a739ac",
-    "tests/new-year-store-offer-scope.test.mjs": "bd65cc6b2415b423575f55cd06d83f84162b71ff",
     "tests/visual-checkout-capture-scope.test.mjs": "78cb5bb32e8f43ba8aa22a1016ecc32c44624cfa"
   }
 }
