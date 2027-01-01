@@ -11,9 +11,11 @@
   import {isAutomaticallyClosed,automaticCounterReview,counterReviewReasonLabels,type AutomaticCounterReview} from '../../../functions/src/pos/automaticCounterClose';
   import { canAccessModule } from '../../permissions/rbac';
 
-  let { onShiftAccessChange = () => {} }: { onShiftAccessChange?: (ready: boolean, shiftId?: string) => void } = $props();
+  let { eventId='', eventName='', onShiftAccessChange = () => {} }: { eventId?:string;eventName?:string;onShiftAccessChange?: (ready: boolean, shiftId?: string) => void } = $props();
 
-  type Shift = {
+  const scope=()=>eventId?{eventId}:{};
+  const drawerLabel=$derived(eventId?(eventName||'Exhibition'):'Store');
+  type Shift = {eventId?:string;
     id: string;
     cashierUid: string;
     cashierName: string;
@@ -64,7 +66,7 @@
   const expenseTime=(ms:number)=>new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}).format(ms);
   let action=$state<'overview'|'petty'|'close'>('overview');
   const toPaise=(value:unknown)=>String(value??'').trim()!==''&&Number.isFinite(Number(value))&&Number(value)>=0&&Number(value)<=10000000&&Math.abs(Number(value)*100-Math.round(Number(value)*100))<0.00001?Math.round(Number(value)*100):null;
-  const previousReady=$derived(!previousShift||previousShift.status==='reviewed'||isAutomaticallyClosed(previousShift.id,previousShift)||(previousShift.status==='pending_review'&&!previousShift.lastManagerEventId&&previousShift.closedBy===previousShift.cashierUid&&!!previousShift.closedAt&&previousShift.closingReconciliation?.shiftId===previousShift.id&&previousShift.closingReconciliation.observedCashPaise===toPaise(previousShift.closingCash)&&Number.isSafeInteger(previousShift.closingReconciliation.observedUpiPaise)&&Number.isSafeInteger(previousShift.closingReconciliation.observedCardPaise)));
+  const previousReady=$derived(!previousShift||previousShift.status==='reviewed'||isAutomaticallyClosed(previousShift.id,previousShift)||(!eventId&&previousShift.status==='pending_review'&&!previousShift.lastManagerEventId&&previousShift.closedBy===previousShift.cashierUid&&!!previousShift.closedAt&&previousShift.closingReconciliation?.shiftId===previousShift.id&&previousShift.closingReconciliation.observedCashPaise===toPaise(previousShift.closingCash)&&Number.isSafeInteger(previousShift.closingReconciliation.observedUpiPaise)&&Number.isSafeInteger(previousShift.closingReconciliation.observedCardPaise)));
   const openingMismatch=$derived(!!previousShift&&toPaise(openingCash)!==null&&toPaise(previousShift.closingCash)!==null&&toPaise(openingCash)!==toPaise(previousShift.closingCash));
   const countVariance=$derived(closeSummary&&toPaise(closingCash)!==null?toPaise(closingCash)!-closeSummary.expectedCashPaise:null);
   const upiVariance=$derived(closeSummary&&toPaise(observedUpi)!==null?toPaise(observedUpi)!-closeSummary.shift.upi:null);
@@ -78,7 +80,7 @@
     summaryLoading=true;closeSummary=null;summaryError='';
     const current=()=>generation===summaryGeneration&&allowed&&currentUid===uid&&auth?.currentUser?.uid===uid&&active?.id===shiftId&&active?.cashierUid===cashierUid&&active?.status==='open'&&toPaise(active?.openingCash)===opening&&canManage===wasManager&&(cashierUid===uid||canManage);
     try{
-      const r=await httpsCallable<{shiftId:string},CounterClosingSummary>(functions,'getCashierClosingSummary')({shiftId});
+      const r=await httpsCallable<{shiftId:string;eventId?:string},CounterClosingSummary>(functions,'getCashierClosingSummary')({shiftId,...scope()});
       if(!current())return;
       const d=r.data;
       if(d.version!==1||d.shiftId!==shiftId||d.openingCashPaise!==opening||!Number.isSafeInteger(d.expectedCashPaise)||![d.shift?.cash,d.shift?.upi,d.shift?.card,d.today?.cash,d.today?.upi,d.today?.card,d.today?.bank,d.todayPettyCashPaise,d.pettyCashPaise,d.pettyCount,d.otherCashMovements,d.unresolvedPayments].every(n=>Number.isSafeInteger(n)&&n>=0)||d.expectedCashPaise!==d.openingCashPaise+d.shift.cash-d.pettyCashPaise||!countOrPaise(d.shiftStartedAt)||!countOrPaise(d.asOf)||d.asOf<d.shiftStartedAt||typeof d.businessDayChanged!=='boolean'||!/^[a-f0-9]{64}$/.test(d.reviewDigest))throw Error('Counter payment summary could not be verified.');
@@ -89,7 +91,7 @@
     finally{if(current())summaryLoading=false;}
   }
   function staffExpenseRecoveryUnresolved():boolean{
-    if(!currentUid)return false;
+    if(eventId||!currentUid)return false;
     try{return sessionStorage.getItem('wellwith-staff-counter-expense-v1:'+currentUid)!==null;}
     catch{return true;}
   }
@@ -130,7 +132,7 @@
   // Safely normalize values received from HTML number inputs.
   const inputText = (value: unknown) => String(value ?? '').trim();
 
-  const controlRef = () => doc(db!, 'cashierShifts', 'active-control');
+  const controlRef = () => eventId?doc(db!,'exhibitionCashierControls',eventId):doc(db!, 'cashierShifts', 'active-control');
 
   async function refresh() {
     const user = auth?.currentUser,generation=++refreshGeneration;
@@ -176,11 +178,12 @@
       );
 
       canManage = ['super_admin', 'owner', 'manager', 'accounts'].includes(role);
-      canRecordPettyCash=true;canPayStaffCounter=role==='cashier'||canManage;
+      canRecordPettyCash=true;canPayStaffCounter=!eventId&&(role==='cashier'||canManage);
       allowed = true;
 
       const control = await getDoc(controlRef());
       if(!current())return;
+      if(control.exists()&&(control.data().eventId??'')!==eventId)throw Error('Counter scope mismatch. Ask Accounts.');
 
       previousShift = null;foreignOpen=false;mismatchRows=[];mismatchMore=false;
 
@@ -192,7 +195,7 @@
         try{
           const shiftSnap=await getDoc(doc(db!, 'cashierShifts', String(control.data().activeShiftId)));
           if(!current())return;
-          active=shiftSnap.exists()?{id:shiftSnap.id,...shiftSnap.data()} as Shift:null;
+          active=shiftSnap.exists()&&(shiftSnap.data().eventId??'')===eventId?{id:shiftSnap.id,...shiftSnap.data()} as Shift:null;
           if(!active){foreignOpen=true;error='Active counter record unavailable. Ask Accounts to review.';}
         }catch(e){
           if(!current())return;
@@ -212,11 +215,11 @@
           );
 
           if(!current())return;
-          previousShift = previousSnap.exists()
+          previousShift = previousSnap.exists()&&(previousSnap.data().eventId??'')===eventId
             ? { id: previousSnap.id, ...previousSnap.data() } as Shift
             : null;
           if(previousShift&&canManage&&functions){
-            try{const result=(await httpsCallable<{action:string},{previousShiftId:string;rows:MismatchRow[];more:boolean}>(functions,'openCashierShift')({action:'list_current_handover_mismatches'})).data;
+            try{const result=(await httpsCallable<{action:string;eventId?:string},{previousShiftId:string;rows:MismatchRow[];more:boolean}>(functions,'openCashierShift')({action:'list_current_handover_mismatches',...scope()})).data;
             if(current()&&canManage&&previousShift?.id===result.previousShiftId){mismatchRows=result.rows;mismatchMore=result.more;}}
             catch{/* Finance list unavailable; physical count validation remains server-side. */}
           }
@@ -224,8 +227,8 @@
       }
 
       onShiftAccessChange(
-        Boolean(!pendingDrawer&&!drawerRecoveryBlocked&&!pendingManager&&!managerRecoveryBlocked&&active && active.cashierUid === currentUid && active.status === 'open'),
-        !pendingDrawer&&!drawerRecoveryBlocked&&!pendingManager&&!managerRecoveryBlocked&&active && active.cashierUid === currentUid && active.status === 'open'
+        Boolean(!pendingDrawer&&!drawerRecoveryBlocked&&!pendingManager&&!managerRecoveryBlocked&&!settlementPending&&active && active.cashierUid === currentUid && active.status === 'open'),
+        !pendingDrawer&&!drawerRecoveryBlocked&&!pendingManager&&!managerRecoveryBlocked&&!settlementPending&&active && active.cashierUid === currentUid && active.status === 'open'
           ? active.id
           : undefined
       );
@@ -246,18 +249,18 @@
     }
   }
 
-  type OpenRequest={requestId:string;openingCash:number;handoverVersion?:1;expectedPreviousShiftId?:string|null;mismatchReason?:string};
-  type CloseRequest={requestId:string;shiftId:string;closingCash:number;reason:string;autoBalanceVersion?:1;reconciliation?:{reviewDigest:string;observedUpi:number;observedCard:number}};
-  type PettyRequest={requestId:string;shiftId:string;amount:number;category:string;description:string};
+  type OpenRequest={eventId?:string;requestId:string;openingCash:number;handoverVersion?:1;expectedPreviousShiftId?:string|null;mismatchReason?:string};
+  type CloseRequest={eventId?:string;requestId:string;shiftId:string;closingCash:number;reason:string;autoBalanceVersion?:1;reconciliation?:{reviewDigest:string;observedUpi:number;observedCard:number}};
+  type PettyRequest={eventId?:string;requestId:string;shiftId:string;amount:number;category:string;description:string};
   type DrawerRecovery={kind:'open';uid:string;payload:OpenRequest}|{kind:'close';uid:string;payload:CloseRequest}|{kind:'petty';uid:string;payload:PettyRequest};
   let pendingDrawer=$state<DrawerRecovery|null>(null);
   let drawerRecoveryBlocked=$state(false);
   let canRecordPettyCash=$state(false),canPayStaffCounter=$state(false);
-  const drawerKey=(uid:string)=>'wellwith-cashier-drawer-v1:'+uid;
+  const drawerKey=(uid:string)=>'wellwith-cashier-drawer-v1:'+uid+(eventId?':exhibition:'+eventId:'');
   function restoreDrawer(uid:string){
     pendingDrawer=null;drawerRecoveryBlocked=false;
     try{const raw=sessionStorage.getItem(drawerKey(uid));if(!raw)return;const p=JSON.parse(raw) as DrawerRecovery;
-      if(p?.uid!==uid||!p.payload||typeof p.payload.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(p.payload.requestId))throw new Error('Invalid drawer marker');
+      if(p?.uid!==uid||!p.payload||(p.payload.eventId??'')!==eventId||typeof p.payload.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(p.payload.requestId))throw new Error('Invalid drawer marker');
       if(p.kind==='open'&&typeof p.payload.openingCash==='number'||p.kind==='close'&&typeof p.payload.shiftId==='string'&&typeof p.payload.closingCash==='number'&&typeof p.payload.reason==='string'||p.kind==='petty'&&typeof p.payload.shiftId==='string'&&typeof p.payload.amount==='number'&&typeof p.payload.category==='string'&&typeof p.payload.description==='string'){pendingDrawer=p;expanded=true;}else throw new Error('Invalid drawer recovery type');
     }catch{drawerRecoveryBlocked=true;expanded=true;}
   }
@@ -280,18 +283,18 @@
     }finally{saving=false;}
   }
   async function openShift(){
-    if(!functions||!allowed||!currentUid||pendingDrawer||drawerRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==currentUid)return;
+    if(!functions||!allowed||!currentUid||pendingDrawer||drawerRecoveryBlocked||pendingManager||managerRecoveryBlocked||settlementPending||saving||loading||auth?.currentUser?.uid!==currentUid)return;
     const amount=Number(openingCash);if(inputText(openingCash)===''||!Number.isFinite(amount)||amount<0||amount>10000000){error='Enter a valid non-negative opening cash float.';return;}
     if(!previousReady||toPaise(openingCash)===null||(openingMismatch&&mismatchReason.trim().length<12)){error='Check the previous physical count and enter a detailed reason for any difference.';return;}
-    await beginDrawer({kind:'open',uid:currentUid,payload:{requestId:crypto.randomUUID(),openingCash:Math.round(amount*100)/100,handoverVersion:1,expectedPreviousShiftId:previousShift?.id??null,mismatchReason:openingMismatch?mismatchReason.trim():''}});
+    await beginDrawer({kind:'open',uid:currentUid,payload:{...scope(),requestId:crypto.randomUUID(),openingCash:Math.round(amount*100)/100,handoverVersion:1,expectedPreviousShiftId:previousShift?.id??null,mismatchReason:openingMismatch?mismatchReason.trim():''}});
   }
   async function recordPettyCash(confirmedList:boolean){
     if(!confirmedList||!functions||!allowed||!currentUid||!active||active.cashierUid!==currentUid||active.status!=='open'||!canRecordPettyCash||pendingDrawer||drawerRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==currentUid)return;
-    try{if(sessionStorage.getItem('wellwith-staff-counter-expense-v1:'+currentUid)){error='An earlier staff expense action must be resolved before recording new cash.';return;}}catch{error='Expense recovery storage unavailable. No action was sent.';return;}
+    try{if(!eventId&&sessionStorage.getItem('wellwith-staff-counter-expense-v1:'+currentUid)){error='An earlier staff expense action must be resolved before recording new cash.';return;}}catch{error='Expense recovery storage unavailable. No action was sent.';return;}
     const amount=Number(pettyAmount),description=inputText(pettyDescription);
     if(inputText(pettyAmount)===''||!Number.isFinite(amount)||amount<=0||amount>100000||Math.round(amount*100)<=0||!description){error='Enter a valid petty cash amount and purpose.';return;}
-    if(!window.confirm('Record '+money(amount)+' of cash already paid directly from this Store counter? Do not also create a staff request for the same expense.'))return;
-    await beginDrawer({kind:'petty',uid:currentUid,payload:{requestId:crypto.randomUUID(),shiftId:active.id,amount:Math.round(amount*100)/100,category:pettyOptions.find(([label])=>label===pettyCategory)?.[1]??'Other',description:pettyCategory+': '+description}});
+    if(!window.confirm('Record '+money(amount)+' of cash already paid directly from this '+drawerLabel+' counter? Do not also create a staff request for the same expense.'))return;
+    await beginDrawer({kind:'petty',uid:currentUid,payload:{...scope(),requestId:crypto.randomUUID(),shiftId:active.id,amount:Math.round(amount*100)/100,category:pettyOptions.find(([label])=>label===pettyCategory)?.[1]??'Other',description:pettyCategory+': '+description}});
   }
   async function closeShift(){
     if(!functions||!allowed||!currentUid||!active||pendingDrawer||drawerRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==currentUid)return;
@@ -302,11 +305,38 @@
     const upi=toPaise(observedUpi),card=toPaise(observedCard);
     if(upi===null||card===null){error='Enter the actual UPI and card collection totals (zero is valid).';return;}
     if(needsNote&&closingNote.trim().length<5){error='Add a short note for the differences or uncertain cash movements.';return;}
-    if(!window.confirm('Close this Store counter after checking actual cash, UPI and card collections? Matching checks with no unresolved evidence close automatically; differences require Finance review. This is not bank settlement confirmation.'))return;
-    await beginDrawer({kind:'close',uid:currentUid,payload:{requestId:crypto.randomUUID(),shiftId:active.id,closingCash:Math.round(amount*100)/100,reason:closingNote.trim(),autoBalanceVersion:1,reconciliation:{reviewDigest:closeSummary.reviewDigest,observedUpi:upi/100,observedCard:card/100}}});
+    if(!window.confirm('Close this '+drawerLabel+' counter after checking actual cash, UPI and card collections? Matching checks with no unresolved evidence close automatically; differences require Finance review. This is not bank settlement confirmation.'))return;
+    await beginDrawer({kind:'close',uid:currentUid,payload:{...scope(),requestId:crypto.randomUUID(),shiftId:active.id,closingCash:Math.round(amount*100)/100,reason:closingNote.trim(),autoBalanceVersion:1,reconciliation:{reviewDigest:closeSummary.reviewDigest,observedUpi:upi/100,observedCard:card/100}}});
+  }
+  type SettlementReview={ready:boolean;shiftId:string;eventId:string;reviewDigest:string;summary:CounterClosingSummary;observedCashPaise:number;existingUpiPaise:number|null;existingCardPaise:number|null};
+  let settlement=$state<SettlementReview|null>(null),settlementUpi=$state<number|undefined>(),settlementCard=$state<number|undefined>(),settlementReason=$state(''),settlementPending=$state<any>(null);
+  const settlementKey=()=>drawerKey(currentUid)+':finance-review';
+  async function previewSettlement(){
+   if(!eventId||!canManage||!previousShift||previousShift.status!=='pending_review'||!functions||saving||loading)return;
+   saving=true;error='';const uid=currentUid,id=previousShift.id;
+   try{const r=(await httpsCallable<any,SettlementReview>(functions,'manageCashierShiftIntervention')({action:'preview_event_settlement',eventId,shiftId:id})).data;
+    if(auth?.currentUser?.uid!==uid||previousShift?.id!==id)return;
+    if(!r.ready||r.shiftId!==id||r.eventId!==eventId||!r.reviewDigest||!r.summary||!Number.isSafeInteger(r.observedCashPaise))throw Error('Settlement review could not be verified.');
+    settlement=r;settlementUpi=r.existingUpiPaise===null?undefined:r.existingUpiPaise/100;settlementCard=r.existingCardPaise===null?undefined:r.existingCardPaise/100;
+   }catch(e){error=e instanceof Error?e.message:'Unable to preview settlement.';}finally{saving=false;}
+  }
+  async function confirmSettlement(){
+   if(!eventId||!canManage||!functions||saving||loading)return;
+   const uid=currentUid;
+   try{
+    let p=settlementPending;
+    if(!p){if(!settlement||toPaise(settlementUpi)===null||toPaise(settlementCard)===null||settlementReason.trim().length<5){error='Enter actual UPI and card totals and a review note.';return;}
+     p={action:'review_event_settlement',eventId,shiftId:settlement.shiftId,requestId:crypto.randomUUID(),reviewDigest:settlement.reviewDigest,observedUpi:settlementUpi,observedCard:settlementCard,reason:settlementReason.trim()};
+     sessionStorage.setItem(settlementKey(),JSON.stringify(p));settlementPending=p;
+    }
+    saving=true;error='';
+    const r=(await httpsCallable<any,{reviewed:boolean;shiftId:string}>(functions,'manageCashierShiftIntervention')(p)).data;
+    if(auth?.currentUser?.uid!==uid)return;if(!r.reviewed||r.shiftId!==p.shiftId)throw Error('Settlement outcome not confirmed.');
+    sessionStorage.removeItem(settlementKey());settlementPending=null;settlement=null;settlementReason='';notice='Exhibition collection review recorded. Bank settlement is not confirmed.';await refresh();
+   }catch(e){const code=(e as {code?:string}).code;if(['functions/failed-precondition','functions/invalid-argument','functions/already-exists'].includes(code??'')){try{sessionStorage.removeItem(settlementKey());settlementPending=null;settlement=null;}catch{}error=e instanceof Error?e.message:'Refresh settlement review.';}else error='Settlement outcome not confirmed. Retry the same review.';}finally{saving=false;}
   }
   let pendingManager=$state<ManagerPending|null>(null),managerRecoveryBlocked=$state(false);
-  function restoreManagerAction(uid:string){pendingManager=null;managerRecoveryBlocked=false;try{pendingManager=restoreManager(uid);if(pendingManager)expanded=true;}catch{managerRecoveryBlocked=true;expanded=true;}}
+  function restoreManagerAction(uid:string){pendingManager=null;managerRecoveryBlocked=false;try{pendingManager=restoreManager(uid,eventId);if(pendingManager)expanded=true;}catch{managerRecoveryBlocked=true;expanded=true;}}
   async function submitManager(){
     if(!functions||!allowed||!canManage||saving||loading||!pendingManager||auth?.currentUser?.uid!==pendingManager.uid)return;
     const p=$state.snapshot(pendingManager);saving=true;error='';notice='';
@@ -323,7 +353,7 @@
     if(!functions||!active||active.cashierUid===currentUid||!canManage||pendingDrawer||drawerRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving||loading||auth?.currentUser?.uid!==currentUid)return;
     const cash=toPaise(closingCash),reason=closingNote.trim(),uid=currentUid,shiftId=active.id;
     if(cash===null||reason.length<12){error='Enter the physical cash count (zero is valid) and a detailed reason of at least 12 characters.';return;}
-    const d:ManagerPreview={action:'preview',kind:'emergency_close',shiftId,closingCash:cash/100,reason};saving=true;error='';notice='';
+    const d:ManagerPreview={...scope(),action:'preview',kind:'emergency_close',shiftId,closingCash:cash/100,reason};saving=true;error='';notice='';
     try{if(sessionStorage.getItem('wellwith-manual-journal-v1:'+uid)){error='Resolve the saved journal in Books before a manager intervention.';return;}const r=(await httpsCallable<ManagerPreview,ManagerReview>(functions,'manageCashierShiftIntervention')(d)).data;
       if(auth?.currentUser?.uid!==uid||active?.id!==shiftId||!managerConfirm(r,d,money))return;
       const p=managerCommit(uid,d,r);try{storeManager(p);}catch{managerRecoveryBlocked=true;error='Manager request not sent: resolve recovery storage first.';return;}
@@ -333,7 +363,7 @@
   }
 
   if (auth) {
-    observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(uid!==currentUid){allowed=false;canManage=false;active=null;previousShift=null;foreignOpen=false;mismatchRows=[];mismatchMore=false;resetClosing();openingCash='';closingCash='';closingNote='';pettyAmount='';pettyDescription='';pettyCategory='Food';mismatchReason='';notice='';error='';}if(uid){restoreDrawer(uid);restoreManagerAction(uid);}else{pendingDrawer=null;drawerRecoveryBlocked=false;pendingManager=null;managerRecoveryBlocked=false;}void refresh();});
+    observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(uid!==currentUid){allowed=false;canManage=false;active=null;previousShift=null;foreignOpen=false;mismatchRows=[];mismatchMore=false;resetClosing();openingCash='';closingCash='';closingNote='';pettyAmount='';pettyDescription='';pettyCategory='Food';mismatchReason='';notice='';error='';settlement=null;settlementPending=null;settlementUpi=undefined;settlementCard=undefined;settlementReason='';}if(uid){restoreDrawer(uid);restoreManagerAction(uid);if(eventId){try{const p=JSON.parse(sessionStorage.getItem(drawerKey(uid)+':finance-review')??'null');settlementPending=p?.eventId===eventId?p:null;}catch{settlementPending=null;}}}else{pendingDrawer=null;drawerRecoveryBlocked=false;pendingManager=null;managerRecoveryBlocked=false;settlement=null;settlementPending=null;settlementReason='';}void refresh();});
   } else {
     loading = false;
   }
@@ -347,7 +377,7 @@
       aria-expanded={expanded}
     >
       <span>
-        <b>Store cash counter · {active?.cashierUid===currentUid?'I am at the counter':active||foreignOpen?'Occupied':'Log into cash counter'}</b>
+        <b>{drawerLabel} cash counter · {active?.cashierUid===currentUid?'I am at the counter':active||foreignOpen?'Occupied':'Log into cash counter'}</b>
         <small>
           {#if loading}
             Checking shift status…
@@ -399,7 +429,7 @@
                 <div><small>UPI</small><b>{compactMoney(closeSummary.shift.upi/100)}</b></div>
                 <div><small>Card</small><b>{compactMoney(closeSummary.shift.card/100)}</b></div>
               </div>
-              {#if active.cashierUid!==currentUid}<p class="closing-hint">Recorded Store receipts since opening, less linked petty cash. Refresh after a new sale. UPI and Card are recorded collections, not bank settlements.</p>{/if}
+              {#if active.cashierUid!==currentUid}<p class="closing-hint">Recorded {drawerLabel} receipts since opening, less linked petty cash. Refresh after a new sale. UPI and Card are recorded collections, not bank settlements.</p>{/if}
               {#if closeSummary.otherCashMovements||closeSummary.unresolvedPayments||closeSummary.businessDayChanged}<p class="closing-warn">Review needed · {closeSummary.otherCashMovements} other cash movement(s) · {closeSummary.unresolvedPayments} unclear payment record(s){closeSummary.businessDayChanged?' · Cross-day shift':''}. Not a verified physical count.</p>{/if}
             {:else}
               <div class="balance-metrics"><div><small>Opening float</small><b>{compactMoney(active.openingCash)}</b></div><div><small>Cash received</small><b>—</b></div><div><small>Recorded petty</small><b>—</b></div></div>
@@ -506,14 +536,14 @@
             <div class="shift-section-heading">
               <span class="shift-section-icon">₹</span>
               <span>
-                <b>Close the Store counter</b>
+                <b>Close the {drawerLabel} counter</b>
                 <small>{active.cashierUid===currentUid?'Check the recorded figures against actual cash and digital collections.':'Record physical cash only. Pending Review; electronic checks outstanding.'}</small>
               </span>
             </div>
 
             {#if active.cashierUid===currentUid}
               <div class="closing-preview">
-                <div class="closing-preview-head"><div><b>1 · Check payments</b><small>Store counter since opening · India time</small></div><button type="button" class="shift-secondary" onclick={refreshClosingSummary} disabled={summaryLoading||saving}>↻ Refresh</button></div>
+                <div class="closing-preview-head"><div><b>1 · Check payments</b><small>{drawerLabel} counter since opening · India time</small></div><button type="button" class="shift-secondary" onclick={refreshClosingSummary} disabled={summaryLoading||saving}>↻ Refresh</button></div>
                 {#if summaryLoading}<p>Calculating payment totals…</p>
                 {:else if closeSummary}
                   <div class="closing-metrics">
@@ -524,8 +554,8 @@
                     <div><small>UPI · shift total</small><b>{money(closeSummary.shift.upi/100)}</b></div>
                     <div><small>Card · shift total</small><b>{money(closeSummary.shift.card/100)}</b></div>
                   </div>
-                  <details class="day-summary" open><summary>Today's Store receipts · {closeSummary.date}</summary><div>Cash {money(closeSummary.today.cash/100)} · UPI {money(closeSummary.today.upi/100)} · Card {money(closeSummary.today.card/100)} · Other {money(closeSummary.today.bank/100)} · Counter petty paid {money(closeSummary.todayPettyCashPaise/100)}</div></details>
-                  <p class="closing-hint">*Opening + recorded Store receipts − linked petty cash. A credit note is not proof of a cash refund. Other cash movements, including possible refunds without verified drawer evidence, are not automatically deducted. UPI/card figures are recorded collections, not bank settlements.</p>
+                  <details class="day-summary" open><summary>Today's {drawerLabel} receipts · {closeSummary.date}</summary><div>Cash {money(closeSummary.today.cash/100)} · UPI {money(closeSummary.today.upi/100)} · Card {money(closeSummary.today.card/100)} · Other {money(closeSummary.today.bank/100)} · Counter petty paid {money(closeSummary.todayPettyCashPaise/100)}</div></details>
+                  <p class="closing-hint">*Opening + recorded {drawerLabel} receipts − linked petty cash. A credit note is not proof of a cash refund. Other cash movements, including possible refunds without verified drawer evidence, are not automatically deducted. UPI/card figures are recorded collections, not bank settlements.</p>
                   {#if closeSummary.otherCashMovements||closeSummary.unresolvedPayments||closeSummary.businessDayChanged}
                     <p class="closing-warn">{closeSummary.otherCashMovements} other cash movement(s) · {closeSummary.unresolvedPayments} unclear payment record(s){closeSummary.businessDayChanged?' · Shift crosses India calendar days':''}. Explain before submitting. Accounts will review.</p>
                   {/if}
@@ -573,8 +603,16 @@
         {/if}
 
       {:else if foreignOpen}
-        <p class="shift-muted">Another cashier has the shared Store counter open. Only that cashier or authorized finance can close it.</p>
+        <p class="shift-muted">Another cashier has the shared {drawerLabel} counter open. Only that cashier or authorized finance can close it.</p>
       {:else}
+        {#if eventId&&canManage&&(previousShift?.status==='pending_review'||settlementPending)}
+          <div class="closing-preview"><b>Review exhibition settlement</b><p>Confirm recorded collections and any difference. This does not confirm bank settlement.</p>
+          {#if settlementPending}<button class="shift-secondary" onclick={confirmSettlement} disabled={saving}>Retry saved settlement review</button>{:else if settlement}
+          <p>Cash counted {money(settlement.observedCashPaise/100)} · Expected {money(settlement.summary.expectedCashPaise/100)}</p><p>Recorded UPI {money(settlement.summary.shift.upi/100)} · Card {money(settlement.summary.shift.card/100)}</p>
+          <label>Observed UPI<input type="number" min="0" step="0.01" bind:value={settlementUpi}/></label><label>Observed card<input type="number" min="0" step="0.01" bind:value={settlementCard}/></label><label>Review note<input bind:value={settlementReason} maxlength="3000"/></label>
+          <button class="shift-primary" onclick={confirmSettlement} disabled={saving}>Confirm collection review</button>
+          {:else}<button class="shift-secondary" onclick={previewSettlement} disabled={saving}>Review collection summary</button>{/if}</div>
+        {/if}
         {#if previousShift}
           <div class="handover-card">
             <b>Previous counter closing</b>
@@ -638,7 +676,7 @@
       {/if}
       {#if !loading&&currentUid&&active?.cashierUid!==currentUid&&action!=='close'}
         {#key currentUid}
-          <StaffCounterExpenses ownOnly={true}/>
+          {#if !eventId}<StaffCounterExpenses ownOnly={true}/>{/if}
         {/key}
       {/if}
     {/if}

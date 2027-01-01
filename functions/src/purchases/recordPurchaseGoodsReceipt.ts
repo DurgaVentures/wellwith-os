@@ -23,24 +23,24 @@ export async function postPurchaseGoodsReceipt(request:CallableRequest<any>, com
  const db=getFirestore(),profileRef=db.collection('users').doc(uid);
  if(!allowed((await profileRef.get()).data()))throw new HttpsError('permission-denied','Inventory leadership required.');
  const d=request.data;
- if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).sort().join(',')!=='invoiceId,lines,receivedDate,requestId,warehouseId'||!idOk(d.invoiceId)||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||!Object.hasOwn(warehouses,d.warehouseId)||!date(d.receivedDate)||!Array.isArray(d.lines)||d.lines.length<1||d.lines.length>MAX_PURCHASE_RECEIPT_LINES)throw new HttpsError('invalid-argument','Check invoice, warehouse, receipt date and 1–60 lines.');
+ if(!d||typeof d!=='object'||Array.isArray(d)||!['invoiceId,lines,receivedDate,requestId,warehouseId','exhibitionId,invoiceId,lines,receivedDate,requestId,warehouseId'].includes(Object.keys(d).sort().join(','))||(Object.hasOwn(d,'exhibitionId')&&(d.warehouseId!=='exhibition'||!idOk(d.exhibitionId)))||!idOk(d.invoiceId)||typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||!Object.hasOwn(warehouses,d.warehouseId)||!date(d.receivedDate)||!Array.isArray(d.lines)||d.lines.length<1||d.lines.length>MAX_PURCHASE_RECEIPT_LINES)throw new HttpsError('invalid-argument','Check invoice, warehouse, receipt date and 1–60 lines.');
  const lines:InputLine[]=d.lines.map((v:any)=>{
   if(!v||typeof v!=='object'||Array.isArray(v)||!['batchNo,expectedProductId,expiryDate,lineIndex,mfgDate,note,quantity','batchNo,damagedQty,expectedProductId,expiryDate,lineIndex,mfgDate,note,quantity'].includes(Object.keys(v).sort().join(','))||!whole(v.lineIndex)||!idOk(v.expectedProductId)||typeof v.batchNo!=='string'||!v.batchNo.trim()||v.batchNo.trim().length>100||!whole(v.quantity)||v.quantity<1||(Object.hasOwn(v,'damagedQty')&&(!whole(v.damagedQty)||v.damagedQty>v.quantity))||typeof v.note!=='string'||v.note.trim().length>1000||(v.mfgDate!==''&&!date(v.mfgDate))||(v.expiryDate!==''&&!date(v.expiryDate))||(v.mfgDate&&v.expiryDate&&v.expiryDate<v.mfgDate))throw new HttpsError('invalid-argument','Check manufacturer batch, dates and whole receipt quantity.');
   return {lineIndex:v.lineIndex,expectedProductId:v.expectedProductId,batchNo:v.batchNo.trim(),mfgDate:v.mfgDate,expiryDate:v.expiryDate,quantity:v.quantity,note:v.note.trim(),...(v.damagedQty?{damagedQty:v.damagedQty}:{})};
  });
  if(new Set(lines.map(l=>l.lineIndex)).size!==lines.length||new Set(lines.map(l=>batchIdentity(l.expectedProductId,l.batchNo))).size!==lines.length)throw new HttpsError('invalid-argument','Do not repeat an invoice line or product batch in one receipt.');
  const warehouseId:string=d.warehouseId,warehouseName=warehouses[warehouseId],receivedDate:string=d.receivedDate,todayDate=today(),receiptId=hash(uid+':'+d.requestId.toLowerCase()),receiptNo='GRN-'+receivedDate.replace(/-/g,'')+'-'+receiptId.slice(0,6).toUpperCase();
- const fingerprint=hash(JSON.stringify({invoiceId:d.invoiceId,warehouseId,receivedDate,lines}));
+ const eventId:string=d.exhibitionId??'';
+ const fingerprint=hash(JSON.stringify({invoiceId:d.invoiceId,warehouseId,receivedDate,lines,...(eventId?{exhibitionId:eventId}:{})}));
  const invoiceRef=db.collection('purchaseInvoices').doc(d.invoiceId),requestRef=db.collection('purchaseGoodsReceiptRequests').doc(receiptId);
  const groupReceipts=db.collection('purchaseGoodsReceipts'),moves=db.collection('inventoryMovements'),batches=db.collection('inventoryBatches'),pos=db.collection('posStockBatches'),progress=db.collection('purchaseReceiptProgress'),poProgress=db.collection('purchaseOrderLineProgress'),poGoods=db.collection('purchaseOrderGoodsReceiptProgress');
- const extra=warehouseId==='exhibition'?{exhibitionId:'',exhibitionName:'Shared Exhibition Warehouse'}:{};
  const run=async(tx:Transaction)=>{
   const [profile,invoiceSnap,prior,warehouseSettings]=await Promise.all([tx.get(profileRef),tx.get(invoiceRef),tx.get(requestRef),tx.get(db.doc('businessSettings/warehouseLocations'))]);
   if(!allowed(profile.data()))throw new HttpsError('permission-denied','Inventory leadership required.');
   if(prior.exists){
    const r=prior.data()!;
    if(r.createdBy!==uid||r.fingerprint!==fingerprint)throw new HttpsError('already-exists','Receipt request already used with different details.');
-   return {recorded:true,receiptNo:r.receiptNo,lines:r.lines,replayed:true};
+   return {recorded:true,receiptNo:r.receiptNo,lines:r.lines,replayed:true,...(eventId?{exhibitionId:eventId}:{})};
   }
   const warehouseMaster=warehouseSettings.data();
   if(warehouseSettings.exists){const loc=warehouseMaster?.locations?.[warehouseId];if(!loc||loc.id!==warehouseId||loc.status!=='active')throw fault('Destination warehouse is inactive or needs review. No stock posted.');}
@@ -52,6 +52,14 @@ export async function postPurchaseGoodsReceipt(request:CallableRequest<any>, com
    if(!opening||opening.recorded!==true||opening.warehouse!=='all'||opening.openingId!==gate.openingStockId)throw fault('Verified opening-stock cutover record missing. No invoice or stock posted.');
    openingStockEpochId=gate.openingStockId;
   }
+  let eventName='Shared Exhibition Warehouse';
+  if(eventId){
+   if(!openingStockEpochId)throw fault('Enable canonical warehouse stock before receiving direct exhibition stock.');
+   const event=(await tx.get(db.doc('exhibitionEvents/'+eventId))).data();
+   if(!event||event.stockScopeVersion!==1||!['active','draft','planned','upcoming'].includes(event.status)||event.closedAt!==undefined||typeof event.eventName!=='string'||!event.eventName.trim())throw fault('The selected exhibition is closed or not configured for separate stock. No stock was posted.');
+   eventName=event.eventName;
+  }
+  const extra=warehouseId==='exhibition'?{exhibitionId:eventId,exhibitionName:eventName}:{};
   if(receivedDate>todayDate)throw new HttpsError('invalid-argument','Receipt date cannot be in the future.');
   if(combined&&(invoiceSnap.exists||combined.invoiceId!==d.invoiceId))throw fault('Combined purchase already exists or does not match the receipt.');
   const invoice=combined?.invoice??invoiceSnap.data();if(!invoice||String(invoice.status??'active')!=='active'||!Array.isArray(invoice.items))throw fault('Only active purchase invoices can receive goods.');
@@ -69,7 +77,7 @@ export async function postPurchaseGoodsReceipt(request:CallableRequest<any>, com
    // Each post-cutover receipt line is an immutable purchase-cost lot.
    // Same printed manufacturer batch can be received again, with its own verified invoice
    // and cost, without reviving a historical/closed batch or mixing return provenance.
-   const batchId=openingStockEpochId?'purchase_lot_'+hash(JSON.stringify([openingStockEpochId,warehouseId,d.invoiceId,receiptId,input.lineIndex,input.expectedProductId,input.batchNo.toLowerCase()])):batchIdentity(input.expectedProductId,input.batchNo),batchRef=batches.doc(batchId),posRef=pos.doc(batchId);
+   const batchId=openingStockEpochId?'purchase_lot_'+hash(JSON.stringify([openingStockEpochId,warehouseId,d.invoiceId,receiptId,input.lineIndex,input.expectedProductId,input.batchNo.toLowerCase(),...(eventId?[eventId]:[])])):batchIdentity(input.expectedProductId,input.batchNo),batchRef=batches.doc(batchId),posRef=pos.doc(batchId);
    const [productSnap,progressSnap,batchSnap,posSnap]=await Promise.all([tx.get(productRef),tx.get(progressRef),tx.get(batchRef),tx.get(posRef)]);
    const deliveredSnap=poProgressRef?await tx.get(poProgressRef):null,poGoodsSnap=poGoodsRef?await tx.get(poGoodsRef):null;
    const product=productSnap.data(),oldProgress=progressSnap.data(),batch=batchSnap.data(),posBatch=posSnap.data();
@@ -95,7 +103,7 @@ export async function postPurchaseGoodsReceipt(request:CallableRequest<any>, com
    if(batch&&posBatch){
     if(qty>0&&(Object.hasOwn(batch,'openingStockClosedId')||Object.hasOwn(posBatch,'openingStockClosedId')))throw fault('This manufacturer batch was closed during opening-stock cutover. Contact Inventory to receive into a reviewed current batch; no invoice or stock was posted.');
     if(batch.productId!==input.expectedProductId||posBatch.productId!==input.expectedProductId||String(batch.normalizedBatchNo??String(batch.batchNo??'').toLowerCase())!==normalizedBatchNo||String(posBatch.normalizedBatchNo??String(posBatch.batchNo??'').toLowerCase())!==normalizedBatchNo)throw fault('Existing batch identity mismatch.');
-    if(batch.warehouseId!==warehouseId||posBatch.warehouseId!==warehouseId)throw fault('Receive into the existing batch warehouse or transfer separately.');
+    if(batch.warehouseId!==warehouseId||posBatch.warehouseId!==warehouseId||(batch.exhibitionId??'')!==eventId||(posBatch.exhibitionId??'')!==eventId)throw fault('Receive into the existing batch warehouse or transfer separately.');
     const expiry=String(batch.expiryDate??''),posExpiry=String(posBatch.expiryDate??''),mfg=String(batch.mfgDate??'');
     if(expiry!==posExpiry||(expiry&&(!date(expiry)||expiry<todayDate))||(product.expiryTracking===true&&!expiry)||(expiry&&input.expiryDate&&expiry!==input.expiryDate)||(mfg&&input.mfgDate&&mfg!==input.mfgDate))throw fault('Existing batch expiry/manufacturing metadata conflicts.');
     if(!quantity(batch.remainingQty)||!quantity(posBatch.remainingQty)||roundQty(batch.remainingQty)!==roundQty(posBatch.remainingQty)||!quantity(batch.quantityReceived??batch.remainingQty)||(batch.quantityReceived??batch.remainingQty)<batch.remainingQty)throw fault('Inventory/POS quantities are inconsistent.');
@@ -122,8 +130,8 @@ export async function postPurchaseGoodsReceipt(request:CallableRequest<any>, com
    if(p.poGoodsRef){const poUpdate={receivedQty:p.poAlready+qty,lastReceiptId:receiptRef.id,lastReceiptQty:qty,updatedAt:stamp,updatedBy:uid};if(p.oldPoGoods)tx.update(p.poGoodsRef,poUpdate);else tx.create(p.poGoodsRef,{purchaseOrderId:p.poId,lineIndex:p.poLineIndex,poNo:purchaseNo,purchaseInvoiceId:d.invoiceId,productId,...poUpdate,createdAt:stamp,createdBy:uid});}
    results.push({lineIndex:i.lineIndex,qty,saleableQty,damagedQty,productName:p.productName,receiptId:receiptRef.id,movementId:saleableQty>0?movementRef.id:'',batchId:saleableQty>0?p.batchId:''});
   }
-  tx.create(requestRef,{receiptNo,fingerprint,invoiceId:d.invoiceId,warehouseId,lines:results,createdBy:uid,createdAt:stamp});
-  return {recorded:true,receiptNo,lines:results,replayed:false};
+  tx.create(requestRef,{receiptNo,fingerprint,invoiceId:d.invoiceId,warehouseId,...(eventId?{exhibitionId:eventId}:{}),lines:results,createdBy:uid,createdAt:stamp});
+  return {recorded:true,receiptNo,lines:results,replayed:false,...(eventId?{exhibitionId:eventId}:{})};
  };
  return combined?run(combined.tx):db.runTransaction(run);
 }

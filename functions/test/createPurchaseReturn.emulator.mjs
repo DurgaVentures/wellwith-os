@@ -37,3 +37,17 @@ test('damaged received units cannot increase source batch return and debit limit
  await run({...request,requestId:randomUUID(),quantity:2});assert.equal((await get('inventoryBatches/b4')).remainingQty,3);
  await assert.rejects(run({...request,requestId:randomUUID(),quantity:1}),{code:'failed-precondition'});
 });
+
+test('event-scoped supplier return binds receipt and inventory mirror; closed event fails closed',async()=>{
+ await seed('event');
+ const scope={warehouseId:'exhibition',warehouseType:'exhibition',exhibitionId:'event-a',exhibitionName:'Event A'};
+ for(const collection of ['inventoryBatches','posStockBatches'])await db.doc(collection+'/bevent').update(scope);
+ await db.doc('purchaseGoodsReceipts/revent').update(scope);
+ await db.doc('exhibitionEvents/event-a').set({stockScopeVersion:1,status:'active'});
+ const d=input({batchId:'bevent',invoiceId:'ievent',receiptId:'revent',quantity:1});
+ await db.doc('posStockBatches/bevent').update({exhibitionId:'event-b'});await assert.rejects(run(d),{code:'failed-precondition'});
+ await db.doc('posStockBatches/bevent').update({exhibitionId:'event-a'});await db.doc('purchaseGoodsReceipts/revent').update({exhibitionId:'event-b'});await assert.rejects(run(d),{code:'failed-precondition'});
+ await db.doc('purchaseGoodsReceipts/revent').update({exhibitionId:'event-a'});
+ await run(d);assert.equal((await get('inventoryBatches/bevent')).remainingQty,4);const r=(await db.collection('purchaseReturns').where('purchaseInvoiceId','==','ievent').get()).docs[0].data();assert.equal(r.exhibitionId,'event-a');assert.equal((await get('inventoryMovements/'+r.inventoryMovementId)).exhibitionId,'event-a');
+ await db.doc('exhibitionEvents/event-a').update({status:'closed'});await assert.rejects(run({...d,requestId:randomUUID()}),{code:'failed-precondition'});assert.equal((await get('inventoryBatches/bevent')).remainingQty,4);assert.equal((await run(d)).replayed,true);
+});

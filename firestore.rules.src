@@ -228,6 +228,24 @@ service cloud.firestore {
         && target in ['store','exhibition','online'] && data.get('warehouseType', '') == target
         && location.get('id', '') == target && location.get('type','') == target && location.get('status','') == 'active';
     }
+    function eventLotTagStable(previous, next) {
+      let old = previous.get('exhibitionId','');
+      let changed = next.get('exhibitionId','');
+      let oldPath = /databases/$(database)/documents/exhibitionEvents/$(old is string && old.size() > 0 ? old : '__missing__');
+      let newPath = /databases/$(database)/documents/exhibitionEvents/$(changed is string && changed.size() > 0 ? changed : '__missing__');
+      let oldScoped = old is string && old.size()>0 && exists(oldPath) && get(oldPath).data.get('stockScopeVersion',0)==1;
+      let newScoped = changed is string && changed.size()>0 && exists(newPath) && get(newPath).data.get('stockScopeVersion',0)==1;
+      return !(oldScoped || newScoped) || (old == changed && previous.get('warehouseId','') == next.get('warehouseId','') && previous.get('warehouseType','') == next.get('warehouseType',''));
+    }
+    function exhibitionStockScopeValid(movement, sale, before, after) {
+      let eventId = sale.get('exhibitionId', '');
+      let scoped = sale.get('exhibitionScopeVersion', 0) == 1;
+      return (before.get('exhibitionId', '') == '' || (sale.get('channel','') == 'exhibition' && before.get('exhibitionId','') == eventId))
+        && before.get('exhibitionId','') == after.get('exhibitionId','')
+        && (!scoped || (eventId is string && eventId.size() > 0
+          && sale.get('channel','') == 'exhibition' && before.get('warehouseId','') == 'exhibition' && after.get('warehouseId','') == 'exhibition'
+          && before.get('exhibitionId','') == eventId && movement.get('exhibitionId','') == eventId));
+    }
     function warehouseSalesRouteValid(movement, sale, before, after) {
       let masterPath = /databases/$(database)/documents/businessSettings/warehouseLocations;
       let master = exists(masterPath) ? get(masterPath).data : {};
@@ -284,12 +302,12 @@ service cloud.firestore {
       }
 
       allow read: if isAllActiveStaff();
-      allow create: if isInventoryLeadership()
+      allow create: if isInventoryLeadership() && eventLotTagStable({},request.resource.data)
         && (warehouseGateAbsent() || validNewWarehouseBatch(request.resource.data))
         && request.resource.data.productId is string
         && request.resource.data.remainingQty is number
         && request.resource.data.remainingQty >= 0;
-      allow update: if isAllActiveStaff()
+      allow update: if isAllActiveStaff() && eventLotTagStable(resource.data,request.resource.data)
         && getChangedKeys().hasOnly([
           'remainingQty','status','lastMovementId','lastSaleId','updatedAt','warehouseId','warehouseType','warehouseName','exhibitionId','exhibitionName','warehouseAssignedAt','warehouseAssignedBy'
         ])
@@ -300,7 +318,7 @@ service cloud.firestore {
                 && stockMovementAfter().batchId == batchId
         && stockMovementAfter().createdBy == request.auth.uid
         && (stockMovementAfter().type != 'physical_count_adjustment' || stockMovementAfter().get('sourceType','') != 'pos_invoice_edit' || warehouseGateAbsent())
-        && (stockMovementAfter().type != 'sales_out' || warehouseGateAbsent() || warehouseSalesRouteValid(stockMovementAfter(), stockSaleAfter(), resource.data, request.resource.data))
+        && (stockMovementAfter().type != 'sales_out' || (exhibitionStockScopeValid(stockMovementAfter(), stockSaleAfter(), resource.data, request.resource.data) && (warehouseGateAbsent() || warehouseSalesRouteValid(stockMovementAfter(), stockSaleAfter(), resource.data, request.resource.data))))
         && (
           (isInventoryLeadership()
             && stockMovementAfter().type in ['supplier_return','sales_out','physical_count_adjustment','warehouse_assignment','warehouse_transfer_out'])
@@ -382,7 +400,7 @@ service cloud.firestore {
       }
 
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'inventory_manager', 'accounts', 'cashier']);
-      allow create: if isInventoryLeadership() && (warehouseGateAbsent() || validNewWarehouseBatch(request.resource.data)) && (
+      allow create: if isInventoryLeadership() && eventLotTagStable({},request.resource.data) && (warehouseGateAbsent() || validNewWarehouseBatch(request.resource.data)) && (
         (request.resource.data.initialMovementId is string
           && existsAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.initialMovementId))
           && initialMovementAfter().type == 'purchase_inward'
@@ -402,7 +420,7 @@ service cloud.firestore {
           && request.resource.data.warehouseId == sourceTransferAfter().toWarehouse
           && request.resource.data.warehouseType == request.resource.data.warehouseId));
 
-      allow update: if isAllActiveStaff()
+      allow update: if isAllActiveStaff() && eventLotTagStable(resource.data,request.resource.data)
         && (!getChangedKeys().hasAny(['quantityReceived']) || validGoodsReceiptBatchIncrement(batchId))
         && getChangedKeys().hasOnly([
           'remainingQty',
@@ -634,6 +652,7 @@ service cloud.firestore {
       allow read: if isAllActiveStaff();
       // Canonical exhibition setup and daily target writes are callable-only.
       allow update: if isManagementTeam()
+        && resource.data.get('stockScopeVersion',0) != 1
         && isUpdatedByCaller()
         && getChangedKeys().hasOnly(['status', 'updatedAt', 'updatedBy', 'stockReconciliation', 'closedAt', 'closedBy'])
         && request.resource.data.get('dailySalesTarget', 0) is number
@@ -1032,14 +1051,47 @@ service cloud.firestore {
           && sequence.lastInvoiceNo == sale.invoiceNo && sequence.updatedBy == request.auth.uid
           && sequence.updatedAt == request.time;
       }
-      allow create: if validInvoiceSequence()
+      function validExhibitionScope() {
+        let sale = request.resource.data;
+        let eid = sale.get('exhibitionId','');
+        let eventPath = /databases/$(database)/documents/exhibitionEvents/$(eid is string && eid.size() > 0 ? eid : '__missing__');
+        let event = eid is string && eid.size() > 0 && exists(eventPath) ? get(eventPath).data : {};
+        let scoped = event.get('stockScopeVersion',0) == 1;
+        let sid = sale.get('cashierShiftId','');
+        let control = scoped ? get(/databases/$(database)/documents/exhibitionCashierControls/$(eid)).data : {};
+        let shift = scoped && sid is string && sid.size() > 0 ? get(/databases/$(database)/documents/cashierShifts/$(sid)).data : {};
+        let attempt = scoped ? get(/databases/$(database)/documents/exhibitionPosAttempts/$(saleId)).data : {};
+        return sale.get('channel','') != 'exhibition' || (!scoped && sale.get('exhibitionScopeVersion',0) != 1
+          || (scoped && sale.get('exhibitionScopeVersion',0) == 1 && sale.get('createdBy','') == request.auth.uid
+            && event.get('status','') == 'active' && event.get('executionStartAt',null) is timestamp && event.get('executionEndAt',null) is timestamp
+            && request.time >= event.executionStartAt && request.time < event.executionEndAt
+            && sale.get('saleDate','') >= event.get('startDate','') && sale.get('saleDate','') <= event.get('endDate','')
+            && sale.get('exhibitionName','') == event.get('eventName','') && sale.get('exhibitionVenue','') == event.get('venue','') && sale.get('exhibitionCity','') == event.get('city','')
+            && sale.get('exhibitionState','') == event.get('state','')
+            && (isManagementTeam() || (event.get('staffUids',[]) is list && request.auth.uid in event.staffUids))
+            && control.get('status','') == 'open' && control.get('activeShiftId','') == sid
+            && shift.get('status','') == 'open' && shift.get('eventId','') == eid && shift.get('cashierUid','') == request.auth.uid
+            && sale.get('exhibitionAttemptId','') == saleId && attempt.get('status','') == 'prepared' && attempt.get('uid','') == request.auth.uid
+            && attempt.get('eventId','') == eid && attempt.get('drawerId','') == sid && sale.get('exhibitionAttemptFingerprint','') == attempt.get('fingerprint','')
+            && sale.get('paymentMode','') == attempt.intent.paymentMode && sale.get('saleDate','') == attempt.intent.requestedSaleDate
+            && sale.get('exhibitionHeldBillId','') == attempt.intent.heldBillId && sale.total * 100 >= attempt.intent.amountPaise - 0.5 && sale.total * 100 <= attempt.intent.amountPaise + 0.5));
+      }
+      allow create: if validExhibitionScope() && validInvoiceSequence()
         && validCrmSalesAttribution()
         && validExhibitionPostSaleTaskCreate()
         && validTelecallerPosCrmMaterialization()
         && isAllActiveStaff();
 
+      function scopedInvoiceEditAllowed() {
+        let sid = resource.data.get('cashierShiftId','');
+        let shift = resource.data.get('exhibitionScopeVersion',0) == 1 && sid is string && sid.size() > 0 ? get(/databases/$(database)/documents/cashierShifts/$(sid)).data : {};
+        return resource.data.get('exhibitionScopeVersion',0) != 1 || (shift.get('status','') == 'open' && shift.get('eventId','') == resource.data.get('exhibitionId','')
+          && request.resource.data.get('channel','') == resource.data.get('channel','')
+          && request.resource.data.get('exhibitionId','') == resource.data.get('exhibitionId','')
+          && request.resource.data.get('cashierShiftId','') == sid);
+      }
       allow update: if validPostSaleTaskUpdate()
-        || validInvoiceEdit();
+        || (scopedInvoiceEditAllowed() && validInvoiceEdit());
 
       // Issued invoices are retained. Audited cancellation is server-only.
     }
@@ -1242,7 +1294,7 @@ service cloud.firestore {
       allow list: if false;
       // CRM assignment configuration is callable-only after the verified client cutover.
       allow create, update: if settingId != 'warehouseLocations' && settingId != 'invoice'
-        && settingId != 'crmAssignment' && hasAnyRole(['super_admin', 'owner']);
+        && settingId != 'crmAssignment' && settingId != 'multiExhibitionExecution' && hasAnyRole(['super_admin', 'owner']);
 
     }
 
@@ -2242,7 +2294,8 @@ service cloud.firestore {
       allow get: if (shiftId == 'active-control' && isAllActiveStaff())
         || (shiftId != 'active-control' && (isFinanceLeadership()
           || (signedIn() && resource.data.cashierUid == request.auth.uid)
-          || (isAllActiveStaff() && get(/databases/$(database)/documents/cashierShifts/active-control).data.lastClosedShiftId == shiftId)));
+          || (isAllActiveStaff() && get(/databases/$(database)/documents/cashierShifts/active-control).data.lastClosedShiftId == shiftId)
+          || (isAllActiveStaff() && resource.data.get('eventId','') is string && resource.data.get('eventId','') != '' && get(/databases/$(database)/documents/exhibitionCashierControls/$(resource.data.eventId)).data.lastClosedShiftId == shiftId && request.auth.uid in get(/databases/$(database)/documents/exhibitionEvents/$(resource.data.eventId)).data.get('staffUids',[]))));
       allow list: if isFinanceLeadership()
         || (isAllActiveStaff() && resource.data.cashierUid == request.auth.uid);
       // New own-drawer opening and control activation are callable-only.
@@ -2260,7 +2313,7 @@ service cloud.firestore {
 
       allow update: if shiftId == 'active-control'
         ? isAllActiveStaff() && validShiftControl() && (request.resource.data.status != 'open' || resource.data.status != 'open')
-        : ((validShiftClose()
+        : (!('eventId' in resource.data) && ((validShiftClose()
             && ((signedIn() && resource.data.cashierUid == request.auth.uid) || isFinanceLeadership()))
           || (isFinanceLeadership()
             && resource.data.status == 'pending_review'
@@ -2278,7 +2331,7 @@ service cloud.firestore {
             && request.resource.data.expectedCash is number
             && request.resource.data.cashIn is number
             && request.resource.data.cashOut is number
-            && request.resource.data.variance is number));
+            && request.resource.data.variance is number)));
 
     }
 
@@ -2305,6 +2358,33 @@ service cloud.firestore {
     // ==========================================
 
 
+    // New exhibition context controls are server-owned. Only the exact existing
+    // POS sale transaction can mark a prepared receipt and claimed draft posted.
+    match /exhibitionPosAttempts/{attemptId} {
+      allow get: if isAllActiveStaff() && resource.data.uid == request.auth.uid;
+      allow update: if isAllActiveStaff() && resource.data.uid == request.auth.uid
+        && resource.data.status == 'prepared' && request.resource.data.status == 'committed'
+        && getChangedKeys().hasOnly(['status','saleId','invoiceNo','committedAt'])
+        && request.resource.data.saleId == attemptId && request.resource.data.committedAt == request.time
+        && getAfter(/databases/$(database)/documents/sales/$(attemptId)).data.exhibitionAttemptId == attemptId
+        && getAfter(/databases/$(database)/documents/sales/$(attemptId)).data.exhibitionAttemptFingerprint == resource.data.fingerprint
+        && request.resource.data.invoiceNo == getAfter(/databases/$(database)/documents/sales/$(attemptId)).data.invoiceNo;
+    }
+    match /exhibitionHeldBills/{heldBillId} {
+      allow update: if isAllActiveStaff() && resource.data.status == 'resumed' && resource.data.claimedBy == request.auth.uid
+        && request.resource.data.status == 'completed' && request.resource.data.completedAt == request.time
+        && getChangedKeys().hasOnly(['status','saleId','invoiceNo','completedAt'])
+        && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data.exhibitionHeldBillId == heldBillId
+        && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data.exhibitionId == resource.data.eventId
+        && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data.createdBy == request.auth.uid
+        && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data.invoiceNo == request.resource.data.invoiceNo;
+    }
+    match /exhibitionCashierControls/{eventId} {
+      allow get: if isAllActiveStaff() && (isManagementTeam() || isAccounts() || isOwnerOrHr() || request.auth.uid in get(/databases/$(database)/documents/exhibitionEvents/$(eventId)).data.get('staffUids',[]));
+    }
+    match /exhibitionAttendanceSites/{eventId} {
+      allow get,list: if isOwnerOrHr();
+    }
     match /posHeldBills/{heldBillId} {
       allow read: if isAllActiveStaff();
       // New held drafts are created by saveHeldPosBill; legacy resume/discard remains direct.

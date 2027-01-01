@@ -12,11 +12,11 @@ const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:51
  const product={id:'p',name:'Synthetic bottle',sku:'FIX',purchaseCost:100,expiryTracking:true,status:'active'};
  const supplier={id:'s',name:'Synthetic supplier',status:'active'};
  const legacy={id:'old',purchaseNo:'LEGACY-PO',supplierInvoiceNo:'LEGACY',supplierId:'s',supplierName:'Synthetic supplier',status:'active',purchaseOrderId:'old-po',items:[{productId:'p',productName:'Synthetic bottle',quantity:3,unitCost:100,purchaseOrderLineIndex:0}]};
- const getDocs=async(name:string)=>{const done=JSON.parse(sessionStorage.getItem('fixture-posted')||'null');const rows:Record<string,any[]>={products:[product],suppliers:[supplier],purchaseInvoices:[legacy,...(done?[{...legacy,id:'new',purchaseOrderId:'',purchaseNo:'FIX-1',supplierInvoiceNo:'SYN-1',items:done.invoice.items.map((x:any)=>({...x,productName:'Synthetic bottle'})),totalAmount:1100,balanceDue:1100}]:[])],purchaseOrderLineProgress:[{id:'old-po_0',purchaseOrderId:'old-po',lineIndex:0,receivedQty:3}],purchaseReceiptProgress:done?[{id:'progress',purchaseInvoiceId:'new',lineIndex:0,receivedQty:done.receipt.lines[0].quantity}]:[]};return {docs:(rows[name]||[]).map(x=>({id:x.id,data:()=>x}))};};
+ const getDocs=async(name:string)=>{const done=JSON.parse(sessionStorage.getItem('fixture-posted')||'null');const rows:Record<string,any[]>={exhibitionEvents:[{id:'a',eventName:'Synthetic Expo',venue:'Hall A',city:'City A',status:'active',stockScopeVersion:1},{id:'b',eventName:'Synthetic Expo',venue:'Hall B',city:'City B',status:'active',stockScopeVersion:1},{id:'closed',eventName:'Closed',status:'closed',stockScopeVersion:1}],products:[product],suppliers:[supplier],purchaseInvoices:[legacy,...(done?[{...legacy,id:'new',purchaseOrderId:'',purchaseNo:'FIX-1',supplierInvoiceNo:'SYN-1',items:done.invoice.items.map((x:any)=>({...x,productName:'Synthetic bottle'})),totalAmount:1100,balanceDue:1100}]:[])],purchaseOrderLineProgress:[{id:'old-po_0',purchaseOrderId:'old-po',lineIndex:0,receivedQty:3}],purchaseReceiptProgress:done?[{id:'progress',purchaseInvoiceId:'new',lineIndex:0,receivedQty:done.receipt.lines[0].quantity}]:[]};return {docs:(rows[name]||[]).map(x=>({id:x.id,data:()=>x}))};};
  `)
  .replace("import { auth, db, functions } from '../../services/firebase/client';",`const auth={currentUser:{uid:'fixture'}},db={},functions={};`)
  .replace("import { httpsCallable } from 'firebase/functions';",`
- const httpsCallable=(_f:any,name:string)=>async(payload:any)=>{const calls=JSON.parse(sessionStorage.getItem('fixture-calls')||'[]');calls.push({name,payload});sessionStorage.setItem('fixture-calls',JSON.stringify(calls));if(name==='recordPurchaseInvoiceWithStock'){await new Promise(r=>setTimeout(r,250));if(!sessionStorage.getItem('fixture-lost')){sessionStorage.setItem('fixture-lost','yes');sessionStorage.setItem('fixture-posted',JSON.stringify(payload));throw Error('synthetic response lost');}const replay=JSON.parse(sessionStorage.getItem('fixture-posted')!);if(JSON.stringify(replay)!==JSON.stringify(payload))throw Error('changed retry');return {data:{saved:true,id:'new',purchaseNo:'FIX-1',receiptNo:'R-1',replayed:true,lines:payload.receipt.lines.map((l:any)=>({qty:l.quantity,damagedQty:l.damagedQty,saleableQty:l.quantity-l.damagedQty}))}};}throw Error('unexpected synthetic call');};
+ const httpsCallable=(_f:any,name:string)=>async(payload:any)=>{const calls=JSON.parse(sessionStorage.getItem('fixture-calls')||'[]');calls.push({name,payload});sessionStorage.setItem('fixture-calls',JSON.stringify(calls));if(name==='recordPurchaseInvoiceWithStock'){await new Promise(r=>setTimeout(r,250));if(!sessionStorage.getItem('fixture-lost')){sessionStorage.setItem('fixture-lost','yes');sessionStorage.setItem('fixture-posted',JSON.stringify(payload));throw Error('synthetic response lost');}const replay=JSON.parse(sessionStorage.getItem('fixture-posted')!);if(JSON.stringify(replay)!==JSON.stringify(payload))throw Error('changed retry');return {data:{saved:true,id:'new',purchaseNo:'FIX-1',receiptNo:'R-1',replayed:true,...(payload.receipt.exhibitionId?{exhibitionId:payload.receipt.exhibitionId}:{}),lines:payload.receipt.lines.map((l:any)=>({qty:l.quantity,damagedQty:l.damagedQty,saleableQty:l.quantity-l.damagedQty}))}};}throw Error('unexpected synthetic call');};
  `);
 }},svelte()]});
 await vite.listen();
@@ -29,7 +29,7 @@ try{
  const form=p.locator('.manual-invoice-form');
  await form.locator('.manual-invoice-grid select').nth(0).selectOption('s');
  await form.getByLabel('Supplier invoice number *').fill('SYN-1');
- await form.getByLabel('Warehouse',{exact:true}).selectOption('exhibition');
+ await form.getByLabel('Warehouse',{exact:true}).selectOption('exhibition');await form.getByLabel('Exhibition location').locator('option[value=a]').waitFor({state:'attached'});assert.deepEqual(await form.getByLabel('Exhibition location').locator('option').evaluateAll(es=>es.map(e=>e.value)),['','a','b']);await form.getByLabel('Exhibition location').selectOption('a');
  await form.locator('.manual-line select').first().selectOption('p');
  await form.getByLabel('Billed qty',{exact:true}).fill('10');
  assert.equal(await form.getByLabel('Received qty').inputValue(),'10');await form.getByLabel('Received qty').fill('8');
@@ -47,7 +47,7 @@ try{
  await p.waitForFunction(()=>JSON.parse(sessionStorage.getItem('fixture-calls')||'[]').length===1);
  await p.getByText('Purchase outcome not confirmed.',{exact:false}).waitFor();
  const calls=await p.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')));
- assert.equal(calls.length,1);assert.equal(calls[0].name,'recordPurchaseInvoiceWithStock');
+ assert.equal(calls.length,1);assert.equal(calls[0].name,'recordPurchaseInvoiceWithStock');assert.equal(calls[0].payload.receipt.exhibitionId,'a');
  assert.deepEqual(calls[0].payload.invoice.items,[{productId:'p',quantity:10,unitCost:100,gstRate:10}]);
  assert.equal(calls[0].payload.receipt.warehouseId,'exhibition');
  assert.equal(calls[0].payload.receipt.lines[0].quantity,8);

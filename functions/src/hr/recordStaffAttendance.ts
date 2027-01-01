@@ -1,10 +1,18 @@
 import {createHash} from 'node:crypto';
-import { getFirestore, FieldValue, type DocumentSnapshot } from 'firebase-admin/firestore';
+import { getFirestore, FieldValue, type DocumentSnapshot,type Firestore,type Transaction } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
-import { attendanceReminderDue, authorizedSiteNames, indiaAttendanceClock, matchAttendanceSite, type AttendanceLocation } from './attendanceSites.js';
+import { attendanceReminderDue, authorizedSiteNames, indiaAttendanceClock, type AttendanceLocation } from './attendanceSites.js';
+import {assignedExhibitionAttendanceSite,matchEventAttendanceSite} from './exhibitionAttendanceSites.js';
 
 const REGION = 'asia-south1';
+async function ownEventDrawerControls(db:Firestore,tx:Transaction,uid:string){
+ const rows=await tx.get(db.collection('cashierShifts').where('cashierUid','==',uid).where('status','==','open').limit(101));
+ if(rows.size>100)throw new HttpsError('failed-precondition','Drawer history exceeds safe attendance review. Contact Accounts.');
+ const active=rows.docs.filter(d=>d.get('status')==='open'&&typeof d.get('eventId')==='string'&&d.get('eventId'));
+ const controls=await Promise.all(active.map(d=>tx.get(db.doc('exhibitionCashierControls/'+d.get('eventId')))));
+ const result=active.map((d,i)=>({drawer:d,control:controls[i]}));if(result.some(({drawer,control})=>control.get('status')!=='open'||control.get('eventId')!==drawer.get('eventId')||control.get('activeShiftId')!==drawer.id))throw new HttpsError('failed-precondition','An exhibition drawer control is inconsistent. Contact Accounts.');return result;
+}
 const SERVICE_ACCOUNT = 'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
 const ACTIVE_STAFF_ROLES = new Set(['super_admin', 'owner', 'manager', 'cashier', 'inventory_manager', 'accounts', 'dispatch', 'hr', 'marketing', 'telecaller']);
 const DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
@@ -64,13 +72,17 @@ export const recordStaffAttendance = onCall(
       return db.runTransaction(async tx=>{
         const [user,control]=await tx.getAll(userRef,controlRef),actor=user.data(),c=control.data();
         if(actor?.status!=='active'||!ACTIVE_STAFF_ROLES.has(String(actor.role)))throw new HttpsError('permission-denied','Active staff access required.');
-        const id=validDrawer(c?.activeShiftId)&&c?.status==='open'?c.activeShiftId:null;
-        const drawer=id?(await tx.get(db.doc('cashierShifts/'+id))).data():undefined;
-        const open=isOpen(c,drawer),own=open&&drawer?.cashierUid===uid,leader=leaders.has(String(actor.role));
+        let id=validDrawer(c?.activeShiftId)&&c?.status==='open'?c.activeShiftId:null;
+        let drawer=id?(await tx.get(db.doc('cashierShifts/'+id))).data():undefined;
+        let open=isOpen(c,drawer),own=open&&drawer?.cashierUid===uid;
+        const eventDrawers=await ownEventDrawerControls(db,tx,uid);
+        if(eventDrawers.length+(own?1:0)>1)throw new HttpsError('failed-precondition','Close all but one open drawer before punching out.');
+        if(!own&&eventDrawers.length){id=eventDrawers[0].drawer.id;drawer=eventDrawers[0].drawer.data();open=true;own=true;}
+        const leader=leaders.has(String(actor.role));
         const consistentClosed=c?.status==='closed'&&c.activeShiftId===null;
         const pending=leader&&open&&id?await tx.get(db.collection('staffCounterHandoverExceptions').where('drawerShiftId','==',id).limit(21)):null;
         const exceptions=pending?.docs.filter(d=>d.get('staffUid')===drawer?.cashierUid).slice(0,20).map(d=>({date:d.get('date'),staffName:d.get('staffName'),reason:d.get('reason'),siteName:d.get('checkOutSiteName'),createdAt:d.get('createdAt')?.toMillis?.()??null}))??[];
-        return {version:1,ownDrawerShiftId:own?id:null,counterState:open?'open':consistentClosed?'closed':'unavailable',manager:leader,exceptions,more:!!pending&&pending.size>20};
+        return {version:1,...(own&&drawer?.eventId?{eventId:drawer.eventId}:{}),ownDrawerShiftId:own?id:null,counterState:open?'open':consistentClosed?'closed':'unavailable',manager:leader,exceptions,more:!!pending&&pending.size>20};
       });
     }
 
@@ -92,7 +104,7 @@ export const recordStaffAttendance = onCall(
           holidays.docs.some(d=>d.get('status')==='published'),approvedLeave);
       }
       return { date:clock.date, status:shiftSnap.exists?String(shiftSnap.get('status')):'not_started', shouldRemind,
-        siteNames:authorizedSiteNames(storeSnap.data(),exhibitionSnap.data(),clock.date), gpsRequired };
+        siteNames:authorizedSiteNames(storeSnap.data(),await assignedExhibitionAttendanceSite(db,uid,clock.date,exhibitionSnap.data()),clock.date), gpsRequired };
     }
     // Versioned client opt-in preserves legacy attendance; only exact completed receipts may replay across midnight.
     const versioned=action==='check_out'&&data.counterProtocolVersion===1;
@@ -128,7 +140,7 @@ export const recordStaffAttendance = onCall(
         if (gpsRequired) {
           if (!location) throw new HttpsError('failed-precondition','GPS location is required for this attendance action.',versioned?{notApplied:true}:undefined);
           const [storeSnap,exhibitionSnap]=await tx.getAll(storeRef,exhibitionRef);
-          try{site=matchAttendanceSite(location,storeSnap.data(),exhibitionSnap.data(),clock.date);}
+          try{site=matchEventAttendanceSite(location,storeSnap.data(),await assignedExhibitionAttendanceSite(db,uid,clock.date,exhibitionSnap.data(),tx),clock.date);}
           catch(e){if(versioned&&e instanceof HttpsError)throw new HttpsError(e.code,e.message,{notApplied:true});throw e;}
         }
         if (action === 'check_in') {
@@ -141,14 +153,18 @@ export const recordStaffAttendance = onCall(
         }
         // The check-out is validated independently against a current authorized site, not the original site.
         // Revalidate real drawer ownership in the same attendance transaction; never adjust its cash.
+        if(!versioned&&(await ownEventDrawerControls(db,tx,uid)).length)throw new HttpsError('failed-precondition','Refresh WELLWITH OS to close or record a handover for your open exhibition drawer.');
         let exceptionRecorded=false,counterState:'open'|'closed'|'unavailable'='unavailable';
         if(versioned){
-          const control=await tx.get(controlRef),c=control.data(),id=validDrawer(c?.activeShiftId)&&c?.status==='open'?c.activeShiftId:null;
-          const drawer=id?await tx.get(db.doc('cashierShifts/'+id)):null;
-          const open=isOpen(c,drawer?.data()),own=open&&drawer?.get('cashierUid')===uid;
+          let control=await tx.get(controlRef),c=control.data(),id=validDrawer(c?.activeShiftId)&&c?.status==='open'?c.activeShiftId:null;
+          let drawer=id?await tx.get(db.doc('cashierShifts/'+id)):null;
+          let open=isOpen(c,drawer?.data()),own=open&&drawer?.get('cashierUid')===uid;
+          const eventDrawers=await ownEventDrawerControls(db,tx,uid);
+          if(eventDrawers.length+(own?1:0)>1)throw new HttpsError('failed-precondition','Close all but one open drawer before punching out.',{notApplied:true});
+          if(!own&&eventDrawers.length){drawer=eventDrawers[0].drawer;control=eventDrawers[0].control;c=control.data();id=drawer.id;open=true;own=true;}
           counterState=open?'open':c?.status==='closed'&&c.activeShiftId===null?'closed':'unavailable';
           if(own&&(!exception||!reason||(exception as any).drawerShiftId!==id))
-            throw new HttpsError('failed-precondition','Your Store drawer is still open. Close it or record a reason if you cannot.',{notApplied:true,handoverRequired:true,drawerShiftId:id});
+            throw new HttpsError('failed-precondition',drawer?.get('eventId')?'Your Exhibition drawer is still open. Close it or record a reason if you cannot.':'Your Store drawer is still open. Close it or record a reason if you cannot.',{notApplied:true,handoverRequired:true,drawerShiftId:id});
           if(!own&&exception)throw new HttpsError('failed-precondition','Drawer ownership or status changed. Refresh and review the current drawer before retrying attendance.',{notApplied:true});
           const existing=own?await tx.get(exceptionRef):null;
           if(existing?.exists)throw new HttpsError('failed-precondition','An exception already exists for this attendance. Contact HR.');

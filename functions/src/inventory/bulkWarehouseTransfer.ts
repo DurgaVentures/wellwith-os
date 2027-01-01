@@ -22,8 +22,12 @@ type Line={sourceBatchId:string;quantity:number};
 export async function bulkWarehouseTransfer(uid:string,d:any){
  const preview=d?.action==='warehouse_bulk_transfer_preview';
  const expected=preview?'action,destination,lines,movementDate,note,source':'action,destination,lines,movementDate,note,requestId,reviewDigest,source';
- if(!d||typeof d!=='object'||Array.isArray(d)||!['warehouse_bulk_transfer_preview','warehouse_bulk_transfer'].includes(d.action)||Object.keys(d).sort().join(',')!==expected||
-  !warehouses.has(d.source)||!warehouses.has(d.destination)||d.source===d.destination||!dateOk(d.movementDate)||typeof d.note!=='string'||d.note.trim().length>500||
+ const scoped=!!d&&typeof d==='object'&&('sourceEventId' in d||'destinationEventId' in d);
+ const expectedKeys=(expected.split(',').concat(scoped?['sourceEventId','destinationEventId']:[])).sort().join(',');
+ const sourceEvent=scoped?d.sourceEventId:'',destinationEvent=scoped?d.destinationEventId:'';
+ const validEventScope=(!scoped||(typeof sourceEvent==='string'&&typeof destinationEvent==='string'&&(!sourceEvent||idOk(sourceEvent))&&(!destinationEvent||idOk(destinationEvent))&&(!sourceEvent||d.source==='exhibition')&&(!destinationEvent||d.destination==='exhibition')&&(!!sourceEvent||!!destinationEvent)&&!(sourceEvent&&d.destination==='exhibition'&&!destinationEvent)));
+ if(!d||typeof d!=='object'||Array.isArray(d)||!['warehouse_bulk_transfer_preview','warehouse_bulk_transfer'].includes(d.action)||Object.keys(d).sort().join(',')!==expectedKeys||!validEventScope||
+  !warehouses.has(d.source)||!warehouses.has(d.destination)||(d.source===d.destination&&(!scoped||sourceEvent===destinationEvent))||!dateOk(d.movementDate)||typeof d.note!=='string'||d.note.trim().length>500||
   !Array.isArray(d.lines)||d.lines.length<1||d.lines.length>maxLines||(!preview&&(typeof d.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.requestId)||typeof d.reviewDigest!=='string'||!/^[a-f0-9]{64}$/.test(d.reviewDigest))))
   throw new HttpsError('invalid-argument','Select two different warehouses, 1–40 batches, and valid transfer details.',{notApplied:true});
  const lines:Line[]=d.lines.map((line:any)=>{
@@ -35,7 +39,7 @@ export async function bulkWarehouseTransfer(uid:string,d:any){
  const from=d.source as Warehouse,to=d.destination as Warehouse,note=d.note.trim(),movementDate=d.movementDate as string;
  const db=getFirestore(),actor=db.doc('users/'+uid),master=db.doc('businessSettings/warehouseLocations');
  const receiptId=preview?null:hash([uid,d.requestId.toLowerCase()]),receipt=receiptId?db.doc('warehouseBulkTransferRequests/'+receiptId):null;
- const fingerprint=hash([from,to,movementDate,note,lines,preview?null:d.reviewDigest]);
+ const fingerprint=hash([from,to,movementDate,note,lines,preview?null:d.reviewDigest,...(scoped?[sourceEvent,destinationEvent]:[])]);
  return db.runTransaction(async tx=>{
   const [profile,config,prior]=await Promise.all([tx.get(actor),tx.get(master),receipt?tx.get(receipt):Promise.resolve(null)]);
   if(!allowed(profile.data()))throw new HttpsError('permission-denied','Active inventory management access required.');
@@ -49,11 +53,17 @@ export async function bulkWarehouseTransfer(uid:string,d:any){
   if(movementDate!==day())return fail('Bulk transfers use today’s India date. Refresh before previewing the current stock.');
   const cfg=config.data();try{if(channelWarehouse(cfg,from)!==from||channelWarehouse(cfg,to)!==to)return fail('Active canonical warehouse isolation must be configured before bulk transfer.');}catch(e){if(e instanceof HttpsError)return fail(e.message);throw e;}
   for(const w of [from,to]){const loc=cfg?.locations?.[w];if(loc!==undefined&&(loc?.id!==w||loc?.type!==w||loc?.status!=='active'))return fail('Warehouse '+names[w]+' is inactive or inconsistent.');}
+  const eventRefs=[...new Set([sourceEvent,destinationEvent].filter(Boolean))].map(id=>db.doc('exhibitionEvents/'+id));
+  const eventSnaps=await Promise.all(eventRefs.map(ref=>tx.get(ref)));
+  const eventFor=(id:string)=>eventSnaps.find(x=>x.id===id)?.data();
+  const fromEvent=sourceEvent?eventFor(sourceEvent):undefined,toEvent=destinationEvent?eventFor(destinationEvent):undefined;
+  if(sourceEvent&&(!fromEvent||!['active','draft','planned','upcoming','closing'].includes(fromEvent.status)||fromEvent.closedAt!==undefined))return fail('Source exhibition is closed or unavailable.');
+  if(destinationEvent&&(!toEvent||!['active','draft','planned','upcoming'].includes(toEvent.status)||toEvent.closedAt!==undefined||toEvent.stockScopeVersion!==1))return fail('Destination exhibition is not open for event stock. Assign its staff before transferring.');
   const sources=await Promise.all(lines.map(line=>tx.get(db.doc('inventoryBatches/'+line.sourceBatchId))));
   const mirrors=await Promise.all(lines.map(line=>tx.get(db.doc('posStockBatches/'+line.sourceBatchId))));
   const rows=lines.map((line,i)=>{
    const lot=sources[i].data(),pos=mirrors[i].data(),label=lot?.productName||line.sourceBatchId;
-   if(!lot||!pos||!canonicalWarehousePair(lot,pos,from)||lot.exhibitionId||pos.exhibitionId||lot.openingStockClosed===true||pos.openingStockClosed===true)
+   if(!lot||!pos||!canonicalWarehousePair(lot,pos,from)||String(lot.exhibitionId??'')!==sourceEvent||String(pos.exhibitionId??'')!==sourceEvent||lot.openingStockClosed===true||pos.openingStockClosed===true)
     return fail(label+': invalid, closed, allocated or mismatched source batch. Review inventory.');
    if(String(lot.batchNo??'')!==String(pos.batchNo??'')||String(lot.receivedDate??'')!==String(pos.receivedDate??'')||!idOk(lot.productId)||scaled(lot.remainingQty)===null||scaled(pos.remainingQty)!==scaled(lot.remainingQty))
     return fail(label+': source and POS stock do not match.');
@@ -66,26 +76,26 @@ export async function bulkWarehouseTransfer(uid:string,d:any){
   });
   if(movementDate!==day())return fail('India business date changed during review. No batch transferred. Refresh inventory.');
   const quantity=rows.reduce((sum,row)=>sum+row.quantity,0);
-  const reviewDigest=hash([uid,from,to,movementDate,note,rows,version(config),sources.map(version),mirrors.map(version)]);
-  if(preview)return {ready:true,reviewDigest,rows,quantity,source:from,destination:to,movementDate};
+  const reviewDigest=hash([uid,from,to,movementDate,note,rows,version(config),sources.map(version),mirrors.map(version),...(scoped?[sourceEvent,destinationEvent,eventSnaps.map(version)]:[])]);
+  if(preview)return {ready:true,reviewDigest,rows,quantity,source:from,destination:to,movementDate,...(scoped?{sourceEventId:sourceEvent,destinationEventId:destinationEvent}:{})};
   if(reviewDigest!==d.reviewDigest)return fail('Warehouse stock changed since review. No batch transferred. Refresh and preview the complete transfer again.');
   const stamp=FieldValue.serverTimestamp(),results=rows.map((row,i)=>{
    const lot=sources[i].data()!;
    const transferId=hash([receiptId,i,'transfer']),destinationBatchId=hash([receiptId,i,'destination']),outId=hash([receiptId,i,'out']),inId=hash([receiptId,i,'in']);
    const transferRef=db.doc('warehouseTransfers/'+transferId),destRef=db.doc('inventoryBatches/'+destinationBatchId);
-   const sourceName=String(lot.warehouseName||names[from]),destName=names[to],sku=String(lot.sku??''),batchNo=String(lot.batchNo??''),productName=row.productName;
+   const sourceName=String(lot.warehouseName||names[from]),destName=destinationEvent?'Exhibition: '+String(toEvent?.eventName??destinationEvent):names[to],sku=String(lot.sku??''),batchNo=String(lot.batchNo??''),productName=row.productName;
    const base={productId:row.productId,productName,sku,batchNo,quantity:row.quantity,movementDate,referenceNo:transferId,sourceType:'warehouse_transfer',sourceId:transferId,sourceDocumentNo:transferId,warehouseFrom:sourceName,warehouseTo:destName,createdBy:uid,createdAt:stamp,note:note||'Warehouse stock transfer'};
-   const dest={productId:row.productId,productName,sku,batchNo,mfgDate:String(lot.mfgDate??''),expiryDate:row.expiryDate,receivedDate:String(lot.receivedDate??''),supplier:String(lot.supplier??''),supplierId:String(lot.supplierId??''),referenceNo:String(lot.referenceNo??''),quantityReceived:row.quantity,remainingQty:row.quantity,unitCost:lot.unitCost,status:'active',initialMovementId:inId,createdAt:stamp,createdBy:uid,updatedAt:stamp,updatedBy:uid,warehouseId:to,warehouseType:to,warehouseName:destName,exhibitionId:'',exhibitionName:to==='exhibition'?'Shared Exhibition Warehouse':'',sourceBatchId:row.sourceBatchId,sourceTransferId:transferId};
-   tx.create(transferRef,{sourceBatchId:row.sourceBatchId,destinationBatchId,productId:row.productId,productName,sku,batchNo,quantity:row.quantity,fromWarehouse:from,toWarehouse:to,fromWarehouseName:sourceName,toWarehouseName:destName,movementDate,note,status:'completed',createdAt:stamp,createdBy:uid,sourceMovementId:outId,destinationMovementId:inId,bulkTransferId:receiptId});
-   tx.create(db.doc('inventoryMovements/'+outId),{...base,type:'warehouse_transfer_out',batchId:row.sourceBatchId,relatedBatchId:destinationBatchId});
-   tx.create(db.doc('inventoryMovements/'+inId),{...base,type:'warehouse_transfer_in',batchId:destinationBatchId,relatedBatchId:row.sourceBatchId});
+   const dest={productId:row.productId,productName,sku,batchNo,mfgDate:String(lot.mfgDate??''),expiryDate:row.expiryDate,receivedDate:String(lot.receivedDate??''),supplier:String(lot.supplier??''),supplierId:String(lot.supplierId??''),referenceNo:String(lot.referenceNo??''),quantityReceived:row.quantity,remainingQty:row.quantity,unitCost:lot.unitCost,status:'active',initialMovementId:inId,createdAt:stamp,createdBy:uid,updatedAt:stamp,updatedBy:uid,warehouseId:to,warehouseType:to,warehouseName:destName,exhibitionId:destinationEvent,exhibitionName:destinationEvent?String(toEvent?.eventName??''):to==='exhibition'?'Shared Exhibition Warehouse':'',sourceBatchId:row.sourceBatchId,sourceTransferId:transferId};
+   tx.create(transferRef,{sourceBatchId:row.sourceBatchId,destinationBatchId,productId:row.productId,productName,sku,batchNo,quantity:row.quantity,fromWarehouse:from,toWarehouse:to,fromWarehouseName:sourceName,toWarehouseName:destName,movementDate,note,status:'completed',createdAt:stamp,createdBy:uid,sourceMovementId:outId,destinationMovementId:inId,bulkTransferId:receiptId,...(scoped?{sourceEventId:sourceEvent,destinationEventId:destinationEvent}:{})});
+   tx.create(db.doc('inventoryMovements/'+outId),{...base,type:'warehouse_transfer_out',batchId:row.sourceBatchId,relatedBatchId:destinationBatchId,...(scoped?{exhibitionId:sourceEvent,warehouseId:from,warehouseType:from}:{})});
+   tx.create(db.doc('inventoryMovements/'+inId),{...base,type:'warehouse_transfer_in',batchId:destinationBatchId,relatedBatchId:row.sourceBatchId,...(scoped?{exhibitionId:destinationEvent,warehouseId:to,warehouseType:to}:{})});
    tx.update(sources[i].ref,{remainingQty:row.after,status:row.after===0?'depleted':'active',lastMovementId:outId,updatedAt:stamp,updatedBy:uid});
    tx.update(mirrors[i].ref,{remainingQty:row.after,status:row.after===0?'depleted':'active',lastMovementId:outId,updatedAt:stamp});
    tx.create(destRef,dest);
-   tx.create(db.doc('posStockBatches/'+destinationBatchId),{productId:row.productId,productName,sku,batchNo,expiryDate:row.expiryDate,receivedDate:dest.receivedDate,remainingQty:row.quantity,status:'active',lastMovementId:inId,warehouseId:to,warehouseType:to,warehouseName:destName,exhibitionId:'',exhibitionName:dest.exhibitionName,createdAt:stamp,updatedAt:stamp});
+   tx.create(db.doc('posStockBatches/'+destinationBatchId),{productId:row.productId,productName,sku,batchNo,expiryDate:row.expiryDate,receivedDate:dest.receivedDate,remainingQty:row.quantity,status:'active',lastMovementId:inId,warehouseId:to,warehouseType:to,warehouseName:destName,exhibitionId:destinationEvent,exhibitionName:dest.exhibitionName,createdAt:stamp,updatedAt:stamp});
    return {transferId,sourceBatchId:row.sourceBatchId,destinationBatchId,quantity:row.quantity};
   });
-  tx.create(receipt!,{uid,fingerprint,requestId:d.requestId,source:from,destination:to,movementDate,note,reviewDigest,results,quantity,createdAt:stamp});
+  tx.create(receipt!,{uid,fingerprint,requestId:d.requestId,source:from,destination:to,movementDate,note,reviewDigest,results,quantity,createdAt:stamp,...(scoped?{sourceEventId:sourceEvent,destinationEventId:destinationEvent}:{})});
   return {completed:true,replayed:false,requestId:d.requestId,results,quantity};
  });
 }

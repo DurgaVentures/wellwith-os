@@ -5,9 +5,11 @@
   import { httpsCallable } from 'firebase/functions';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { canAccessModule } from '../../permissions/rbac';
+  import {sameExhibitionLocation} from '../../../functions/src/exhibition/multiExhibitionPolicy';
+  import {ALL_EXHIBITIONS,UNASSIGNED_EXHIBITION,buildExhibitionReportGroups} from './exhibitionReportGrouping';
 
   let {embedded=false}:{embedded?:boolean}=$props();
-  type Event = { id:string; eventName:string; venue:string; city:string; startDate:string; endDate:string; status:string; dailySalesTarget?:number; isPosConfig?:boolean };
+  type Event = { id:string; eventName:string; venue:string; city:string; state?:string; startDate:string; endDate:string; status:string; dailySalesTarget?:number; isPosConfig?:boolean };
   type Sale = { id:string; invoiceNo:string; exhibitionId?:string; exhibitionName?:string; channel:string; status:string; saleDate:string; createdAt?:any; originalSaleCreatedAt?:any; total:number; paidAmount?:number; paymentMode:string; paymentStatus?:string; paymentBreakdown?:{method:string;amount:number}[]; items:{productId?:string;productName?:string;sku?:string;quantity?:number;lineTotal?:number;isFree?:boolean}[] };
   type Expense = {id:string;expenseDate:string;businessUnit:string;exhibitionId?:string;exhibitionName?:string;totalAmount:number;description?:string;category?:string};
   let events = $state<Event[]>([]);
@@ -27,7 +29,7 @@
   let unsubInvoiceSettings:(()=>void)|null = null;
   let deskEvents:Event[] = [];
   let posEvent:Event|null = null;
-  let currentRole = '';
+  let currentRole = $state('');
   let periodPreset = $state('event');
   let customStart = $state(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date()));
   let customEnd = $state(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date()));
@@ -38,36 +40,29 @@
     try { return s.createdAt?.toDate ? s.createdAt.toDate().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'}) : ''; } catch { return ''; }
   };
   const selectedEvent = $derived(events.find(e=>e.id===selectedEventId) ?? null);
-  const eventSales = $derived(sales.filter(s => {
-    if (!selectedEvent || s.status?.toLowerCase()!=='completed') return false;
-    const eventId=String(s.exhibitionId??'');
-    const saleName=String(s.exhibitionName??'').trim().toLowerCase();
-    const eventName=selectedEvent.eventName.trim().toLowerCase();
-    const matches=selectedEvent.isPosConfig ? saleName===eventName : (eventId ? eventId===selectedEvent.id : saleName===eventName);
-    const d=dateOf(s);
-    return matches && d>=selectedEvent.startDate && d<=selectedEvent.endDate;
-  }));
+  const combined=$derived(selectedEventId===ALL_EXHIBITIONS);
+  const historical=$derived(selectedEventId===UNASSIGNED_EXHIBITION||!!selectedEvent?.isPosConfig);
+  const reportGroups=$derived(buildExhibitionReportGroups(events,sales,expenses));
+  const selectedGroup=$derived(reportGroups.find(g=>g.id===(historical?UNASSIGNED_EXHIBITION:selectedEventId)));
+  const eventSales=$derived(combined?reportGroups.flatMap(g=>g.sales):selectedGroup?.sales??[]);
+  const allSelectedExpenses=$derived(combined?reportGroups.flatMap(g=>g.expenses):selectedGroup?.expenses??[]);
   const today = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date());
   const shiftDate = (value:string,days:number) => { const d=new Date(value+'T00:00:00Z'); d.setUTCDate(d.getUTCDate()+days); return d.toISOString().slice(0,10); };
-  const eventStart = $derived(selectedEvent?.startDate ?? today);
-  const eventEnd = $derived(selectedEvent?.endDate ?? today);
+  const selectedDates=$derived([...eventSales.map(dateOf),...allSelectedExpenses.map(e=>String(e.expenseDate??'').slice(0,10))].filter(d=>/^\d{4}-\d{2}-\d{2}$/.test(d)).sort());
+  const eventStart = $derived(combined||historical?selectedDates[0]??today:selectedEvent?.startDate??today);
+  const eventEnd = $derived(combined||historical?selectedDates.at(-1)??today:selectedEvent?.endDate??today);
   const yesterday = $derived(shiftDate(today,-1));
   const rangeStart = $derived(periodPreset==='event'?eventStart:periodPreset==='custom'?customStart:periodPreset==='today'?today:periodPreset==='yesterday'?yesterday:shiftDate(today,-1));
   const rangeEnd = $derived(periodPreset==='event'?eventEnd:periodPreset==='custom'?customEnd:periodPreset==='yesterday'?yesterday:today);
-  const reportSales = $derived(eventSales.filter(s=>{const d=dateOf(s);return d>=rangeStart && d<=rangeEnd;}));
+  const inPeriod=(date:string)=>periodPreset==='event'&&(combined||historical)||date>=rangeStart&&date<=rangeEnd;
+  const reportSales = $derived(eventSales.filter(s=>inPeriod(dateOf(s))));
   const todaySales = $derived(eventSales.filter(s=>dateOf(s)===today));
   const revenue = $derived(reportSales.reduce((n,s)=>n+(Number(s.total)||0),0));
   const todayRevenue = $derived(todaySales.reduce((n,s)=>n+(Number(s.total)||0),0));
   const bills = $derived(reportSales.length);
-  const eventExpenses = $derived(expenses.filter(e=>{
-    if(!selectedEvent||String(e.businessUnit??'')!=='exhibition')return false;
-    const expenseEventId=String(e.exhibitionId??'');
-    const expenseEventName=String(e.exhibitionName??'').trim().toLowerCase();
-    const eventName=selectedEvent.eventName.trim().toLowerCase();
-    const matches=selectedEvent.isPosConfig?expenseEventName===eventName:(expenseEventId?expenseEventId===selectedEvent.id:expenseEventName===eventName);
-    const date=String(e.expenseDate??'').slice(0,10);
-    return matches&&date>=rangeStart&&date<=rangeEnd;
-  }));
+  const eventExpenses=$derived(allSelectedExpenses.filter(e=>inPeriod(String(e.expenseDate??'').slice(0,10))));
+  const comparedGroups=$derived(buildExhibitionReportGroups(events,reportSales,eventExpenses));
+  const unassignedGroup=$derived(reportGroups.find(g=>g.id===UNASSIGNED_EXHIBITION));
   const expenseTotal = $derived(eventExpenses.reduce((n,e)=>n+(Number(e.totalAmount)||0),0));
   const grossLessExpenses = $derived(revenue-expenseTotal);
   const units = $derived(reportSales.reduce((n,s)=>n+(s.items??[]).reduce((q,i)=>q+(Number(i.quantity)||0),0),0));
@@ -105,7 +100,7 @@
     return rows;
   },[] as {hour:string;hourSort:number;bills:number;revenue:number}[]).sort((a,b)=>a.hourSort-b.hourSort));
   const dailyRows = $derived(reportSales.reduce((rows,s)=>{
-    const d=dateOf(s);const found=rows.find(x=>x.date===d);if(found){found.revenue+=Number(s.total)||0;found.bills++;}else rows.push({date:d,revenue:Number(s.total)||0,bills:1});return rows;
+    const d=dateOf(s);if(!d)return rows;const found=rows.find(x=>x.date===d);if(found){found.revenue+=Number(s.total)||0;found.bills++;}else rows.push({date:d,revenue:Number(s.total)||0,bills:1});return rows;
   },[] as {date:string;revenue:number;bills:number}[]).sort((a,b)=>a.date.localeCompare(b.date)));
   const weekdayRows = $derived((()=>{
     const days=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
@@ -113,9 +108,9 @@
     const seen=new Set<string>();
     for(const sale of reportSales){
       const date=dateOf(sale);
-      if(!date)continue;
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(date))continue;
       const weekday=new Date(date+'T00:00:00Z').getUTCDay();
-      const row=rows[weekday];
+      const row=rows[weekday];if(!row)continue;
       row.revenue+=Number(sale.total)||0;
       row.bills++;
       if(!seen.has(date)){row.daysCount++;seen.add(date);}
@@ -125,7 +120,7 @@
     return rows;
   })());
   const bestWeekday = $derived(weekdayRows.filter(row=>row.daysCount>0).sort((a,b)=>b.revenue-a.revenue)[0]??null);
-  const canSetTarget = $derived(['super_admin','owner','manager'].includes(currentRole) && !selectedEvent?.isPosConfig && selectedEvent?.status!=='closed');
+  const canSetTarget = $derived(!!selectedEvent&&['super_admin','owner','manager'].includes(currentRole) && !selectedEvent?.isPosConfig && selectedEvent?.status!=='closed');
 
   function subscribe() {
     if(!db||!auth?.currentUser)return;
@@ -133,9 +128,9 @@
     unsubEvents?.();unsubSales?.();unsubExpenses?.();unsubInvoiceSettings?.();
     const refreshEvents=()=>{
       const merged=[...deskEvents];
-      if(posEvent && !deskEvents.some(e=>e.eventName.trim().toLowerCase()===posEvent!.eventName.trim().toLowerCase() && e.startDate===posEvent!.startDate && e.endDate===posEvent!.endDate)) merged.push(posEvent);
+      if(posEvent && !deskEvents.some(e=>sameExhibitionLocation(e,posEvent!))) merged.push(posEvent);
       events=merged.sort((a,b)=>b.startDate.localeCompare(a.startDate));
-      if(!events.some(e=>e.id===selectedEventId)) selectedEventId=events.find(e=>e.status==='active')?.id??events[0]?.id??'';
+      if(![ALL_EXHIBITIONS,UNASSIGNED_EXHIBITION].includes(selectedEventId)&&!events.some(e=>e.id===selectedEventId))selectedEventId=events.find(e=>e.status==='active'&&!e.isPosConfig)?.id??events.find(e=>!e.isPosConfig)?.id??ALL_EXHIBITIONS;
       targetDraft=String(events.find(e=>e.id===selectedEventId)?.dailySalesTarget??'');
       loading=false;
     };
@@ -146,7 +141,7 @@
     unsubInvoiceSettings=onSnapshot(doc(db,'businessSettings','invoice'),snap=>{
       const raw=snap.exists()?snap.data().activeExhibition as Record<string,any>|undefined:undefined;
       if(raw?.enabled===true && String(raw.name??'').trim() && String(raw.startDate??'') && String(raw.endDate??'')){
-        posEvent={id:'__pos_active_exhibition__',eventName:String(raw.name).trim(),venue:String(raw.venue??''),city:String(raw.city??''),startDate:String(raw.startDate),endDate:String(raw.endDate),status:'active',isPosConfig:true};
+        posEvent={id:'__pos_active_exhibition__',eventName:String(raw.name).trim(),venue:String(raw.venue??''),city:String(raw.city??''),state:String(raw.state??'Karnataka'),startDate:String(raw.startDate),endDate:String(raw.endDate),status:'active',isPosConfig:true};
       }else posEvent=null;
       refreshEvents();
     },e=>{error=e.message;loading=false;});
@@ -184,10 +179,10 @@
 <svelte:head><title>Exhibition Performance · WELLWITH OS</title></svelte:head>
 <div class="heading" class:embedded><div>{#if !embedded}<p class="eyebrow">FIELD SALES INTELLIGENCE</p>{/if}<h1>{embedded?'Performance':'Exhibition Performance'}</h1>{#if !embedded}<p class="muted">Live sales performance for each configured exhibition.</p>{/if}</div><div class="live"><i></i> LIVE {#if lastUpdated}<small>Updated {lastUpdated}</small>{/if}</div></div>
 {#if error}<div class="alert" role="alert">{error}</div>{/if}{#if notice}<div class="notice" role="status">{notice}</div>{/if}
-{#if loading}<section class="panel">Loading exhibition performance…</section>{:else if !authorized}<section class="panel">Exhibition dashboard access is unavailable.</section>{:else if !events.length}<section class="panel empty"><h2>No exhibitions configured</h2><p>Create an exhibition in Exhibition Desk to start tracking its sales.</p></section>{:else}
-  <section class="toolbar panel"><label>Exhibition<select bind:value={selectedEventId} onchange={(e)=>{targetDraft=String(events.find(event=>event.id===e.currentTarget.value)?.dailySalesTarget??'');}}>{#each events as event (event.id)}<option value={event.id}>{event.eventName} · {event.city} ({event.startDate} – {event.endDate})</option>{/each}</select></label><div class="event-meta"><strong>{selectedEvent?.venue}</strong><span>{selectedEvent?.status?.toUpperCase()} · {selectedEvent?.city}</span></div></section>
-  <section class="panel period-panel"><div class="period-heading"><div><p class="eyebrow">REPORTING PERIOD</p><strong>Filter this exhibition</strong></div><span>{rangeStart} to {rangeEnd}</span></div><div class="period-controls"><label>Period<select bind:value={periodPreset}><option value="event">Entire exhibition</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="last2">Last 2 days</option><option value="custom">Custom date range</option></select></label>{#if periodPreset==='custom'}<label>From<input type="date" bind:value={customStart} min={eventStart} max={eventEnd}/></label><label>To<input type="date" bind:value={customEnd} min={customStart>eventStart?customStart:eventStart} max={eventEnd}/></label>{/if}</div></section>
-  {#if selectedEvent}
+{#if loading}<section class="panel">Loading exhibition performance…</section>{:else if !authorized}<section class="panel">Exhibition dashboard access is unavailable.</section>{:else}
+  <section class="toolbar panel"><label>Exhibition<select bind:value={selectedEventId} onchange={(e)=>{targetDraft=String(events.find(event=>event.id===e.currentTarget.value)?.dailySalesTarget??'');}}><option value={ALL_EXHIBITIONS}>All exhibitions · combined</option><option value={UNASSIGNED_EXHIBITION}>Unassigned / historical</option>{#each events.filter(e=>!e.isPosConfig) as event (event.id)}<option value={event.id}>{event.eventName} · {event.city} ({event.startDate} – {event.endDate})</option>{/each}</select></label><div class="event-meta"><strong>{combined?'Combined exhibition performance':historical?'Unassigned / historical':selectedEvent?.venue}</strong><span>{combined?'Exact event totals plus separate historical bucket':historical?'No event inferred from names or dates':selectedEvent?.status?.toUpperCase()+' · '+selectedEvent?.city}</span></div></section>
+  <section class="panel period-panel"><div class="period-heading"><div><p class="eyebrow">REPORTING PERIOD</p><strong>{combined||historical?'Filter report':'Filter this exhibition'}</strong></div><span>{rangeStart} to {rangeEnd}</span></div><div class="period-controls"><label>Period<select bind:value={periodPreset}><option value="event">{combined||historical?"All recorded dates":"Entire exhibition"}</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="last2">Last 2 days</option><option value="custom">Custom date range</option></select></label>{#if periodPreset==='custom'}<label>From<input type="date" bind:value={customStart} min={eventStart} max={eventEnd}/></label><label>To<input type="date" bind:value={customEnd} min={customStart>eventStart?customStart:eventStart} max={eventEnd}/></label>{/if}</div></section>
+  {#if selectedEvent||combined||historical}
     <div class="metrics">
       <article class="metric primary"><span>Revenue in selected period</span><strong>{money(revenue)}</strong><small>{bills} completed bills · {rangeStart} to {rangeEnd}</small></article>
       <article class="metric"><span>Today's revenue</span><strong>{money(todayRevenue)}</strong><small>{todaySales.length} bills today · target tracking</small></article>
@@ -196,14 +191,16 @@
       <article class="metric"><span>Exhibition expenses</span><strong>{money(expenseTotal)}</strong><small>{eventExpenses.length} expense entries · selected period</small></article>
       <article class="metric primary"><span>Gross billed less linked expenses (not net profit)</span><strong>{money(grossLessExpenses)}</strong><small>Gross billed amount − recorded linked expenses</small></article>
     </div>
-    <details class="panel accordion target-accordion"><summary class="accordion-heading"><span class="accordion-label"><span class="eyebrow">DAILY SALES TARGET</span><strong>{target?money(todayRevenue)+" / "+money(target):"Set a daily target"}</strong><small>{target?targetPct+"% achieved":"Configure daily target"}</small></span><span class="accordion-chevron">⌄</span></summary><div class="accordion-content"><div class="target-panel"><div><p class="eyebrow">DAILY SALES TARGET</p><h2>{target?money(todayRevenue)+' / '+money(target):'Set a daily target'}</h2><p class="muted">{target?targetPct+'% achieved · '+money(Math.max(0,target-todayRevenue))+' remaining':'Configure a target to track daily progress.'}</p></div>{#if canSetTarget}<form onsubmit={(e)=>{e.preventDefault();void saveTarget();}}><label>Target (₹)<input type="number" min="0" step="500" bind:value={targetDraft} placeholder="e.g. 25000"/></label><button disabled={savingTarget}>{savingTarget?'Saving…':'Save target'}</button></form>{:else if selectedEvent?.isPosConfig}<p class="muted">Daily target editing is available for events created in Exhibition Desk.</p>{:else if selectedEvent?.status==='closed'}<p class="muted">Closed exhibition targets cannot be changed.</p>{/if}</div></details>
-    {#if target}<div class="progress"><div style={'width:'+targetPct+'%'}></div></div>{/if}
+    {#if combined}<section class="panel"><h2>Exhibition comparison</h2><p class="muted">Every completed invoice and linked expense appears in exactly one row. Records without a known event ID remain separate.</p><div class="table-wrap"><table><thead><tr><th>Exhibition</th><th>Bills</th><th>Gross billed</th><th>Expenses</th><th>Billed less expenses</th></tr></thead><tbody>{#each comparedGroups as g (g.id)}<tr><td><strong>{g.eventName}</strong>{#if g.id!==UNASSIGNED_EXHIBITION}<small>{events.find(e=>e.id===g.id)?.venue} · {events.find(e=>e.id===g.id)?.city}</small>{/if}</td><td>{g.bills}</td><td>{money(g.revenue)}</td><td>{money(g.expenseTotal)}</td><td>{money(g.revenue-g.expenseTotal)}</td></tr>{/each}</tbody></table></div></section>{/if}
+    {#if historical}<p class="notice" role="status">Historical records with missing or unknown exhibition IDs are not assigned to an event automatically.</p>{:else if !combined&&unassignedGroup&&(unassignedGroup.bills||unassignedGroup.expenses.length)}<p class="muted">{unassignedGroup.bills} historical bill(s) and {unassignedGroup.expenses.length} historical expense(s) remain separate in the Unassigned / historical report.</p>{/if}
+    {#if !combined&&!historical}<details class="panel accordion target-accordion"><summary class="accordion-heading"><span class="accordion-label"><span class="eyebrow">DAILY SALES TARGET</span><strong>{target?money(todayRevenue)+" / "+money(target):"Set a daily target"}</strong><small>{target?targetPct+"% achieved":"Configure daily target"}</small></span><span class="accordion-chevron">⌄</span></summary><div class="accordion-content"><div class="target-panel"><div><p class="eyebrow">DAILY SALES TARGET</p><h2>{target?money(todayRevenue)+' / '+money(target):'Set a daily target'}</h2><p class="muted">{target?targetPct+'% achieved · '+money(Math.max(0,target-todayRevenue))+' remaining':'Configure a target to track daily progress.'}</p></div>{#if canSetTarget}<form onsubmit={(e)=>{e.preventDefault();void saveTarget();}}><label>Target (₹)<input type="number" min="0" step="500" bind:value={targetDraft} placeholder="e.g. 25000"/></label><button disabled={savingTarget}>{savingTarget?'Saving…':'Save target'}</button></form>{:else if selectedEvent?.isPosConfig}<p class="muted">Daily target editing is available for events created in Exhibition Desk.</p>{:else if selectedEvent?.status==='closed'}<p class="muted">Closed exhibition targets cannot be changed.</p>{/if}</div></details>
+    {#if target}<div class="progress"><div style={'width:'+targetPct+'%'}></div></div>{/if}{/if}
     <div class="columns"><details class="panel accordion"><summary class="accordion-heading"><span class="accordion-label"><span class="eyebrow">PRODUCT MIX</span><strong>Best-selling products</strong><small>{productRows.length} SKUs</small></span><span class="accordion-chevron">⌄</span></summary><div class="accordion-content">{#if productRows.length}<div class="table-wrap"><table><thead><tr><th>Product</th><th>Units</th><th>Sales</th></tr></thead><tbody>{#each productRows.slice(0,12) as row (row.key)}<tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{row.qty}</td><td>{money(row.revenue)}</td></tr>{/each}</tbody></table></div>{:else}<p class="muted">No completed exhibition sales yet.</p>{/if}</div></details>
     <details class="panel accordion"><summary class="accordion-heading"><span class="accordion-label"><span class="eyebrow">PAYMENT COLLECTIONS</span><strong>Payment method split</strong></span><span class="accordion-chevron">⌄</span></summary><div class="accordion-content">{#if paymentRows.length}{#each paymentRows as row (row.method)}<div class="payment-row"><span>{row.method}</span><strong>{money(row.amount)}</strong><div class="bar"><i style={'width:'+(revenue?Math.min(100,row.amount/revenue*100):0)+'%'}></i></div></div>{/each}{:else}<p class="muted">No payment data yet.</p>{/if}</div></details></div>
     <div class="columns"><details class="panel accordion"><summary class="accordion-heading"><span class="accordion-label"><span class="eyebrow">HOURLY PERFORMANCE</span><strong>Revenue by hour</strong><small>Combined totals across exhibition dates</small></span><span class="accordion-chevron">⌄</span></summary><div class="accordion-content">{#if hourlyRows.length}{#each hourlyRows as row (row.hourSort)}<div class="hour-row"><span>{hourRange(row.hourSort)}</span><div class="hour-detail"><div class="bar"><i style={'width:'+Math.max(4,row.revenue/Math.max(1,...hourlyRows.map(x=>x.revenue))*100)+'%'}></i></div><small>{row.bills} {row.bills===1?'bill':'bills'}</small></div><strong>{money(row.revenue)}</strong></div>{/each}{:else}<p class="muted">No timestamped sales in this period.</p>{/if}</div></details>
     <details class="panel accordion"><summary class="accordion-heading"><span class="accordion-label"><span class="eyebrow">EVENT TREND</span><strong>Daily sales</strong><small>{dailyRows.length} days in selected period</small></span><span class="accordion-chevron">⌄</span></summary><div class="accordion-content">{#if dailyRows.length}{#each dailyRows as row (row.date)}<div class="daily-row"><span>{row.date}</span><strong>{money(row.revenue)}</strong><small>{row.bills} bills</small></div>{/each}{:else}<p class="muted">No completed sales recorded for this event.</p>{/if}</div></details></div>
     <details class="panel accordion weekday-accordion"><summary class="accordion-heading"><span class="accordion-label"><span class="eyebrow">WEEKDAY ANALYSIS</span><strong>Average revenue by weekday</strong><small>{bestWeekday?('Highest average: '+bestWeekday.day+' · '+money(bestWeekday.revenue)+' per day'):'No sales in selected period'}</small></span><span class="accordion-chevron">⌄</span></summary><div class="accordion-content">{#if bestWeekday}{#each weekdayRows as row (row.day)}<div class:weekday-best={row.day===bestWeekday.day && row.daysCount>0} class="weekday-row"><div class="weekday-name"><strong>{row.day}</strong>{#if row.day===bestWeekday.day && row.daysCount>0}<span class="weekday-tag">Highest</span>{/if}</div><div class="weekday-detail"><div class="bar"><i style={'width:'+(bestWeekday.revenue?Math.max(0,row.revenue/bestWeekday.revenue*100):0)+'%'}></i></div><small>Average per day · {row.daysCount} {row.daysCount===1?'occurrence':'occurrences'} · {row.bills} total bills</small></div><strong class="weekday-revenue">{money(row.revenue)}</strong></div>{/each}{:else}<p class="muted">No completed sales in this period.</p>{/if}</div></details>
-    <p class="footnote">Sales are sourced from completed POS invoices tagged to this exhibition. Exhibition expenses are matched by the selected event and expense date. Gross billed less linked expenses is not net profit: it includes GST and does not account for returns, product cost or other actual expenses.</p>
+    <p class="footnote">Sales are sourced from completed exhibition POS invoices. Event attribution uses the exact event ID; unassigned or unknown IDs remain separate, regardless of name or date. Gross billed less linked expenses is not net profit: it includes GST and does not account for returns, product cost or other actual expenses.</p>
   {/if}
 {/if}
 

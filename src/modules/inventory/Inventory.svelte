@@ -73,18 +73,34 @@
   let stockTransferSaving = $state(false);
   let showBulkTransfer=$state(false),bulkTransferPending=$state(false),bulkTransferUid=$state('');
   type BulkWarehouse='store'|'exhibition'|'online';
-  let bulkTransferSource=$state<BulkWarehouse>('store');
+  type StockEvent={id:string;eventName:string;venue:string;city:string;status:string;stockScopeVersion?:number};
+  let stockEvents=$state<StockEvent[]>([]),stockEventsReady=$state(false),stockEventsLoading=$state(false),stockEventsError=$state('');
+  let bulkTransferSource=$state<BulkWarehouse>('store'),bulkTransferSourceEventId=$state(''),bulkTransferBatchId=$state('');
+  async function ensureStockEvents(){
+    if(!coreReady()||stockEventsLoading||stockEventsReady||!db)return;
+    const generation=dataGeneration,uid=dataUid;stockEventsLoading=true;stockEventsError='';
+    try{
+      const snapshot=await getDocs(collection(db,'exhibitionEvents'));
+      if(!sameLoad(generation,uid))return;
+      stockEvents=snapshot.docs.map(d=>{const v=d.data();return {id:d.id,eventName:String(v.eventName??d.id),venue:String(v.venue??''),city:String(v.city??''),status:String(v.status??''),stockScopeVersion:v.stockScopeVersion===1?1:undefined};});
+      stockEventsReady=true;
+    }catch(e){if(sameLoad(generation,uid))stockEventsError=e instanceof Error?e.message:'Unable to load exhibition locations.';}
+    finally{if(sameLoad(generation,uid))stockEventsLoading=false;}
+  }
+  function stockEventLabel(id:string){const e=stockEvents.find(x=>x.id===id);return id?(e?[e.eventName,e.venue,e.city].filter(Boolean).join(' · '):'Event '+id):'Shared Exhibition stock';}
+  function changeWarehouse(next:string){warehouseFilter=next;warehouseEventFilter='all';if(next==='exhibition'&&batches.some(b=>b.exhibitionId))void ensureStockEvents();}
+  $effect(()=>{if(activeInventoryPanel==='warehouses'&&authorized&&!loading&&showBulkTransfer&&!stockEventsReady&&!stockEventsLoading&&!stockEventsError)void ensureStockEvents();});
   function restoreBulkTransfer(uid:string){
     if(bulkTransferUid!==uid){showBulkTransfer=false;bulkTransferPending=false;bulkTransferUid=uid;}
     try{if(localStorage.getItem('wellwith:warehouse-bulk-transfer:'+uid)){bulkTransferPending=true;showBulkTransfer=true;activeInventoryPanel='warehouses';}}catch{bulkTransferPending=true;showBulkTransfer=true;}
   }
   function bulkMarkerExists(){const uid=auth?.currentUser?.uid;if(!uid)return false;try{return !!localStorage.getItem('wellwith:warehouse-bulk-transfer:'+uid);}catch{return true;}}
   function syncBulkMarker(e:StorageEvent){const uid=auth?.currentUser?.uid;if(!uid||e.key!=='wellwith:warehouse-bulk-transfer:'+uid||!canReconcileRto)return;if(bulkMarkerExists())restoreBulkTransfer(uid);else if(!showBulkTransfer)bulkTransferPending=false;}
-  function openBulkTransfer(){
+  function openBulkTransfer(batch?:Batch){
     if(!coreReady())return;
     if(!canReconcileRto||!auth?.currentUser)return;
     if(pendingWarehouseTransfer||pendingManualIssue||transferRecoveryBlocked||issueRecoveryBlocked||stockTransferSaving){error='Resolve the pending stock operation before starting a bulk transfer.';return;}
-    bulkTransferUid=auth.currentUser.uid;bulkTransferSource=['store','exhibition','online'].includes(warehouseFilter)?warehouseFilter as BulkWarehouse:'store';showBulkTransfer=true;showStockTransfer=false;
+    bulkTransferUid=auth.currentUser.uid;const source= batch?warehouseKey(batch):warehouseFilter;bulkTransferSource=['store','exhibition','online'].includes(source)?source as BulkWarehouse:'store';bulkTransferSourceEventId=bulkTransferSource==='exhibition'?(batch?.exhibitionId??(warehouseEventFilter==='all'?'':warehouseEventFilter)):'';bulkTransferBatchId=batch?.id??'';showBulkTransfer=true;showStockTransfer=false;void ensureStockEvents();
   }
 
   type TransferPayload={action:'warehouse_transfer';transferId:string;sourceBatchId:string;destination:string;quantity:number;movementDate:string;note:string};
@@ -148,6 +164,7 @@
   let inventoryMoreOpen = $state(false);
   const toolLabels:Record<string,string>={receive:'Receive',issue:'Issue',reorder:'Reorder',intelligence:'Intelligence',expiry:'Expiry & ageing',history:'History',count:'Stock count',audit:'Audit',operations:'Returns & approvals'};
   let warehouseFilter = $state('store');
+  let warehouseEventFilter=$state('all');
   let warehouseSearch = $state('');
   let showMovementHistory = $state(false);
   let showStockHealth = $state(false);
@@ -197,7 +214,13 @@
     if(raw==='store'||raw.includes('storewarehouse')||raw==='physicalstore') return 'store';
     return 'unassigned';
   }
-  const warehouseBatchRows = $derived(batches.filter(b=>warehouseKey(b)===warehouseFilter && b.remainingQty>0)
+  const exhibitionStockPartitions=$derived([...new Set(batches.filter(b=>warehouseKey(b)==='exhibition'&&b.remainingQty>0).map(b=>String(b.exhibitionId??'')))].sort());
+  const inWarehousePartition=(b:Batch)=>warehouseKey(b)===warehouseFilter&&b.remainingQty>0&&(warehouseFilter!=='exhibition'||warehouseEventFilter==='all'||String(b.exhibitionId??'')===warehouseEventFilter);
+  const selectedWarehouseTotals=$derived.by(()=>{
+    const rows=batches.filter(inWarehousePartition);
+    return {units:rows.reduce((n,b)=>n+(batchStatus(b)==='expired'?0:Math.max(0,b.remainingQty)),0),value:rows.reduce((n,b)=>n+Math.max(0,b.remainingQty)*Math.max(0,b.unitCost),0),batches:rows.length,expiredUnits:rows.filter(b=>batchStatus(b)==='expired').reduce((n,b)=>n+b.remainingQty,0)};
+  });
+  const warehouseBatchRows = $derived(batches.filter(inWarehousePartition)
     .filter(b=>{const q=warehouseSearch.trim().toLowerCase();return !q||[b.productName,b.sku,b.batchNo,b.supplier].some(v=>v.toLowerCase().includes(q));})
     .sort((a,b)=>a.productName.localeCompare(b.productName)||(a.expiryDate||'9999').localeCompare(b.expiryDate||'9999')));
   const warehouseTotals = $derived.by(()=>{
@@ -425,6 +448,7 @@
     const generation=++dataGeneration,uid=auth?.currentUser?.uid??'';
     const sameAccount=!!uid&&dataUid===uid&&authorized;
     resetSecondary();
+    stockEvents=[];stockEventsReady=false;stockEventsLoading=false;stockEventsError='';
     error = '';
     if (!sameAccount){
       authorized=false;currentRole='';dataUid='';products=[];batches=[];suppliers=[];posStockProjection=[];pendingStockCounts=[];warehouseMaster={};
@@ -522,6 +546,7 @@
     } catch (e) {
       if(sameLoad(generation,uid)){authorized=false;currentRole='';dataUid='';error=e instanceof Error?e.message:'Unable to load inventory.';}
     } finally { if(sameLoad(generation,uid))loading=false; }
+    if(sameLoad(generation,uid)&&authorized&&activeInventoryPanel==='warehouses'&&(showBulkTransfer||warehouseFilter==='exhibition'&&batches.some(b=>b.exhibitionId)))void ensureStockEvents();
     if(!sameLoad(generation,uid)||!canReadSecondary())return;
     if(activeInventoryPanel==='history'||activeInventoryPanel==='audit')await ensureMovements();
     else if(activeInventoryPanel==='operations')await loadRtoOrders();
@@ -975,28 +1000,30 @@
 {#if activeInventoryPanel==='warehouses' && authorized}
 <section class="panel warehouse-stock-panel">
   <div class="panel-title"><div><h2>Warehouse stock</h2><p>Live batch balances by assigned warehouse.</p></div><button class="secondary-action" onclick={loadData}>Refresh</button></div>
-  {#if canReconcileRto}<div class="product-toolbar"><button class="primary-action" onclick={openBulkTransfer} disabled={loading||showBulkTransfer||!!pendingWarehouseTransfer||!!pendingManualIssue||transferRecoveryBlocked||issueRecoveryBlocked}>{bulkTransferPending?"Recover bulk transfer":"＋ Bulk transfer"}</button></div>{/if}
-  {#if showBulkTransfer&&canReconcileRto&&bulkTransferUid}{#key bulkTransferUid}<BulkWarehouseTransfer {batches} uid={bulkTransferUid} initialSource={bulkTransferSource} blocked={loading||!!pendingWarehouseTransfer||!!pendingManualIssue||transferRecoveryBlocked||issueRecoveryBlocked||stockTransferSaving} onPending={(v)=>bulkTransferPending=v} onComplete={async(message)=>{notice=message;await loadData();if(error)throw new Error(error);}} onClose={()=>showBulkTransfer=false}/>{/key}{/if}
+  {#if canReconcileRto}<div class="product-toolbar"><button class="primary-action" onclick={()=>openBulkTransfer()} disabled={loading||showBulkTransfer||!!pendingWarehouseTransfer||!!pendingManualIssue||transferRecoveryBlocked||issueRecoveryBlocked}>{bulkTransferPending?"Recover bulk transfer":"＋ Bulk transfer"}</button></div>{/if}
+  {#if showBulkTransfer&&canReconcileRto&&bulkTransferUid}{#key bulkTransferUid}<BulkWarehouseTransfer {batches} events={stockEvents} uid={bulkTransferUid} initialSource={bulkTransferSource} initialSourceEventId={bulkTransferSourceEventId} initialBatchId={bulkTransferBatchId} blocked={loading||!!pendingWarehouseTransfer||!!pendingManualIssue||transferRecoveryBlocked||issueRecoveryBlocked||stockTransferSaving} onPending={(v)=>bulkTransferPending=v} onComplete={async(message)=>{notice=message;await loadData();if(error)throw new Error(error);}} onClose={()=>showBulkTransfer=false}/>{/key}{/if}
   <div class="warehouse-tabs" role="tablist" aria-label="Warehouse stock">
-    <button class:active={warehouseFilter==='store'} onclick={()=>warehouseFilter='store'}>Store <strong>{warehouseTotals.store.units}</strong></button>
-    <button class:active={warehouseFilter==='exhibition'} onclick={()=>warehouseFilter='exhibition'}>Exhibition <strong>{warehouseTotals.exhibition.units}</strong></button>
-    <button class:active={warehouseFilter==='online'} onclick={()=>warehouseFilter='online'} >Online Orders <strong>{warehouseTotals.online.units}</strong></button>
-    <button class:active={warehouseFilter==='unassigned'} onclick={()=>warehouseFilter='unassigned'}>Unassigned <strong>{warehouseTotals.unassigned.units}</strong></button>
+    <button class:active={warehouseFilter==='store'} onclick={()=>changeWarehouse('store')}>Store <strong>{warehouseTotals.store.units}</strong></button>
+    <button class:active={warehouseFilter==='exhibition'} onclick={()=>changeWarehouse('exhibition')}>Exhibition <strong>{warehouseTotals.exhibition.units}</strong></button>
+    <button class:active={warehouseFilter==='online'} onclick={()=>changeWarehouse('online')} >Online Orders <strong>{warehouseTotals.online.units}</strong></button>
+    <button class:active={warehouseFilter==='unassigned'} onclick={()=>changeWarehouse('unassigned')}>Unassigned <strong>{warehouseTotals.unassigned.units}</strong></button>
   </div>
+  {#if warehouseFilter==='exhibition'}<div class="product-toolbar"><label>Exhibition stock location <select bind:value={warehouseEventFilter} aria-label="Exhibition stock location"><option value="all">All Exhibition stock</option><option value="">Shared Exhibition stock</option>{#each exhibitionStockPartitions.filter(Boolean) as id (id)}<option value={id}>{stockEventLabel(id)}</option>{/each}</select></label></div>{/if}
+  {#if stockEventsError}<p class="message warning-message">{stockEventsError} <button class="secondary-action" onclick={()=>void ensureStockEvents()}>Retry exhibition locations</button></p>{/if}
   <div class="warehouse-kpis">
-    <div><span>Available units</span><strong>{warehouseTotals[warehouseFilter].units}</strong></div>
-    {#if !isReadOnlyStockViewer}<div><span>Stock value at cost</span><strong>₹{warehouseTotals[warehouseFilter].value.toLocaleString('en-IN',{maximumFractionDigits:2})}</strong></div>{/if}
-    <div><span>Active batch records</span><strong>{warehouseTotals[warehouseFilter].batches}</strong></div>
-    <div><span>Expired units</span><strong>{warehouseTotals[warehouseFilter].expiredUnits}</strong></div>
+    <div><span>Available units</span><strong>{selectedWarehouseTotals.units}</strong></div>
+    {#if !isReadOnlyStockViewer}<div><span>Stock value at cost</span><strong>₹{selectedWarehouseTotals.value.toLocaleString('en-IN',{maximumFractionDigits:2})}</strong></div>{/if}
+    <div><span>Active batch records</span><strong>{selectedWarehouseTotals.batches}</strong></div>
+    <div><span>Expired units</span><strong>{selectedWarehouseTotals.expiredUnits}</strong></div>
   </div>
   {#if warehouseFilter==='unassigned' && warehouseTotals.unassigned.units>0}<p class="message warning-message">These batches do not have a recognized warehouse assignment. Review their source records before allocating them. They are not counted as Store, Exhibition or Online Orders stock.</p>{/if}
   <div class="product-toolbar"><input class="product-search" bind:value={warehouseSearch} placeholder="Search product, SKU or batch…" /></div>
   {#if warehouseBatchRows.length===0}
     <div class="empty-state">No remaining batches are assigned to this warehouse.</div>
   {:else}
-    <div class="table-scroll"><table class="batch-table"><thead><tr><th>Product / SKU</th><th>Batch</th><th>Available</th><th>Expiry</th>{#if !isReadOnlyStockViewer}<th>Unit cost</th><th>Stock value</th>{/if}<th>Status</th>{#if canReconcileRto}<th>Action</th>{/if}</tr></thead><tbody>
+    <div class="table-scroll"><table class="batch-table" aria-label="Selected warehouse batch balances"><thead><tr><th>Product / SKU</th><th>Batch</th><th>Available</th><th>Expiry</th>{#if !isReadOnlyStockViewer}<th>Unit cost</th><th>Stock value</th>{/if}<th>Status</th>{#if canReconcileRto}<th>Action</th>{/if}</tr></thead><tbody>
       {#each warehouseBatchRows as b (b.id)}
-        <tr><td><strong>{b.productName}</strong><small>{b.sku}</small></td><td>{b.batchNo||'—'}</td><td><strong>{batchStatus(b)==='expired'?0:b.remainingQty} {products.find(p=>p.id===b.productId)?.unit??'units'}</strong>{#if batchStatus(b)==='expired'}<small>{b.remainingQty} expired</small>{/if}</td><td>{b.expiryDate||'—'}</td>{#if !isReadOnlyStockViewer}<td>₹{b.unitCost.toFixed(2)}</td><td>₹{(b.remainingQty*b.unitCost).toLocaleString('en-IN',{maximumFractionDigits:2})}</td>{/if}<td><span class="status-pill" class:danger={batchStatus(b)==='expired'} class:warning={batchStatus(b)==='near expiry'}>{batchStatus(b)}</span></td>{#if canReconcileRto}<td><button class="secondary-action" onclick={()=>openWarehouseTransfer(b)} disabled={batchStatus(b)==='expired'||b.remainingQty<=0}>Transfer</button></td>{/if}</tr>
+        <tr><td><strong>{b.productName}</strong><small>{b.sku}</small>{#if warehouseFilter==='exhibition'}<small>{stockEventLabel(b.exhibitionId??'')}</small>{/if}</td><td>{b.batchNo||'—'}</td><td><strong>{batchStatus(b)==='expired'?0:b.remainingQty} {products.find(p=>p.id===b.productId)?.unit??'units'}</strong>{#if batchStatus(b)==='expired'}<small>{b.remainingQty} expired</small>{/if}</td><td>{b.expiryDate||'—'}</td>{#if !isReadOnlyStockViewer}<td>₹{b.unitCost.toFixed(2)}</td><td>₹{(b.remainingQty*b.unitCost).toLocaleString('en-IN',{maximumFractionDigits:2})}</td>{/if}<td><span class="status-pill" class:danger={batchStatus(b)==='expired'} class:warning={batchStatus(b)==='near expiry'}>{batchStatus(b)}</span></td>{#if canReconcileRto}<td><button class="secondary-action" onclick={()=>b.exhibitionId?openBulkTransfer(b):openWarehouseTransfer(b)} disabled={showBulkTransfer||batchStatus(b)==='expired'||b.remainingQty<=0}>{b.exhibitionId?'Event transfer':'Transfer'}</button></td>{/if}</tr>
       {/each}
     </tbody></table></div>
   {/if}
@@ -1007,13 +1034,13 @@
       <div class="inventory-form-grid">
         <label><span>Product / batch</span><input value={transferSourceBatch ? transferSourceBatch.productName+' · '+(transferSourceBatch.batchNo||transferSourceBatch.id) : 'Source batch '+stockTransferForm.batchId+' (not in current stock list)'} disabled /></label>
         <label><span>Available in source</span><input value={transferSourceBatch ? String(transferSourceBatch.remainingQty) : 'Not available'} disabled /></label>
-        <label><span>Destination warehouse *</span><select bind:value={stockTransferForm.destination} disabled={stockTransferSaving||!!pendingWarehouseTransfer}><option value="store">Store Warehouse</option><option value="exhibition">Exhibition Warehouse</option><option value="online">Online Orders Warehouse</option></select></label>
+        <label><span>Destination warehouse *</span><select bind:value={stockTransferForm.destination} disabled={stockTransferSaving||!!pendingWarehouseTransfer}><option value="store">Store Warehouse</option><option value="exhibition">Shared Exhibition Warehouse</option><option value="online">Online Orders Warehouse</option></select></label>
         <label><span>Quantity to transfer *</span><input type="number" min="1" step="1" bind:value={stockTransferForm.quantity} disabled={stockTransferSaving||!!pendingWarehouseTransfer} /></label>
         <label><span>Transfer date *</span><input type="date" bind:value={stockTransferForm.movementDate} disabled={stockTransferSaving||!!pendingWarehouseTransfer} /></label>
         <label><span>Reason / note</span><input bind:value={stockTransferForm.note} disabled={stockTransferSaving||!!pendingWarehouseTransfer} placeholder="Optional transfer note" /></label>
       </div>
-      <p class="form-hint">The source batch will decrease and a linked batch will be created in the destination warehouse. Total company stock remains unchanged. This action is recorded in stock history.</p>
-      <div class="actions"><button class="primary-action" onclick={transferWarehouseStock} disabled={loading||stockTransferSaving||transferRecoveryBlocked}>{stockTransferSaving?'Transferring…':pendingWarehouseTransfer?'Retry saved transfer':'Confirm stock transfer'}</button><button class="secondary-action" onclick={()=>showStockTransfer=false} disabled={stockTransferSaving||!!pendingWarehouseTransfer}>Cancel</button></div>
+      <p class="form-hint">The source batch will decrease and a linked batch will be created in the destination warehouse. Total company stock remains unchanged. This action is recorded in stock history. Select an exact exhibition rather than shared stock using the event transfer option.</p>
+      <div class="actions">{#if !pendingWarehouseTransfer&&transferSourceBatch}<button class="secondary-action" disabled={stockTransferSaving||transferRecoveryBlocked} onclick={()=>{if(transferSourceBatch)openBulkTransfer(transferSourceBatch);}}>Transfer to a specific exhibition</button>{/if}<button class="primary-action" onclick={transferWarehouseStock} disabled={loading||stockTransferSaving||transferRecoveryBlocked}>{stockTransferSaving?'Transferring…':pendingWarehouseTransfer?'Retry saved transfer':'Confirm stock transfer'}</button><button class="secondary-action" onclick={()=>showStockTransfer=false} disabled={stockTransferSaving||!!pendingWarehouseTransfer}>Cancel</button></div>
     </div>
   {/if}
   <div class="intelligence-section"><div class="intelligence-section-head"><div><h3>Product-wise warehouse comparison</h3><p>Available, non-expired quantities across all warehouse assignments.</p></div></div>

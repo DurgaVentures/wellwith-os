@@ -168,6 +168,7 @@
   type ReplacementRow={invoiceNo:string;productName:string;batchNo:string;expiryDate:string;quantity:number;source:{mfgDate?:string;expiryDate?:string;receivedDate?:string;batchId:string;before:number;after:number;unitCost:number};targets:ReplacementTarget[]};
   type ReplacementReview={readOnly:boolean;event:{id:string;name:string};numbering:{nextCandidate:string;numberReserved:boolean};periodOpen:boolean;invoiceReviews:{saleId:string;invoiceNo:string;total:number;paymentMode:string;gstPreserved:boolean;recordedWhatsAppEvidence:boolean;delivery?:{state:string;recordedState?:string;verifiedProviderBinding:boolean};issuedPdfEvidence?:{state:string;downloadVerified:false};blockers:string[];transferBlockers:string[]}[];rows:ReplacementRow[];allRowsHaveUniqueTransferredCandidate:boolean;allRecordsReadyForSeparateApproval:boolean;allRecordsReadyForTransfer:boolean;reviewDigest:string};
   let replacementReview=$state<ReplacementReview|null>(null);
+  let correctionEvents=$state<{id:string;label:string}[]>([]),correctionEventId=$state('');
   let transferSelectedNumbers=$state<string[]>([]);
   const canReviewExhibitionCorrection=$derived(authorized&&['owner','super_admin','manager'].includes(invoiceRegisterRole));
   const selectedStoreSales = $derived(sales.filter(sale => selectedTransferIds.includes(sale.id) && sale.channel === 'store' && sale.status === 'completed'));
@@ -183,7 +184,7 @@
     if(next.length>10){transferError='Select up to 10 specific Store invoices to review.';return;}
     transferError='';selectedTransferIds=next;
   }
-  function closeTransferReview(){transferEpoch++;showTransferModal=false;transferringInvoices=false;replacementReview=null;transferError='';pendingTransfer=null;}
+  function closeTransferReview(){correctionEvents=[];correctionEventId='';transferEpoch++;showTransferModal=false;transferringInvoices=false;replacementReview=null;transferError='';pendingTransfer=null;}
   function dismissTransferReview(){if(!transferringInvoices)closeTransferReview();}
   const canReplaceStoreInvoice=$derived(authorized&&invoiceRegisterRole==='super_admin');
   async function startChannelCorrection(sale:Sale){
@@ -213,8 +214,9 @@
       }
     }finally{if(current())transferringInvoices=false;}
   }
-  async function openBulkTransfer() {
+  async function openBulkTransfer(chosenEventId?:string) {
     transferError='';replacementReview=null;pendingTransfer=null;
+    if(!chosenEventId){correctionEvents=[];correctionEventId='';}
     if(!db||!functions||!auth?.currentUser||!canReviewExhibitionCorrection||!registerComplete||transferringInvoices){transferError='Connect with an active management account and refresh the register before reviewing.';return;}
     if(!selectedStoreSales.length||selectedStoreSales.length>10){transferError='Select 1–10 completed Store invoices.';return;}
     const uid=auth.currentUser.uid,epoch=++transferEpoch;
@@ -226,10 +228,17 @@
       const events=await getDocsFromServer(query(collection(db,'exhibitionEvents'),where('status','==','active'),limit(51)));
       if(!current())return;
       const active=events.docs.filter(event=>event.data().isPosConfig!==true&&String(event.data().startDate??'')<=day&&String(event.data().endDate??'')>=day);
-      if(events.size>50||active.length!==1)throw Error('Exactly one current canonical exhibition must be active. Review Exhibition settings.');
-      const {data:r}=await httpsCallable<{eventId:string;invoices:{saleId:string;invoiceNo:string}[]},ReplacementReview>(functions,'reviewExhibitionStockCorrection')({eventId:active[0].id,invoices});
+      if(events.size>50||!active.length)throw Error('No unambiguous current canonical exhibition. Review Exhibition settings.');
+      const eligible=active.length===1?active:active.filter(event=>event.data().stockScopeVersion===1&&!event.data().closedAt&&!event.data().closedBy&&!event.data().reconciledAt);
+      correctionEvents=eligible.map(event=>({id:event.id,label:[event.data().eventName||event.id,event.data().venue,event.data().city,event.id].filter(Boolean).join(' · ')}));
+      if(!eligible.length)throw Error('No current exhibition with exact event-specific stock. Review Exhibition settings.');
+      if(active.length>1&&!chosenEventId)return;
+      const picked=eligible.find(event=>event.id===(chosenEventId||eligible[0].id));
+      if(!picked)throw Error('Selected exhibition is no longer eligible. Close and review again.');
+      correctionEventId=picked.id;
+      const {data:r}=await httpsCallable<{eventId:string;invoices:{saleId:string;invoiceNo:string}[]},ReplacementReview>(functions,'reviewExhibitionStockCorrection')({eventId:picked.id,invoices});
       if(!current())return;
-      if(r?.readOnly!==true||r.numbering?.numberReserved!==false||r.event?.id!==active[0].id||!Array.isArray(r.invoiceReviews)||r.invoiceReviews.length!==invoices.length||!Array.isArray(r.rows)||!Array.isArray(r.invoiceReviews)||!invoices.every(s=>r.invoiceReviews.some(i=>i.invoiceNo===s.invoiceNo))||typeof r.reviewDigest!=='string')throw Error('Read-only review could not be verified. Refresh and try again.');
+      if(r?.readOnly!==true||r.numbering?.numberReserved!==false||r.event?.id!==picked.id||!Array.isArray(r.invoiceReviews)||r.invoiceReviews.length!==invoices.length||!Array.isArray(r.rows)||!Array.isArray(r.invoiceReviews)||!invoices.every(s=>r.invoiceReviews.some(i=>i.invoiceNo===s.invoiceNo))||typeof r.reviewDigest!=='string')throw Error('Read-only review could not be verified. Refresh and try again.');
       replacementReview=r;
     }catch(e){if(current())transferError=e instanceof Error?e.message:'Review unavailable.';}
     finally{if(current())transferringInvoices=false;}
@@ -1043,7 +1052,7 @@
       <details class="sr-transfer-options" class:sr-transfer-revealed={showMobileFilters || selectedStoreSales.length > 0}><summary>Review incorrect Store billing <span>{selectedStoreSales.length} selected</span></summary><div class="bulk-transfer-toolbar">
         <label><input type="checkbox" disabled={!registerComplete} checked={eligibleStoreSales.length > 0 && eligibleStoreSales.every(sale => selectedTransferIds.includes(sale.id))} onchange={(event) => toggleVisibleStoreSales(event.currentTarget.checked)} /> Select visible Store invoices ({eligibleStoreSales.length})</label>
         <span>{selectedStoreSales.length} selected</span>
-        <button class="invoice-edit-button" onclick={openBulkTransfer} disabled={!registerComplete||!selectedStoreSales.length || transferringInvoices}>Review Exhibition replacement</button>
+        <button class="invoice-edit-button" onclick={()=>openBulkTransfer()} disabled={!registerComplete||!selectedStoreSales.length || transferringInvoices}>Review Exhibition replacement</button>
       </div></details>
     {/if}
 
@@ -1163,6 +1172,10 @@
     <dialog class="sr-drawer sr-transfer-dialog" open aria-label="Review Exhibition invoice replacement">
       <div class="drawer-head"><div><p class="eyebrow">READ-ONLY CORRECTION REVIEW</p><h2>Review Exhibition replacement</h2><p class="muted">{transferSelectedNumbers.length} selected invoice(s)</p></div><button class="close-button" onclick={dismissTransferReview} disabled={transferringInvoices}>Close</button></div>
       <div class="sr-transfer-warning"><b>No changes are made.</b> The original INV numbers remain permanently in history. The transfer creates one EX invoice and preserves the original INV and payment history.</div>
+      {#if correctionEvents.length>0&&!replacementReview&&!transferringInvoices}
+        <label>Destination exhibition<select aria-label="Destination exhibition" bind:value={correctionEventId}><option value="">Choose exact exhibition…</option>{#each correctionEvents as event (event.id)}<option value={event.id}>{event.label}</option>{/each}</select></label>
+        <button class="sr-action" disabled={!correctionEventId} onclick={()=>openBulkTransfer(correctionEventId)}>Review selected exhibition</button>
+      {/if}
       {#if transferringInvoices}<p role="status">Checking exact invoice, stock and finance evidence…</p>{/if}
       {#if transferError}<div class="sr-message error" role="alert">{transferError}</div>{/if}
       {#if replacementReview}

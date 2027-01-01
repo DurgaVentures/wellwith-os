@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import InvoiceConsentAtCheckout from './InvoiceConsentAtCheckout.svelte';
-  type CrmBillPrefill = { leadId?: string; leadNo?: string; assignedToUid?: string; assignedToName?: string; campaignId?:string; campaignCode?:string; campaignName?:string; customerId: string; name: string; mobile: string; alternateMobile?:string; email?: string; customerType?: 'retail' | 'b2b' | 'online'; source: string; interest?: string; address?:string; city?:string; state?:string; pincode?:string; postOffice?:string };
+  import {sameExhibitionLocation,resolveExhibitionForStaff,isExhibitionLive,exhibitionManagementRoles,type EventContext} from '../../../functions/src/exhibition/multiExhibitionPolicy';
+  type CrmBillPrefill = { leadId?: string; leadNo?: string; assignedToUid?: string; assignedToName?: string; campaignId?:string; campaignCode?:string; campaignName?:string; customerId: string; name: string; mobile: string; alternateMobile?:string; email?: string; customerType?: 'retail' | 'b2b' | 'online'; source: string; interest?: string; address?:string; city?:string; state?:string; pincode?:string; postOffice?:string;exhibitionId?:string };
   let { prefill = null, invoiceEdit = null, onPrefillConsumed = () => {}, onInvoiceEditConsumed = () => {}, onInvoiceEditSaved = () => {}, onNavigate = () => {} }: { prefill?: CrmBillPrefill | null; invoiceEdit?: Record<string, any> | null; onPrefillConsumed?: () => void; onInvoiceEditConsumed?: () => void; onInvoiceEditSaved?: () => void; onNavigate?: (key: 'dashboard' | 'pos' | 'sales' | 'customers' | 'inventory' | 'reports') => void } = $props();
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
@@ -46,14 +47,15 @@
     const location=master.locations?.[target];if(location?.id!==target||location?.type!==target||location?.status!=='active')throw new Error('Required warehouse is inactive or needs review.');
     return target;
   }
-  function posWarehouseEligible(b:Record<string,unknown>,target:string|null,eventId?:string){
+  function posWarehouseEligible(b:Record<string,unknown>,target:string|null,eventId?:string,scoped=false){
+    if(scoped)return target==='exhibition'&&!!eventId&&b.warehouseId===target&&b.warehouseType===target&&b.status==='active'&&b.exhibitionId===eventId;
     if(!target)return true;
     return b.warehouseId===target&&b.warehouseType===target&&b.status==='active'&&(!b.exhibitionId||target==='exhibition'&&b.exhibitionId===eventId);
   }
   let customers = $state<Customer[]>([]);
   let crmLeads = $state<CrmLeadOption[]>([]);
   let cart = $state<CartLine[]>([]);
-  type HeldBill = { id: string; channel: Channel; customerName: string; customerMobile: string; createdBy: string; createdByName: string; createdAt?: any; cart: Array<{ productId: string; qty: number; masterPrice: number; unitPrice: number; isFree?: boolean; saleUnit: 'pack' | 'piece' }> };
+  type HeldBill = { id: string; eventId?:string; createdAtMs?:number; channel: Channel; customerName: string; customerMobile: string; createdBy: string; createdByName: string; createdAt?: any; cart: Array<{ productId: string; qty: number; masterPrice: number; unitPrice: number; isFree?: boolean; saleUnit: 'pack' | 'piece' }> };
   let heldBills = $state<HeldBill[]>([]);
   let holdingBill = $state(false);
   let resumingHeldBillId = $state('');
@@ -244,13 +246,84 @@
       }, 15_000);
     }
   }
-  type ActiveExhibition = { id?: string; name: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string };
+  type ActiveExhibition = { id?: string; stockScopeVersion?:number; name: string; venue: string; city: string; state: string; pincode: string; startDate: string; endDate: string };
   function sameLegacyExhibition(event: Record<string, unknown>, legacy: Record<string, unknown> | null): boolean {
-    const name = String(legacy?.name ?? '').trim().toLowerCase();
-    return !!name && String(event.eventName ?? '').trim().toLowerCase() === name && event.startDate === legacy?.startDate && event.endDate === legacy?.endDate;
+    if(!legacy||!String(legacy.name??'').trim())return false;
+    if(event.stockScopeVersion!==1)return String(event.eventName??'').trim().toLowerCase()===String(legacy.name??'').trim().toLowerCase()&&event.startDate===legacy.startDate&&event.endDate===legacy.endDate;
+    return sameExhibitionLocation({eventName:String(event.eventName??''),venue:String(event.venue??''),city:String(event.city??''),state:String(event.state??'Karnataka'),startDate:String(event.startDate??''),endDate:String(event.endDate??'')},{eventName:String(legacy.name??''),venue:String(legacy.venue??''),city:String(legacy.city??''),state:String(legacy.state??'Karnataka'),startDate:String(legacy.startDate??''),endDate:String(legacy.endDate??'')});
   }
   let activeExhibition = $state<ActiveExhibition | null>(null);
+  let eventOptions=$state<ActiveExhibition[]>([]),hasScopedEvents=$state(false),resumedExhibitionHeldId=$state(''),eventDrawerId=$state(''),eventDrawerReady=$state(false);
   let exhibitionSelectionError = $state('');
+  const canonicalExpo=(v:any):any=>Array.isArray(v)?v.map(canonicalExpo):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonicalExpo(v[k])])):v;
+  const sameExpoIntent=(a:unknown,b:unknown)=>JSON.stringify(canonicalExpo(a))===JSON.stringify(canonicalExpo(b));
+  type ExpoAttempt={attemptId:string;uid:string;eventId:string;drawerId:string;requestId:string;fingerprint:string;status:'prepared'|'committed'|'cancelled';intent:Record<string,any>;invoiceNo?:string};
+  let expoAttempt=$state<ExpoAttempt|null>(null),expoRecovering=$state(false),expoRecoveryError=$state(''),expoMarkerEventId=$state(''),expoWorkingUid=$state('');
+  const expoPending=()=>expoAttempt?.status==='prepared'||!!expoMarkerEventId;
+  const expoPaymentKey=(uid:string)=>'wellwith-exhibition-payment-attempt-v1:'+uid;
+  const expoWorkingKey=(uid:string)=>'wellwith-exhibition-working-bill-v1:'+uid;
+  async function expoIntentDigest(v:unknown){const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(canonicalExpo(v))));return [...new Uint8Array(bytes)].map(n=>n.toString(16).padStart(2,'0')).join('');}
+  function expoIntent(){
+    return {eventId:activeExhibition?.id??'',drawerId:eventDrawerId,heldBillId:resumedExhibitionHeldId,requestedSaleDate:selectedSaleDate,amountPaise:Math.round(subtotal*100),paymentMode,paymentConfirmed,
+      bill:{customerName:customerName.trim(),customerMobile:customerMobile.trim(),alternateMobile:customerAlternateMobile.trim(),customerId:selectedCustomerId||'',walkInSale,saleDateReason:saleDateReason.trim(),creditDueDate,
+        cart:cart.map(row=>({productId:row.product.id,qty:row.qty,masterPrice:row.masterPrice,unitPrice:row.unitPrice,isFree:row.isFree===true,saleUnit:row.saleUnit})),
+        card:{provider:cardTerminalProvider,transaction:cardTerminalTxnRef,rrn:cardTerminalRrn,approval:cardTerminalApprovalCode,last4:cardTerminalLast4},splitTenders:splitTenders.map(t=>({method:t.method,amount:Number(t.amount),reference:t.reference??''}))}};
+  }
+  function restoreExpoBill(v:Record<string,any>){
+        const event=eventOptions.find(e=>e.id===v.eventId);if(!event)throw Error('Your original exhibition is not currently assigned. Ask management to reconcile it.');
+        const b=v.bill;
+        const restored:CartLine[]=b.cart.map((l:any)=>{const product=products.find(p=>p.id===l.productId);if(!product)throw Error('An original bill product changed. Ask management to reconcile payment.');return {...l,product};});
+        resetBillChoices();activeExhibition=event;channel='exhibition';channelChosen=true;cart=restored;customerName=b.customerName;customerMobile=b.customerMobile;customerAlternateMobile=b.alternateMobile;selectedCustomerId=b.customerId;walkInSale=b.walkInSale;selectedSaleDate=v.requestedSaleDate;saleDateReason=b.saleDateReason;creditDueDate=b.creditDueDate;paymentMode=v.paymentMode;paymentConfirmed=v.paymentConfirmed;splitTenders=b.splitTenders;cardTerminalProvider=b.card.provider;cardTerminalTxnRef=b.card.transaction;cardTerminalRrn=b.card.rrn;cardTerminalApprovalCode=b.card.approval;cardTerminalLast4=b.card.last4;resumedExhibitionHeldId=v.heldBillId??'';checkoutOpen=window.innerWidth>=768;mobileCartOpen=window.innerWidth<768;exhibitionSelectionError='';notice='Original bill restored. Do not collect payment again; complete this same payment record.';
+  }
+  async function recoverExhibitionAttempt(restore=false){
+    if(!functions||!auth?.currentUser||expoRecovering||!hasScopedEvents)return;
+    const uid=auth.currentUser.uid,epoch=actorEpoch;expoRecovering=true;expoRecoveryError='';
+    try{
+      const localKey=expoPaymentKey(uid),local=localStorage.getItem(localKey),marker=local?JSON.parse(local):null;const requestId=marker?.requestId;expoMarkerEventId=marker?.eventId??'';
+      let status=(await httpsCallable<{action:'status';requestId?:string},{status:'none'}|ExpoAttempt>(functions,'manageExhibitionPosAttempt')({action:'status'})).data;
+      if(status.status==='none'&&requestId)status=(await httpsCallable<{action:'status';requestId?:string},{status:'none'}|ExpoAttempt>(functions,'manageExhibitionPosAttempt')({action:'status',requestId})).data;
+      if(!sameActor(uid,epoch))return;
+      if(status.status==='none'){expoAttempt=null;if(requestId){expoRecoveryError='The previous request was not recorded. Retry the original bill only after checking the payment; do not collect again.';if(restore){const raw=sessionStorage.getItem(expoWorkingKey(uid));if(!raw)throw Error('Original local bill unavailable. Review payment with management before retrying.');const saved=JSON.parse(raw);if(saved.uid!==uid||await expoIntentDigest(saved.intent)!==marker.fingerprint)throw Error('Original bill differs from the pending payment.');restoreExpoBill(saved.intent);}}return;}if(status.status==='cancelled'){expoAttempt=null;expoMarkerEventId='';localStorage.removeItem(localKey);return;}
+      if(status.uid!==uid||!status.attemptId||!status.eventId||!status.fingerprint)throw Error('Original exhibition receipt not confirmed.');
+      expoAttempt=status;
+      if(status.status==='committed'){
+        const receipt=(await httpsCallable<{action:'acknowledge';attemptId:string},{status:string;invoiceNo:string}>(functions,'manageExhibitionPosAttempt')({action:'acknowledge',attemptId:status.attemptId})).data;
+        if(!sameActor(uid,epoch))return;if(receipt.status!=='committed'||!receipt.invoiceNo)throw Error('Original invoice not confirmed.');
+        if(cart.length&&channel==='exhibition'&&activeExhibition?.id===status.eventId){cart=[];clearCustomer();resetBillChoices();}
+        expoAttempt=null;expoMarkerEventId='';localStorage.removeItem(localKey);sessionStorage.removeItem(expoWorkingKey(uid));lastInvoice=receipt.invoiceNo;notice='Original exhibition invoice '+receipt.invoiceNo+' already recorded. Do not collect payment again.';sessionStorage.removeItem('wellwith-exhibition-held-claim-v1:'+uid);resumedExhibitionHeldId='';
+      }else if(restore){
+        restoreExpoBill(status.intent);
+      }else expoRecoveryError='A previous exhibition bill is awaiting confirmation. Recover this original bill before a new sale.';
+    }catch(e){if(sameActor(uid,epoch))expoRecoveryError=e instanceof Error?e.message:'Unable to verify exhibition receipt. Do not collect payment again.';}
+    finally{if(sameActor(uid,epoch))expoRecovering=false;}
+  }
+  async function prepareExpoAttempt(uid:string,epoch:number):Promise<ExpoAttempt>{
+    if(!functions||!sameActor(uid,epoch))throw Error('Checkout session changed.');
+    const v=expoIntent(),key=expoPaymentKey(uid),fingerprint=await expoIntentDigest(v);
+    let requestId=expoAttempt?.requestId;
+    if(!requestId){const raw=localStorage.getItem(key);if(raw){const saved=JSON.parse(raw);if(saved.uid!==uid||saved.eventId!==v.eventId||saved.fingerprint!==fingerprint)throw Error('Previous exhibition payment requires recovery.');requestId=saved.requestId;}else{requestId=crypto.randomUUID();sessionStorage.setItem(expoWorkingKey(uid),JSON.stringify({uid,intent:v}));localStorage.setItem(key,JSON.stringify({uid,requestId,eventId:v.eventId,fingerprint}));}}
+    if(typeof requestId!=='string'||!/^[a-f0-9-]{36}$/i.test(requestId))throw Error('Original payment request ID requires review.');expoMarkerEventId=v.eventId;
+    const r=(await httpsCallable<{action:'prepare';requestId:string;intent:Record<string,any>},ExpoAttempt>(functions,'manageExhibitionPosAttempt')({action:'prepare',requestId,intent:v})).data;
+    if(!sameActor(uid,epoch)||r.uid!==uid||r.eventId!==v.eventId||r.drawerId!==v.drawerId||r.requestId!==requestId||!sameExpoIntent(r.intent,v)||!r.attemptId||!r.fingerprint)throw Error('Original exhibition payment attempt could not be verified.');
+    expoAttempt=r;return r;
+  }
+
+  function restoreWorkingExpo(uid:string){
+    if(expoWorkingUid===uid)return;expoWorkingUid=uid;
+    try{const raw=sessionStorage.getItem(expoWorkingKey(uid));if(!raw||cart.length||localStorage.getItem(expoPaymentKey(uid)))return;const saved=JSON.parse(raw);if(saved.uid!==uid||!saved.intent?.bill?.cart?.length)return;restoreExpoBill(saved.intent);notice='Unfinished exhibition bill restored at the original event.';}catch(e){expoRecoveryError=e instanceof Error?e.message:'Unfinished bill requires review.';}
+  }
+  $effect(()=>{
+    const uid=auth?.currentUser?.uid??'';
+    if(!uid||expoWorkingUid!==uid||loading||!authorized||expoPending()||saving||offlineSyncRunnerActive)return;
+    try{if(scopeExhibition()&&cart.length)sessionStorage.setItem(expoWorkingKey(uid),JSON.stringify({uid,intent:expoIntent()}));else if(!resumedExhibitionHeldId)sessionStorage.removeItem(expoWorkingKey(uid));}catch{expoRecoveryError='Browser recovery storage unavailable. Keep the same bill open.';}
+  });
+  const scopeExhibition=()=>channel==='exhibition'&&activeExhibition?.stockScopeVersion===1;
+  function selectExhibition(id:string){
+    if(!authorized||saving||loading||cart.length||resumedExhibitionHeldId||expoPending()||editingExistingInvoice||heldPending()||resumingHeldBillId||offlineSyncRunnerActive)return;
+    const event=eventOptions.find(e=>e.id===id);
+    if(!event){exhibitionSelectionError='Select an authorized exhibition.';return;}
+    activeExhibition=event;eventDrawerId='';eventDrawerReady=false;exhibitionSelectionError='';paymentConfirmed=false;
+  }
   let editingExistingInvoice = $state(false);
   let invoiceEditSale = $state<Record<string, any> | null>(null);
   let invoiceEditExhibition = $state<ActiveExhibition | null>(null);
@@ -351,7 +424,9 @@
   }
 
   async function queueCurrentOrder() {
+    if(expoPending()){offlineQueueError='Recover your original exhibition payment first.';return;}
     if (offlineQueueSaving || !auth?.currentUser || !authorized || heldPending()) return;
+    if(channel==='exhibition'){offlineQueueError='Exhibition billing requires a connection. Keep this bill and reconnect before confirming payment.';return;}
     if(!channelChosen||!paymentChosen){offlineQueueError='Choose the sales channel and payment method first.';return;}
     if (hasPendingStoreCash()) { offlineQueueError = 'Reconcile the previous POS receipt before saving another order to the queue.'; return; }
     if (editingExistingInvoice || appliedCrmLeadId) {
@@ -366,7 +441,7 @@
       offlineQueueError = 'Check product quantities and prices before queueing.';
       return;
     }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedSaleDate) || selectedSaleDate < earliestBackdate || selectedSaleDate > (channel === 'exhibition' ? exhibitionOverstockEndDate : today)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedSaleDate) || selectedSaleDate < earliestBackdate || selectedSaleDate > today) {
       offlineQueueError = 'Select a valid sale date before queueing.';
       return;
     }
@@ -388,10 +463,6 @@
     }
     if (paymentMode === 'Credit' && !selectedCustomerId) {
       offlineQueueError = 'Credit orders must be linked to a saved customer before queueing.';
-      return;
-    }
-    if (channel === 'exhibition' && (!activeExhibition || exhibitionSelectionError)) {
-      offlineQueueError = exhibitionSelectionError || 'An active exhibition is required.';
       return;
     }
     offlineQueueSaving = true;
@@ -429,7 +500,7 @@
           cashAttestedOffline: paymentMode === 'Cash'
         },
         saleDateReason: saleDateReason.trim(),
-        exhibition: activeExhibition ? { ...activeExhibition } : null,
+        exhibition: null,
         queuedByName: auth.currentUser.displayName || ''
       };
       await enqueueOfflineOrder({ createdByUid: auth.currentUser.uid, channel, payload });
@@ -677,6 +748,7 @@
     appliedCrmCampaignId = incoming.campaignId || '';
     appliedCrmCampaignCode = incoming.campaignCode || '';
     appliedCrmCampaignName = incoming.campaignName || '';
+    if(incoming.source==='Exhibition'&&incoming.exhibitionId){const exact=eventOptions.find(e=>e.id===incoming.exhibitionId);if(!exact){error='The selected visitor belongs to a different or inactive exhibition.';onPrefillConsumed();return;}if(activeExhibition?.id!==exact.id){activeExhibition=exact;eventDrawerId='';eventDrawerReady=false;exhibitionSelectionError='';}}
     resetBillChoices();channel = incoming.source === 'Exhibition' ? 'exhibition' : 'online';
     cart = [];
     customerName = incoming.name;
@@ -1485,7 +1557,7 @@
   function availableFor(productId: string, stockChannel:Channel=channel) {
     let target:string|null;
     try{target=requiredPosWarehouse(warehouseMaster,stockChannel);}catch{return 0;}
-    const onHand = batches.filter(b => posWarehouseEligible(b,target,activeExhibition?.id)&&b.productId === productId && b.remainingQty > 0 && b.status !== 'expired' && (!b.expiryDate || b.expiryDate >= today))
+    const onHand = batches.filter(b => posWarehouseEligible(b,target,activeExhibition?.id,stockChannel==='exhibition'&&activeExhibition?.stockScopeVersion===1)&&b.productId === productId && b.remainingQty > 0 && b.status !== 'expired' && (!b.expiryDate || b.expiryDate >= today))
       .reduce((sum, b) => sum + b.remainingQty, 0);
     if (!editingExistingInvoice || !invoiceEditSale) return onHand;
     const original = Array.isArray(invoiceEditSale.items) ? invoiceEditSale.items as Array<Record<string, any>> : [];
@@ -1562,34 +1634,28 @@ authorized = true;
       // Canonical event source: exhibitionEvents. The legacy businessSettings
       // event remains a temporary fallback for backward compatibility only.
       const eventToday = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-      type EventRecord = { id: string; status?: string; startDate?: string; endDate?: string; eventName?: string; venue?: string; city?: string; state?: string; pincode?: string };
-      const configuredEvents: EventRecord[] = (exhibitionSnap?.docs ?? [])
-        .map(d => ({ id: d.id, ...d.data() } as EventRecord));
-      const currentEvents = configuredEvents.filter(event => event.status === 'active' && String(event.startDate ?? '') <= eventToday && String(event.endDate ?? '') >= eventToday);
-      exhibitionSelectionError = currentEvents.length > 1
-        ? 'More than one exhibition is active today. Ask management to close the incorrect event before exhibition billing.'
-        : '';
-      if (currentEvents.length === 1) {
-        const event = currentEvents[0];
-        activeExhibition = {
-          id: event.id,
-          name: String(event.eventName ?? ''), venue: String(event.venue ?? ''),
-          city: String(event.city ?? ''), state: String(event.state ?? ''),
-          pincode: String(event.pincode ?? ''), startDate: String(event.startDate ?? ''),
-          endDate: String(event.endDate ?? '')
-        };
-      } else if (currentEvents.length > 1) {
-        activeExhibition = null;
-      } else {
-        const legacy = cfg.activeExhibition;
-        const eventData = legacy && typeof legacy === 'object' ? legacy as Record<string, unknown> : null;
-        const eventStart = String(eventData?.startDate ?? '');
-        const eventEnd = String(eventData?.endDate ?? '');
-        // Once imported, the canonical event owns its lifecycle, even when closed.
-        const alreadyManaged = configuredEvents.some(event => sameLegacyExhibition(event, eventData));
-        activeExhibition = !alreadyManaged && eventData?.enabled === true && eventStart && eventEnd && eventToday >= eventStart && eventToday <= eventEnd
-          ? { name: String(eventData.name ?? ''), venue: String(eventData.venue ?? ''), city: String(eventData.city ?? ''), state: String(eventData.state ?? ''), pincode: String(eventData.pincode ?? ''), startDate: eventStart, endDate: eventEnd }
-          : null;
+      type EventRecord = EventContext & {eventName?:string;venue?:string;city?:string;state?:string;pincode?:string;stockScopeVersion?:number};
+      const configuredEvents: EventRecord[] = (exhibitionSnap?.docs ?? []).map(d => ({ id:d.id,...d.data() } as EventRecord));
+      hasScopedEvents=configuredEvents.some(e=>e.stockScopeVersion===1);if(hasScopedEvents)void refreshHeldBills();
+      const currentEvents=configuredEvents.filter(e=>isExhibitionLive(e,eventToday));
+      const asOption=(e:EventRecord):ActiveExhibition=>({id:e.id,name:String(e.eventName??''),venue:String(e.venue??''),city:String(e.city??''),state:String(e.state??''),pincode:String(e.pincode??''),startDate:e.startDate,endDate:e.endDate,...(e.stockScopeVersion===1?{stockScopeVersion:1}:{})});
+      // Single pre-migration event without an assignment stays legacy-compatible.
+      // Managed scoped events never use shared stock or unassigned staff.
+      const eligible=currentEvents.length===1&&currentEvents[0].staffUids===undefined&&currentEvents[0].stockScopeVersion!==1
+        ? currentEvents : currentEvents.filter(e=>resolveExhibitionForStaff([e],currentUid,currentRole,eventToday).eligibleIds.includes(e.id)&&e.stockScopeVersion===1);
+      eventOptions=eligible.map(asOption);
+      const pinned=!!activeExhibition?.id&&(cart.length>0||!!resumingHeldBillId||!!offlineSyncQueueId);
+      const selected=eventOptions.find(e=>e.id===activeExhibition?.id);
+      if(pinned&&!selected){exhibitionSelectionError='The original exhibition is no longer authorized or active. Keep this bill for review; do not move it to another event.';eventDrawerId='';eventDrawerReady=false;}
+      else if(selected){activeExhibition=selected;exhibitionSelectionError='';}
+      else if(eventOptions.length===1){activeExhibition=eventOptions[0];exhibitionSelectionError='';eventDrawerId='';eventDrawerReady=false;}
+      else if(currentEvents.length){activeExhibition=null;eventDrawerId='';eventDrawerReady=false;exhibitionSelectionError=eventOptions.length?'Select your exhibition before adding products.':currentEvents.length>1&&currentEvents.every(e=>e.stockScopeVersion!==1)?'More than one exhibition is active today. Ask management to close the incorrect event before exhibition billing.':'No active exhibition is assigned to you.';}
+      else {
+        const legacy=cfg.activeExhibition, eventData=legacy&&typeof legacy==='object'?legacy as Record<string,unknown>:null;
+        const eventStart=String(eventData?.startDate??''),eventEnd=String(eventData?.endDate??'');
+        const alreadyManaged=configuredEvents.some(event=>sameLegacyExhibition(event as unknown as Record<string,unknown>,eventData));
+        activeExhibition=!alreadyManaged&&eventData?.enabled===true&&eventStart&&eventEnd&&eventToday>=eventStart&&eventToday<=eventEnd?{name:String(eventData.name??''),venue:String(eventData.venue??''),city:String(eventData.city??''),state:String(eventData.state??''),pincode:String(eventData.pincode??''),startDate:eventStart,endDate:eventEnd}:null;
+        exhibitionSelectionError='';eventDrawerId='';eventDrawerReady=false;
       }
       products = productSnap.docs.map(d => {
         const v = d.data();
@@ -1623,6 +1689,7 @@ authorized = true;
           email:String(v.email ?? ''), customerType:String(v.customerType ?? 'online'), source:String(v.source ?? ''), interest:String(v.interest ?? ''),
           address:String(v.address ?? ''), city:String(v.city ?? ''), state:String(v.state ?? ''), pincode:String(v.pincode ?? ''), postOffice:String(v.postOffice ?? ''), stage:String(v.stage ?? 'new') };
       }).filter(l => isOpenCrmStage(l.stage) && (!isTelecaller || l.assignedToUid === currentUid));
+      if(hasScopedEvents&&!expoAttempt){restoreWorkingExpo(currentUid);void recoverExhibitionAttempt();try{const claim=JSON.parse(sessionStorage.getItem('wellwith-exhibition-held-claim-v1:'+currentUid)??'null');if(claim?.heldBillId&&claim.eventId&&!cart.length&&!localStorage.getItem('wellwith-exhibition-payment-attempt-v1:'+currentUid))void resumeHeldBill({id:claim.heldBillId,eventId:claim.eventId,channel:'exhibition'} as HeldBill);}catch{error='Previous exhibition held bill requires recovery.';}}
 
     } catch (e) {
       if(current())error=e instanceof Error?e.message:'Unable to load POS data.';
@@ -1633,17 +1700,18 @@ authorized = true;
     if (!db || !authorized) return;
     const uid=auth?.currentUser?.uid,epoch=actorEpoch;
     try {
-      const snap = await getDocs(query(collection(db, 'posHeldBills'), where('status', '==', 'held')));
-      if(!sameActor(uid,epoch))return;heldBills = snap.docs.map(d => ({ id: d.id, ...d.data() } as HeldBill)).sort((a,b) => (a.createdAt?.toMillis?.() ?? 0) - (b.createdAt?.toMillis?.() ?? 0));
+      if(hasScopedEvents&&functions){const result=(await httpsCallable<{action:'listForStaff'},{bills:HeldBill[]}>(functions,'saveHeldPosBill')({action:'listForStaff'})).data;if(!sameActor(uid,epoch))return;if(!Array.isArray(result.bills))throw Error('Held list was not confirmed.');heldBills=result.bills.sort((a,b)=>(a.createdAtMs??0)-(b.createdAtMs??0));}
+      else {const snap = await getDocs(query(collection(db, 'posHeldBills'), where('status', '==', 'held')));
+      if(!sameActor(uid,epoch))return;heldBills = snap.docs.map(d => ({ id: d.id, ...d.data() } as HeldBill)).sort((a,b) => (a.createdAt?.toMillis?.() ?? 0) - (b.createdAt?.toMillis?.() ?? 0));}
     } catch (e) {if(sameActor(uid,epoch))error=e instanceof Error?e.message:'Unable to load held bills.';}
   }
-  type HeldDraft={channel:Channel;customerName:string;customerMobile:string;customerId:string;walkInSale:boolean;shippingAddress:string;shippingCity:string;shippingState:string;shippingPincode:string;shippingPostOffice:string;cart:NonNullable<HeldBill['cart']>};
+  type HeldDraft={channel:Channel;eventId?:string;priorHeldId?:string;customerName:string;customerMobile:string;customerId:string;walkInSale:boolean;shippingAddress:string;shippingCity:string;shippingState:string;shippingPincode:string;shippingPostOffice:string;cart:NonNullable<HeldBill['cart']>};
   type HeldRequest={requestId:string;bill:HeldDraft};
   let pendingHeld=$state<{uid:string;payload:HeldRequest}|null>(null);
   let heldRecoveryBlocked=$state(false);
   const heldKey=(uid:string)=>'wellwith-pos-held-v1:'+uid;
   const heldPending=()=>!!pendingHeld||heldRecoveryBlocked||holdingBill;
-  function heldSnapshot():HeldDraft{return {channel,customerName:customerName.trim(),customerMobile:customerMobile.trim(),customerId:selectedCustomerId||'',walkInSale,shippingAddress,shippingCity,shippingState,shippingPincode,shippingPostOffice,cart:cart.map(row=>({productId:row.product.id,qty:row.qty,masterPrice:row.masterPrice,unitPrice:row.unitPrice,isFree:row.isFree===true,saleUnit:row.saleUnit}))};}
+  function heldSnapshot():HeldDraft{return {channel,...(scopeExhibition()&&activeExhibition?.id?{eventId:activeExhibition.id,...(resumedExhibitionHeldId?{priorHeldId:resumedExhibitionHeldId}:{})}:{}),customerName:customerName.trim(),customerMobile:customerMobile.trim(),customerId:selectedCustomerId||'',walkInSale,shippingAddress,shippingCity,shippingState,shippingPincode,shippingPostOffice,cart:cart.map(row=>({productId:row.product.id,qty:row.qty,masterPrice:row.masterPrice,unitPrice:row.unitPrice,isFree:row.isFree===true,saleUnit:row.saleUnit}))};}
   function restoreHeld(uid:string){
     pendingHeld=null;heldRecoveryBlocked=false;
     try{const raw=sessionStorage.getItem(heldKey(uid));if(!raw)return;const p=JSON.parse(raw) as {uid:string;payload:HeldRequest};
@@ -1652,6 +1720,7 @@ authorized = true;
     }catch{heldRecoveryBlocked=true;}
   }
   async function holdCurrentBill(){
+    if(expoPending()){error='Recover your original exhibition payment before holding a bill.';return;}
     if(!channelChosen||!functions||!auth?.currentUser||!authorized||!cart.length||editingExistingInvoice||heldPending()||saving||offlineSyncRunnerActive||resumingHeldBillId)return;
     if(hasPendingStoreCash()){error='Reconcile the previous POS receipt before holding this bill.';return;}
     const uid=auth.currentUser.uid,p={uid,payload:{requestId:crypto.randomUUID(),bill:heldSnapshot()}};
@@ -1669,6 +1738,7 @@ authorized = true;
       sessionStorage.removeItem(heldKey(p.uid));if(auth?.currentUser?.uid!==p.uid)return;
       pendingHeld=null;
       const same=!editingExistingInvoice&&JSON.stringify(heldSnapshot())===JSON.stringify(p.payload.bill);
+      if(p.payload.bill.priorHeldId){sessionStorage.removeItem('wellwith-exhibition-held-claim-v1:'+p.uid);resumedExhibitionHeldId='';}
       if(same){cart=[];customerName='';customerMobile='';customerAlternateMobile='';customerSearch='';selectedCustomerId='';selectedCrmLeadId='';walkInSale=false;shippingAddress='';shippingCity='';shippingState='';shippingPincode='';shippingPostOffice='';mobileCartOpen=false;resetBillChoices();}
       await refreshHeldBills();
       notice=result.data.available?'Bill held. No invoice number used and no stock deducted.':'Previous bill was held but is no longer in the held list. Check with the team before recreating it.';
@@ -1686,10 +1756,23 @@ authorized = true;
     if (cart.length) { error = 'Hold or clear the current bill before resuming another bill.'; return; }
     const uid=auth.currentUser.uid,epoch=actorEpoch;resumingHeldBillId=held.id;error='';
     try {
-      const snap = await getDoc(doc(db, 'posHeldBills', held.id));
-      if(!sameActor(uid,epoch))return;
-      if (!snap.exists() || snap.data().status !== 'held') throw new Error('This held bill is no longer available. Refresh the list.');
-      const data = snap.data();
+      let data:Record<string,any>;
+      if(held.eventId){
+        if(!functions||connectivityState!=='online')throw Error('Reconnect to resume this exhibition bill.');
+        const event=eventOptions.find(e=>e.id===held.eventId);if(!event)throw Error('Original exhibition is no longer assigned or active.');
+        const key='wellwith-exhibition-held-claim-v1:'+uid;
+        const stored=sessionStorage.getItem(key);let claim:{action:'claimExhibition';eventId:string;heldBillId:string;requestId:string};
+        if(stored){claim=JSON.parse(stored);if(claim.heldBillId!==held.id||claim.eventId!==held.eventId)throw Error('Recover the previously claimed exhibition bill first.');}
+        else{claim={action:'claimExhibition',eventId:held.eventId,heldBillId:held.id,requestId:crypto.randomUUID()};sessionStorage.setItem(key,JSON.stringify(claim));}
+        const result=(await httpsCallable<typeof claim,{heldBillId:string;eventId:string;draft:Record<string,any>}>(functions,'saveHeldPosBill')(claim)).data;
+        if(!sameActor(uid,epoch))return;
+        if(result.heldBillId!==held.id||result.eventId!==held.eventId||result.draft?.eventId!==held.eventId)throw Error('Held bill claim not confirmed.');
+        data=result.draft;activeExhibition=event;eventDrawerId='';eventDrawerReady=false;exhibitionSelectionError='';
+      }else{
+        const snap=await getDoc(doc(db,'posHeldBills',held.id));if(!sameActor(uid,epoch))return;
+        if(!snap.exists()||snap.data().status!=='held')throw Error('This held bill is no longer available. Refresh the list.');
+        data=snap.data();if(data.channel==='exhibition'&&hasScopedEvents)throw Error('This older held exhibition bill has no event ID. Ask management to review it before billing.');
+      }
       const restored: CartLine[] = (Array.isArray(data.cart) ? data.cart : []).map((line: any) => {
         const product = products.find(p => p.id === String(line.productId));
         if (!product || product.status !== 'active') throw new Error('A product in this bill is no longer active.');
@@ -1701,14 +1784,14 @@ authorized = true;
       });
       if (!restored.length) throw new Error('This held bill contains no products.');
       if(!['store','online','b2b','exhibition'].includes(String(data.channel)))throw new Error('The held bill has no recognised sales channel. Review before resuming.');
-      for (const row of restored) if (row.qty * stockFactor(row) > availableFor(row.product.id,data.channel as Channel) + 0.0000001) throw new Error('Insufficient current stock for ' + row.product.name + '. Refresh inventory before resuming.');
+      for (const row of restored) if (!held.eventId&&row.qty * stockFactor(row) > availableFor(row.product.id,data.channel as Channel) + 0.0000001) throw new Error('Insufficient current stock for ' + row.product.name + '. Refresh inventory before resuming.');
       resetBillChoices();channel=data.channel;channelChosen=true;void refreshNextInvoicePreview();cart = restored; customerName = String(data.customerName ?? ''); customerMobile = String(data.customerMobile ?? ''); selectedCustomerId = String(data.customerId ?? ''); selectedCrmLeadId = ''; walkInSale = data.walkInSale === true; shippingAddress = String(data.shippingAddress ?? ''); shippingCity = String(data.shippingCity ?? ''); shippingState = String(data.shippingState ?? ''); shippingPincode = String(data.shippingPincode ?? ''); shippingPostOffice = String(data.shippingPostOffice ?? '');
-      await deleteDoc(doc(db, 'posHeldBills', held.id));if(!sameActor(uid,epoch))return;heldBills = heldBills.filter(item => item.id !== held.id); notice = 'Bill resumed. Review customer details and prices before checkout.';
+      if(!held.eventId)await deleteDoc(doc(db, 'posHeldBills', held.id));else resumedExhibitionHeldId=held.id;if(!sameActor(uid,epoch))return;heldBills = heldBills.filter(item => item.id !== held.id); notice = 'Bill resumed. Review customer details and prices before checkout.';
     } catch (e) {if(sameActor(uid,epoch))error=e instanceof Error?e.message:'Unable to resume held bill.';} finally { resumingHeldBillId = ''; }
   }
   // Discard remains a shared POS draft action. Its own recovery marker contains
   // only opaque draft ID, reviewed version and request ID, never customer/cart.
-  type HeldDiscardRequest={action:'discard';heldBillId:string;version:string;requestId:string};
+  type HeldDiscardRequest={action:'discard';heldBillId:string;eventId?:string;version:string;requestId:string};
   type PendingHeldDiscard={uid:string;payload:HeldDiscardRequest};
   let pendingHeldDiscard=$state<PendingHeldDiscard|null>(null),heldDiscardBusy=$state(false),heldDiscardBlocked=$state(false),heldDiscardError=$state('');
   let heldDiscardEpoch=0;
@@ -1721,7 +1804,7 @@ authorized = true;
     if(!uid)return;
     try{const raw=sessionStorage.getItem(heldDiscardKey(uid));if(!raw)return;
       const p=JSON.parse(raw) as PendingHeldDiscard;
-      if(!p||Object.keys(p).sort().join(',')!=='payload,uid'||p.uid!==uid||!p.payload||Object.keys(p.payload).sort().join(',')!=='action,heldBillId,requestId,version'||p.payload.action!=='discard'||!heldDiscardId(p.payload.heldBillId)||!heldDiscardVersion(p.payload.version)||typeof p.payload.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(p.payload.requestId))throw new Error('Invalid discard recovery marker.');
+      if(!p||Object.keys(p).sort().join(',')!=='payload,uid'||p.uid!==uid||!p.payload||!['action,heldBillId,requestId,version','action,eventId,heldBillId,requestId,version'].includes(Object.keys(p.payload).sort().join(','))||p.payload.action!=='discard'||!heldDiscardId(p.payload.heldBillId)||!heldDiscardVersion(p.payload.version)||typeof p.payload.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(p.payload.requestId))throw new Error('Invalid discard recovery marker.');
       pendingHeldDiscard=p;
     }catch{heldDiscardBlocked=true;}
   }
@@ -1748,8 +1831,7 @@ authorized = true;
       // commit (the backend checks its receipt first). No automatic re-review.
       if(['functions/not-found','functions/failed-precondition'].includes(code??'')){
         try{clearHeldDiscard(p);heldDiscardError='Held bill changed or is no longer available. Refresh and review before discarding.';
-          if(db){const snap=await getDocsFromServer(query(collection(db,'posHeldBills'),where('status','==','held')));
-            if(discardSession(p.uid,epoch))heldBills=snap.docs.map(d=>({id:d.id,...d.data()} as HeldBill)).sort((a,b)=>(a.createdAt?.toMillis?.()??0)-(b.createdAt?.toMillis?.()??0));}
+          await refreshHeldBills();
         }
         catch{heldDiscardError='Unable to clear discard recovery. Retry the same request.';}
       }else heldDiscardError='Discard outcome not confirmed. Retry the same saved request.';
@@ -1760,12 +1842,12 @@ authorized = true;
     const uid=auth!.currentUser!.uid,epoch=heldDiscardEpoch;
     heldDiscardBusy=true;heldDiscardError='';
     try{
-      const reviewed=(await httpsCallable<{action:'reviewDiscard';heldBillId:string},{heldBillId:string;version:string}>(functions,'saveHeldPosBill')({action:'reviewDiscard',heldBillId:held.id})).data;
+      const reviewed=(await httpsCallable<{action:'reviewDiscard';heldBillId:string;eventId?:string},{heldBillId:string;version:string}>(functions,'saveHeldPosBill')({action:'reviewDiscard',heldBillId:held.id,...(held.eventId?{eventId:held.eventId}:{})})).data;
       if(!discardSession(uid,epoch)||!canSubmitHeldDiscard())return;
       if(reviewed?.heldBillId!==held.id||!heldDiscardVersion(reviewed.version))throw new Error('Held bill review was unavailable.');
       if(!confirm('Discard this held bill? No invoice or stock movement will be created.'))return;
       if(!discardSession(uid,epoch)||!canSubmitHeldDiscard())return;
-      const p:PendingHeldDiscard={uid,payload:{action:'discard',heldBillId:held.id,version:reviewed.version,requestId:crypto.randomUUID()}};
+      const p:PendingHeldDiscard={uid,payload:{action:'discard',heldBillId:held.id,version:reviewed.version,requestId:crypto.randomUUID(),...(held.eventId?{eventId:held.eventId}:{})}};
       try{sessionStorage.setItem(heldDiscardKey(uid),JSON.stringify(p));}
       catch{heldDiscardBlocked=true;heldDiscardError='Discard not sent: recovery storage is unavailable.';return;}
       pendingHeldDiscard=p;
@@ -2082,6 +2164,7 @@ authorized = true;
   }
 
   function changeChannel(next: Channel) {
+    if(expoPending()||resumedExhibitionHeldId){error='Complete or hold the original exhibition bill before switching channels.';return;}
     if(!authorized||loading||saving||offlineSyncRunnerActive||invoiceEditSaving||resumingHeldBillId||quickCustomerBusy)return;
     if(isTelecaller&&appliedCrmLeadId&&next!=='online'){error='Select a Customer Master customer for Store or Exhibition billing. Assigned CRM opportunities remain Online.';return;}
     if (next === 'exhibition' && exhibitionSelectionError && !invoiceEditExhibition) { error = exhibitionSelectionError; return; }
@@ -2306,6 +2389,8 @@ authorized = true;
         if (!scopedIntent || !pending || pending.fingerprint!==await checkoutFingerprint(scopedIntent)) { await reconcileStoreCashReceipt(); return; }
       } catch(e) { error=e instanceof Error?e.message:'Previous checkout must be reconciled.';return; }
     }
+    if(expoPending()&&(!scopeExhibition()||(expoAttempt?.eventId??expoMarkerEventId)!==activeExhibition?.id)){error='Recover your original exhibition payment before another bill.';return;}
+    if(expoRecovering){error='Checking original exhibition payment. Please wait.';return;}
     if(!channelChosen||!paymentChosen){error='Choose the sales channel and payment method first.';return;}
     if(isTelecaller&&appliedCrmLeadId&&channel!=='online'){error='Assigned CRM opportunities remain Online.';return;}
     if (appliedCrmLeadId) {
@@ -2347,6 +2432,8 @@ authorized = true;
     if (paymentMode === 'Credit' && (!creditDueDate || creditDueDate < today)) { error = 'Select a valid credit due date.'; return; }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedSaleDate) || selectedSaleDate < earliestBackdate || selectedSaleDate > (channel === 'exhibition' ? exhibitionOverstockEndDate : today)) { error = `Sale date must be between ${earliestBackdate} and ${today}.`; return; }
     if (channel === 'exhibition') {
+      if(!offlineSyncQueueId&&(connectivityState!=='online'||!navigator.onLine)){error='Exhibition billing requires an online connection. Reconnect before confirming.';return;}
+      if(scopeExhibition()&&(!eventDrawerReady||!eventDrawerId)){error='Open your exhibition cash drawer before completing a bill.';return;}
       if (exhibitionSelectionError) { error = exhibitionSelectionError; return; }
       if (!activeExhibition) { error = 'No active exhibition is configured. Ask management to create and activate an event in Exhibition Desk.'; return; }
       // Anonymous walk-in exhibition sales are valid; CRM follow-up is only for identified customers.
@@ -2383,7 +2470,10 @@ authorized = true;
       // CRM-originated checkouts use a deterministic sale document ID. This is the
       // idempotency boundary: concurrent tabs and retries for the same lead cannot
       // create two invoices or deduct stock twice. Non-CRM walk-in sales retain auto IDs.
-      const saleRef = offlineSyncQueueId
+      const eventAttempt=scopeExhibition()?await prepareExpoAttempt(billingUid,billingActorEpoch):null;
+      if(eventAttempt?.status==='committed'){await recoverExhibitionAttempt();return;}
+      if(eventAttempt&&eventAttempt.status!=='prepared')throw Error('This payment attempt is no longer available.');
+      const saleRef = eventAttempt?doc(db,'sales',eventAttempt.attemptId):offlineSyncQueueId
         ? doc(db, 'sales', getOfflineSaleDocumentId(offlineSyncQueueId))
         : appliedCrmLeadId
           ? doc(db, 'sales', `crm_${appliedCrmLeadId}`)
@@ -2452,6 +2542,7 @@ authorized = true;
         // Idempotency check must precede invoice allocation and every stock read/write.
         // If the previous commit succeeded but its response was lost, return its invoice
         // without consuming another sequence number or deducting stock a second time.
+        if(eventAttempt){const [receipt,priorSale]=await Promise.all([tx.get(doc(db!,'exhibitionPosAttempts',eventAttempt.attemptId)),tx.get(saleRef)]);if(priorSale.exists()){if(receipt.get('status')!=='committed'||receipt.get('invoiceNo')!==priorSale.get('invoiceNo')||receipt.get('fingerprint')!==eventAttempt.fingerprint)throw Error('Existing exhibition invoice needs review.');invoiceNo=String(priorSale.get('invoiceNo'));return;}if(receipt.get('status')!=='prepared'||receipt.get('uid')!==billingUid||receipt.get('fingerprint')!==eventAttempt.fingerprint)throw Error('Original payment attempt changed.');}
         if (offlineSyncQueueId) {
           const priorQueuedSale = await tx.get(saleRef);
           if (priorQueuedSale.exists()) {
@@ -2474,6 +2565,16 @@ authorized = true;
           const managed = await getDocsFromServer(query(collection(db!, 'exhibitionEvents'), where('startDate', '==', selected.startDate)));
           if (managed.docs.some(d => sameLegacyExhibition(d.data(), selected)))
             throw new Error('This exhibition is now managed in the Exhibition workspace. Refresh POS before billing.');
+        }
+        if(channel==='exhibition'&&activeExhibition?.id){
+          const eid=activeExhibition.id,ev=(await tx.get(doc(db!,'exhibitionEvents',eid))).data() as (EventContext&{stockScopeVersion?:number;eventName?:string;venue?:string;city?:string;state?:string})|undefined;
+          const indiaToday=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});
+          if(!ev||!isExhibitionLive({...ev,id:eid},indiaToday)||selectedSaleDate<ev.startDate||selectedSaleDate>ev.endDate||ev.eventName!==activeExhibition.name||ev.venue!==activeExhibition.venue||ev.city!==activeExhibition.city||ev.state!==activeExhibition.state)throw Error('Exhibition changed or closed. Review this original bill before retrying.');
+          if(ev.stockScopeVersion===1){
+            if(!scopeExhibition()||!resolveExhibitionForStaff([{...ev,id:eid}],billingUid,currentRole,indiaToday,eid).eligibleIds.includes(eid))throw Error('You are not assigned to this exhibition. Keep the original bill for review.');
+            const ctrl=(await tx.get(doc(db!,'exhibitionCashierControls',eid))).data(),shift=(await tx.get(doc(db!,'cashierShifts',eventDrawerId))).data();
+            if(!eventDrawerId||ctrl?.activeShiftId!==eventDrawerId||ctrl?.status!=='open'||shift?.status!=='open'||shift?.eventId!==eid||shift?.cashierUid!==billingUid)throw Error('Your exhibition drawer changed. Refresh before billing.');
+          }
         }
         // Allocate the invoice number inside the same transaction as the sale.
         // Concurrent checkouts contend on this per-channel, per-financial-year counter.
@@ -2528,7 +2629,7 @@ authorized = true;
               ref: snapshot.ref,
               data: snapshot.data() as Record<string, unknown>
             }))
-            .filter(b => posWarehouseEligible(b.data,target,activeExhibition?.id)&&Number(b.data.remainingQty ?? 0) > 0 && String(b.data.status ?? 'active') !== 'expired' && (!String(b.data.expiryDate ?? '') || String(b.data.expiryDate) >= today))
+            .filter(b => posWarehouseEligible(b.data,target,activeExhibition?.id,scopeExhibition())&&Number(b.data.remainingQty ?? 0) > 0 && String(b.data.status ?? 'active') !== 'expired' && (!String(b.data.expiryDate ?? '') || String(b.data.expiryDate) >= today))
             .sort((a,b) => String(a.data.expiryDate || '9999-12-31').localeCompare(String(b.data.expiryDate || '9999-12-31')) || String(a.data.receivedDate || '').localeCompare(String(b.data.receivedDate || '')));
           candidatesByProduct.set(row.product.id, eligible);
         }
@@ -2623,6 +2724,7 @@ authorized = true;
           billingStep = `recording the stock movement for ${allocation.row.product.name}`;
           tx.set(allocation.movementRef, {
             type: 'sales_out', channel, batchId: allocation.batch.id,
+            ...(scopeExhibition()?{exhibitionId:activeExhibition!.id,warehouseId:'exhibition',warehouseType:'exhibition'}:{}),
             productId: allocation.row.product.id, productName: allocation.row.product.name,
             sku: allocation.row.product.sku, batchNo: String(allocation.batch.data.batchNo ?? ''),
             quantity: current - next, movementDate: selectedSaleDate, referenceNo: invoiceNo, sourceType:'pos_sale', sourceId:saleRef.id, sourceDocumentNo:invoiceNo,
@@ -2692,6 +2794,7 @@ authorized = true;
         tx.set(saleRef, {
           invoiceNo, invoiceSequenceId: sequenceId, invoiceSequenceNumber: nextSequenceNumber,
           channel, transactionChannel: channel, status: 'completed', paymentMode,
+          ...(eventAttempt?{cashierShiftId:eventDrawerId,exhibitionScopeVersion:1,exhibitionAttemptId:eventAttempt.attemptId,exhibitionAttemptFingerprint:eventAttempt.fingerprint,...(resumedExhibitionHeldId?{exhibitionHeldBillId:resumedExhibitionHeldId}:{})}:{}),
           ...(isExhibitionOverstockBilling() ? { stockOverride: { type: 'exhibition_overstock', date: selectedSaleDate, expiresOn: exhibitionOverstockEndDate, enabled: true, note: 'Temporary exhibition billing override through the end of the next business date; unallocated quantity requires fulfilment.' }, stockFulfilmentStatus: exhibitionStockShortages.size > 0 ? 'shortage_pending' : 'stock_fulfilled', stockShortageLines: [...exhibitionStockShortages.entries()].map(([productId, quantity]) => ({ productId, quantity })) } : {}),
           ...(offlineSyncQueueId ? { offlineQueueId: offlineSyncQueueId, offlineQueuedByUid, offlineQueuedByName } : {}),
           ...(paymentMode === 'Split' ? { paymentBreakdown: splitTenders.map(t => ({ method: t.method, amount: Math.round(Number(t.amount) * 100) / 100, ...(t.reference.trim() ? { reference: t.reference.trim() } : {}) })) } : {}),
@@ -2741,10 +2844,12 @@ authorized = true;
           ...(selectedSaleDate < today ? { saleDateBackdated: true, ...(saleDateReason.trim() ? { saleDateReason: saleDateReason.trim() } : {}), saleDateChangedAt: serverTimestamp(), saleDateChangedBy: auth!.currentUser!.uid } : { saleDateBackdated: false }),
           createdAt: serverTimestamp(), createdBy: auth!.currentUser!.uid
         });
+        if(eventAttempt){tx.update(doc(db!,'exhibitionPosAttempts',eventAttempt.attemptId),{status:'committed',saleId:saleRef.id,invoiceNo,committedAt:serverTimestamp()});if(resumedExhibitionHeldId)tx.update(doc(db!,'exhibitionHeldBills',resumedExhibitionHeldId),{status:'completed',saleId:saleRef.id,invoiceNo,completedAt:serverTimestamp()});}
       });
 
       if(!sameActor(billingUid,billingActorEpoch))return;
       billingStep = 'refreshing POS after the sale';
+      if(eventAttempt&&functions){const ack=(await httpsCallable<{action:'acknowledge';attemptId:string},{status:string;invoiceNo:string}>(functions,'manageExhibitionPosAttempt')({action:'acknowledge',attemptId:eventAttempt.attemptId})).data;if(ack.status!=='committed'||ack.invoiceNo!==invoiceNo)throw Error('Invoice committed but recovery acknowledgement not confirmed.');localStorage.removeItem(expoPaymentKey(billingUid));sessionStorage.removeItem(expoWorkingKey(billingUid));sessionStorage.removeItem('wellwith-exhibition-held-claim-v1:'+billingUid);resumedExhibitionHeldId='';expoAttempt=null;expoMarkerEventId='';}
       lastInvoice = invoiceNo;
       await refreshNextInvoicePreview();
       if(!sameActor(billingUid,billingActorEpoch))return;
@@ -2775,7 +2880,7 @@ authorized = true;
 
   void refreshOfflineOrderQueue();
   let billActorUid:string|undefined,actorInitialized=false;
-  if (auth) observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(!actorInitialized||billActorUid!==uid){if(actorInitialized){blockedPrefill=prefill;blockedInvoiceEdit=invoiceEdit;}actorInitialized=true;++actorEpoch;++loadEpoch;billActorUid=uid;authorized=false;currentRole='';isTelecaller=false;resetBillChoices();cart=[];clearCustomer();checkoutOpen=false;mobileCartOpen=false;editingExistingInvoice=false;invoiceEditSale=null;invoiceEditExhibition=null;invoiceEditReason='';invoiceEditError='';invoiceEditCustomerAddress='';invoiceEditCustomerState='';invoiceEditCustomerStateCode='';invoiceEditCustomerGstin='';showCustomerDetails=false;queryText='';customers=[];crmLeads=[];heldBills=[];products=[];batches=[];activeExhibition=null;lastInvoice='';notice='';}if(uid)restoreHeld(uid);else{pendingHeld=null;heldRecoveryBlocked=false;}restoreHeldDiscard(uid);refreshInvoicePermissionRecovery();void loadData().then(() => { void syncQueuedOfflineOrders(); }); void refreshOfflineOrderQueue(); });
+  if (auth) observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(!actorInitialized||billActorUid!==uid){if(actorInitialized){blockedPrefill=prefill;blockedInvoiceEdit=invoiceEdit;}actorInitialized=true;++actorEpoch;++loadEpoch;billActorUid=uid;authorized=false;currentRole='';isTelecaller=false;resetBillChoices();cart=[];clearCustomer();checkoutOpen=false;mobileCartOpen=false;editingExistingInvoice=false;invoiceEditSale=null;invoiceEditExhibition=null;invoiceEditReason='';invoiceEditError='';invoiceEditCustomerAddress='';invoiceEditCustomerState='';invoiceEditCustomerStateCode='';invoiceEditCustomerGstin='';showCustomerDetails=false;queryText='';customers=[];crmLeads=[];heldBills=[];products=[];batches=[];activeExhibition=null;eventOptions=[];hasScopedEvents=false;resumedExhibitionHeldId='';expoAttempt=null;expoMarkerEventId='';expoWorkingUid='';expoRecoveryError='';eventDrawerId='';eventDrawerReady=false;lastInvoice='';notice='';}if(uid)restoreHeld(uid);else{pendingHeld=null;heldRecoveryBlocked=false;}restoreHeldDiscard(uid);refreshInvoicePermissionRecovery();void loadData().then(() => { void syncQueuedOfflineOrders(); }); void refreshOfflineOrderQueue(); });
   else { loading = false; error = 'Firebase Authentication is not configured.'; }
   const handleOfflineResume = () => { if (document.visibilityState === 'visible') { hasPendingStoreCash(); void syncQueuedOfflineOrders(); } };
   const handleStoreCashStorage = () => { hasPendingStoreCash(); };
@@ -2803,6 +2908,7 @@ authorized = true;
 {#if invoicePermissionRetry}<div class="pos-message warning"><strong>WhatsApp invoice permission needs confirmation.</strong> Billing is already recorded. <button type="button" disabled={invoicePermissionRetryBusy||connectivityState!=='online'} onclick={()=>void retryInvoicePermission()}>{invoicePermissionRetryBusy?'Checking…':'Retry permission only'}</button></div>{/if}
 {#if invoicePermissionNotice}<div class="pos-message success" role="status">{invoicePermissionNotice}</div>{/if}
 {#if error}<div class="pos-message error">{error}</div>{/if}
+{#if (expoRecoveryError||expoPending())&&!mobileCartOpen&&!checkoutOpen}<div class="pos-message warning"><strong>Exhibition payment recovery</strong><p>{expoRecoveryError||'Complete the original bill only. Do not collect payment again.'}</p><button class="secondary" onclick={()=>recoverExhibitionAttempt(true)} disabled={expoRecovering||saving}>Recover original bill</button></div>{/if}
 {#if offlineQueueError}<div class="pos-message error">{offlineQueueError}</div>{/if}
 {#if pendingOfflineOrders.length > 0}<div class="pos-message offline-prepared-note"><strong>Offline order queue · {pendingOfflineOrders.length} waiting</strong>{#each pendingOfflineOrders as order (order.id)}<div>{order.channel.toUpperCase()} · {new Date(order.createdAt).toLocaleString('en-IN')} · {order.status === 'blocked' ? 'Needs review: ' + order.lastError : order.status === 'syncing' ? 'Syncing…' : 'Waiting to sync'}</div>{/each}</div>{/if}
 {#if notice}<div class="pos-message success">{notice}</div>{/if}
@@ -2814,6 +2920,7 @@ authorized = true;
 <div class="pos-channel-bar panel">
   <div class="channel-field"><span class="compact-channel-label">{channelChosen?'Channel':'Choose sales channel *'}</span>
     <div class="channel-switch" role="group" aria-label="Sales channel">
+      {#if eventOptions.length>1&&!channelChosen&&!cart.length}<label class="event-switch">Select exhibition<select aria-label="Choose exhibition" value={activeExhibition?.id??''} onchange={e=>selectExhibition(e.currentTarget.value)}><option value="">Choose event</option>{#each eventOptions as event}<option value={event.id}>{event.name} · {event.city}</option>{/each}</select></label>{/if}
       <button type="button" class:active={channelChosen&&channel==='store'} aria-pressed={channelChosen&&channel==='store'} disabled={!authorized||loading||saving||offlineSyncRunnerActive||invoiceEditSaving||!!resumingHeldBillId||quickCustomerBusy} onclick={() => changeChannel('store')}>▣ <span>Store</span></button>
       <button type="button" class:active={channelChosen&&channel==='online'} aria-pressed={channelChosen&&channel==='online'} disabled={!authorized||loading||saving||offlineSyncRunnerActive||invoiceEditSaving||!!resumingHeldBillId||quickCustomerBusy} onclick={() => changeChannel('online')}>▤ <span>Online</span></button>
       <button type="button" class:active={channelChosen&&channel==='b2b'} aria-pressed={channelChosen&&channel==='b2b'} disabled={!authorized||loading||saving||offlineSyncRunnerActive||invoiceEditSaving||!!resumingHeldBillId||quickCustomerBusy} onclick={() => changeChannel('b2b')}>▣ <span>B2B</span></button>
@@ -2966,6 +3073,8 @@ authorized = true;
 {/if}
 
 {#if channelChosen&&channel === 'exhibition'}
+  {#if eventOptions.length>1&&!cart.length&&!editingExistingInvoice}<label class="event-switch">Exhibition<select aria-label="Exhibition for this bill" value={activeExhibition?.id??''} onchange={e=>selectExhibition(e.currentTarget.value)} disabled={saving||loading||heldPending()}><option value="">Choose exhibition</option>{#each eventOptions as event}<option value={event.id}>{event.name} · {event.city}</option>{/each}</select></label>{/if}
+  {#if scopeExhibition()&&activeExhibition?.id}{#key activeExhibition.id}<details class="event-drawer"><summary>Exhibition drawer · {eventDrawerReady?'Open':'Open drawer to bill'}</summary>{#await import('./CashierShiftPanel.svelte')}<small>Loading drawer…</small>{:then module}{@const Drawer=module.default}<Drawer eventId={activeExhibition.id} eventName={activeExhibition.name} onShiftAccessChange={(ready,id)=>{eventDrawerReady=ready;eventDrawerId=ready?(id??''):'';}}/>{:catch}<small>Drawer unavailable. Reconnect before billing.</small>{/await}</details>{/key}{/if}
   <div class="pos-message success">Exhibition: <strong>{(invoiceEditExhibition ?? activeExhibition)?.name}</strong>{#if (invoiceEditExhibition ?? activeExhibition)?.venue} · {(invoiceEditExhibition ?? activeExhibition)?.venue}{/if}{#if (invoiceEditExhibition ?? activeExhibition)?.city} · {(invoiceEditExhibition ?? activeExhibition)?.city}{/if}{#if editingExistingInvoice} · Original event attribution preserved unless explicitly corrected{/if}</div>
 {/if}
 
@@ -2976,7 +3085,7 @@ authorized = true;
   {:else}
     {#each heldBills as held (held.id)}
       <div class="held-bill-row">
-        <div><strong>{held.customerName || 'Walk-in customer'}</strong><small>{held.channel.toUpperCase()} · {held.createdByName || 'POS staff'} · {held.cart?.length ?? 0} product lines</small></div>
+        <div><strong>{held.customerName || 'Walk-in customer'}</strong><small>{held.channel.toUpperCase()}{#if held.eventId} · {eventOptions.find(e=>e.id===held.eventId)?.name??'Original exhibition'}{/if} · {held.createdByName || 'POS staff'} · {held.cart?.length ?? 0} product lines</small></div>
         <div class="held-bill-actions">
           <button type="button" onclick={() => resumeHeldBill(held)} disabled={!!resumingHeldBillId || cart.length > 0 || heldDiscardPending()}>{resumingHeldBillId === held.id ? 'Resuming…' : 'Resume'}</button>
           <button type="button" class="held-bill-discard" aria-label="Discard held bill" onclick={() => discardHeldBill(held)} disabled={!canSubmitHeldDiscard()||heldDiscardPending()}>×</button>
@@ -3047,7 +3156,7 @@ authorized = true;
         {:else}
           {#each heldBills as held (held.id)}
             <div class="held-bill-row">
-              <div><strong>{held.customerName || 'Walk-in customer'}</strong><small>{held.channel.toUpperCase()} · {held.createdByName || 'POS staff'} · {held.cart?.length ?? 0} product lines</small></div>
+              <div><strong>{held.customerName || 'Walk-in customer'}</strong><small>{held.channel.toUpperCase()}{#if held.eventId} · {eventOptions.find(e=>e.id===held.eventId)?.name??'Original exhibition'}{/if} · {held.createdByName || 'POS staff'} · {held.cart?.length ?? 0} product lines</small></div>
               <div class="held-bill-actions">
                 <button type="button" onclick={() => resumeHeldBill(held)} disabled={!!resumingHeldBillId || cart.length > 0 || heldDiscardPending()}>{resumingHeldBillId === held.id ? 'Resuming…' : 'Resume'}</button>
                 <button type="button" class="held-bill-discard" aria-label="Discard held bill" onclick={() => discardHeldBill(held)} disabled={!canSubmitHeldDiscard()||heldDiscardPending()}>×</button>
@@ -3319,6 +3428,7 @@ authorized = true;
         {/if}
         <p class="mobile-payment-hint">Confirming records the sale and deducts stock. No automatic payment verification is connected.</p>
         {#if error}<div class="pos-message error mobile-checkout-error" role="alert">{error}</div>{/if}
+        {#if expoRecoveryError||expoPending()}<div class="pos-message warning" role="status"><strong>Exhibition payment recovery</strong><p>{expoRecoveryError||'Complete the original invoice only. Do not collect payment again.'}</p><button type="button" class="secondary" onclick={()=>recoverExhibitionAttempt(true)} disabled={expoRecovering||saving}>Recover original bill</button></div>{/if}
       </div>
     </div>
     <div class="mobile-drawer-footer">
@@ -3327,7 +3437,7 @@ authorized = true;
           {holdingBill ? 'Holding bill…' : 'Ⅱ Hold this bill'}
         </button>
       {/if}
-      {#if connectivityState === 'offline'}
+      {#if connectivityState === 'offline'&&channel!=='exhibition'}
         <button type="button" class="hold-bill-button" onclick={queueCurrentOrder} disabled={offlineQueueSaving || saving || loading || !authorized}>
           {offlineQueueSaving ? 'Saving to queue…' : 'Save order to offline queue'}
         </button>
@@ -3336,7 +3446,7 @@ authorized = true;
       {#if priorCheckoutWarning()}<div class="previous-price-state previous-checkout-warning" role="alert">{priorCheckoutWarning()}</div>{/if}
       <button class="primary-button" onclick={completeSale}
         disabled={saving || loading || !authorized || !channelChosen || !paymentChosen || cart.length === 0 || (!paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))}>
-        {saving ? 'Saving sale…' : 'Confirm & complete sale'} <span>· {money(subtotal)}</span>
+        {saving ? 'Saving sale…' : expoPending()?'Retry original invoice':'Confirm & complete sale'} <span>· {money(subtotal)}</span>
       </button>
     </div>
   </section>
@@ -3425,17 +3535,18 @@ authorized = true;
         {/if}
       </div>
       {#if error}<div class="pos-message error checkout-error" role="alert">{error}</div>{/if}
+      {#if expoRecoveryError||expoPending()}<div class="pos-message warning" role="status"><strong>Exhibition payment recovery</strong><p>{expoRecoveryError||'Complete the original invoice only. Do not collect payment again.'}</p><button type="button" class="secondary" onclick={()=>recoverExhibitionAttempt(true)} disabled={expoRecovering||saving}>Recover original bill</button></div>{/if}
       {#if editingExistingInvoice && invoiceEditError}<div class="pos-message error checkout-error" role="alert">{invoiceEditError}</div>{/if}
       {@render invoiceConsentPanel()}
       <p class="checkout-safety-note">{editingExistingInvoice ? 'Saving applies the validated differences to the original sale, linked stock batches, customer record and append-only correction audit in one Firestore transaction.' : 'Confirming records the sale and deducts stock atomically. No payment gateway or automatic UPI verification is connected.'}</p>
       <div class="checkout-actions">
-        {#if connectivityState === 'offline' && !editingExistingInvoice}
+        {#if connectivityState === 'offline' && channel!=='exhibition' && !editingExistingInvoice}
           <button type="button" class="checkout-cancel" onclick={queueCurrentOrder} disabled={offlineQueueSaving || saving}>{offlineQueueSaving ? 'Saving to queue…' : 'Save to offline queue'}</button>
         {/if}
         <button type="button" class="checkout-cancel" onclick={closeCheckout} disabled={saving || invoiceEditSaving}>Back to bill</button>
         <button type="button" class="checkout-confirm" onclick={editingExistingInvoice ? saveExistingInvoiceEdit : completeSale}
           disabled={saving || invoiceEditSaving || (!editingExistingInvoice && (!channelChosen || !paymentChosen || (!paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))))}>
-          {editingExistingInvoice ? (invoiceEditSaving ? 'Saving correction…' : 'Save correction to original invoice') : (saving ? 'Saving sale…' : 'Confirm & complete sale')}
+          {editingExistingInvoice ? (invoiceEditSaving ? 'Saving correction…' : 'Save correction to original invoice') : (saving ? 'Saving sale…' : expoPending()?'Retry original invoice':'Confirm & complete sale')}
         </button>
       </div>
     </section>

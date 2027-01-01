@@ -108,6 +108,30 @@ try{
  assert.deepEqual(calls[3].invoices.map(i=>i.invoiceNo),[reviewInvoice,secondNo]);assert.deepEqual(calls[4].invoices.map(i=>i.invoiceNo),[reviewInvoice,secondNo,thirdNo]);
  assert.deepEqual(await snapshot(),before);for(const c of ['invoiceCancellationAudits','paidExhibitionReplacementReceipts','whatsappInvoiceOutbox','whatsappInvoiceOriginals'])assert.equal((await db.collection(c).get()).size,0);
  console.log('Replacement preview: 320/390/1280 management review over actual authenticated callable; 768 cashier denied, original invoice/sequence/stock/mirror unchanged.');
+ // Multiple active events require an explicit exact scoped selection, never auto-pick.
+ const baseEvent=(await db.doc('exhibitionEvents/review-event').get()).data();
+ await db.doc('exhibitionEvents/review-event').update({stockScopeVersion:1});
+ await db.doc('exhibitionEvents/other-review-event').set({...baseEvent,stockScopeVersion:1});
+ const choicePage=await browser.newPage({viewport:{width:390,height:844}});choicePage.setDefaultTimeout(25000);
+ const choices=[];choicePage.on('request',request=>{if(request.method()==='POST'&&request.url().includes('/reviewExhibitionStockCorrection'))choices.push(request.postDataJSON()?.data);});
+ await choicePage.route('**/*',r=>['localhost','127.0.0.1'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+ await choicePage.goto('http://localhost:5175/?super_admin');
+ await choicePage.getByText(/Showing 3 of 3 matching loaded invoices/).waitFor();
+ await choicePage.getByRole('textbox',{name:'Search sales'}).fill(reviewInvoice);
+ await choicePage.getByRole('button',{name:'Filters',exact:true}).click();
+ await choicePage.locator('input[aria-label="Select invoice for Exhibition review"]:visible').check();
+ await choicePage.locator('.sr-transfer-options summary').click();
+ await choicePage.getByRole('button',{name:'Review Exhibition replacement',exact:true}).click();
+ const choose=choicePage.getByRole('dialog',{name:'Review Exhibition invoice replacement'});
+ const selector=choose.getByLabel('Destination exhibition');
+ await selector.waitFor();
+ assert.equal(await choose.getByRole('button',{name:'Review selected exhibition'}).isEnabled(),false);
+ assert.equal(choices.length,0);
+ await selector.selectOption('other-review-event');
+ await choose.getByRole('button',{name:'Review selected exhibition'}).click();
+ await choicePage.waitForFunction(()=>!document.querySelector('[role="status"]')?.textContent?.includes('Checking exact invoice'));
+ assert.equal(choices.length,1);assert.equal(choices[0].eventId,'other-review-event');
+ await choicePage.close();await db.doc('exhibitionEvents/review-event').set(baseEvent);await db.doc('exhibitionEvents/other-review-event').delete();
  // Separate single-invoice success using a complete, synthetic original snapshot.
  await db.doc('sales/review-replacement').update({customerId:null,customerName:'Walk-in Customer',customerMobile:'',customerState:'Karnataka',dueDate:'',items:[{...sale.items[0],sku:'CAP',unit:'pcs',unitPrice:900,gstRate:5,gstSnapshot:{...sale.gstSnapshot,taxType:'cgst_sgst'}}],gstSnapshot:{...sale.gstSnapshot,taxType:'cgst_sgst'}});
  const page=await browser.newPage({viewport:{width:1280,height:844}});page.setDefaultTimeout(25000);

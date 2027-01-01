@@ -14,7 +14,7 @@
   type ManualInvoiceLine = { productId:string; productName:string; sku:string; hsn:string; unit:string; quantity:number; receivedQty:number; unitCost:number; gstRate:number; batchNo:string; mfgDate:string; expiryDate:string; damagedQty:number; rateIncludesGst?:boolean };
   type Progress = { id:string; purchaseInvoiceId:string; purchaseNo:string; supplierId:string; supplierName:string; lineIndex:number; productId:string; orderedQty:number; receivedQty:number; lastReceiptId:string; lastReceiptQty:number };
   type Batch = { id:string; productId:string; batchNo:string };
-  type Receipt = { id:string; receiptNo:string; purchaseNo:string; supplierName:string; productName:string; sku:string; batchNo:string; quantity:number; saleableQty:number; damagedQty:number; damageStatus:string; warehouseId:string; receivedDate:string; createdAt?:unknown };
+  type Receipt = { id:string; receiptNo:string; purchaseNo:string; supplierName:string; productName:string; sku:string; batchNo:string; quantity:number; saleableQty:number; damagedQty:number; damageStatus:string; warehouseId:string; exhibitionId?:string; exhibitionName?:string; receivedDate:string; createdAt?:unknown };
   type LineRow = { key:string; invoice:PurchaseInvoice; item:PurchaseLine; lineIndex:number; ordered:number; received:number; pending:number; unitCost:number; product:Product|null; poId:string; poLineIndex:number; delivered:number; deliveryPending:number };
 
   const MAX_PURCHASE_LINES=60;
@@ -29,7 +29,7 @@
   const draftKey=(uid:string)=>'wellwith-purchases-draft-v2:'+uid;
   const monthDay=(month:string,end=false)=>{if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))return '';return end?new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5,7)),0)).toISOString().slice(0,10):month+'-01';};
   type ManualPayload={requestId:string;supplierId:string;supplierInvoiceNo:string;invoiceDate:string;dueDate:string;taxType:string;notes:string;items:{productId:string;quantity:number;unitCost:number;gstRate:number;rateIncludesGst?:boolean}[]};
-  type CombinedPayload={invoice:ManualPayload;receipt:{warehouseId:string;receivedDate:string;lines:GrnLinePayload[]}};
+  type CombinedPayload={invoice:ManualPayload;receipt:{warehouseId:string;exhibitionId?:string;receivedDate:string;lines:GrnLinePayload[]}};
   let manualPending=$state<{uid:string;payload:ManualPayload|CombinedPayload}|null>(null);
   type InvoiceMeta={supplierInvoiceNo:string;invoiceDate:string;dueDate:string;notes:string};
   type EditPayload={invoiceId:string;requestId:string;before:InvoiceMeta;metadata:InvoiceMeta;reason:string};
@@ -40,7 +40,18 @@
   let manualDueDate = $state(today);
   let manualTaxType = $state('same');
   let manualNotes = $state('');
-  let manualWarehouseId=$state('store');
+  let manualWarehouseId=$state('store'),manualExhibitionId=$state(''),grnExhibitionId=$state('');
+  type ReceiptEvent={id:string;eventName:string;venue:string;city:string};
+  let receiptEvents=$state<ReceiptEvent[]>([]),receiptEventsLoading=$state(false),receiptEventsUid=$state(''),receiptEventsError=$state('');
+  async function loadReceiptEvents(){
+    const uid=auth?.currentUser?.uid;if(!db||!uid||receiptEventsLoading||receiptEventsUid===uid)return;
+    receiptEventsLoading=true;receiptEventsError='';receiptEvents=[];
+    try{const rows=await getDocs(collection(db,'exhibitionEvents'));if(auth?.currentUser?.uid!==uid)return;receiptEvents=rows.docs.filter(d=>{const v=d.data();return v.stockScopeVersion===1&&['active','draft','planned','upcoming'].includes(v.status)&&v.closedAt===undefined;}).map(d=>{const v=d.data();return{id:d.id,eventName:String(v.eventName??d.id),venue:String(v.venue??''),city:String(v.city??'')};});receiptEventsUid=uid;}
+    catch(e){if(auth?.currentUser?.uid===uid)receiptEventsError=e instanceof Error?e.message:'Exhibition locations could not be loaded.';}
+    finally{receiptEventsLoading=false;}
+  }
+  $effect(()=>{if((manualWarehouseId==='exhibition'&&showManualInvoiceForm||grnWarehouseId==='exhibition'&&selectedGrnInvoiceId)&&authorized&&!receiptEventsError)void loadReceiptEvents();});
+  const validReceiptEvent=(warehouse:string,eventId:string)=>!eventId||warehouse==='exhibition'&&receiptEventsUid===auth?.currentUser?.uid&&receiptEvents.some(e=>e.id===eventId);
   let manualReceivedDate=$state(today);
   let manualLines = $state<ManualInvoiceLine[]>([]);
   let progressRows = $state<Progress[]>([]);
@@ -73,7 +84,7 @@
   let receiptDraft = $state({ batchNo:'', mfgDate:'', expiryDate:'', receivedDate:today, quantity:1, note:'', warehouseId:'store' });
   let selectedGrnInvoiceId = $state('');
   type GrnLinePayload={lineIndex:number;expectedProductId:string;batchNo:string;mfgDate:string;expiryDate:string;quantity:number;note:string;damagedQty?:number};
-  type GrnPayload={invoiceId:string;warehouseId:string;receivedDate:string;requestId:string;lines:GrnLinePayload[]};
+  type GrnPayload={invoiceId:string;warehouseId:string;exhibitionId?:string;receivedDate:string;requestId:string;lines:GrnLinePayload[]};
   let grnPending=$state<{uid:string;payload:GrnPayload}|null>(null);
   type RecoveryMarker={kind:'combined';uid:string;payload:CombinedPayload}|{kind:'manual';uid:string;payload:ManualPayload}|{kind:'edit';uid:string;payload:EditPayload}|{kind:'grn';uid:string;payload:GrnPayload};
   let recoveryBlocked=$state(false);
@@ -194,12 +205,12 @@
   const activeLine=$derived(manualLines[manualActive]);
   const readyLines=$derived(manualLines.filter(lineValid).length);
   function loadManualDraft(){const uid=auth?.currentUser?.uid;if(!uid)return false;try{const raw=sessionStorage.getItem(draftKey(uid));if(!raw)return false;const d=JSON.parse(raw);if(d.uid!==uid||!Array.isArray(d.lines)||!d.lines.length||d.lines.length>MAX_PURCHASE_LINES||!d.lines.every((l:any)=>['productId','productName','sku','hsn','unit','batchNo','mfgDate','expiryDate'].every(k=>typeof l[k]==='string')&&['quantity','receivedQty','unitCost','gstRate','damagedQty'].every(k=>typeof l[k]==='number'))||!['supplierId','invoiceNo','invoiceDate','dueDate','taxType','notes','warehouseId','receivedDate'].every(k=>typeof d[k]==='string'))throw Error('Invalid draft');
-  manualSupplierId=d.supplierId;manualSupplierInvoiceNo=d.invoiceNo;manualInvoiceDate=d.invoiceDate;manualDueDate=d.dueDate;manualTaxType=d.taxType;manualNotes=d.notes;manualWarehouseId=d.warehouseId;manualReceivedDate=d.receivedDate;manualLines=d.lines;manualActive=manualLines.findIndex(l=>!lineValid(l));return true;}catch{recoveryBlocked=true;error='Purchase draft could not be read. Existing draft retained; do not clear your browser data.';return false;}}
-  $effect(()=>{const uid=auth?.currentUser?.uid;if(!uid||!showManualInvoiceForm||saving||manualPending||recoveryBlocked)return;try{sessionStorage.setItem(draftKey(uid),JSON.stringify({uid,supplierId:manualSupplierId,invoiceNo:manualSupplierInvoiceNo,invoiceDate:manualInvoiceDate,dueDate:manualDueDate,taxType:manualTaxType,notes:manualNotes,warehouseId:manualWarehouseId,receivedDate:manualReceivedDate,lines:manualLines.map(l=>({...l}))}));}catch{recoveryBlocked=true;error='Unable to save purchase draft safely.';}});
+  manualSupplierId=d.supplierId;manualSupplierInvoiceNo=d.invoiceNo;manualInvoiceDate=d.invoiceDate;manualDueDate=d.dueDate;manualTaxType=d.taxType;manualNotes=d.notes;manualWarehouseId=d.warehouseId;manualExhibitionId=typeof d.exhibitionId==='string'&&d.warehouseId==='exhibition'?d.exhibitionId:'';manualReceivedDate=d.receivedDate;manualLines=d.lines;manualActive=manualLines.findIndex(l=>!lineValid(l));return true;}catch{recoveryBlocked=true;error='Purchase draft could not be read. Existing draft retained; do not clear your browser data.';return false;}}
+  $effect(()=>{const uid=auth?.currentUser?.uid;if(!uid||!showManualInvoiceForm||saving||manualPending||recoveryBlocked)return;try{sessionStorage.setItem(draftKey(uid),JSON.stringify({uid,supplierId:manualSupplierId,invoiceNo:manualSupplierInvoiceNo,invoiceDate:manualInvoiceDate,dueDate:manualDueDate,taxType:manualTaxType,notes:manualNotes,warehouseId:manualWarehouseId,exhibitionId:manualExhibitionId,receivedDate:manualReceivedDate,lines:manualLines.map(l=>({...l}))}));}catch{recoveryBlocked=true;error='Unable to save purchase draft safely.';}});
   function openManualInvoice(){if(pendingAny()||recoveryBlocked||saving||invoiceActionSaving){pendingError();return;}
     if(!canCreateInvoice){error='Only Owner, Manager or Inventory Manager can create supplier invoices.';return;}
     error='';notice='';selectedInvoiceId='';selectedGrnInvoiceId='';tab='register';
-    if(!loadManualDraft()){if(recoveryBlocked)return;manualSupplierId='';manualSupplierInvoiceNo='';manualInvoiceDate=today;manualDueDate=today;manualTaxType='same';manualNotes='';manualWarehouseId='store';manualReceivedDate=today;manualLines=[blankLine()];manualActive=0;}
+    if(!loadManualDraft()){if(recoveryBlocked)return;manualSupplierId='';manualSupplierInvoiceNo='';manualInvoiceDate=today;manualDueDate=today;manualTaxType='same';manualNotes='';manualWarehouseId='store';manualExhibitionId='';manualReceivedDate=today;manualLines=[blankLine()];manualActive=0;}
     showManualInvoiceForm=true;
   }
   function closeManualInvoice(){if(manualPending){error='Retry the previous unconfirmed invoice before closing.';return;}showManualInvoiceForm=false;manualActive=-1;tab='register';}
@@ -232,15 +243,16 @@
     for(const [lineIndex,l] of manualLines.entries()){
       const received=l.receivedQty;
       lines.push({lineIndex,expectedProductId:l.productId,batchNo:received?l.batchNo.trim():'',mfgDate:received?monthDay(l.mfgDate):'',expiryDate:received?monthDay(l.expiryDate,true):'',quantity:received,damagedQty:l.damagedQty,note:''});}
-    const payload:CombinedPayload={invoice,receipt:{warehouseId:manualWarehouseId,receivedDate:manualReceivedDate,lines}};
+    if(!validReceiptEvent(manualWarehouseId,manualExhibitionId)){error='Select a currently configured exhibition for this receipt, or choose shared stock.';return;}
+    const payload:CombinedPayload={invoice,receipt:{warehouseId:manualWarehouseId,...(manualExhibitionId?{exhibitionId:manualExhibitionId}:{}),receivedDate:manualReceivedDate,lines}};
     if(!persistPurchase({kind:'combined',uid:operator,payload}))return;manualPending={uid:operator,payload};await submitManual();
   }
   async function submitManual(){
     const p=manualPending;if(!p||saving||invoiceActionSaving||!functions||auth?.currentUser?.uid!==p.uid||!authorized||!canCreateInvoice)return;
     saving=true;error='';notice='';
     try{const payload=$state.snapshot(p.payload),combined='invoice' in payload;
-      const result=await httpsCallable<ManualPayload|CombinedPayload,{saved:boolean;id:string;purchaseNo:string;replayed:boolean;receiptNo?:string;lines?:{qty:number;damagedQty:number;saleableQty:number}[]}>(functions,combined?'recordPurchaseInvoiceWithStock':'recordManualPurchaseInvoice')(payload);
-      if(!result.data.saved||!result.data.id||('invoice' in payload&&((payload.receipt.lines.some(l=>l.quantity>0)&&!result.data.receiptNo)||result.data.lines?.length!==payload.receipt.lines.length||payload.receipt.lines.some((line,i)=>result.data.lines?.[i]?.qty!==line.quantity||result.data.lines?.[i]?.damagedQty!==(line.damagedQty??0)||result.data.lines?.[i]?.saleableQty!==line.quantity-(line.damagedQty??0)))))throw new Error('Purchase posting not confirmed.');clearPurchase(p.uid);
+      const result=await httpsCallable<ManualPayload|CombinedPayload,{saved:boolean;id:string;purchaseNo:string;replayed:boolean;receiptNo?:string;exhibitionId?:string;lines?:{qty:number;damagedQty:number;saleableQty:number}[]}>(functions,combined?'recordPurchaseInvoiceWithStock':'recordManualPurchaseInvoice')(payload);
+      if(!result.data.saved||!result.data.id||('invoice' in payload&&((payload.receipt.lines.some(l=>l.quantity>0)&&(!result.data.receiptNo||result.data.exhibitionId!==payload.receipt.exhibitionId))||result.data.lines?.length!==payload.receipt.lines.length||payload.receipt.lines.some((line,i)=>result.data.lines?.[i]?.qty!==line.quantity||result.data.lines?.[i]?.damagedQty!==(line.damagedQty??0)||result.data.lines?.[i]?.saleableQty!==line.quantity-(line.damagedQty??0)))))throw new Error('Purchase posting not confirmed.');clearPurchase(p.uid);
       if(auth?.currentUser?.uid!==p.uid)return;notice='Supplier invoice '+result.data.purchaseNo+(combined&&payload.receipt.lines.some(l=>l.quantity>0)?' and stock recorded together. Damaged units excluded from saleable inventory.':' recorded; unreceived units remain pending.');sessionStorage.removeItem(draftKey(p.uid));closeManualInvoice();manualLines=[];await load();
     }catch(e){rejectPurchase(e,p.uid,'Supplier invoice not saved.');}finally{saving=false;}
   }
@@ -250,7 +262,7 @@
   function openGrn(row:LineRow){if(pendingAny()||recoveryBlocked||saving||invoiceActionSaving){pendingError();return;}
     if(grnPending){error='Retry the previous unconfirmed goods receipt before opening another.';return;}
     if(!canReceiveStock){error='Only Owner, Manager or Inventory Manager can record physical goods receipts.';return;}
-    error='';notice='';selectedKey='';selectedInvoiceId='';tab='remaining';selectedGrnInvoiceId=row.invoice.id;grnWarehouseId='store';grnReceivedDate=today;
+    error='';notice='';selectedKey='';selectedInvoiceId='';tab='remaining';selectedGrnInvoiceId=row.invoice.id;grnWarehouseId='store';grnExhibitionId='';grnReceivedDate=today;
     const eligible=lineRows.filter((line:LineRow)=>line.invoice.id===row.invoice.id&&line.product&&(line.poId?line.deliveryPending>0:line.pending>0));
     grnSelectedKeys=eligible.map((line:LineRow)=>line.key);
     grnLineDrafts=Object.fromEntries(eligible.map((line:LineRow)=>[line.key,{batchNo:'',mfgDate:'',expiryDate:'',quantity:Math.max(1,line.poId?Math.min(line.pending,line.deliveryPending):line.pending),damagedQty:0,note:''}]));
@@ -317,7 +329,7 @@
       poDeliveryRows=poDeliverySnap.docs.map(d=>({id:d.id,receivedQty:Number(d.data().receivedQty??0),purchaseOrderId:String(d.data().purchaseOrderId??''),lineIndex:Number(d.data().lineIndex??0)}));
       poGoodsRows=poGoodsSnap.docs.map(d=>({id:d.id,receivedQty:Number(d.data().receivedQty??0),purchaseOrderId:String(d.data().purchaseOrderId??''),lineIndex:Number(d.data().lineIndex??0)}));
       batches=batchSnap.docs.map(d=>({id:d.id,productId:String(d.data().productId??''),batchNo:String(d.data().batchNo??'')}));
-      receipts=receiptSnap.docs.map(d=>{const v=d.data();return{id:d.id,receiptNo:String(v.receiptNo??d.id),purchaseNo:String(v.purchaseNo??''),supplierName:String(v.supplierName??''),productName:String(v.productName??''),sku:String(v.sku??''),batchNo:String(v.batchNo??''),quantity:Number(v.quantity??0),saleableQty:Number(v.saleableQty??v.quantity??0),damagedQty:Number(v.damagedQty??0),damageStatus:String(v.damageStatus??'none'),warehouseId:String(v.warehouseId??''),receivedDate:String(v.receivedDate??''),createdAt:v.createdAt};}).sort((a:Receipt,b:Receipt)=>b.receivedDate.localeCompare(a.receivedDate)).slice(0,100);
+      receipts=receiptSnap.docs.map(d=>{const v=d.data();return{id:d.id,receiptNo:String(v.receiptNo??d.id),purchaseNo:String(v.purchaseNo??''),supplierName:String(v.supplierName??''),productName:String(v.productName??''),sku:String(v.sku??''),batchNo:String(v.batchNo??''),quantity:Number(v.quantity??0),saleableQty:Number(v.saleableQty??v.quantity??0),damagedQty:Number(v.damagedQty??0),damageStatus:String(v.damageStatus??'none'),warehouseId:String(v.warehouseId??''),exhibitionId:String(v.exhibitionId??''),exhibitionName:String(v.exhibitionName??''),receivedDate:String(v.receivedDate??''),createdAt:v.createdAt};}).sort((a:Receipt,b:Receipt)=>b.receivedDate.localeCompare(a.receivedDate)).slice(0,100);
       if(selectedKey&&!lineRows.some((r:LineRow)=>r.key===selectedKey))selectedKey='';
     }catch(e){authorized=false;error=e instanceof Error?e.message:'Unable to load purchases and goods receipts.';}
     finally{loading=false;}
@@ -341,13 +353,14 @@
     }
     const batchKeys=lines.map(i=>i.expectedProductId+'|'+i.batchNo.toLowerCase());
     if(new Set(batchKeys).size!==batchKeys.length){error='The same product batch is entered more than once in this GRN.';return;}
-    const payload:GrnPayload={invoiceId:selectedGrnInvoice.id,warehouseId:grnWarehouseId,receivedDate:grnReceivedDate,requestId:crypto.randomUUID(),lines};
+    if(!validReceiptEvent(grnWarehouseId,grnExhibitionId)){error='Select a currently configured exhibition for this receipt, or choose shared stock.';return;}
+    const payload:GrnPayload={invoiceId:selectedGrnInvoice.id,warehouseId:grnWarehouseId,...(grnExhibitionId?{exhibitionId:grnExhibitionId}:{}),receivedDate:grnReceivedDate,requestId:crypto.randomUUID(),lines};
     if(!persistPurchase({kind:'grn',uid:operator,payload}))return;grnPending={uid:operator,payload};await submitGrn();
   }
   async function submitGrn(){
     const p=grnPending;if(!p||saving||invoiceActionSaving||!functions||auth?.currentUser?.uid!==p.uid||!authorized||!canReceiveStock)return;
     saving=true;error='';notice='';
-    try{const result=await httpsCallable<GrnPayload,{recorded:boolean;receiptNo:string;lines:{qty:number;productName:string;damagedQty?:number;saleableQty?:number}[]}>(functions,'recordPurchaseGoodsReceipt')($state.snapshot(p.payload));if(!result.data.recorded||!result.data.receiptNo||result.data.lines.length!==p.payload.lines.length||p.payload.lines.some((line,i)=>line.damagedQty&& (result.data.lines[i].damagedQty!==line.damagedQty||result.data.lines[i].saleableQty!==line.quantity-line.damagedQty)))throw new Error('Goods receipt not confirmed.');clearPurchase(p.uid);if(auth?.currentUser?.uid!==p.uid)return;notice='GRN '+result.data.receiptNo+' completed atomically. '+result.data.lines.map(l=>l.productName+': '+(l.saleableQty??l.qty)+' saleable'+(l.damagedQty?' · '+l.damagedQty+' damaged':'')).join(', ')+'.';closeGrn();await load();}
+    try{const result=await httpsCallable<GrnPayload,{recorded:boolean;receiptNo:string;exhibitionId?:string;lines:{qty:number;productName:string;damagedQty?:number;saleableQty?:number}[]}>(functions,'recordPurchaseGoodsReceipt')($state.snapshot(p.payload));if(!result.data.recorded||!result.data.receiptNo||result.data.exhibitionId!==p.payload.exhibitionId||result.data.lines.length!==p.payload.lines.length||p.payload.lines.some((line,i)=>line.damagedQty&& (result.data.lines[i].damagedQty!==line.damagedQty||result.data.lines[i].saleableQty!==line.quantity-line.damagedQty)))throw new Error('Goods receipt not confirmed.');clearPurchase(p.uid);if(auth?.currentUser?.uid!==p.uid)return;notice='GRN '+result.data.receiptNo+' completed atomically. '+result.data.lines.map(l=>l.productName+': '+(l.saleableQty??l.qty)+' saleable'+(l.damagedQty?' · '+l.damagedQty+' damaged':'')).join(', ')+'.';closeGrn();await load();}
     catch(e){rejectPurchase(e,p.uid,'Goods receipt not saved.');}finally{saving=false;}
   }
 
@@ -394,7 +407,9 @@
    <label class="wide">Supplier *<select aria-label="Supplier *" bind:value={manualSupplierId} disabled={saving||!!manualPending}><option value="">Select supplier</option>{#each suppliers as supplier}<option value={supplier.id}>{supplier.name}{supplier.gstin?' · '+supplier.gstin:''}</option>{/each}</select></label>
    <label class="wide">Supplier invoice number *<input bind:value={manualSupplierInvoiceNo} disabled={saving||!!manualPending} placeholder="As printed on bill"/></label>
    <label>Invoice date *<input type="date" bind:value={manualInvoiceDate} disabled={saving||!!manualPending}/></label>
-   <label>Warehouse<select aria-label="Warehouse" bind:value={manualWarehouseId} disabled={saving||!!manualPending}><option value="store">Store</option><option value="exhibition">Exhibition</option><option value="online">Online</option></select></label>
+   <label>Warehouse<select aria-label="Warehouse" bind:value={manualWarehouseId} onchange={()=>manualExhibitionId=""} disabled={saving||!!manualPending}><option value="store">Store</option><option value="exhibition">Exhibition stock</option><option value="online">Online</option></select></label>
+  {#if manualWarehouseId==='exhibition'}<label>Exhibition location<select aria-label="Exhibition location" bind:value={manualExhibitionId} disabled={saving||!!manualPending||receiptEventsLoading}>{#if manualExhibitionId&&!receiptEvents.some(e=>e.id===manualExhibitionId)}<option value={manualExhibitionId} disabled>Selected event · unavailable / review required</option>{/if}<option value="">Shared Exhibition stock</option>{#each receiptEvents as event (event.id)}<option value={event.id}>{event.eventName} · {event.venue} · {event.city}</option>{/each}</select>{#if receiptEventsError}<small>{receiptEventsError} <button type="button" onclick={()=>{receiptEventsError='';void loadReceiptEvents();}}>Retry</button></small>{:else if receiptEventsLoading}<small>Loading event locations…</small>{/if}</label>{/if}
+
    <details class="wide purchase-advanced"><summary>Bill details · due date, tax, receipt date &amp; notes</summary><div class="manual-invoice-grid">
    <label>Due date<input type="date" bind:value={manualDueDate} disabled={saving||!!manualPending}/></label>
    <label>Tax treatment<select bind:value={manualTaxType} disabled={saving||!!manualPending}><option value="same">CGST + SGST</option><option value="inter">IGST</option></select></label>
@@ -510,7 +525,9 @@
  <div class="section-head"><div><p class="eyebrow">REMAINING STOCK · EXISTING PURCHASE</p><h2>{selectedGrnInvoice.purchaseNo} · {selectedGrnInvoice.supplierInvoiceNo}</h2><p class="muted">{selectedGrnInvoice.supplierName} · Select product lines and enter batch-wise details.</p></div><button class="text-button" onclick={closeGrn} disabled={saving||!!grnPending}>Close</button></div>
  <div class="form-grid grn-header">
   <label>Stock received date *<input type="date" bind:value={grnReceivedDate} disabled={saving||!!grnPending}/></label>
-  <label>Destination warehouse *<select bind:value={grnWarehouseId} disabled={saving||!!grnPending}><option value="store">Store Warehouse</option><option value="online">Online Warehouse</option><option value="exhibition">Exhibition Warehouse (shared across all events)</option></select></label>
+  <label>Destination warehouse *<select bind:value={grnWarehouseId} onchange={()=>grnExhibitionId=""} disabled={saving||!!grnPending}><option value="store">Store Warehouse</option><option value="online">Online Warehouse</option><option value="exhibition">Exhibition Warehouse</option></select></label>
+  {#if grnWarehouseId==='exhibition'}<label>Exhibition location<select aria-label="Exhibition location" bind:value={grnExhibitionId} disabled={saving||!!grnPending||receiptEventsLoading}>{#if grnExhibitionId&&!receiptEvents.some(e=>e.id===grnExhibitionId)}<option value={grnExhibitionId} disabled>Selected event · unavailable / review required</option>{/if}<option value="">Shared Exhibition stock</option>{#each receiptEvents as event (event.id)}<option value={event.id}>{event.eventName} · {event.venue} · {event.city}</option>{/each}</select>{#if receiptEventsError}<small>{receiptEventsError} <button type="button" onclick={()=>{receiptEventsError='';void loadReceiptEvents();}}>Retry</button></small>{:else if receiptEventsLoading}<small>Loading event locations…</small>{/if}</label>{/if}
+
   <div class="grn-selected-count"><b>{selectedGrnLines.length}</b><span>product lines selected</span></div>
  </div>
  <div class="table-wrap"><table class="grn-lines"><thead><tr><th>Include</th><th>Product</th><th>Pending / delivered</th><th>Batch number *</th><th>Received *</th><th>Damaged</th><th>Saleable</th><th>Mfg date</th><th>Expiry date</th><th>Line note</th></tr></thead><tbody>
@@ -540,7 +557,7 @@
 {#if searchFiltered.length===0}<tr><td colspan="9" class="empty-cell">No purchase invoice lines match the selected filter.</td></tr>{/if}
 </tbody></table></div><p class="footer-note">For PO-linked invoices, supplier delivery is recorded once in Purchase Orders and reused here. A multi-product GRN groups selected lines under one receipt number and warehouse; each line creates its own Inventory batch and purchase_inward movement. Supplier payable is not changed by physical stock receipt.</p></section>
 {/if}
-{#if !showManualInvoiceForm&&tab==='receipts'}<section class="panel"><div class="section-head"><div><h2>Recent goods receipts</h2><p class="muted">Latest 100 receipts across suppliers.</p></div></div><div class="table-wrap"><table class="receipts-table"><thead><tr><th>Receipt no.</th><th>Date</th><th>Purchase no.</th><th>Supplier</th><th>Product / SKU</th><th>Batch</th><th>Warehouse</th><th>Received</th><th>Saleable</th><th>Damaged</th></tr></thead><tbody>{#each receipts as r (r.id)}<tr><td><b>{r.receiptNo}</b></td><td>{r.receivedDate}</td><td>{r.purchaseNo}</td><td>{r.supplierName}</td><td>{r.productName}<small>{r.sku}</small></td><td>{r.batchNo}</td><td>{r.warehouseId||'—'}</td><td>{r.quantity}</td><td>{r.saleableQty}</td><td>{r.damagedQty}{#if r.damagedQty>0}<small>Supplier resolution pending</small>{/if}</td></tr>{/each}{#if receipts.length===0}<tr><td colspan="10" class="empty-cell">No goods receipts recorded yet.</td></tr>{/if}</tbody></table></div></section>
+{#if !showManualInvoiceForm&&tab==='receipts'}<section class="panel"><div class="section-head"><div><h2>Recent goods receipts</h2><p class="muted">Latest 100 receipts across suppliers.</p></div></div><div class="table-wrap"><table class="receipts-table"><thead><tr><th>Receipt no.</th><th>Date</th><th>Purchase no.</th><th>Supplier</th><th>Product / SKU</th><th>Batch</th><th>Warehouse</th><th>Received</th><th>Saleable</th><th>Damaged</th></tr></thead><tbody>{#each receipts as r (r.id)}<tr><td><b>{r.receiptNo}</b></td><td>{r.receivedDate}</td><td>{r.purchaseNo}</td><td>{r.supplierName}</td><td>{r.productName}<small>{r.sku}</small></td><td>{r.batchNo}</td><td>{r.warehouseId||'—'}{#if r.exhibitionId}<small>{r.exhibitionName||r.exhibitionId}</small>{:else if r.warehouseId==='exhibition'}<small>Shared stock</small>{/if}</td><td>{r.quantity}</td><td>{r.saleableQty}</td><td>{r.damagedQty}{#if r.damagedQty>0}<small>Supplier resolution pending</small>{/if}</td></tr>{/each}{#if receipts.length===0}<tr><td colspan="10" class="empty-cell">No goods receipts recorded yet.</td></tr>{/if}</tbody></table></div></section>
 {/if}
 {/if}
 </div>

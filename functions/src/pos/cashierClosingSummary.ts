@@ -3,6 +3,7 @@ import {getFirestore,Timestamp,type Firestore,type Transaction,type QueryDocumen
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
 import {canonicalTender,directPaidParts,moneyPaise,type PaidPart,type TenderMethod,type CounterClosingSummary,type CounterTenderTotals,type CounterExpenseEvidence,type CounterExpenseRow,type CounterExpenseSource} from './closingPayments.js';
+import {eventDrawerScope,scopedKeys,drawerControl,sameDrawerScope,buildExhibitionClosingSummary} from './exhibitionDrawer.js';
 import {counterExpenseDuplicateVoid} from '../expenses/counterExpenseDuplicateVoid.js';
 import {counterExpenseCategories} from '../expenses/counterExpenseCategories.js';
 const config={cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'} as const;
@@ -37,6 +38,7 @@ function relevant(d:QueryDocumentSnapshot){return [d.ref.path,d.updateTime.secon
 // Snapshot of the currently open shared Store counter. All tender figures are in paise.
 // Bank/UPI/Card receipts are not cash revenue or bank settlement; petty is counted once.
 export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shiftId:string,shift:Record<string,any>,now:number,includeExpenseEvidence=false):Promise<CounterClosingSummary>{
+ if(shift.eventId)return buildExhibitionClosingSummary(db,tx,shiftId,shift,now);
  const started=millis(shift.openedAt??shift.openedAtClient),opening=moneyPaise(shift.openingCash);
  if(!Number.isFinite(started)||started>now||opening===null)throw new HttpsError('failed-precondition','Drawer opening data is incomplete. Contact Accounts.');
  const day=indiaDayStart(now),since=Timestamp.fromMillis(Math.min(started,day)),to=Timestamp.fromMillis(now);
@@ -159,12 +161,12 @@ export async function buildCounterClosingSummary(db:Firestore,tx:Transaction,shi
 }
 export const getCashierClosingSummary=onCall(config,async request=>{
  const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');
- const data=request.data,db=getFirestore();
- if(!data||typeof data!=='object'||Object.keys(data).join(',')!=='shiftId'||!validShiftId(data.shiftId))throw new HttpsError('invalid-argument','Select the open Store drawer.');
+ const data=request.data,db=getFirestore(),eventId=eventDrawerScope(data);
+ if(!data||typeof data!=='object'||!scopedKeys(data,'shiftId',eventId)||!validShiftId(data.shiftId))throw new HttpsError('invalid-argument','Select the open Store drawer.');
  return db.runTransaction(async tx=>{
-  const [profile,control,snap]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(db.doc('cashierShifts/active-control')),tx.get(db.doc('cashierShifts/'+data.shiftId))]);
+  const [profile,control,snap]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(drawerControl(db,eventId)),tx.get(db.doc('cashierShifts/'+data.shiftId))]);
   const actor=profile.data(),shift=snap.data(),state=control.data();
-  if(!activeStaff(actor)||!shift||!(shift.cashierUid===uid||leadership.has(actor?.role)))throw new HttpsError('permission-denied','Current cashier or finance leadership required.');
+  if(!activeStaff(actor)||!shift||!sameDrawerScope(shift,eventId)||!sameDrawerScope(state,eventId)||!(shift.cashierUid===uid||leadership.has(actor?.role)))throw new HttpsError('permission-denied','Current cashier or finance leadership required.');
   if(shift.status!=='open'||state?.status!=='open'||state?.activeShiftId!==data.shiftId)throw new HttpsError('failed-precondition','Refresh the current Store drawer.');
   return buildCounterClosingSummary(db,tx,data.shiftId,shift,Date.now(),true);
  });

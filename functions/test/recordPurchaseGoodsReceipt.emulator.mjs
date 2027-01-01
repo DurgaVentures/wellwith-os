@@ -126,3 +126,18 @@ test('verified opening epoch creates distinct warehouse/cost lots for repeat pri
  assert.deepEqual((await db.doc('purchaseInvoices/epoch-new2').get()).data(),n2);
  assert.equal((await db.doc('purchaseReceiptProgress/epoch-new1_0').get()).data().receivedQty,5);
 });
+
+test('direct receipt into exact event uses separate lot, replay cannot switch destination and closed event rejects',async()=>{
+ const openingId=createHash('sha256').update(JSON.stringify(['all'])).digest('hex');
+ await db.doc('businessSettings/warehouseLocations').set({locations:Object.fromEntries(['store','online','exhibition'].map(id=>[id,{id,type:id,status:'active'}])),channelIsolation:{version:1,status:'active',openingStockId:openingId}});
+ await db.doc('openingStockBalances/'+openingId).set({openingId,warehouse:'all',recorded:true});
+ await db.doc('purchaseInvoices/evt').set({...invoice,purchaseNo:'PUR-EVT',items:[{productId:'p1',quantity:10,unitCost:20}],totalAmount:200});
+ for(const id of ['event-a','event-b'])await db.doc('exhibitionEvents/'+id).set({eventName:id,status:'active',stockScopeVersion:1});
+ const d=input({invoiceId:'evt',warehouseId:'exhibition',exhibitionId:'event-a',lines:[line(0,'p1',2,'SAME-BATCH')]});
+ const a=await run(d);assert.equal(a.exhibitionId,'event-a');assert.equal((await run(d)).replayed,true);await assert.rejects(run({...d,exhibitionId:'event-b'}),{code:'already-exists'});
+ const b=await run({...d,requestId:randomUUID(),exhibitionId:'event-b'});assert.notEqual(a.lines[0].batchId,b.lines[0].batchId);
+ for(const [receipt,id] of [[a,'event-a'],[b,'event-b']])for(const [collection,record] of [['inventoryBatches',receipt.lines[0].batchId],['posStockBatches',receipt.lines[0].batchId],['inventoryMovements',receipt.lines[0].movementId],['purchaseGoodsReceipts',receipt.lines[0].receiptId]])assert.equal((await db.doc(collection+'/'+record).get()).get('exhibitionId'),id);
+ await db.doc('exhibitionEvents/event-b').update({status:'closed'});await assert.rejects(run({...d,requestId:randomUUID(),exhibitionId:'event-b'}),{code:'failed-precondition'});
+ await assert.rejects(run({...d,requestId:randomUUID(),warehouseId:'store'}),{code:'invalid-argument'});
+ assert.equal((await run({...d,requestId:randomUUID(),exhibitionId:'event-a'})).exhibitionId,'event-a');
+});

@@ -21,14 +21,14 @@ const money=(v:unknown):number|null=>typeof v==='number'&&Number.isFinite(v)&&v>
 const gstOk=(v:any,total:unknown)=>{const g=v?.gstSnapshot,amount=money(total),base=money(g?.taxableValue),tax=money(g?.totalTax),cgst=money(g?.cgst),sgst=money(g?.sgst),igst=money(g?.igst);return amount!==null&&base!==null&&tax!==null&&cgst!==null&&sgst!==null&&igst===0&&money(g?.grossValue)===amount&&base+tax===amount&&cgst+sgst===tax&&g?.version===1&&g?.calculation==='inclusive'&&g?.sellerStateCode==='29'&&g?.placeOfSupplyStateCode==='29'&&v?.customerStateCode==='29';};
 const locked=(s:any)=>['locked','isLocked','gstFiledAt','taxFiledAt','gstFiled','gstLocked','taxLocked','periodClosed','accountingLocked','eInvoiceId','irnNumber','irn','eInvoiceIrn','ewayBillNo','eWayBillNo','ewayBillNumber','cancelledAt','cancellationId','saleDateCorrectionId','offlineQueueId','openingStockHistoricalReconciliationId'].some(k=>Boolean(s[k]))||Boolean(s.eInvoice?.irn)||Boolean(s.eWayBill?.number);
 const validCost=(c:unknown):c is number=>typeof c==='number'&&Number.isFinite(c)&&c>0&&c<=10000000;
-const lotOk=(b:any,p:any,warehouse:string,verifiedInitialMovement=false)=>{
+const lotOk=(b:any,p:any,warehouse:string,verifiedInitialMovement=false,eventId="")=>{
  const qty=scaled(b?.remainingQty),cap=scaled(b?.quantityReceived);
  return !!b&&!!p&&key(b.productId)&&b.productId===p.productId&&typeof b.batchNo==='string'&&!!b.batchNo&&b.batchNo===p.batchNo
  &&b.warehouseId===warehouse&&b.warehouseType===warehouse&&p.warehouseId===warehouse&&p.warehouseType===warehouse
  &&qty!==null&&qty===scaled(p.remainingQty)&&cap!==null&&qty<=cap&&b.status===(qty===0?'depleted':'active')&&p.status===b.status
  &&b.expiryDate===p.expiryDate&&b.receivedDate===p.receivedDate&&isDate(b.expiryDate)&&b.expiryDate>=day()&&isDate(b.receivedDate)&&b.receivedDate<=day()
  &&!Object.hasOwn(b,'openingStockClosedId')&&!Object.hasOwn(p,'openingStockClosedId')&&!b.openingStockClosed&&!p.openingStockClosed
- &&!b.locked&&!p.locked&&!b.reservedQty&&!p.reservedQty&&!b.exhibitionId&&!p.exhibitionId&&(key(b.lastMovementId)&&b.lastMovementId===p.lastMovementId||verifiedInitialMovement&&!b.lastMovementId&&key(b.initialMovementId)&&b.initialMovementId===p.lastMovementId)
+ &&!b.locked&&!p.locked&&!b.reservedQty&&!p.reservedQty&&(b.exhibitionId??'')===eventId&&(p.exhibitionId??'')===eventId&&(key(b.lastMovementId)&&b.lastMovementId===p.lastMovementId||verifiedInitialMovement&&!b.lastMovementId&&key(b.initialMovementId)&&b.initialMovementId===p.lastMovementId)
  &&validCost(b.unitCost);
 };
 async function ancestry(db:Firestore,tx:Transaction,lot:DocumentSnapshot,sourceId:string,saleDate:string,saleCreatedAt:Timestamp){
@@ -39,11 +39,18 @@ async function ancestry(db:Firestore,tx:Transaction,lot:DocumentSnapshot,sourceI
   if(!b.sourceTransferId&&!b.sourceBatchId)return {kind:chain.length?'independent-transfer-root':'independent-lot',chain,versions,reason:chain.length?'different-source-root':'no-recorded-transfer-ancestry'};
   if(!key(b.sourceTransferId)||!key(b.sourceBatchId)||chain.includes(b.sourceTransferId))return {kind:'invalid',chain,versions,reason:'missing-or-cyclic-transfer-reference'};
   const [transfer,parent]=await Promise.all([tx.get(db.doc('warehouseTransfers/'+b.sourceTransferId)),tx.get(db.doc('inventoryBatches/'+b.sourceBatchId))]);
-  const t=transfer.data();
-  if(!t||!parent.exists||t.status!=='completed'||t.sourceBatchId!==parent.id||t.destinationBatchId!==current.id||t.productId!==b.productId||t.batchNo!==b.batchNo||t.fromWarehouse!==parent.get('warehouseId')||t.toWarehouse!==b.warehouseId||t.fromWarehouse===t.toWarehouse||scaled(t.quantity)===null||t.quantity<=0||!isDate(t.movementDate)||t.movementDate>saleDate||!(t.createdAt instanceof Timestamp)||t.createdAt.toMillis()>saleCreatedAt.toMillis()||!key(t.sourceMovementId)||!key(t.destinationMovementId))return {kind:'invalid',chain,versions,reason:!t||!parent.exists?'transfer-or-parent-missing':t.movementDate>saleDate||(t.createdAt instanceof Timestamp&&t.createdAt.toMillis()>saleCreatedAt.toMillis())?'transfer-after-sale':'transfer-identity-or-metadata-conflict'};
+  const t=transfer.data(),parentData=parent.data();
+  const fromEvent=parentData?.exhibitionId??'',toEvent=b.exhibitionId??'';
+  // A same-warehouse split is legitimate only between different exact event
+  // partitions. Historical cross-warehouse transfers without event IDs retain
+  // their existing proof, but event-linked movements must bind both IDs.
+  const scoped=!!fromEvent||!!toEvent||!!t&&(Object.hasOwn(t,'sourceEventId')||Object.hasOwn(t,'destinationEventId'));
+  const scopesOk=!scoped||t?.sourceEventId===fromEvent&&t?.destinationEventId===toEvent
+    &&(!fromEvent||t?.fromWarehouse==='exhibition')&&(!toEvent||t?.toWarehouse==='exhibition');
+  if(!t||!parent.exists||t.status!=='completed'||t.sourceBatchId!==parent.id||t.destinationBatchId!==current.id||t.productId!==b.productId||t.batchNo!==b.batchNo||t.fromWarehouse!==parent.get('warehouseId')||t.toWarehouse!==b.warehouseId||!scopesOk||(t.fromWarehouse===t.toWarehouse&&(!scoped||fromEvent===toEvent))||scaled(t.quantity)===null||t.quantity<=0||!isDate(t.movementDate)||t.movementDate>saleDate||!(t.createdAt instanceof Timestamp)||t.createdAt.toMillis()>saleCreatedAt.toMillis()||!key(t.sourceMovementId)||!key(t.destinationMovementId))return {kind:'invalid',chain,versions,reason:!t||!parent.exists?'transfer-or-parent-missing':t.movementDate>saleDate||(t.createdAt instanceof Timestamp&&t.createdAt.toMillis()>saleCreatedAt.toMillis())?'transfer-after-sale':'transfer-identity-or-metadata-conflict'};
   const [out,into]=await Promise.all([tx.get(db.doc('inventoryMovements/'+t.sourceMovementId)),tx.get(db.doc('inventoryMovements/'+t.destinationMovementId))]);
   const o=out.data(),n=into.data();
-  if(!o||!n||!(o.createdAt instanceof Timestamp)||!(n.createdAt instanceof Timestamp)||o.createdAt.toMillis()>saleCreatedAt.toMillis()||n.createdAt.toMillis()>saleCreatedAt.toMillis()||o.type!=='warehouse_transfer_out'||n.type!=='warehouse_transfer_in'||o.sourceType!=='warehouse_transfer'||n.sourceType!=='warehouse_transfer'||o.sourceId!==transfer.id||n.sourceId!==transfer.id||o.batchId!==parent.id||n.batchId!==current.id||o.relatedBatchId!==current.id||n.relatedBatchId!==parent.id||o.productId!==b.productId||n.productId!==b.productId||o.quantity!==t.quantity||n.quantity!==t.quantity||o.movementDate!==t.movementDate||n.movementDate!==t.movementDate)return {kind:'invalid',chain,versions,reason:!o||!n?'paired-transfer-movement-missing':(o.createdAt instanceof Timestamp&&o.createdAt.toMillis()>saleCreatedAt.toMillis())||(n.createdAt instanceof Timestamp&&n.createdAt.toMillis()>saleCreatedAt.toMillis())?'paired-movement-after-sale':'paired-transfer-movement-conflict'};
+  if(!o||!n||!(o.createdAt instanceof Timestamp)||!(n.createdAt instanceof Timestamp)||o.createdAt.toMillis()>saleCreatedAt.toMillis()||n.createdAt.toMillis()>saleCreatedAt.toMillis()||(scoped&&((o.exhibitionId??'')!==fromEvent||(n.exhibitionId??'')!==toEvent||o.warehouseId!==t.fromWarehouse||n.warehouseId!==t.toWarehouse))||o.type!=='warehouse_transfer_out'||n.type!=='warehouse_transfer_in'||o.sourceType!=='warehouse_transfer'||n.sourceType!=='warehouse_transfer'||o.sourceId!==transfer.id||n.sourceId!==transfer.id||o.batchId!==parent.id||n.batchId!==current.id||o.relatedBatchId!==current.id||n.relatedBatchId!==parent.id||o.productId!==b.productId||n.productId!==b.productId||o.quantity!==t.quantity||n.quantity!==t.quantity||o.movementDate!==t.movementDate||n.movementDate!==t.movementDate)return {kind:'invalid',chain,versions,reason:!o||!n?'paired-transfer-movement-missing':(o.createdAt instanceof Timestamp&&o.createdAt.toMillis()>saleCreatedAt.toMillis())||(n.createdAt instanceof Timestamp&&n.createdAt.toMillis()>saleCreatedAt.toMillis())?'paired-movement-after-sale':'paired-transfer-movement-conflict'};
   chain.push(transfer.id);versions.push(version(transfer)!,version(parent)!,version(out)!,version(into)!);
   if(parent.id===sourceId)return {kind:'linked-source-transfer',chain,versions,reason:'verified-prior-source-transfer'};
   current=parent;
@@ -77,6 +84,9 @@ export async function buildExhibitionStockCorrectionReview(db:Firestore,tx:Trans
   if(channelWarehouse(master.data(),'store')!=='store'||channelWarehouse(master.data(),'exhibition')!=='exhibition')fail('Canonical Store and Exhibition warehouse policy is not active.');
   const e=event.data(),today=day();
   if(!e||e.status!=='active'||e.isPosConfig===true||!eventDays(e.startDate,e.endDate).length||today<e.startDate||today>e.endDate||typeof e.eventName!=='string'||!e.eventName.trim())fail('A current canonical exhibition is required.');
+  if(e!.stockScopeVersion!==undefined&&e!.stockScopeVersion!==1)fail('Unknown event stock scope version. Review event configuration.');
+  const scopedEventId=e!.stockScopeVersion===1?event.id:'';
+  if(scopedEventId&&(e!.closedAt!==undefined||e!.closedBy!==undefined||e!.stockReconciliation!==undefined))fail('Completed exhibition stock cannot be reopened by invoice correction.');
   if(e!.state!=='Karnataka')fail('For GST protection this review currently supports Karnataka exhibitions only.');
   const year=Number(today.slice(0,4))-(Number(today.slice(5,7))<4?1:0),fy=year+'-'+String(year+1).slice(-2),sequenceId='exhibition_'+fy.replace('-','_');
   const [settings,sequence,period,active]=await Promise.all([
@@ -84,7 +94,7 @@ export async function buildExhibitionStockCorrectionReview(db:Firestore,tx:Trans
    tx.get(db.doc('invoiceCorrectionPeriods/'+today.slice(0,7))),
    tx.get(db.collection('exhibitionEvents').where('status','==','active').limit(51))
   ]);
-  if(active.size>50||active.docs.filter(d=>d.get('startDate')<=today&&d.get('endDate')>=today).length!==1||!active.docs.some(d=>d.id===event.id))fail('Exactly one current canonical exhibition must be active.');
+  if(!scopedEventId&&(active.size>50||active.docs.filter(d=>d.get('startDate')<=today&&d.get('endDate')>=today).length!==1||!active.docs.some(d=>d.id===event.id)))fail('Exactly one current canonical exhibition must be active for legacy shared stock.');
   const cfg=settings.data()??{},counter=sequence.data(),periodData=period.data(),prefixes=['store','exhibition','online','b2b'].map((k,i)=>cfg[k+'InvoicePrefix']??['INV-','EX-','ONL-','B2B-'][i]);
   if(prefixes.some(p=>typeof p!=='string'||!/^[A-Za-z0-9_-]{1,12}$/.test(p))||new Set(prefixes.map(p=>p.toUpperCase())).size!==4||!counter||counter.series!=='exhibition'||counter.financialYear!==fy||!Number.isSafeInteger(counter.lastNumber)||counter.lastNumber<0||counter.lastNumber+d.invoices.length>999999)fail('Current EX invoice counter or numbering settings need review.');
   const series=prefixes[1]+fy+'/',next=counter!.lastNumber+1,candidate=series+String(next).padStart(6,'0');
@@ -169,15 +179,15 @@ export async function buildExhibitionStockCorrectionReview(db:Firestore,tx:Trans
     const targets=[];
     for(const dest of possible.docs){
      const v=dest.data();
-     if(v.warehouseId!=='exhibition'||v.warehouseType!=='exhibition'||v.batchNo!==b!.batchNo||v.expiryDate!==b!.expiryDate||v.mfgDate!==b!.mfgDate)continue;
+     if(v.warehouseId!=='exhibition'||v.warehouseType!=='exhibition'||(v.exhibitionId??'')!==scopedEventId||v.batchNo!==b!.batchNo||v.expiryDate!==b!.expiryDate||v.mfgDate!==b!.mfgDate)continue;
      const dm=await tx.get(db.doc('posStockBatches/'+dest.id));
      const available=scaled(v.remainingQty),hasBalance=available!==null&&available>=q!;
      const origin=await ancestry(db,tx,dest,source.id,s!.saleDate,s!.createdAt);
      const initialTransferVerified=await verifiedInitialTransfer(db,tx,dest,dm,origin);
-     const lotIssues=lotIssueCodes(v,dm.data(),'exhibition',today).filter(code=>!initialTransferVerified||code!=='inventory-last-movement-missing-initial-matches-mirror');
-     const independentOpeningEvidence=origin.kind==='independent-lot'?await independentOpeningLotEvidence(db,tx,dest,dm,master.get('channelIsolation.openingStockId'),b!.unitCost,s!.createdAt,s!.saleDate):null;
+     const lotIssues=lotIssueCodes(v,dm.data(),'exhibition',today,scopedEventId).filter(code=>!initialTransferVerified||code!=='inventory-last-movement-missing-initial-matches-mirror');
+     const independentOpeningEvidence=!scopedEventId&&origin.kind==='independent-lot'?await independentOpeningLotEvidence(db,tx,dest,dm,master.get('channelIsolation.openingStockId'),b!.unitCost,s!.createdAt,s!.saleDate):null;
      const provenOpening=independentOpeningEvidence?.state==='verified-independent-opening-lot';
-     const ready=lotOk(v,dm.data(),'exhibition',provenOpening||initialTransferVerified);
+     const ready=lotOk(v,dm.data(),'exhibition',provenOpening||initialTransferVerified,scopedEventId);
      targets.push({lotIssues,initialTransferVerified,independentOpeningEvidence,mfgDate:v.mfgDate,expiryDate:v.expiryDate,receivedDate:v.receivedDate,batchId:dest.id,batchNo:v.batchNo,before:available===null?null:available/1e8,after:hasBalance?(available!-q!)/1e8:null,unitCost:validCost(v.unitCost)?v.unitCost:null,costDifference:validCost(v.unitCost)?(v.unitCost-b!.unitCost)*q!/1e8:null,mirrorMatches:ready,hasBalance,eligibleTransfer:ready&&hasBalance&&v.unitCost===b!.unitCost&&origin.kind==='linked-source-transfer',eligibleOpening:ready&&hasBalance&&v.unitCost===b!.unitCost&&provenOpening,origin:origin.kind,originReason:origin.reason,transferIds:origin.chain,version:version(dest),mirrorVersion:version(dm),ancestryVersions:origin.versions});
     }
     if(!targets.some(t=>t.eligibleTransfer))for(const target of targets)if(target.eligibleOpening)target.eligibleTransfer=true;
@@ -189,7 +199,7 @@ export async function buildExhibitionStockCorrectionReview(db:Firestore,tx:Trans
   const normalized=rows.map(r=>({...r,source:{...r.source,after:r.source.before+sourceTotal.get(r.source.batchId)!/1e8},targets:r.targets.map(t=>({...t,combinedAvailable:t.eligibleTransfer&&t.before!==null&&scaled(t.before)!>=(destDemand.get(t.batchId)??0),combinedAfter:t.eligibleTransfer&&t.before!==null?(scaled(t.before)!-(destDemand.get(t.batchId)??0))/1e8:null}))}));
   const allRowsHaveUniqueTransferredCandidate=normalized.every(r=>r.targets.filter(t=>t.eligibleTransfer&&t.combinedAvailable).length===1);
   const numbering={series:series,sequenceId,sequenceVersion:version(sequence),settingsVersion:version(settings),currentNumber:counter!.lastNumber,nextCandidate:candidate,numberReserved:false};
-  return {today,event:{id:event.id,name:e!.eventName,version:version(event)},warehouseVersion:version(master),numbering,periodOpen,invoiceReviews,rows:normalized,requiresPhysicalBatchConfirmation:true,readOnly:true,allRowsHaveUniqueTransferredCandidate,allRecordsReadyForTransfer:periodOpen&&allRowsHaveUniqueTransferredCandidate&&invoiceReviews.every(i=>i.transferBlockers.length===0),allRecordsReadyForSeparateApproval:periodOpen&&allRowsHaveUniqueTransferredCandidate&&normalized.every(r=>r.targets.some(t=>t.eligibleTransfer&&t.combinedAvailable&&t.origin==='linked-source-transfer'))&&invoiceReviews.every(i=>i.blockers.length===0),reviewDigest:hash([uid,today,version(event),version(master),numbering,version(period),invoiceReviews,normalized])};
+  return {today,event:{id:event.id,name:e!.eventName,version:version(event),...(scopedEventId?{stockScopeVersion:1}:{})},warehouseVersion:version(master),numbering,periodOpen,invoiceReviews,rows:normalized,requiresPhysicalBatchConfirmation:true,readOnly:true,allRowsHaveUniqueTransferredCandidate,allRecordsReadyForTransfer:periodOpen&&allRowsHaveUniqueTransferredCandidate&&invoiceReviews.every(i=>i.transferBlockers.length===0),allRecordsReadyForSeparateApproval:periodOpen&&allRowsHaveUniqueTransferredCandidate&&normalized.every(r=>r.targets.some(t=>t.eligibleTransfer&&t.combinedAvailable&&t.origin==='linked-source-transfer'))&&invoiceReviews.every(i=>i.blockers.length===0),reviewDigest:hash([uid,today,version(event),version(master),numbering,version(period),invoiceReviews,normalized])};
 }
 export const reviewExhibitionStockCorrection=onCall({cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'},async req=>{
  const uid=req.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');

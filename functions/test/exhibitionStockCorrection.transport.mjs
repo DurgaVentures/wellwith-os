@@ -73,6 +73,20 @@ try{
  const ind=row.targets.find(t=>t.batchId==='independent');assert.equal(ind.origin,'independent-lot');assert.equal(ind.eligibleTransfer,false);
  const empty=row.targets.find(t=>t.batchId==='empty');assert.equal(empty.eligibleTransfer,false);assert.equal(empty.origin,'invalid');assert.equal(empty.hasBalance,false);
  assert.equal(pass(await call(req,manager)).reviewDigest,reviewed.reviewDigest);
+ // A named event may overlap another venue; only the requested event lot and
+ // its equally scoped mirror/transfer/movements can qualify for correction.
+ await put('exhibitionEvents/other-event',{...event,eventName:'Other venue',stockScopeVersion:1});
+ await db.doc('exhibitionEvents/event').update({stockScopeVersion:1});
+ await pair('other-stock',{...target,exhibitionId:'other-event'});
+ await pair('x',{...target,exhibitionId:'event'});
+ await db.doc('warehouseTransfers/transfer').update({sourceEventId:'',destinationEventId:'event'});
+ await db.doc('inventoryMovements/out').update({exhibitionId:'',warehouseId:'store'});
+ await db.doc('inventoryMovements/in').update({exhibitionId:'event',warehouseId:'exhibition'});
+ const scopedReview=pass(await call(req,manager));assert.equal(scopedReview.allRowsHaveUniqueTransferredCandidate,true);assert.deepEqual(scopedReview.rows[0].targets.map(t=>t.batchId),['x']);assert.equal(scopedReview.rows[0].targets[0].eligibleTransfer,true);assert.equal(scopedReview.event.stockScopeVersion,1);
+ await db.doc('posStockBatches/x').update({exhibitionId:'other-event'});assert.equal(pass(await call(req,manager)).rows[0].targets[0].eligibleTransfer,false);
+ await db.doc('posStockBatches/x').update({exhibitionId:'event'});await db.doc('inventoryMovements/in').update({exhibitionId:'other-event'});assert.equal(pass(await call(req,manager)).rows[0].targets[0].eligibleTransfer,false);
+ await db.doc('exhibitionEvents/other-event').delete();await db.doc('exhibitionEvents/event').set(event);await db.doc('inventoryBatches/other-stock').delete();await db.doc('posStockBatches/other-stock').delete();await pair('x',target);await db.doc('warehouseTransfers/transfer').set(transfer);await db.doc('inventoryMovements/out').set({...m,type:'warehouse_transfer_out',batchId:'s',relatedBatchId:'x'});await db.doc('inventoryMovements/in').set({...m,type:'warehouse_transfer_in',batchId:'x',relatedBatchId:'s'});
+
  // Additional private diagnostics, with existing authorization and blockers unchanged.
  assert.deepEqual(x.lotIssues,[]);assert.equal(x.originReason,'verified-prior-source-transfer');assert.equal(ind.originReason,'no-recorded-transfer-ancestry');assert.equal(ind.independentOpeningEvidence.state,'not-proven');
  assert.equal(reviewed.invoiceReviews[0].delivery.state,'no-original-record');
@@ -138,8 +152,8 @@ try{
  assert.ok(!JSON.stringify(verified.invoiceReviews[0].delivery).includes(providerMessageId));assert.ok(!JSON.stringify(verified.invoiceReviews[0].delivery).includes(phoneNumberId+':'));
  await db.doc('whatsappInvoiceOutbox/a').delete();await db.doc('whatsappInvoiceSendAttempts/'+attemptId).delete();await db.doc(providerPath).delete();
  // Actual read-only: all fixture values and update times stable across preview.
- const before=await Promise.all([...new Set(fixturePaths)].map(async p=>{const s=await db.doc(p).get();return [p,s.data(),s.updateTime.toMillis()];}));
- pass(await call(req,admin));const after=await Promise.all([...new Set(fixturePaths)].map(async p=>{const s=await db.doc(p).get();return [p,s.data(),s.updateTime.toMillis()];}));assert.deepEqual(after,before);
+ const before=await Promise.all([...new Set(fixturePaths)].map(async p=>{const s=await db.doc(p).get();return [p,s.data(),s.updateTime?.toMillis()??null];}));
+ pass(await call(req,admin));const after=await Promise.all([...new Set(fixturePaths)].map(async p=>{const s=await db.doc(p).get();return [p,s.data(),s.updateTime?.toMillis()??null];}));assert.deepEqual(after,before);
  // Concurrent mirror change and closed lot fail before any proposed posting.
  await db.doc('posStockBatches/s').update({remainingQty:4});deny(await call(req,owner),'FAILED_PRECONDITION');await db.doc('posStockBatches/s').set(lot);
  await db.doc('inventoryBatches/s').update({openingStockClosedId:'closed'});deny(await call(req,owner),'FAILED_PRECONDITION');await db.doc('inventoryBatches/s').set(lot);
@@ -262,6 +276,25 @@ try{
  assert.equal((await db.doc('whatsappInvoiceOutbox/'+r1.replacementSaleId).get()).exists,false);
  deny(await call({...refreshedFinal,reviewDigest:'0'.repeat(64)},admin,true),'FAILED_PRECONDITION');
  assert.equal(pass(await call(refreshedFinal,admin,true)).alreadySaved,true);
+ // Exercise the actual scoped replacement write as a separate sale. No
+ // provider should be contacted, and another event with the same batch is
+ // never consumed. Preserve the legacy replacement coverage above.
+ await put('exhibitionEvents/scoped-event',{...event,eventName:'Scoped event',stockScopeVersion:1});
+ await put('exhibitionEvents/other-scoped',{...event,eventName:'Other scoped event',stockScopeVersion:1});
+ const scopedNo='INV-'+fy+'/000527';
+ await put('sales/scoped-sale',{...validSale,invoiceNo:scopedNo,invoiceSequenceNumber:527,customerId:'',customerMobile:'',customerName:'Walk-in'});
+ await pair('source-scoped',{...lot,batchNo:'MFG2',lastMovementId:'scope-original'});
+ await put('inventoryMovements/scope-original',{...allocation,sourceId:'scoped-sale',batchId:'source-scoped',referenceNo:scopedNo,batchNo:'MFG2'});
+ const scopeLot={...target,batchNo:'MFG2',sourceBatchId:'source-scoped',sourceTransferId:'scope-transfer',lastMovementId:'scope-in',exhibitionId:'scoped-event'};
+ await pair('target-scoped',scopeLot);await pair('target-other',{...scopeLot,exhibitionId:'other-scoped'});
+ await put('warehouseTransfers/scope-transfer',{...transfer,sourceBatchId:'source-scoped',destinationBatchId:'target-scoped',batchNo:'MFG2',sourceMovementId:'scope-out',destinationMovementId:'scope-in',sourceEventId:'',destinationEventId:'scoped-event'});
+ await put('inventoryMovements/scope-out',{...m,sourceId:'scope-transfer',type:'warehouse_transfer_out',batchId:'source-scoped',relatedBatchId:'target-scoped',batchNo:'MFG2',exhibitionId:'',warehouseId:'store'});
+ await put('inventoryMovements/scope-in',{...m,sourceId:'scope-transfer',type:'warehouse_transfer_in',batchId:'target-scoped',relatedBatchId:'source-scoped',batchNo:'MFG2',exhibitionId:'scoped-event',warehouseId:'exhibition'});
+ const scopeReview=pass(await call({eventId:'scoped-event',invoices:[{saleId:'scoped-sale',invoiceNo:scopedNo}]},admin));assert.equal(scopeReview.allRecordsReadyForTransfer,true);assert.deepEqual(scopeReview.rows[0].targets.map(t=>t.batchId),['target-scoped']);
+ const scopeRequest={eventId:'scoped-event',saleId:'scoped-sale',invoiceNo:scopedNo,reviewDigest:scopeReview.reviewDigest,transferConfirmed:true};
+ const scopeResult=await replaceStoreInvoice(db,'admin',scopeRequest,phoneNumberId,'synthetic',never);assert.equal(scopeResult.replacementInvoiceNo,'EX-'+fy+'/000515');
+ const scopeAudit=(await db.doc('invoiceCancellationAudits/scoped-sale').get()).data();assert.equal((await db.doc('inventoryMovements/'+scopeAudit.replacementMovementIds[0]).get()).get('exhibitionId'),'scoped-event');assert.equal((await db.doc('inventoryBatches/target-scoped').get()).get('remainingQty'),1);assert.equal((await db.doc('inventoryBatches/target-other').get()).get('remainingQty'),2);assert.equal((await db.doc('sales/'+scopeResult.replacementSaleId).get()).get('paidAmount'),900);
+
  console.log('PASS Super Admin-only atomic Store to Exhibition correction, stale/uncertain denial, issued transfer, duplicate-safe retry, linked invoice/stock/CRM and unchanged payment');
 
 }finally{await db.terminate();}

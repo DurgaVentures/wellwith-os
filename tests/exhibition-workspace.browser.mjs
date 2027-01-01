@@ -21,7 +21,7 @@ const scenario=()=>new URLSearchParams(location.search).get('pos');
 const activation=()=>new URLSearchParams(location.search).has('activation');
 const activationEvents=()=>[row('canonical',{...event,...(new URLSearchParams(location.search).has('indiaBoundary')?{startDate:today,endDate:today}:{}),eventName:'Current planned',status:window.__activated?'active':'planned'}),row('unversioned',{...event,eventName:'Current unversioned',status:'planned',updatedAt:undefined}),row('completed',{...event,eventName:'Current completed',status:'closed',stockReconciliation:{status:'completed'}}),row('malformed',{...event,eventName:'Current malformed',venue:'',status:'planned'}),row('future',upcoming)];
 const managedLegacy={...event,eventName:'  LEGACY FIXTURE  ',startDate:date(-2),endDate:date(1),status:'closed'};
-export const getDocs=async ref=>({docs:ref.kind==='products'?[row('p',{name:'Synthetic bottle',sku:'SKU-01',category:'Fixture',unit:'pcs',mrp:199.95,retailPrice:150,purchaseCost:80,status:'active'})]:ref.kind==='exhibitionEvents'?(activation()?activationEvents():scenario()==='closed'?[row('imported',managedLegacy),row('future',upcoming)]:scenario()==='unmatched'?[row('unrelated',{...managedLegacy,endDate:date(2)})]:[row('e',event),row('future',upcoming),...(new URLSearchParams(location.search).has('longPredictor')?[row('duplicate',{...event,startDate:date(-60),endDate:date(-55),status:'closed'})]:[])]):[]});
+export const getDocs=async ref=>({docs:ref.kind==='products'?[row('p',{name:'Synthetic bottle',sku:'SKU-01',category:'Fixture',unit:'pcs',mrp:199.95,retailPrice:150,purchaseCost:80,status:'active'})]:ref.kind==='exhibitionEvents'?(activation()?activationEvents():scenario()==='closed'?[row('imported',managedLegacy),row('future',upcoming)]:scenario()==='unmatched'?[row('unrelated',{...managedLegacy,endDate:date(2)})]:[row('e',{...event,...(window.__assignedStaff?{staffUids:window.__assignedStaff,stockScopeVersion:1}: {})}),row('future',upcoming),...(new URLSearchParams(location.search).has('longPredictor')?[row('duplicate',{...event,startDate:date(-60),endDate:date(-55),status:'closed'})]:[])]):[]});
 export const onSnapshot=(ref,cb)=>{Promise.resolve(ref.doc?getDoc(ref):getDocs(ref)).then(cb);return ()=>{};};
 export const getDocsFromServer=getDocs;
 export const getCountFromServer=async()=>({data:()=>({count:0})});
@@ -30,6 +30,12 @@ export const addDoc=denied,runTransaction=denied,serverTimestamp=()=>{if(!activa
 `;
 const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5183,strictPort:true},plugins:[{name:'exhibition-workspace-fixture',enforce:'pre',resolveId(id){if(id==='virtual:expo-firestore')return '\0expo-firestore';if(id==='virtual:expo-functions')return '\0expo-functions';},load(id){if(id==='\0expo-firestore')return mock;if(id==='\0expo-functions')return `export const connectFunctionsEmulator=()=>{};
 export const httpsCallable=(_f,name)=>async data=>{
+ if(name==='manageExhibitionStaff'&&new URLSearchParams(location.search).has('scopedGate')){
+  if(data.action==='executionStatus')return{data:{executionVersion:1,state:window.__executionActivated?'ready':'off',version:window.__executionActivated?'2:0':null,canActivate:!window.__executionActivated}};
+  if(data.action==='activateExecution'){window.__executionActivation=data;window.__executionActivated=true;return{data:{executionVersion:1,state:'ready',version:'2:0',canActivate:false}};}
+  window.__assignmentRequest=data;window.__assignedStaff=data.staffUids;return{data:{id:data.eventId,staffUids:data.staffUids,replayed:false}};
+ }
+ if(name==='createExhibitionEvent'&&new URLSearchParams(location.search).has('scopedGate')){window.__scopedCreate=data;return{data:{id:'new-scoped-event',created:true,replayed:false}};}
  if(name==='activateCurrentExhibition'){
   window.__currentActivation=[...(window.__currentActivation||[]),data];
   if(window.__currentActivation.length===1)throw Object.assign(Error('Lost response'),{code:'functions/unavailable'});

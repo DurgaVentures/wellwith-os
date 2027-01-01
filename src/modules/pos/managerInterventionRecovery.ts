@@ -1,19 +1,19 @@
 export type ManagerKind='emergency_close'|'cash_count_correction';
-export type ManagerPreview={action:'preview';kind:ManagerKind;shiftId:string;closingCash:number;reason:string};
-export type ManagerCommit={action:'commit';kind:ManagerKind;shiftId:string;closingCash:number;reason:string;requestId:string;reviewDigest:string};
+export type ManagerPreview={eventId?:string;action:'preview';kind:ManagerKind;shiftId:string;closingCash:number;reason:string};
+export type ManagerCommit={eventId?:string;action:'commit';kind:ManagerKind;shiftId:string;closingCash:number;reason:string;requestId:string;reviewDigest:string};
 export type ManagerPending={uid:string;payload:ManagerCommit};
 export type ManagerReview={ready:boolean;shiftId:string;kind:ManagerKind;closingCash:number;previousClosingCash:number|null;openingCash:number;reviewDigest:string;financeReviewOutstanding:boolean;electronicReviewRequired:boolean};
 export type ManagerResult={saved:boolean;shiftId:string;eventId:string;status:string;financeReviewOutstanding:boolean;electronicReviewRequired:boolean};
-const key=(uid:string)=>'wellwith-manager-drawer-v1:'+uid;
+const key=(uid:string,eventId='')=>'wellwith-manager-drawer-v1:'+uid+(eventId?':exhibition:'+eventId:'');
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-export function restoreManager(uid:string):ManagerPending|null{
- const raw=sessionStorage.getItem(key(uid));if(!raw)return null;
+export function restoreManager(uid:string,eventId=''):ManagerPending|null{
+ const raw=sessionStorage.getItem(key(uid,eventId));if(!raw)return null;
  const p=JSON.parse(raw) as ManagerPending,d=p?.payload;
- if(p?.uid!==uid||!d||d.action!=='commit'||!['emergency_close','cash_count_correction'].includes(d.kind)||typeof d.shiftId!=='string'||!uuid.test(d.requestId)||!/^[a-f0-9]{64}$/.test(d.reviewDigest)||typeof d.closingCash!=='number'||!Number.isFinite(d.closingCash)||typeof d.reason!=='string')throw Error('Invalid manager recovery marker');
+ if(p?.uid!==uid||!d||(d.eventId??'')!==eventId||d.action!=='commit'||!['emergency_close','cash_count_correction'].includes(d.kind)||typeof d.shiftId!=='string'||!uuid.test(d.requestId)||!/^[a-f0-9]{64}$/.test(d.reviewDigest)||typeof d.closingCash!=='number'||!Number.isFinite(d.closingCash)||typeof d.reason!=='string')throw Error('Invalid manager recovery marker');
  return p;
 }
-export function storeManager(p:ManagerPending){if(restoreManager(p.uid))throw Error('Resolve the existing saved manager action first.');sessionStorage.setItem(key(p.uid),JSON.stringify(p));}
-export function clearManager(p:ManagerPending){const stored=restoreManager(p.uid);if(stored?.payload.requestId!==p.payload.requestId)throw Error('Manager recovery marker changed.');sessionStorage.removeItem(key(p.uid));}
+export function storeManager(p:ManagerPending){if(restoreManager(p.uid,p.payload.eventId??''))throw Error('Resolve the existing saved manager action first.');sessionStorage.setItem(key(p.uid,p.payload.eventId??''),JSON.stringify(p));}
+export function clearManager(p:ManagerPending){const stored=restoreManager(p.uid,p.payload.eventId??'');if(stored?.payload.requestId!==p.payload.requestId)throw Error('Manager recovery marker changed.');sessionStorage.removeItem(key(p.uid,p.payload.eventId??''));}
 export function managerNotApplied(e:unknown){return (e as {details?:{notApplied?:boolean}})?.details?.notApplied===true;}
 export function managerConfirm(review:ManagerReview,d:ManagerPreview,fmt:(n:number)=>string){
  if(!review.ready||review.shiftId!==d.shiftId||review.kind!==d.kind||review.closingCash!==d.closingCash||!review.financeReviewOutstanding||!review.electronicReviewRequired||!/^[a-f0-9]{64}$/.test(review.reviewDigest))throw Error('Unverified manager preview.');
