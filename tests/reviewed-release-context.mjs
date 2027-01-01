@@ -3,6 +3,14 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 export function readReviewedReleaseContext(){
  let current=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
+ if(current.reviewKind==="reviewed_registration_notification_ui_noop"){
+  assert.equal(current.before,"c5d7ab29d2d80206a389e3f65b2088ae26a6390b");assert.deepEqual(current.reviewedExports,[]);
+  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-order-contact-788.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+  assert.equal(sha,"5ecd066f7103e2a38877964822716f48e47319db");assert.equal(current.blobs["scripts/functions-deploy-reviewed-order-contact-788.json"],sha);
+  const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_order_contact_declared_notice_v1');assert.deepEqual(previous.reviewedExports,["notifyWhatsAppOrderService","acceptPaidOnlineOrder","manageOnlineOrders","manageWhatsAppBroadcastCentre","manageWhatsAppOrderServiceActivation","manageWhatsAppOrderServiceMapping","razorpayCustomerWebhook","verifyCustomerCheckoutPayment","createCustomerCheckoutOrder"]);
+  for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(p.startsWith('functions/')||['firebase.json','firestore.rules','firestore.indexes.json','storage.rules'].includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+  current=previous;
+ }
  if(current.reviewKind==="reviewed_order_contact_declared_notice_v1"){
   assert.equal(current.before,"e834b757e57031b798343eb1436a9522ebf16443");assert.deepEqual(current.reviewedExports,["notifyWhatsAppOrderService","acceptPaidOnlineOrder","manageOnlineOrders","manageWhatsAppBroadcastCentre","manageWhatsAppOrderServiceActivation","manageWhatsAppOrderServiceMapping","razorpayCustomerWebhook","verifyCustomerCheckoutPayment","createCustomerCheckoutOrder"]);
   const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-required-checkout-tick-787.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
