@@ -4,7 +4,7 @@ import {customerCrmSegment} from './customerCrmSegment.js';
 import {createHash} from 'node:crypto';
 import {getFirestore,type Firestore,type DocumentSnapshot,type Transaction} from 'firebase-admin/firestore';
 import {onCall,HttpsError} from 'firebase-functions/v2/https';
-import {readBroadcastResultRows,RESULT_GROUPS,recordedBroadcastResultRevision,selectBroadcastResultRecords,broadcastFailureCategory} from '../whatsapp/exhibitionBroadcastResultRows.js';
+import {readBroadcastResultRows,RESULT_GROUPS,recordedBroadcastResultRevision,selectBroadcastResultRecords,broadcastFailureCategory,validateRecordedBroadcastRows} from '../whatsapp/exhibitionBroadcastResultRows.js';
 import {BROADCAST_MAX_RECIPIENTS,type RecipientRecord} from '../whatsapp/exhibitionBroadcastModel.js';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -17,7 +17,8 @@ const stageOptions=['new','contacted','follow_up','converted','lost'];
 const customerStatuses=['all','active','inactive'];
 const segments=['all','store','exhibition','online','b2b'];
 type Group=keyof typeof RESULT_GROUPS;
-type Filter={kind:'broadcast';campaignId:'latest'|string;group:Group;deliveryState?:string;reason?:string}|{kind:'customers';status:string;channel:string;exhibitionId?:string}|{kind:'leads';stage:string};
+type Filter={kind:'broadcast';campaignId:'latest'|string;group:Group;deliveryState?:string;reason?:string}|{kind:'customers';status:string;channel:string;exhibitionId?:string;excludeBroadcastDate?:string}|{kind:'leads';stage:string};
+const istDay=(v:unknown):v is string=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&v>='2020-01-01'&&v<='2099-12-31'&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
 const failureKeys=['undeliverable','marketing_limit','marketing_optout','marketing_experiment','business_block','billing','rate_limit','temporary','template','media','authorization','window','invalid_number','no_account','other'];
 function filterOf(raw:any):Filter|null{
  if(!raw||typeof raw!=='object'||Array.isArray(raw))return null;
@@ -26,7 +27,7 @@ function filterOf(raw:any):Filter|null{
   if(raw.reason!==undefined&&(group!=='failed'||!failureKeys.includes(raw.reason)))return null;
   return {kind:'broadcast',campaignId:raw.campaignId,group,...(raw.deliveryState?{deliveryState:raw.deliveryState}:{}),...(raw.reason?{reason:raw.reason}:{})};
  }
- if(raw.kind==='customers'&&Object.keys(raw).every(k=>['kind','status','channel','exhibitionId'].includes(k))&&customerStatuses.includes(raw.status)&&segments.includes(raw.channel)&&(raw.exhibitionId===undefined||id(raw.exhibitionId)))return {kind:'customers',status:raw.status,channel:raw.channel,...(raw.exhibitionId?{exhibitionId:raw.exhibitionId}:{})};
+ if(raw.kind==='customers'&&Object.keys(raw).every(k=>['kind','status','channel','exhibitionId','excludeBroadcastDate'].includes(k))&&customerStatuses.includes(raw.status)&&segments.includes(raw.channel)&&(raw.exhibitionId===undefined||id(raw.exhibitionId))&&(raw.excludeBroadcastDate===undefined||istDay(raw.excludeBroadcastDate)))return {kind:'customers',status:raw.status,channel:raw.channel,...(raw.exhibitionId?{exhibitionId:raw.exhibitionId}:{}),...(raw.excludeBroadcastDate?{excludeBroadcastDate:raw.excludeBroadcastDate}:{})};
  if(raw.kind==='leads'&&Object.keys(raw).every(k=>['kind','stage'].includes(k))&&stageOptions.includes(raw.stage))return {kind:'leads',stage:raw.stage};
  return null;
 }
@@ -92,6 +93,25 @@ async function readAllDeliveredList(db:Firestore,uid:string,claim:string,page:nu
   return {...base,state:'ready' as const,rows};
  },{readOnly:true});
 }
+/** Remove all identities already included in approved/stopped campaigns created on an IST calendar date.
+ * Queued, failed, held and uncertain rows are excluded as well as successful deliveries.
+ * Unknown/incomplete campaign snapshots fail closed instead of inventing an unsent audience. */
+async function priorDayCampaignMembers(db:Firestore,tx:Transaction,day:string){
+ const start=Date.parse(day+'T00:00:00+05:30'),end=start+86400000;
+ const heads=await tx.get(db.collection('whatsappBroadcastCampaigns').where('createdAt','>=',start).where('createdAt','<',end).limit(allDeliveriesCampaignCap+1));
+ if(heads.size>allDeliveriesCampaignCap)throw new HttpsError('resource-exhausted','Too many campaigns to compute a complete exclusion.');
+ const included=heads.docs.filter(h=>['approved','stopped'].includes(h.get('state'))).sort((a,b)=>a.id.localeCompare(b.id)),customerIds=new Set<string>(),mobiles=new Set<string>();
+ let total=0;
+ for(const h of included){const n=h.get('count');if(!hex(h.id)||!Number.isSafeInteger(n)||n<0||n>BROADCAST_MAX_RECIPIENTS)throw new HttpsError('failed-precondition','Complete recorded campaign results unavailable.');total+=n;}
+ if(total>scanCap)throw new HttpsError('resource-exhausted','Too many campaign recipients to compute a complete exclusion.');
+ for(let offset=0;offset<included.length;offset+=10){const batch=included.slice(offset,offset+10),results=await Promise.all(batch.map(h=>tx.get(h.ref.collection('recipients').limit(Number(h.get('count'))+1))));
+  for(let j=0;j<batch.length;j++){const h=batch[j],q=results[j];if(q.size!==h.get('count'))throw new HttpsError('failed-precondition','Complete recorded campaign results unavailable.');
+   const rows=q.docs.map(d=>d.data() as RecipientRecord);validateRecordedBroadcastRows(rows);
+   for(const r of rows){customerIds.add(r.customerId);mobiles.add(r.mobile);}
+  }
+ }
+ return {customerIds,mobiles};
+}
 /** The same directory selection powers rows and the private draft resolver. */
 async function selectDirectory(db:Firestore,tx:Transaction,filter:Extract<Filter,{kind:'customers'|'leads'}>){
  const base=db.collection(filter.kind==='customers'?'customers':'leads');
@@ -99,7 +119,8 @@ async function selectDirectory(db:Firestore,tx:Transaction,filter:Extract<Filter
  const docs=await tx.get(q.limit(scanCap+1));
  if(docs.size>scanCap)throw new HttpsError('resource-exhausted','This list is too large. Choose a narrower filter.');
  if(filter.kind==='customers'&&filter.exhibitionId&&!((await tx.get(db.doc('exhibitionEvents/'+filter.exhibitionId))).exists))throw new HttpsError('failed-precondition','Selected exhibition unavailable.');
- const selected=docs.docs.filter(d=>filter.kind==='leads'||(filter.channel==='all'||clean(d.get('crmSegmentChannel')).toLowerCase()===filter.channel)&&(!filter.exhibitionId||d.get('acquisitionEventId')===filter.exhibitionId));
+ const excluded=filter.kind==='customers'&&filter.excludeBroadcastDate?await priorDayCampaignMembers(db,tx,filter.excludeBroadcastDate):null;
+ const selected=docs.docs.filter(d=>filter.kind==='leads'||(filter.channel==='all'||clean(d.get('crmSegmentChannel')).toLowerCase()===filter.channel)&&(!filter.exhibitionId||d.get('acquisitionEventId')===filter.exhibitionId)&&(!excluded||!excluded.customerIds.has(d.id)&&!['mobile','mobileNormalized','alternateMobile'].some(field=>excluded.mobiles.has(cleanMobile(d.get(field))))));
  const rows=selected.map(d=>{const a=cleanMobile(d.get('mobile')),b=cleanMobile(d.get('mobileNormalized'));return {id:d.id,name:clean(d.get('name')),mobile:a&&(!b||a===b)?a:null,status:clean(d.get(filter.kind==='leads'?'stage':'status'))||'unclassified',detail:clean(d.get(filter.kind==='leads'?'source':'crmSegmentChannel'))||'Unclassified'};}).sort((a,b)=>a.id.localeCompare(b.id));
  return {selected,rows,revision:hash(JSON.stringify(rows))};
 }
