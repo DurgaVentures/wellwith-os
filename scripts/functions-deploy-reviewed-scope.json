@@ -23,7 +23,8 @@
     "tests/new-year-mm-sample-scope.test.mjs",
     "tests/new-year-shared-bulk-scope.test.mjs",
     "tests/visual-address-runtime-scope.test.mjs",
-    "tests/visual-checkout-authoring-scope.test.mjs"
+    "tests/visual-checkout-authoring-scope.test.mjs",
+    "tests/visual-checkout-customer.browser.mjs"
   ],
   "unchangedBlobs": {
     ".github/workflows/deploy-role-claim-functions.yml": "e6e64d4d8efcedbe8a93026b7b3ea98c660c5981",
@@ -287,7 +288,7 @@
     "functions/src/whatsapp/automationWorkflowDrafts.ts": "b6331f4562144cd00c964a1649eaa1311f2338d7",
     "functions/src/whatsapp/visualRuntimeControl.ts": "d5c5cbb2b820c837537a51e6eafbab97e85a9eb5",
     "functions/test/activeWorkflowGraphPreview.test.mjs": "22e70eca14eaa9f32f46ea77c99a291dad496d85",
-    "scripts/deploy-functions-serial.mjs": "00d0ade9f77fa4cf24089d4bf33c026f2af4f500",
+    "scripts/deploy-functions-serial.mjs": "1caf8755d3332d0f131c633fa5eb2d1085a5300d",
     "src/modules/whatsapp/AutomationActiveGraphPreview.svelte": "71e566a41a1124fb33b8fc9ee9eb4c6276b1ca34",
     "src/modules/whatsapp/AutomationPublishedFlowNode.svelte": "899331a5619bd13224367488a801cb8f9752c077",
     "src/modules/whatsapp/AutomationWorkflowDraftManager.svelte": "512f0ce82a70f8c56cc9200e3750dd2257c03726",
@@ -295,10 +296,11 @@
     "tests/automation-active-publication.browser.mjs": "93ffae75c0ba8a14a24f5e1df02e07b685f8c67f",
     "tests/customer-crm-canonical-signed-sample-scope.test.mjs": "4659f7e7f223847b0cccab2baef3ef888c753950",
     "tests/customer-master-offer-scope.test.mjs": "8eda901944c4b8468e45f2cd0dccf367b5a90177",
-    "tests/functions-deploy-serial.test.mjs": "4f8add8ffc52ce3ac9928655a5d41e7f13eea1c9",
+    "tests/functions-deploy-serial.test.mjs": "fbdb49032b26c48046dbc42a6ae45a9871c7f4fc",
     "tests/new-year-mm-sample-scope.test.mjs": "19e106635bb22381c44abfe6bfacc91d033dd271",
     "tests/new-year-shared-bulk-scope.test.mjs": "d959e2a3d3b27fec48a0205f811830e6c2cb5ae0",
     "tests/visual-address-runtime-scope.test.mjs": "91d7e12161c52fd9ae8c9a9a32365e169d8e0d1e",
-    "tests/visual-checkout-authoring-scope.test.mjs": "3d6bc3e6bec3334563a16e9770be7e4a8a68d3ec"
+    "tests/visual-checkout-authoring-scope.test.mjs": "3d6bc3e6bec3334563a16e9770be7e4a8a68d3ec",
+    "tests/visual-checkout-customer.browser.mjs": "85f302b20b6084ebccb7bd99f6c8a4dbc84f30a6"
   }
 }
