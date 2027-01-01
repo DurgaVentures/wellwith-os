@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {FieldValue,type Firestore,type Transaction,type DocumentSnapshot} from 'firebase-admin/firestore';
 import {HttpsError} from 'firebase-functions/v2/https';
 import {resolveListBroadcastAudience} from '../customerLists/manageCustomerLists.js';
+import {manualListReceiptId,planManualListPermission,OWNER_MANUAL_BATCH_LIMIT,OWNER_MANUAL_LIST_STATEMENT} from './ownerManualListAttestationModel.js';
 import {readPhysicalSuppression} from './exhibitionBroadcastPhysicalPaperReader.js';
 import {grantKey,planReusablePaperScope,reusableRecipient,REUSABLE_MARKETING_ENABLED,type PaperScope,type Grant,type GrantReceipt,type ExhibitionBinding,type Template} from './reusableBroadcastModel.js';
 const hash=(s:unknown)=>createHash('sha256').update(JSON.stringify(s)).digest('hex');
@@ -65,4 +66,43 @@ export async function prepareReusableAudience(db:Firestore,tx:Transaction,uid:st
 }
 export async function reusablePaperRosterPage(db:Firestore,uid:string,claim:string,line:string,list:ListBinding,page:number){
  if(!Number.isSafeInteger(page)||page<1||page>16)fail('Select an exact review page.');return db.runTransaction(async tx=>{const a=await resolveExactList(db,tx,uid,claim,list);if(a.identities.length>400)fail('Choose a narrower list: up to 400 identities.');if(page>Math.max(1,Math.ceil(a.identities.length/25)))fail('Review page unavailable.');const selected=a.identities.slice((page-1)*25,page*25),customers=selected.length?await tx.getAll(...selected.map(r=>db.doc('customers/'+r.customerId))):[],existing=selected.length?await tx.getAll(...selected.map(r=>db.doc(grants+'/'+grantKey(line,r.customerId,r.mobile)))):[];return {page,pageSize:25,total:a.identities.length,rows:selected.map((r,i)=>({customerId:r.customerId,name:String(customers[i].get('name')??'').slice(0,150),mobile:r.mobile,alreadyRecorded:existing[i].exists,sourceHeld:r.sourceHeld})),writeEnabled:REUSABLE_MARKETING_ENABLED};},{readOnly:true});
+}
+
+/** A bounded exact partition of the sorted, server-resolved saved list.
+ * The user's attestation covers only these current identities, never future
+ * list members. Existing grants are retained, known suppression stays held. */
+export type ManualListInput={list:ListBinding;requestId:string;partition:number;confirmed:true};
+async function readManualListPlan(db:Firestore,tx:Transaction,uid:string,claim:string,line:string,input:ManualListInput){
+ if(!input||!id(input.requestId)||input.confirmed!==true||!Number.isSafeInteger(input.partition)||input.partition<1||input.partition>5)fail('Select an exact confirmed manual permission batch.');
+ const a=await resolveExactList(db,tx,uid,claim,input.list);
+ if(a.identities.length>1000)fail('Choose a narrower list: at most 1000 current identities.');
+ const total=a.identities.length,partitions=Math.ceil(total/OWNER_MANUAL_BATCH_LIMIT);
+ if(input.partition>partitions)fail('Selected manual permission batch changed.');
+ const rows=a.identities.slice((input.partition-1)*OWNER_MANUAL_BATCH_LIMIT,input.partition*OWNER_MANUAL_BATCH_LIMIT);
+ const current=await tx.getAll(...rows.map(r=>db.doc(grants+'/'+grantKey(line,r.customerId,r.mobile))));
+ const suppression=[];for(let i=0;i<rows.length;i+=20)suppression.push(...await Promise.all(rows.slice(i,i+20).map(r=>readPhysicalSuppression(db,tx,r,line))));
+ const existing=new Set(rows.filter((_,i)=>current[i].exists).map(r=>r.customerId));
+ return {rows,total,partitions,plan:planManualListPermission(uid,line,input.requestId,a.digest,rows,suppression,existing,input.confirmed)};
+}
+export async function reviewManualListPermission(db:Firestore,uid:string,claim:string,line:string,input:ManualListInput){
+ const {rows,total,partitions,plan}=await db.runTransaction(tx=>readManualListPlan(db,tx,uid,claim,line,input),{readOnly:true});
+ return {state:'review_only',reviewDigest:plan.reviewDigest,count:plan.grants.length,held:plan.held,alreadyRecorded:plan.alreadyRecorded,reviewed:rows.length,total,partitions,partition:input.partition,statement:OWNER_MANUAL_LIST_STATEMENT,writeEnabled:REUSABLE_MARKETING_ENABLED,sendEnabled:false};
+}
+export async function recordManualListPermission(db:Firestore,uid:string,claim:string,line:string,input:ManualListInput,review:{confirmed:boolean;digest:string;count:number}){
+ if(!REUSABLE_MARKETING_ENABLED)return {state:'release_disabled',count:0,sendEnabled:false};
+ if(!input||!id(input.requestId)||input.confirmed!==true||!review||review.confirmed!==true||!hex(review.digest)||!Number.isSafeInteger(review.count)||review.count<1||review.count>OWNER_MANUAL_BATCH_LIMIT)fail('Exact owner manual permission review required.');
+ const rid=manualListReceiptId(uid,input.requestId),ref=db.doc(receipts+'/'+rid);
+ return db.runTransaction(async tx=>{
+  const [actor,prior]=await Promise.all([tx.get(db.doc('users/'+uid)),tx.get(ref)]);
+  if(!active(actor.data(),claim))throw new HttpsError('permission-denied','Owner authorization changed.');
+  if(prior.exists){if(prior.get('reviewDigest')!==review.digest||prior.get('reviewedCount')!==review.count||prior.get('reviewedBy')!==uid)fail('Manual permission review request already used.');return {state:'recorded',count:review.count,duplicate:true,sendEnabled:false};}
+  const {rows,plan}=await readManualListPlan(db,tx,uid,claim,line,input);
+  if(plan.reviewDigest!==review.digest||plan.grants.length!==review.count||plan.receipt.receiptId!==rid)fail('Manual permission review changed. Refresh the exact list.');
+  const byId=new Map(rows.map(r=>[r.customerId,r]));
+  const refs=plan.grants.map(g=>db.doc(grants+'/'+grantKey(line,g.customerId,byId.get(g.customerId)!.mobile)));
+  const old=await tx.getAll(...refs);if(old.some(d=>d.exists))fail('Existing permission changed; review this batch again.');
+  tx.create(ref,{...plan.receipt,reviewDigest:plan.reviewDigest,recordedAt:FieldValue.serverTimestamp()});
+  for(let i=0;i<refs.length;i++)tx.create(refs[i],plan.grants[i]);
+  return {state:'recorded',count:review.count,duplicate:false,sendEnabled:false};
+ });
 }

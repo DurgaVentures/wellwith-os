@@ -61,3 +61,34 @@ test('MM API hard-OFF registered route and synthetic strict transport proof pres
  assert.equal((await reviewReusableQueue(db,uid,claim,line,{...q,requestId:'mm-next-after-unknown'},template)).count,0);
  assert.equal(requests.some(x=>x.endsWith('/messages')),false);
 });
+
+test('manual owner permission reviews a larger saved list in exact bounded batches, never sends',async()=>{
+ const {manageWhatsAppBroadcastCentre}=await import('../lib/whatsapp/exhibitionBroadcastCallable.js');
+ const {reusableGrantValid}=await import('../lib/whatsapp/reusableBroadcastModel.js');
+ const {resolveListBroadcastAudience}=await import('../lib/customerLists/manageCustomerLists.js');
+ process.env.WHATSAPP_PHONE_NUMBER_ID=line;
+ const centre=(actor,role,action,fields={})=>manageWhatsAppBroadcastCentre.run({auth:{uid:actor,token:{role}},data:{action,...fields}});
+ const seed=db.batch();for(let i=0;i<201;i++){const customerId='manual-'+String(i).padStart(3,'0'),mobile='688888'+String(i).padStart(4,'0');seed.set(db.doc('customers/'+customerId),{name:'Manual fixture',mobile,mobileNormalized:mobile,status:'active',crmSegmentChannel:'store'});}
+ seed.set(db.doc('whatsappAdStops/'+hash(line+':916888880000')),{stopped:true});await seed.commit();
+ const filter={kind:'customers',status:'active',channel:'store'},rows=await call(uid,'rows',{filter,page:1}),review=await call(uid,'reviewBroadcastAudience',{filter,revision:rows.revision});
+ assert.equal(review.matchedCustomers,201);
+ const binding={filter,revision:rows.revision,digest:review.digest};
+ const input={list:binding,partition:1,requestId:'manual-one',confirmed:true};
+ const p=await centre(uid,claim,'reviewManualListPermission',{input});assert.equal(p.partitions,2);assert.equal(p.reviewed,200);assert.equal(p.count,199);assert.equal(p.held,1);assert.equal(p.sendEnabled,false);
+ await assert.rejects(()=>centre('fixture-cashier','cashier','reviewManualListPermission',{input}));
+ await assert.rejects(()=>centre(uid,claim,'reviewManualListPermission',{input:{...input,confirmed:false}}));
+ await assert.rejects(()=>centre(uid,claim,'reviewManualListPermission',{input:{...input,list:{...binding,digest:'0'.repeat(64)}}}));
+ const before=(await db.collection('whatsappBroadcastAttempts').get()).size;
+ await assert.rejects(()=>centre(uid,claim,'recordManualListPermission',{input,review:{confirmed:true,digest:p.reviewDigest,count:p.count+1}}));
+ const approval={confirmed:true,digest:p.reviewDigest,count:p.count};
+ assert.equal((await centre(uid,claim,'recordManualListPermission',{input,review:approval})).count,199);
+ assert.equal((await centre(uid,claim,'recordManualListPermission',{input,review:approval})).duplicate,true);
+ assert.equal((await db.doc('whatsappReusableMarketingGrants/'+grantKey(line,'manual-000','6888880000')).get()).exists,false);
+ const p2input={...input,partition:2,requestId:'manual-two'},p2=await centre(uid,claim,'reviewManualListPermission',{input:p2input});assert.equal(p2.count,1);assert.equal(p2.reviewed,1);
+ assert.equal((await centre(uid,claim,'recordManualListPermission',{input:p2input,review:{confirmed:true,digest:p2.reviewDigest,count:p2.count}})).count,1);
+ const rereview=await centre(uid,claim,'reviewManualListPermission',{input:{...input,requestId:'manual-duplicate'}});assert.equal(rereview.count,0);assert.equal(rereview.alreadyRecorded,199);
+ const resolved=await db.runTransaction(tx=>resolveListBroadcastAudience(db,tx,uid,claim,filter,rows.revision));const identity=resolved.identities.find(r=>r.customerId==='manual-200');
+ const grant=(await db.doc('whatsappReusableMarketingGrants/'+grantKey(line,identity.customerId,identity.mobile)).get()).data(),receipt=(await db.doc('whatsappReusableMarketingScopeReceipts/'+grant.receiptId).get()).data();
+ assert.equal(receipt.source,'owner-attested-manual-list-v1');assert.equal(receipt.independentPaperInspection,false);assert.equal(receipt.offlineWithdrawalsIndependentlyReviewed,false);assert.equal(reusableGrantValid(grant,receipt,identity,line),true);assert.equal(reusableGrantValid(grant,receipt,{...identity,mobile:'6888880999'},line),false);assert.equal(reusableGrantValid(grant,receipt,identity,'789'),false);assert.equal(reusableGrantValid(grant,{...receipt,listDigest:'0'.repeat(64)},identity,line),false);
+ assert.equal((await db.collection('whatsappBroadcastAttempts').get()).size,before);
+});

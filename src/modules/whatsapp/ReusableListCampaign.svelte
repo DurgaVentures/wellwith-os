@@ -5,11 +5,43 @@
  let {actorUid,list,template,onBusy}:{actorUid:string;list:Binding;template?:Choice;onBusy?:(v:boolean)=>void}=$props();
  const mapping=$derived(template?.body.includes('{{1}}')?'exhibition_name':'none');
  let busy=$state(false),error=$state(''),notice=$state(''),enabled=$state(false),statusSeen=$state(false),page=$state<Page|null>(null),selected=$state<string[]>([]),sourceLocation=$state(''),batchReference=$state(''),captureStartDate=$state(''),captureEndDate=$state(''),exactScopeText=$state(''),future=$state(false),matched=$state(false),withdrawals=$state(false),paperReview=$state<any>(null),paperInput=$state<any>(null),campaign=$state<any>(null),campaignInput=$state<any>(null),campaignId=$state(''),confirmed=$state(false),phase=$state(''),attempted=$state(0);
+ type ManualReview={input:{list:Binding;requestId:string;partition:number;confirmed:true};count:number;held:number;alreadyRecorded:number;reviewed:number;reviewDigest:string;writeEnabled:boolean};
+ let manualConfirmed=$state(false),manualReviews=$state<ManualReview[]>([]),manualRecorded=$state(0),manualComplete=$state(false);
+ const manualCount=$derived(manualReviews.reduce((n,r)=>n+r.count,0)),manualHeld=$derived(manualReviews.reduce((n,r)=>n+r.held,0)),manualExisting=$derived(manualReviews.reduce((n,r)=>n+r.alreadyRecorded,0));
  let transport=$state<''|'marketing_messages'>(''),mmStatus=$state<{status:string;lineVerified:boolean;ready:boolean;releaseEnabled:boolean}|null>(null);
  let generation=0;onDestroy(()=>{generation++;onBusy?.(false);});
  function current(g:number,u:string){return generation===g&&actorUid===u&&auth?.currentUser?.uid===u;}
  async function call(action:string,fields:Record<string,unknown>={}){if(!functions||!actorUid||auth?.currentUser?.uid!==actorUid)throw Error('Verified owner required');return(await httpsCallable(functions,'manageWhatsAppBroadcastCentre',{timeout:550000})({action,...fields})).data as any;}
  async function work(fn:(g:number,u:string)=>Promise<void>){if(busy)return;const g=generation,u=actorUid;busy=true;onBusy?.(true);error='';notice='';try{await fn(g,u);}catch{if(current(g,u))error='Action not confirmed. Retry the same request or refresh the list. No automatic resend.';}finally{if(current(g,u)){busy=false;onBusy?.(false);}}}
+ async function reviewManual(){
+  if(!manualConfirmed||manualReviews.length)return;
+  await work(async(g,u)=>{
+   const reviews:ManualReview[]=[];let partitions=1;
+   for(let n=1;n<=partitions;n++){
+    const input={list:$state.snapshot(list),requestId:crypto.randomUUID(),partition:n,confirmed:true as const};
+    const r=await call('reviewManualListPermission',{input});if(!current(g,u))return;
+    if(r.state!=='review_only'||r.partition!==n||!Number.isSafeInteger(r.partitions)||r.partitions<1||r.partitions>5||n>1&&r.partitions!==partitions)throw Error('Exact permission review changed');
+    partitions=r.partitions;reviews.push({input,count:r.count,held:r.held,alreadyRecorded:r.alreadyRecorded,reviewed:r.reviewed,reviewDigest:r.reviewDigest,writeEnabled:r.writeEnabled===true});
+   }
+   manualReviews=reviews;manualRecorded=0;manualComplete=false;
+  });
+ }
+ async function recordManual(){
+  if(!manualConfirmed||!manualReviews.length||manualReviews.some(x=>!x.writeEnabled)||manualComplete||!manualCount)return;
+  await work(async(g,u)=>{
+   let recorded=0;
+   for(const r of $state.snapshot(manualReviews)){
+    if(!r.count)continue;
+    const result=await call('recordManualListPermission',{input:r.input,review:{confirmed:true,digest:r.reviewDigest,count:r.count}});
+    if(!current(g,u))return;
+    if(result.state!=='recorded'||result.count!==r.count)throw Error('Exact permission batch not confirmed');
+    recorded+=result.count;manualRecorded=recorded;
+   }
+   manualComplete=true;notice='Recorded permission for '+recorded+' exact customers. No broadcast sent.';
+   campaign=null;campaignInput=null;confirmed=false;
+  });
+ }
+ function resetManual(){manualReviews=[];manualConfirmed=false;manualRecorded=0;manualComplete=false;}
  async function status(){await work(async(g,u)=>{const r=await call('reusableStatus');if(current(g,u)){statusSeen=true;enabled=r.enabled===true;}});}
  async function roster(n:number){await work(async(g,u)=>{const r=await call('reusablePaperRoster',{list:$state.snapshot(list),page:n});if(current(g,u)){page=r;enabled=r.writeEnabled===true;statusSeen=true;}});}
  function resetPaper(){paperReview=null;paperInput=null;}
@@ -25,6 +57,13 @@
  async function approveAndSend(){if(!enabled||!confirmed||!campaignId||!campaign)return;await work(async(g,u)=>{if(phase==='staged'){const r=await call('approveReusableCampaign',{campaignId,review:exactReview()});if(!current(g,u))return;if(r.state!=='approved'){error='Campaign approval unavailable.';return;}phase='approved';}for(let n=0;n<40&&current(g,u);n++){const r=await call('sendReusableCampaignBatch',{campaignId});if(!current(g,u))return;if(r.state!=='processed'){error='Campaign not completed. Existing attempts retained; review campaign history.';return;}attempted+=Number(r.attempted??0);if(!r.remainingQueued){phase='complete';notice='Queue processed. Check actual delivery in campaign results; acceptance is not delivery.';return;}}if(current(g,u))notice='Some queued records remain. Review campaign history.';});}
 </script>
 <div class="reusable" aria-label="Reusable list broadcast">
+ <section aria-label="Owner manual permission"><h3>Record manually collected permission once</h3><p>Use only if the exact current selected customers gave permission for WELLWITH WhatsApp promotional and reorder offers. Known withdrawals and uncertain identities remain held. No messages are sent when recording.</p>
+ <label><input type="checkbox" bind:checked={manualConfirmed} disabled={busy||!!manualReviews.length}/>I confirm the selected customers provided this permission manually.</label>
+ <button disabled={busy||!manualConfirmed||!!manualReviews.length} onclick={()=>void reviewManual()}>Review all current selected customers</button>
+ {#if manualReviews.length}<p><strong>{manualCount}</strong> new permission records · {manualExisting} already recorded · {manualHeld} held.</p>
+ {#if manualCount>0&&!manualComplete}<button disabled={busy||!manualConfirmed||manualReviews.some(x=>!x.writeEnabled)} onclick={()=>void recordManual()}>{manualRecorded?'Resume exact permission recording':'Record reviewed permission once'}</button>{/if}
+ {#if manualRecorded}<p role="status">{manualRecorded}/{manualCount} recorded.</p>{/if}
+ <button disabled={busy} onclick={resetManual}>Close permission review</button>{/if}</section>
  <details><summary>One-time reusable marketing permission</summary><p>Record only actual signed paper covering future WhatsApp reorder offers. No campaign is sent by recording permission. The previous promised install link is not enough. Future campaigns use the recorded grant and check withdrawals automatically.</p>
  <button disabled={busy} onclick={()=>void status()}>Check permission setup</button><button disabled={busy} onclick={()=>void roster(1)}>Open exact signed roster</button>
  {#if statusSeen&&!enabled}<p role="status">Reusable sender release is OFF. Review is available; recording and sending are disabled.</p>{/if}
