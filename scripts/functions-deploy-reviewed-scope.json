@@ -26,7 +26,8 @@
     "tests/customer-master-offer-scope.test.mjs",
     "tests/functions-deploy-serial.test.mjs",
     "tests/new-year-mm-sample-scope.test.mjs",
-    "tests/new-year-shared-bulk-scope.test.mjs"
+    "tests/new-year-shared-bulk-scope.test.mjs",
+    "tests/whatsapp-reviewed-templates.browser.mjs"
   ],
   "unchangedBlobs": {
     ".github/workflows/deploy-role-claim-functions.yml": "adafd5c3c995d178b7d5cbc5ad6ad999c3749d2e",
@@ -94,8 +95,7 @@
     "tests/new-year-gated-bulk-release-scope.test.mjs": "33a823397206ad367b26deb427b3e5dba1810fae",
     "tests/new-year-store-offer-scope.test.mjs": "1464c04027c325c59ce884900d4b84e06c466d53",
     "tests/owner-future-offers-scope.test.mjs": "0629d2ece21275cb26ce94b4205e5b45b5239d72",
-    "tests/visual-checkout-capture-scope.test.mjs": "78cb5bb32e8f43ba8aa22a1016ecc32c44624cfa",
-    "tests/whatsapp-reviewed-templates.browser.mjs": "dc0f454f0eadbefd5865e2e1253ae9a2743853d2"
+    "tests/visual-checkout-capture-scope.test.mjs": "78cb5bb32e8f43ba8aa22a1016ecc32c44624cfa"
   },
   "blobs": {
     "functions/src/customerStore/newYearStoreOffer.ts": "059ca5417183cfa320b0e655abd35de6db0f16ee",
@@ -111,7 +111,8 @@
     "tests/customer-master-offer-scope.test.mjs": "15b2f6f412d9e9242174306d0d9f53607230bb67",
     "tests/new-year-mm-sample-scope.test.mjs": "9bbb74c2be9222f466a8ab638e7005e5c2f7b9a0",
     "tests/new-year-shared-bulk-scope.test.mjs": "b2988680f05cff0f37459ad618b2c90d523ad5bc",
-    "scripts/deploy-functions-serial.mjs": "8b46bfb7b8f94fda32720def8e6870383e2982a6",
-    "tests/functions-deploy-serial.test.mjs": "468a0c7ff95dda64af221ecc14babde4e46c44ac"
+    "scripts/deploy-functions-serial.mjs": "8e56edf95450cee25062186ef9555723748ae78f",
+    "tests/functions-deploy-serial.test.mjs": "5e846e60c647b69cc9e15b22c066b966fbc57510",
+    "tests/whatsapp-reviewed-templates.browser.mjs": "4c1845445cdd280baf50daef7e84ab2603efb66a"
   }
 }
