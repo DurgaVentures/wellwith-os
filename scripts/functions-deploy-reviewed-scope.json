@@ -1,12 +1,11 @@
 {
-  "reviewKind": "reviewed_combined_successful_whatsapp_delivery_list",
-  "before": "538e7e0edcf288327a7bcc491033f360da834ab9",
+  "reviewKind": "reviewed_customer_broadcast_date_exclusion",
+  "before": "c2447f5dfb77da767d3f335db19a06d0acfe9faf",
   "reviewedExports": [
     "manageCustomerLists",
     "manageWhatsAppBroadcastCentre"
   ],
   "paths": [
-    ".github/workflows/exhibition-install-review-validation.yml",
     "functions/src/customerLists/manageCustomerLists.ts",
     "functions/test/allDeliveredCustomerLists.emulator.mjs",
     "scripts/deploy-functions-serial.mjs",
@@ -86,18 +85,19 @@
     "functions/src/whatsapp/exhibitionBroadcastCallable.ts": "75a0b19843cbb3a74d9e0cf1bbfc8f95cf6dee1f",
     "functions/src/whatsapp/exhibitionBroadcastModel.ts": "3eff1056b0c456401e6434e1e5fe6e40cd3915b8",
     "functions/test/customerMasterOfferAudience.emulator.mjs": "5a771cdd4837ccbc5a73274861821c8340d80e52",
-    "src/modules/whatsapp/WhatsAppBroadcastCentre.svelte": "f319abfd2c1faf816843d9df7fb3723e5c8b2f23"
+    "src/modules/whatsapp/WhatsAppBroadcastCentre.svelte": "f319abfd2c1faf816843d9df7fb3723e5c8b2f23",
+    ".github/workflows/exhibition-install-review-validation.yml": "9e3a9bd73eaf7fc2825e9dc94a3d3ac87f7e2c60",
+    "functions/src/whatsapp/exhibitionBroadcastResultRows.ts": "3ffd9056de054c473a04981bde23cc67774a0237"
   },
   "blobs": {
-    ".github/workflows/exhibition-install-review-validation.yml": "9e3a9bd73eaf7fc2825e9dc94a3d3ac87f7e2c60",
-    "functions/src/customerLists/manageCustomerLists.ts": "00533f45e7359f90dd639ddf7eaa14b7d8b0700e",
-    "functions/test/allDeliveredCustomerLists.emulator.mjs": "adadb1b3b46dca66683c5e26ac4238f517053bbe",
-    "scripts/deploy-functions-serial.mjs": "963dd626bf91bccd99be8dcd3b05cdf283de4cc0",
-    "src/modules/customers/CustomerLists.svelte": "a803cd789570666362c46b774bb95ab41a78823f",
-    "tests/customer-crm-canonical-signed-sample-scope.test.mjs": "75b474a9ad4264ca70918b435cfcfd8c672666b4",
-    "tests/customer-master-offer-scope.test.mjs": "8f6998f6ddff710022abe735ad3b7ae634f3b781",
-    "tests/functions-deploy-serial.test.mjs": "72f56b344e955c6b79cee12c322d024901ff817f",
-    "tests/new-year-mm-sample-scope.test.mjs": "89fb8a8870b94c3b718ae792c73f58f9c5bee5a7",
-    "tests/new-year-shared-bulk-scope.test.mjs": "cb76d25ea04df7b0baecd179dafe781af604820c"
+    "functions/src/customerLists/manageCustomerLists.ts": "23a2874cc6a6c9a3844bfbd809a094c56e159ca7",
+    "functions/test/allDeliveredCustomerLists.emulator.mjs": "1d7f1e7243c942d181d90f770d49e0b2b471f5ea",
+    "scripts/deploy-functions-serial.mjs": "30b2937a02007c2b26e6902a045bc15002643a5c",
+    "src/modules/customers/CustomerLists.svelte": "b8037c706a028935440240eb79d9707df96e0714",
+    "tests/customer-crm-canonical-signed-sample-scope.test.mjs": "6fe482be677a8a75090c74aa186187ba11ba5f65",
+    "tests/customer-master-offer-scope.test.mjs": "ebab8a2048b6f0f406d3ebcd8e91a835253e5498",
+    "tests/functions-deploy-serial.test.mjs": "f5d98ca414dce9c71f403d701bd91c778b9e542b",
+    "tests/new-year-mm-sample-scope.test.mjs": "71d9916ad3818fde4e2fb51932c838a5dc598b9c",
+    "tests/new-year-shared-bulk-scope.test.mjs": "ea2b9bf08c7fe50eef7bcea711fea01fec88352c"
   }
 }

@@ -16,3 +16,23 @@ test('combined successful deliveries are live, deduplicated, owner-only, and not
  await db.doc('customers/c').update({mobile:'9000000099',mobileNormalized:'9000000099'});const masked=(await invoke({action:'rows',filter,page:1})).rows.find(x=>x.mobileSuffix==='0003');assert.equal(masked.mobile,null);assert.equal(masked.identityMatched,false);
  assert.deepEqual((await db.doc('customers/a').get()).data(),before);assert.equal((await db.collection('whatsappBroadcastAttempts').get()).size,attempts);assert.ok(!JSON.stringify((await db.doc('customerListDefinitions/'+saved.id).get()).data()).includes('9000000001'));
 });
+
+test('exclude all customer identifiers and numbers included in approved or stopped broadcasts on an IST date',async()=>{
+ const {manageCustomerLists}=await import('../lib/customerLists/manageCustomerLists.js');const invoke=(data,actor=uid,claim=role)=>manageCustomerLists.run({auth:{uid:actor,token:{role:claim}},data});
+ const day='2024-01-01',start=Date.parse(day+'T00:00:00+05:30'),f={kind:'customers',status:'all',channel:'store',excludeBroadcastDate:day};
+ for(const [customerId,mobile,alt] of [['day-a','9100000001',''],['day-b','9100000002',''],['day-c','9100000003','9100000001'],['day-d','9100000004',''],['day-e','9100000005',''],['day-f','9100000006','']])await db.doc('customers/'+customerId).set({name:'Synthetic '+customerId,mobile,mobileNormalized:mobile,alternateMobile:alt,status:'active',crmSegmentChannel:'store'});
+ async function make(label,at,state,entries){const cid=h(label),ref=db.doc('whatsappBroadcastCampaigns/'+cid),batch=db.batch();batch.set(ref,{state,count:entries.length,createdAt:at});for(const [customerId,mobile,deliveryState] of entries){const recipientHash=h('91'+mobile),recipientId=h(cid+':'+recipientHash);batch.set(ref.collection('recipients').doc(recipientId),{recipientId,recipientHash,customerId,mobile,state:deliveryState});}await batch.commit();return ref;}
+ await make('day-first',start,'approved',[['day-a','9100000001','failed']]);
+ await make('day-second',start+86399999,'stopped',[['day-b','9100000002','held']]);
+ await make('previous-day',start-1,'approved',[['day-d','9100000004','delivered']]);
+ await make('following-day',start+86400000,'approved',[['day-e','9100000005','delivered']]);
+ await make('unapproved',start+200,'review',[['day-f','9100000006','queued']]);
+ const r=await invoke({action:'rows',filter:f,page:1});assert.deepEqual(r.rows.map(x=>x.id),['day-d','day-e','day-f']);assert.equal(r.total,3);
+ const saved=await invoke({action:'save',name:'Not included fixture',filter:f});assert.deepEqual((await invoke({action:'menu'})).saved.find(x=>x.id===saved.id).filter,f);
+ await db.doc('customers/day-a').update({mobile:'9100000080',mobileNormalized:'9100000080'});
+ await db.doc('customers/day-new').set({name:'New',mobile:'9100000099',status:'active',crmSegmentChannel:'store'});
+ assert.equal((await invoke({action:'rows',filter:f,page:1,revision:r.revision})).state,'changed');assert.equal((await invoke({action:'rows',filter:f,page:1})).total,4);
+ await assert.rejects(invoke({action:'rows',filter:{...f,excludeBroadcastDate:'2024-02-30'},page:1}),/valid list filters/);
+ await assert.rejects(invoke({action:'rows',filter:f,page:1},'cashier','cashier'),/Owner/);
+ const bad=await make('incomplete-day',start+1,'approved',[['day-f','9100000006','sent']]);await bad.update({count:2});await assert.rejects(invoke({action:'rows',filter:f,page:1}),/Complete recorded campaign results unavailable/);
+});
