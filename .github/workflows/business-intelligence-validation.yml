@@ -7,6 +7,8 @@ on:
       - 'functions/src/reporting/**'
       - 'functions/src/crm/crmStatusEvidence.ts'
       - 'functions/test/businessIntelligence.emulator.mjs'
+      - 'functions/test/biProjectionAdapter.emulator.mjs'
+      - 'functions/test/fixtures/bi-projection.rules'
       - 'src/modules/books/**'
       - 'src/modules/sales/**'
       - 'tests/business-intelligence-boundary.test.mjs'
@@ -40,3 +42,7 @@ jobs:
         run: |
           printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":8788},"auth":{"host":"127.0.0.1","port":9098},"ui":{"enabled":false},"singleProjectMode":true}}' > .bi-test-config.json
           firebase emulators:exec --project demo-wellwith-bi --config .bi-test-config.json --only auth,firestore "node --test --test-concurrency=1 functions/test/businessIntelligence.emulator.mjs"
+      - name: Isolated synthetic projection Rules and REST adapter proof
+        run: |
+          printf '%s\n' '{"firestore":{"rules":"functions/test/fixtures/bi-projection.rules"},"emulators":{"firestore":{"host":"127.0.0.1","port":8790},"auth":{"host":"127.0.0.1","port":9099},"ui":{"enabled":false},"singleProjectMode":true}}' > .bi-projection-test-config.json
+          firebase emulators:exec --project demo-wellwith-bi-projection --config .bi-projection-test-config.json --only auth,firestore "node --test --test-concurrency=1 functions/test/biProjectionAdapter.emulator.mjs"

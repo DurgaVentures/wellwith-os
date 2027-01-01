@@ -1,0 +1,24 @@
+// Isolated ANALYTICS PROJECT proof, not a production Rules change.
+// Only trusted publisher may construct sanitized reports/grants via separate IAM.
+// Reader has no operational role or access to operational database.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function permitted(ownerUid, report) {
+      let grant = get(/databases/$(database)/documents/analyticsOwners/$(ownerUid)/grants/$(request.auth.uid));
+      return request.auth.token.analyticsRead == true
+        && !('role' in request.auth.token)
+        && request.auth.token.analyticsOwnerUid == ownerUid
+        && grant.data.active == true
+        && grant.data.expiresAt > request.time
+        && report in grant.data.reports;
+    }
+    match /analyticsOwners/{ownerUid}/reports/{reportKey} {
+      allow get: if request.auth != null && permitted(ownerUid, resource.data.report)
+        && resource.data.ownerUid == ownerUid
+        && resource.data.expiresAt > request.time;
+      allow list, create, update, delete: if false;
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}

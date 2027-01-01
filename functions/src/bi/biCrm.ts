@@ -1,7 +1,7 @@
 /** CRM facts use the same exact status/call/acquisition validators as the existing CRM UI.
  * Neither external provider requests nor CRM writes are available here. */
 import {createHash} from 'node:crypto';
-import {Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
+import {Timestamp,DocumentReference,type Firestore,type Transaction,type Query,type DocumentSnapshot} from 'firebase-admin/firestore';
 import {readCrmStatusEvidence,callDoc} from '../crm/crmStatusEvidence.js';
 import {CRM_STATUS_BUCKETS,callWorkAt,dedupeCalls,hourlyLeaderboard,isWhatsAppLead,sourceReport,type Acquisition,type CallEvidence} from '../crm/crmReportingModel.js';
 import {verifiedCrmAdAcquisition} from '../crm/crmAcquisitionEvidence.js';
@@ -14,6 +14,28 @@ const start=(date:string)=>Date.parse(date+'T00:00:00+05:30');
 const siteStaffKey=(uid:string|null)=>uid?hash('wellwith-bi-staff:'+uid).slice(0,12):null;
 const leadMask=['source','leadNo','stage','callCount','lastCallActivityId','lastCallAt','lastCallOutcome','lostReason','createdAt','customerId','createdByAutomation','whatsappConversationId'];
 const consume=(budget:QueryBudget,name:string,n:number)=>{budget.remaining-=n;budget.counts[name]=(budget.counts[name]??0)+n;if(budget.remaining<0)throw new CoverageLimit(name);};
+// The original CRM helper is immutable in deployed source-closure tests.
+ // Give it only its existing three collection reads through masks, preserving
+ // all canonical evidence calculations without modifying the operational helper.
+ async function maskedCrmProof(db:Firestore,tx:Transaction,lead:DocumentSnapshot){
+  const activities=['type','createdAt','createdBy','provider','timingVersion','leadId','staffId','startedAt','outcome','connectedReported','talkDurationSeconds'];
+  const masks:Record<string,string[]>={
+   sales:['status','source','sourceLeadId','sourceLeadNo','sourceLeadAssignedToUid','sourceLeadAttributionCapturedAt','total','channel','invoiceIssuedAt','createdAt'],
+   customerReorderOrders:['source','channel','leadId','customerId','conversationId','status','reviewedAt','reviewedBy']
+  };
+  const safeDb=Object.freeze({
+   collection:(name:string)=>{if(!Object.hasOwn(masks,name))throw Error('CRM evidence source denied');return db.collection(name).select(...masks[name]);},
+   doc:(path:string)=>{if(path!=='crmLeadDispositions/'+lead.id)throw Error('CRM evidence document denied');return db.doc(path);}
+  }) as unknown as Firestore;
+  const safeLead=Object.freeze({id:lead.id,data:()=>lead.data(),ref:Object.freeze({
+   path:lead.ref.path,collection:(name:string)=>{if(name!=='activities')throw Error('CRM evidence subcollection denied');return lead.ref.collection(name).select(...activities);}
+  })}) as unknown as DocumentSnapshot;
+  const safeTx=Object.freeze({
+   get:(r:Query|DocumentReference)=>r instanceof DocumentReference?
+    r.path==='crmLeadDispositions/'+lead.id?tx.getAll(r,{fieldMask:['value','updatedAt','version']}).then(a=>a[0]):Promise.reject(Error('CRM evidence document denied')):tx.get(r)
+  }) as unknown as Transaction;
+  return readCrmStatusEvidence(safeDb,safeLead,safeTx);
+ }
 async function exactAcquisition(db:Firestore,tx:Transaction,leadId:string){
  const creators=[];for(const result of ['created_assigned','created_unassigned']){const q=await tx.get(db.collection('whatsappWorkflowRuns').where('leadId','==',leadId).where('result','==',result).select('conversationId','messageId').limit(2));creators.push(...q.docs);}
  if(creators.length!==1)return null;
@@ -37,7 +59,7 @@ export async function readBiCrm(db:Firestore,tx:Transaction,i:BiInput,budget:Que
  const parts:{proof:Awaited<ReturnType<typeof readCrmStatusEvidence>>;acquisition:Acquisition|null}[]=[];
  for(const d of leads){
   consume(budget,'crmEvidenceReadBudgetUpperBound',64);
-  const proof=await readCrmStatusEvidence(db,d,tx,true);
+  const proof=await maskedCrmProof(db,tx,d);
   const v=d.data();const a=v.createdByAutomation==='whatsapp_crm_lead'||typeof v.whatsappConversationId==='string'&&v.whatsappConversationId?await exactAcquisition(db,tx,d.id):null;
   const good=a&&a.acquiredAt.toMillis()>=first&&a.acquiredAt.toMillis()<after;
   const acquisition:Acquisition|null=good?{leadId:d.id,source:a.source,adId:a.adId,verified:true}:null;

@@ -15,17 +15,15 @@ export function callDoc(d:QueryDocumentSnapshot):CallEvidence|null{
  return {key:d.ref.path,leadId:lead.id,staffId:validId(x.createdBy)?x.createdBy:null,staffName:str(x.createdByName),recordedAtMs:timestamp,...(provider==='manual'&&x.timingVersion===1&&x.leadId===lead.id&&x.staffId===x.createdBy&&ms(x.startedAt)!==null?{manualStartedAtMs:ms(x.startedAt)!}:{}),outcome:str(x.outcome,40),provider,connectedReported:typeof x.connectedReported==='boolean'?x.connectedReported:null,talkSeconds:Number.isSafeInteger(x.talkDurationSeconds)&&x.talkDurationSeconds>=0?x.talkDurationSeconds:null};
 }
 
-export async function readCrmStatusEvidence(db:Firestore,d:DocumentSnapshot,tx?:Transaction,projected=false){
+export async function readCrmStatusEvidence(db:Firestore,d:DocumentSnapshot,tx?:Transaction){
  const getQ=(q:Query)=>tx?tx.get(q):q.get();
  const getDoc=(r:DocumentReference)=>tx?tx.get(r):r.get();
- const fields=(q:Query,keys:string[])=>projected?q.select(...keys):q;
- const dispositionRef=db.doc('crmLeadDispositions/'+d.id);
    const data=d.data();if(!data||!isWhatsAppLead(data))throw new HttpsError('permission-denied','WhatsApp lead required.');
    const [history,disposition,sales,orders]=await Promise.all([
-    getQ(fields(d.ref.collection('activities').orderBy('createdAt','desc').limit(13),['type','createdAt','createdBy','provider','timingVersion','leadId','staffId','startedAt','outcome','connectedReported','talkDurationSeconds'])),
-    projected&&tx?tx.getAll(dispositionRef,{fieldMask:['value','updatedAt','version']}).then(a=>a[0]):getDoc(dispositionRef),
-    getQ(fields(db.collection('sales').where('sourceLeadId','==',d.id).limit(21),['status','source','sourceLeadId','sourceLeadNo','sourceLeadAssignedToUid','sourceLeadAttributionCapturedAt','total','channel','invoiceIssuedAt','createdAt'])),
-    getQ(fields(db.collection('customerReorderOrders').where('leadId','==',d.id).limit(21),['source','channel','leadId','customerId','conversationId','status','reviewedAt','reviewedBy']))
+    getQ(d.ref.collection('activities').orderBy('createdAt','desc').limit(13)),
+    getDoc(db.doc('crmLeadDispositions/'+d.id)),
+    getQ(db.collection('sales').where('sourceLeadId','==',d.id).limit(21)),
+    getQ(db.collection('customerReorderOrders').where('leadId','==',d.id).limit(21))
    ]);
    const historyCalls=history.docs.map(callDoc).filter((v):v is CallEvidence=>v!==null);
    let complete=history.size<13&&Number.isSafeInteger(data.callCount)&&data.callCount===historyCalls.length;
@@ -33,7 +31,7 @@ export async function readCrmStatusEvidence(db:Firestore,d:DocumentSnapshot,tx?:
    // A truly empty activity subcollection, together with no stored call markers, is
    // evidence of no logged call; do not infer zero for other legacy records.
    if(data.stage==='new'&&count===undefined&&!data.lastCallActivityId&&!data.lastCallAt&&!data.lastCallOutcome&&history.empty){
-    if((await getQ(fields(d.ref.collection('activities').limit(1),['type']))).empty){count=0;complete=true;}
+    if((await getQ(d.ref.collection('activities').limit(1))).empty){count=0;complete=true;}
    }
    const hasContemporaryAnchor=typeof data.lastCallActivityId==='string'&&historyCalls.length>0&&historyCalls[0].key===d.ref.path+'/activities/'+data.lastCallActivityId;
    const partial=sales.size>20||orders.size>20;

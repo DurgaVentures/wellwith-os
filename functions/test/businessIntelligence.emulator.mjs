@@ -92,7 +92,7 @@ test('exact signed CRM ad evidence, linked sale, manual call; spend not guessed'
 });
 test('real candidate handler: default off, owner Auth token + claim + grant, invalid token denied',async()=>{
  delete process.env.WELLWITH_BI_READ_ENABLED;delete process.env.WELLWITH_BI_OWNER_UIDS;
- const run=token=>readBusinessIntelligenceCandidate.run({data:input('sales'),auth:{uid:identity.uid},rawRequest:{headers:{authorization:'Bearer '+token}}});
+ const run=token=>readBusinessIntelligenceCandidate({data:input('sales'),auth:{uid:identity.uid},rawRequest:{headers:{authorization:'Bearer '+token}}});
  await assert.rejects(run('bogus'),{code:'failed-precondition'});
  await auth.createUser({uid:identity.uid,email:'owner@demo.invalid',password:'fixture-pass-123'});
  await auth.setCustomUserClaims(identity.uid,{role:'owner',wellwithAnalyticsRead:true});
@@ -101,6 +101,15 @@ test('real candidate handler: default off, owner Auth token + claim + grant, inv
  await assert.rejects(run('bogus'),{code:'unauthenticated'});const r=await run(idToken);assert.equal(r.data.completedRecordCount,3);assertPrivate(r);
  await auth.updateUser(identity.uid,{disabled:true});await assert.rejects(run(idToken),{code:'unauthenticated'});
  delete process.env.WELLWITH_BI_READ_ENABLED;delete process.env.WELLWITH_BI_OWNER_UIDS;
+});
+test('all generated report families fit the isolated sanitized projection adapter contract',async()=>{
+ const {verifyBiProjectionPayload}=await import('../lib/bi/biProjectionAdapter.js');
+ const {parseBiInput}=await import('../lib/bi/biContract.js');
+ for(const report of ['overview','sales','accounting','inventory','expenses','customer','crm','whatsapp','orders','exhibition','payments','metaAttribution']){
+  const extra=report==='customer'?{customerId:'customer-1'}:{};
+  const result=await call(report,extra);assertPrivate(result);
+  assert.deepEqual(verifyBiProjectionPayload(JSON.parse(JSON.stringify(result)),parseBiInput(input(report,extra),now)),JSON.parse(JSON.stringify(result)),report);
+ }
 });
 test('bounded coverage returns no partial totals and never modifies source documents',async()=>{
  const before=(await db.doc('sales/a').get()).updateTime;

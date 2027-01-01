@@ -8,7 +8,7 @@ test('BI candidate deliberately not registered or deployed, no rules changes req
  for(const f of readdirSync(new URL('scripts/',root)).filter(f=>f.startsWith('functions-deploy-reviewed')))assert.doesNotMatch(read('scripts/'+f),/readBusinessIntelligence/);
  const candidate=read('functions/src/bi/readBusinessIntelligence.ts');
  assert.match(candidate,/wellwith-bi-reader@wellwithosnew/);
- assert.doesNotMatch(candidate,/wellwith-functions-runtime/);
+ assert.doesNotMatch(candidate,/wellwith-functions-runtime/);assert.doesNotMatch(candidate,/\bonCall\s*\(/);
  assert.match(candidate,/readOnly:true/);assert.match(candidate,/verifyIdToken\(auth.slice\(7\),true\)/);assert.match(candidate,/WELLWITH_BI_READ_ENABLED==='true'/);assert.match(candidate,/wellwithAnalyticsRead===true/);
 });
 test('typed port contains no database writes and customer/source credential collections are not exposed',()=>{
@@ -26,4 +26,11 @@ test('existing UI and BI point to the same shared read-only financial definition
  }
  assert.match(read('src/modules/books/Books.svelte'),/functions\/src\/reporting\/operationalJournal/);
  assert.match(read('functions/src/bi/biReports.ts'),/reporting\/operationalJournal\.js/);
+});
+
+test('isolated projection has GET-only access and no operational project or production registration',()=>{
+ const adapter=read('functions/src/bi/biProjectionAdapter.ts'),rules=read('functions/test/fixtures/bi-projection.rules');
+ assert.match(adapter,/projectId==='wellwithosnew'/);assert.match(adapter,/method:'GET'/);assert.doesNotMatch(adapter,/method:'(?:POST|PATCH|DELETE|PUT)'/);
+ assert.match(rules,/allow list, create, update, delete: if false/);assert.match(rules,/grant.data.active == true/);assert.match(rules,/!\('role' in request.auth.token\)/);
+ assert.doesNotMatch(read('firebase.json'),/bi-projection|businessIntelligence/);
 });

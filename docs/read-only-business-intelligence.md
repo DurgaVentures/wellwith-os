@@ -42,13 +42,13 @@ Unknown balances, legacy dates outside the indexed period, missing supplier-lot
 provenance, unrecorded costs, physical stock and settlement mismatch require
 reconciliation. A balanced Books projection is not proof of audited net profit.
 The shared models remain the same implementations used by WELLWITH's Sales
-Analytics and Monthly Close interfaces. Existing CRM non-BI queries preserve
-their previous behavior; BI uses masked evidence reads.
+Analytics and Monthly Close interfaces. Existing CRM source remains byte-for-byte unchanged; BI supplies a restricted
+read facade with masks to its canonical evidence helper.
 
 ## Safe access architecture and unresolved production gate
 
-The handler's service identity is a **candidate name, not a provisioned
-identity**. Do NOT grant it project Owner, Editor, the existing operational
+The candidate handler is a plain function, not an onCall registration. Its
+proposed service identity is a **candidate name, not a provisioned identity**. Do NOT grant it project Owner, Editor, the existing operational
 runtime identity, a general database reader, or a broad service-account key.
 Firestore Admin SDK bypasses Security Rules; the read-only transaction and
 field masks limit this code path but do not constrain a compromised identity.
@@ -121,3 +121,63 @@ ChatGPT task until separately approved.
   and actual settlement evidence. Confirm access revocation, logs and actual
   usage/cost. Only then request authorization for any new IAM / private plugin /
   production connection or schedule. Until this gate, live access is not ready.
+
+
+## Isolated reader proof (candidate, not provisioned)
+
+The draft additionally contains a non-exported REST adapter and emulator-only
+Rules in `functions/test/fixtures/bi-projection.rules`. These are deliberately
+outside the production deployment scopes. The adapter denies the operational
+Firebase project ID, accepts only an exact typed report/date/optional entity
+request, computes a deterministic report key, and makes one authenticated GET
+to a separately configured analytics project. It cannot call a mutation,
+query/list, arbitrary URL, or access the operational database. Each response
+must match the report scope and sanitized payload schema; malformed or suspected
+private data is refused. A dedicated Firebase reader has no operational role.
+The isolated Rules allow a get only for a signed token carrying
+`analyticsRead` and an exact owner binding, with an unexpired, active,
+report-scoped grant; all writes, lists, grants and unrelated documents are denied.
+Revocation via grant deactivation is immediate, even before token expiry.
+
+### Minimum owner decisions before live connection
+
+- **A — recommended**: approve an isolated analytics-only Firebase project (or
+  independently isolated database whose access and billing boundaries are
+  proven) with a cost ceiling and no new paid plan unless separately approved.
+  Approve only a small on-demand sanitized publisher: use the existing
+  calculation engine; a reviewed operational owner invocation generates the
+  selected report, then publishes that sanitized JSON to the isolated store.
+  Publisher uses a scoped destination identity; it must not expose operational
+  credentials to the reader. This is a derived data write and has not been
+  authorized or implemented. Request owner approval specifically for creation
+  of the isolated resource, scoped publisher permissions, retention (recommend
+  7 days for daily data, 31 days for month snapshots) and deletion/revocation
+  controls. No unattended generation or schedules without separate approval.
+- A new dedicated virtual reader identity in the isolated Auth tenant has no
+  owner/operational role. At authorized setup, the actual owner signs in
+  through the normal app and explicitly grants the report scopes; a reviewed
+  broker verifies active ownership, issues short-lived scoped reader tokens
+  (never an owner refresh token), and checks consent on every exchange.
+  The grant must be revocable from the private owner account. No custom token
+  signer or credential has been provisioned. The live OAuth and ChatGPT
+  private connector need an account-specific supported authentication test.
+- Initial pilot only daily or month-to-date reports already published on
+  demand. Unknown/custom periods return not available; no extrapolation or
+  partial totals. Customer-specific access remains an exact ID only, optional
+  and disabled unless the owner approves that scope.
+- **B — lower infrastructure, limited coverage**: owner signs into the
+  existing WELLWITH app for direct report generation/export using current
+  narrow owner-authenticated endpoints, and manually provides the report
+  to Dot. This avoids granting any connector credentials, but is not an
+  unattended assistant integration. No operational role or owner Firebase
+  refresh token may be stored outside the app. Existing private collections
+  and current Rules cannot be safely opened to a general reader; a direct
+  Admin SDK connection remains blocked.
+- Do not choose a broad Firestore viewer role on the primary database or a
+  deployed server function using the default operational write-capable
+  identity as a direct connector. The report engine's read-only code is not
+  an IAM security boundary.
+
+All of the above needs explicit production approval after this draft. The test
+identity and Rules operate only in local demo emulators. No resource, token,
+IAM, network connection, schedule or charge has been created in production.

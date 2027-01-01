@@ -1,7 +1,6 @@
 import {getAuth} from 'firebase-admin/auth';
 import {getFirestore,type Firestore} from 'firebase-admin/firestore';
-import {HttpsError,onCall} from 'firebase-functions/v2/https';
-import {callableCors} from '../config/cors.js';
+import {HttpsError,type CallableRequest} from 'firebase-functions/v2/https';
 import {parseBiInput,assertBiIdentity,assertBiProfile,BI_VERSION,type AccessConfig,type VerifiedIdentity} from './biContract.js';
 import {fixedReadPort,CoverageLimit,type QueryBudget} from './biReadPort.js';
 import {buildBiView,reportMetadata} from './biReports.js';
@@ -29,9 +28,10 @@ export async function readBusinessIntelligenceCore(db:Firestore,identity:Verifie
  * until separately reviewed minimal IAM, access grant, production connector,
  * and cost controls are verified. This is not the operational service identity.
  * No secret or refresh token is returned; revoked owner identity is rejected. */
-export const readBusinessIntelligenceCandidate=onCall({
- region:'asia-south1',cors:callableCors,serviceAccount:'wellwith-bi-reader@wellwithosnew.iam.gserviceaccount.com',timeoutSeconds:90,maxInstances:1,concurrency:1
-},async req=>{
+// Proposed isolated identity, not yet provisioned: wellwith-bi-reader@wellwithosnew.iam.gserviceaccount.com.
+ // Keep even the onCall registration out of the candidate until IAM review;
+ // this handler is unit/emulator callable only, no Firebase function export.
+export async function readBusinessIntelligenceCandidate(req:Pick<CallableRequest,'data'|'auth'|'rawRequest'>){
  const grant:AccessConfig={enabled:process.env.WELLWITH_BI_READ_ENABLED==='true',ownerUids:(process.env.WELLWITH_BI_OWNER_UIDS??'').split(',').map(x=>x.trim()).filter(Boolean)};
  if(!grant.enabled)throw new HttpsError('failed-precondition','BI connection not enabled.');
  const auth=req.rawRequest.headers.authorization;
@@ -40,4 +40,4 @@ export const readBusinessIntelligenceCandidate=onCall({
  if(token.uid!==req.auth.uid)throw new HttpsError('permission-denied','Identity changed.');
  try{return await readBusinessIntelligenceCore(getFirestore(),{uid:token.uid,role:String(token.role??''),analyticsRead:token.wellwithAnalyticsRead===true},grant,req.data);}
  catch(e){if(e instanceof HttpsError)throw e;throw new HttpsError('unavailable','Report source could not be verified. No totals were returned.');}
-});
+}
