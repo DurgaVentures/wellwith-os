@@ -835,7 +835,7 @@
       return;
     }
     if (channel === 'online') {
-      if (!customerName.trim() || !customerMobile.trim() || !shippingAddress.trim() || !shippingCity.trim() || !shippingState.trim() || !/^\d{6}$/.test(shippingPincode) || !shippingPostOffice.trim()) {
+      if (!customerName.trim() || !customerMobile.trim() || !shippingAddress.trim() || !shippingCity.trim() || !shippingState.trim() || !/^\d{6}$/.test(shippingPincode)) {
         invoiceEditError = 'Complete the recipient name, mobile, delivery address, city, state and 6-digit PIN.';
         return;
       }
@@ -2367,7 +2367,6 @@ authorized = true;
       if (!customerName.trim() || !customerMobile.trim()) { error = 'Enter the online recipient name and mobile number.'; return; }
       if (!shippingAddress.trim() || !shippingCity.trim() || !shippingState.trim()) { error = 'Complete the online delivery address, city and state.'; return; }
       if (!/^\d{6}$/.test(shippingPincode)) { error = 'Enter a valid 6-digit delivery PIN code.'; return; }
-      if (!shippingPostOffice.trim()) { error = ''; return; }
       if (!resolveStateCode(shippingState)) { error = 'Enter a recognised Indian state or union territory name so the invoice applies the correct place-of-supply GST treatment.'; return; }
     }
 
@@ -3319,7 +3318,7 @@ authorized = true;
           <div class="checkout-payment-status unpaid"><strong>{paymentMode.toLowerCase() === 'cod' ? 'Collect on delivery' : 'Credit sale'}</strong><span>{money(subtotal)} will remain outstanding{paymentMode === 'Credit' ? ' · Due ' + creditDueDate : ''}.</span></div>
         {/if}
         <p class="mobile-payment-hint">Confirming records the sale and deducts stock. No automatic payment verification is connected.</p>
-        {#if error}<div class="pos-message error mobile-checkout-error">{error}</div>{/if}
+        {#if error}<div class="pos-message error mobile-checkout-error" role="alert">{error}</div>{/if}
       </div>
     </div>
     <div class="mobile-drawer-footer">
@@ -3425,8 +3424,8 @@ authorized = true;
           {/if}
         {/if}
       </div>
-      {#if error}<div class="pos-message error checkout-error">{error}</div>{/if}
-      {#if editingExistingInvoice && invoiceEditError}<div class="pos-message error checkout-error">{invoiceEditError}</div>{/if}
+      {#if error}<div class="pos-message error checkout-error" role="alert">{error}</div>{/if}
+      {#if editingExistingInvoice && invoiceEditError}<div class="pos-message error checkout-error" role="alert">{invoiceEditError}</div>{/if}
       {@render invoiceConsentPanel()}
       <p class="checkout-safety-note">{editingExistingInvoice ? 'Saving applies the validated differences to the original sale, linked stock batches, customer record and append-only correction audit in one Firestore transaction.' : 'Confirming records the sale and deducts stock atomically. No payment gateway or automatic UPI verification is connected.'}</p>
       <div class="checkout-actions">
