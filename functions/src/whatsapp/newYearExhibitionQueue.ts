@@ -8,7 +8,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {FieldValue,type Firestore,type Transaction,type DocumentSnapshot} from 'firebase-admin/firestore';
 import {HttpsError} from 'firebase-functions/v2/https';
 import {readNewYearExhibitionAudienceCore,NEW_YEAR_ONE_TIME_SCOPE,type NewYearAudienceInput} from './newYearExhibitionAudience.js';
-import {readCurrentNewYearOfferForBroadcast} from '../customerStore/newYearStoreOffer.js';
+import {readCurrentNewYearOfferForBroadcast,readCurrentNewYearOfferForSavedListBroadcast} from '../customerStore/newYearStoreOffer.js';
 import {readExactBroadcastTemplate,verifyProviderBroadcastImage,uploadProviderBroadcastImage} from './exhibitionBroadcastProvider.js';
 import {readBroadcastImage,broadcastImageDigest,imageRecordStillMatches,readBroadcastImageObject,type BroadcastImageBinding,type ImageObjectReader} from './exhibitionBroadcastImage.js';
 import {newYearStaticWebsite,sendNewYearMarketingMessageCore,newYearModeReleased} from './newYearMarketingProvider.js';
@@ -108,7 +108,10 @@ export async function approveNewYearQueueCore(db:Firestore,uid:string,claim:stri
   tx.update(ref,{state:'approved',approvedBy:uid,approvedAt:FieldValue.serverTimestamp(),approvedAtMs:now,sendUntil:now+BROADCAST_SEND_TTL_MS});return {state:'approved',id:campaignId,duplicate:false};});
 }
 export async function currentOfferMatches(db:Firestore,tx:Transaction,c:Campaign,offerNow=Date.now()){
- const x=await readCurrentNewYearOfferForBroadcast(db,tx,offerNow);const o=c.newYearOffer;
+ const list=(c as Campaign&{newYearInput?:{savedList?:{digest?:string}}}).newYearInput?.savedList;
+ const saved=c.audienceKind==='customer_marketing_v2'&&hex(c.savedListDigest)&&list?.digest===c.savedListDigest;
+ if((c.savedListDigest!==undefined||list!==undefined)&&!saved)return false;
+ const x=saved?await readCurrentNewYearOfferForSavedListBroadcast(db,tx,offerNow):await readCurrentNewYearOfferForBroadcast(db,tx,offerNow);const o=c.newYearOffer;
  return !!x&&x.offer.schema===2&&!!o&&o.offerId==='new_year_2027'&&o.offerVersion===2&&o.offerDigest===x.offer.digest&&o.priorOfferDigest===x.offer.priorOfferDigest&&o.productId===x.offer.productId&&o.productRevision===x.offer.productRevision&&o.endsAtMs===x.offer.endsAtMs&&o.quantityPolicy===x.offer.quantityPolicy&&o.maxQuantity===x.offer.maxQuantity&&o.pricePaise===x.offer.pricePaise&&o.includeOneFreeNewYearGift===x.offer.includeOneFreeNewYearGift;
 }
 export async function verifyNewYearRecipient(db:Firestore,tx:Transaction,c:Head,r:RecipientRecord,claim:string,leaseToken:string,p:Provider,offerClock:()=>number=Date.now){
