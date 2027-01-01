@@ -95,7 +95,7 @@
   "blobs": {
     "functions/src/customerStore/acceptOnlineOrder.ts": "381f6c8e281ac384e593934a723c98d6948f3ee1",
     "functions/src/customerStore/checkoutPricing.ts": "e58687829775466d8b71f2f841b893798d543506",
-    "functions/src/customerStore/newYearStoreOffer.ts": "58930e2a1d998f5d8e999055f7ae83a51728dc38",
+    "functions/src/customerStore/newYearStoreOffer.ts": "05386681889ce5c63b05bee131b0775e0091b5dc",
     "functions/src/customerStore/razorpay.ts": "a68696f61f34136aefd40c4e20892db7ecfb6d30",
     "functions/test/newYearStoreOffer.emulator.mjs": "1430cce2379cbdd202849e503fb2b44c61cca712",
     "functions/test/newYearStoreOffer.transport.mjs": "b1db9eacfc5c16c71ffb515dc946bfdb69901669",
