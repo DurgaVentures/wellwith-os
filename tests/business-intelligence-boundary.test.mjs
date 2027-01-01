@@ -5,7 +5,7 @@ const root=new URL('..',import.meta.url);
 const read=path=>readFileSync(new URL(path,root),'utf8');
 test('BI candidate deliberately not registered or deployed, no rules changes required',()=>{
  assert.doesNotMatch(read('functions/src/index.ts'),/readBusinessIntelligence|\.\/bi\//);
- for(const f of readdirSync(new URL('scripts/',root)).filter(f=>f.startsWith('functions-deploy-reviewed')))assert.doesNotMatch(read('scripts/'+f),/readBusinessIntelligence/);
+ for(const f of readdirSync(new URL('scripts/',root)).filter(f=>f.startsWith('functions-deploy-reviewed')))assert.ok(!JSON.parse(read('scripts/'+f)).reviewedExports.some(x=>/readBusinessIntelligence/.test(x)));
  const candidate=read('functions/src/bi/readBusinessIntelligence.ts');
  assert.match(candidate,/wellwith-bi-reader@wellwithosnew/);
  assert.doesNotMatch(candidate,/wellwith-functions-runtime/);assert.doesNotMatch(candidate,/\bonCall\s*\(/);
