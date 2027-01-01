@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+export function readReviewedReleaseContext(){
+ const current=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
+ if(current.reviewKind!=="reviewed_checkout_ui_pin_reconciliation_noop")return current;
+ assert.equal(current.before,"ab0fc60e0c4a9647ee8f00f095799258969dad05");assert.deepEqual(current.reviewedExports,[]);
+ const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-legacy-retirement-782.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+ assert.equal(sha,'0b1acc99f149ae251bce521d077084413c59e6bb');assert.equal(current.blobs['scripts/functions-deploy-reviewed-legacy-retirement-782.json'],sha);
+ const old=JSON.parse(bytes);assert.equal(old.reviewKind,'reviewed_legacy_business_retirement_v1');
+ for(const p of ['functions/src/whatsapp/newYearMarketingProvider.ts','functions/src/whatsapp/customerMasterOfferQueue.ts','functions/src/whatsapp/exhibitionBroadcastCallable.ts','functions/src/whatsapp/businessAutomationRoute.ts','functions/src/whatsapp/businessAutomationGraph.ts','functions/src/whatsapp/automationWorkflowModel.ts','functions/src/whatsapp/orderServiceDelivery.ts','functions/src/whatsapp/orderServiceActivation.ts','functions/src/whatsapp/orderServiceMapping.ts'])assert.equal(current.unchangedBlobs[p],old.unchangedBlobs[p],p);
+ return old;
+}
