@@ -181,3 +181,51 @@ Revocation via grant deactivation is immediate, even before token expiry.
 All of the above needs explicit production approval after this draft. The test
 identity and Rules operate only in local demo emulators. No resource, token,
 IAM, network connection, schedule or charge has been created in production.
+
+
+## Approved bounded live pilot successor
+
+The dormant #791 foundation was merged only after full review. This successor
+adds exactly one typed publisher function, with existing source profile checks
+and no operational writes. The owner-approved cap is ₹200/month incremental,
+at most two source generations across all reports per IST day; no recurring
+automation. Before any primary read, the publisher verifies the isolated reader's
+ID token, matches exact approved owner and reader IDs, and checks a report-
+specific proof document through Spark Security Rules (which require an active,
+unexpired grant). It atomically creates an exact slot document in the separate
+analytics project; failed attempts consume the slot, never retry automatically.
+The source read port reserves 2 profile reads and bounds 9,000 charged document
+reads (including conservative minimum query charges) and 500 query batches.
+Only equality or maximum one range field per query; no offset, vector, or
+aggregation index scans. Bounded timeout, one instance, request-based compute,
+512 MiB and 1 CPU. No raw output or credential logs.
+
+The isolated project is `wellwith-bi-analytics`, Spark $0, Standard (default)
+database asia-south1, no scheduled backups, Google Analytics/Gemini disabled.
+The published Rules allow only scoped read GET, deny writes/list/grants and all
+other data. The publisher's existing internal source runtime receives a
+conditional custom role ONLY on that isolated default DB, with
+`datastore.entities.create` and `datastore.entities.update` (no get/list/delete,
+no source project IAM changes). Slot uses create-only precondition; source
+cannot be read if destination fails. Each projection is sanitized, no more
+than 500 KB, expires after seven days and is inaccessible after expiration.
+No TTL charge or cleanup schedule; owner can remove expired docs. The app
+owner account remains operational; the separate role-free reader credential
+can never authenticate to the primary Firebase project.
+
+The owner-only private ChatGPT Sites MCP connector uses platform authentication
+plus exact owner email, and remains synthetic until its isolated reader grant
+and secret vault are configured. Never store primary owner credentials. The
+reader identity is isolated and revocable; no service-account keys. Owner
+revokes the grant before disabling the reader. Existing report reads never
+consume source slots; refresh is explicit only.
+
+On Jan 2 around 03:00 IST, the source reported 488K document reads over the
+last 24 hours; Jan 1 4 PM IST alone showed 113,015 after Pacific quota reset.
+No free primary read headroom remains for that billing day. At 9k reads per
+refresh and a conservative illustrative USD $0.03/100k, 60 refreshes per
+month cost approximately $0.162 for document reads (not a region-specific
+invoice), plus compute/network/logging/index charges and applicable taxes.
+₹200 is the approved usage target, not guaranteed hard billing cap. No extra
+paid product or new project billing. Do not query production until exact
+publisher IAM and reader grant, token revocation, and scope test pass.

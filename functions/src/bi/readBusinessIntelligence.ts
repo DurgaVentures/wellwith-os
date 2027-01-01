@@ -11,18 +11,17 @@ const profileMask=['role','status'];
  * is checked again after the snapshot. No collection writes even on failure. */
 export async function readBusinessIntelligenceCore(db:Firestore,identity:VerifiedIdentity|undefined,grant:AccessConfig,input:unknown,now=Date.now()){
  assertBiIdentity(identity,grant);const actor=identity!,request=parseBiInput(input,now);
- const budget:QueryBudget={limit:9000,remaining:9000,counts:{}},profile=db.doc('users/'+actor.uid);
+ const budget:QueryBudget={limit:9000,remaining:8998,counts:{authorization:2},queries:2,queryLimit:500},profile=db.doc('users/'+actor.uid);
  let beforeTime:string|undefined,snapshotReadAt:string|undefined;
  const result=await db.runTransaction(async tx=>{
   const [before]=await tx.getAll(profile,{fieldMask:profileMask});assertBiProfile(actor,before.data());
-  beforeTime=before.updateTime?.seconds+':'+before.updateTime?.nanoseconds;snapshotReadAt=before.readTime?.toDate().toISOString();budget.counts.authorization=1;budget.remaining--;
+  beforeTime=before.updateTime?.seconds+':'+before.updateTime?.nanoseconds;snapshotReadAt=before.readTime?.toDate().toISOString();
   try{return ['crm','metaAttribution'].includes(request.report)?await readBiCrm(db,tx,request,budget):await buildBiView(fixedReadPort(db,tx,budget),request,now);}
   catch(e){if(e instanceof CoverageLimit)return {state:'unavailable' as const,data:null,warnings:['Source coverage exceeds report safety limit: '+e.source+'. Choose a shorter period or narrower view. No partial totals returned.']};throw e;}
  },{readOnly:true});
  const [after]=await db.getAll(profile,{fieldMask:profileMask});assertBiProfile(actor,after.data());
  if(!after.updateTime||beforeTime!==after.updateTime.seconds+':'+after.updateTime.nanoseconds)throw new HttpsError('permission-denied','Authorization changed while preparing report.');
- budget.counts.authorization=(budget.counts.authorization??0)+1;
- return {version:BI_VERSION,report:request.report,period:{from:request.from,to:request.to,timeZone:'Asia/Kolkata'},generatedAt:new Date(now).toISOString(),snapshotReadAt:snapshotReadAt??null,coverage:'bounded indexed period; documents missing the indexed business date cannot be counted',readBudgetLimit:budget.limit,sourceCounts:budget.counts,metadata:reportMetadata,...result};
+ return {version:BI_VERSION,report:request.report,period:{from:request.from,to:request.to,timeZone:'Asia/Kolkata'},generatedAt:new Date(now).toISOString(),snapshotReadAt:snapshotReadAt??null,coverage:'bounded indexed period; documents missing the indexed business date cannot be counted',readBudgetLimit:budget.limit,queryBudgetLimit:budget.queryLimit,queriesChargedUpperBound:budget.queries,sourceCounts:budget.counts,metadata:reportMetadata,...result};
 }
 /** Unregistered deployment candidate. DO NOT export from index.ts or deploy
  * until separately reviewed minimal IAM, access grant, production connector,

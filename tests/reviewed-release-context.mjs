@@ -3,6 +3,14 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 export function readReviewedReleaseContext(){
  let current=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
+ if(current.reviewKind==="reviewed_bi_projection_publisher_v1"){
+  assert.equal(current.before,"21f54bd86285df69554c5eb9b0103093138d75a0");assert.deepEqual(current.reviewedExports,["publishBusinessIntelligenceProjection"]);
+  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-dormant-bi-791.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+  assert.equal(sha,"e56f7a1f9407b2dd48f9d79c4251e03c2fe46ddc");assert.equal(current.blobs["scripts/functions-deploy-reviewed-dormant-bi-791.json"],sha);
+  const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_dormant_bi_noop');assert.deepEqual(previous.reviewedExports,[]);
+  for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(!current.paths.includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+  current=previous;
+ }
  if(current.reviewKind==="reviewed_dormant_bi_noop"){
   assert.equal(current.before,"fdd087e072c1b0373d5b41a3208af15da1dbc5a7");assert.deepEqual(current.reviewedExports,[]);
   const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-multi-exhibition-790.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');

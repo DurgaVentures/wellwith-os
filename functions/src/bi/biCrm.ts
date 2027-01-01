@@ -5,7 +5,7 @@ import {Timestamp,DocumentReference,type Firestore,type Transaction,type Query,t
 import {readCrmStatusEvidence,callDoc} from '../crm/crmStatusEvidence.js';
 import {CRM_STATUS_BUCKETS,callWorkAt,dedupeCalls,hourlyLeaderboard,isWhatsAppLead,sourceReport,type Acquisition,type CallEvidence} from '../crm/crmReportingModel.js';
 import {verifiedCrmAdAcquisition} from '../crm/crmAcquisitionEvidence.js';
-import {CoverageLimit,type QueryBudget} from './biReadPort.js';
+import {CoverageLimit,reserveBiQueries,type QueryBudget} from './biReadPort.js';
 import type {BiInput} from './biContract.js';
 import type {View} from './biReports.js';
 const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
@@ -50,15 +50,15 @@ export async function readBiCrm(db:Firestore,tx:Transaction,i:BiInput,budget:Que
  // Exact canonical cohort / linked orders and invoices. Reserve worst-case
  // reads before invoking existing bounded evidence logic (max 57/lead + six
  // exact acquisition reads). This count is an upper bound, not billed usage.
- const cap=Math.min(100,Math.max(0,Math.floor((budget.remaining-1)/64)));
+ const cap=Math.min(100,Math.max(0,Math.floor((budget.remaining-1)/64)),Math.max(0,Math.floor((budget.queryLimit-budget.queries-1)/10)));
  if(cap<1)throw new CoverageLimit('crmEvidence');
- const cohort=await tx.get(db.collection('leads').where('createdAt','>=',Timestamp.fromMillis(first)).where('createdAt','<',Timestamp.fromMillis(after)).select(...leadMask).limit(cap+1));
- consume(budget,'crmLeadDocuments',cohort.size);
+ reserveBiQueries(budget,1,'crmLeadDocuments');const cohort=await tx.get(db.collection('leads').where('createdAt','>=',Timestamp.fromMillis(first)).where('createdAt','<',Timestamp.fromMillis(after)).select(...leadMask).limit(cap+1));
+ consume(budget,'crmLeadDocuments',Math.max(1,cohort.size));
  if(cohort.size>cap)throw new CoverageLimit('crmLeadDocuments');
  const leads=cohort.docs.filter(d=>isWhatsAppLead(d.data()));
  const parts:{proof:Awaited<ReturnType<typeof readCrmStatusEvidence>>;acquisition:Acquisition|null}[]=[];
  for(const d of leads){
-  consume(budget,'crmEvidenceReadBudgetUpperBound',64);
+  reserveBiQueries(budget,10,'crmEvidence');consume(budget,'crmEvidenceReadBudgetUpperBound',64);
   const proof=await maskedCrmProof(db,tx,d);
   const v=d.data();const a=v.createdByAutomation==='whatsapp_crm_lead'||typeof v.whatsappConversationId==='string'&&v.whatsappConversationId?await exactAcquisition(db,tx,d.id):null;
   const good=a&&a.acquiredAt.toMillis()>=first&&a.acquiredAt.toMillis()<after;
@@ -80,12 +80,12 @@ export async function readBiCrm(db:Firestore,tx:Transaction,i:BiInput,budget:Que
   const activityCap=Math.min(1200,Math.floor(budget.remaining/2)-1);
   if(activityCap<1)callWarning='Call activity unavailable within the current bounded read budget.';
   else{
-   const q=await tx.get(db.collectionGroup('activities').where('type','==','call').where('createdAt','>=',Timestamp.fromMillis(first)).where('createdAt','<',Timestamp.fromMillis(after+86400000)).orderBy('createdAt','asc').select('type','createdAt','createdBy','provider','timingVersion','leadId','staffId','startedAt','outcome','connectedReported','talkDurationSeconds').limit(activityCap+1));
-   consume(budget,'crmCallActivity',q.size);
+   reserveBiQueries(budget,1,'crmCallActivity');const q=await tx.get(db.collectionGroup('activities').where('type','==','call').where('createdAt','>=',Timestamp.fromMillis(first)).where('createdAt','<',Timestamp.fromMillis(after+86400000)).orderBy('createdAt','asc').select('type','createdAt','createdBy','provider','timingVersion','leadId','staffId','startedAt','outcome','connectedReported','talkDurationSeconds').limit(activityCap+1));
+   consume(budget,'crmCallActivity',Math.max(1,q.size));
    if(q.size>activityCap)callWarning='Call activity exceeds bounded coverage; shorten date range.';
    else{
     const decoded=dedupeCalls(q.docs.map(callDoc).filter((c):c is CallEvidence=>c!==null)).filter(c=>callWorkAt(c)>=first&&callWorkAt(c)<after),ids=[...new Set(decoded.map(c=>c.leadId))],live=new Set<string>();
-    for(let j=0;j<ids.length;j+=100){const batch=ids.slice(j,j+100);consume(budget,'crmCallParent',batch.length);const check=await tx.getAll(...batch.map(id=>db.doc('leads/'+id)),{fieldMask:['source','leadNo']});for(const d of check)if(isWhatsAppLead(d.data()))live.add(d.id);}
+    for(let j=0;j<ids.length;j+=100){const batch=ids.slice(j,j+100);reserveBiQueries(budget,1,'crmCallParent');consume(budget,'crmCallParent',batch.length);const check=await tx.getAll(...batch.map(id=>db.doc('leads/'+id)),{fieldMask:['source','leadNo']});for(const d of check)if(isWhatsAppLead(d.data()))live.add(d.id);}
     const eligible=decoded.filter(c=>live.has(c.leadId)),slots=new Map<string,CallEvidence[]>();
     for(const c of eligible){const day=new Date(callWorkAt(c)+19800000).toISOString().slice(0,10),rows=slots.get(day)??[];rows.push(c);slots.set(day,rows);}
     callers={callCount:eligible.length,excludedInvalidOrArchived:q.size-eligible.length,byDayHour:[...slots].flatMap(([day,calls])=>hourlyLeaderboard(calls).map(r=>({day,hour:r.hour,staffKey:siteStaffKey(r.staffId),attempts:r.attempts,manualReportedConnected:r.manualReportedConnected,providerVerifiedConnected:r.providerVerifiedConnected,connectionUnknown:r.connectionUnknown,manualTalkSeconds:r.manualTalkSeconds,knownTalkAttempts:r.knownTalkAttempts,unknownTalkAttempts:r.unknownTalkAttempts}))),basis:'validated call start time or server recorded time; staff IDs pseudonymized; manual outcomes do not establish carrier connection'};

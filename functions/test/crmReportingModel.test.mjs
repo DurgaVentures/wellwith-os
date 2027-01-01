@@ -39,7 +39,7 @@ test('manual start-hour is validated and legacy retains server record hour',()=>
  assert.equal(callWorkAt({...rec,provider:'future-provider'}),rec.recordedAtMs);
 });
 
-test('complete reverse import closure is exactly the three reviewed registered exports',async()=>{
+test('complete reverse import closure is exactly the three historical CRM exports and reviewed read-only BI publisher',async()=>{
  const {readFileSync,readdirSync}=await import('node:fs'),{resolve,dirname,relative}=await import('node:path'),{fileURLToPath}=await import('node:url');
  const root=fileURLToPath(new URL('../src/',import.meta.url)),all=[];
  const walk=dir=>{for(const entry of readdirSync(dir,{withFileTypes:true})){const p=resolve(dir,entry.name);if(entry.isDirectory())walk(p);else if(entry.name.endsWith('.ts'))all.push(p);}};walk(root);
@@ -47,5 +47,6 @@ test('complete reverse import closure is exactly the three reviewed registered e
  const changed=new Set(['crm/crmStatusEvidence.ts','crm/crmReportingCallable.ts','whatsapp/crmLeadContextCallable.ts'].map(p=>resolve(root,p)));
  let grew=true;while(grew){grew=false;for(const [p,s] of map){if(changed.has(p)||relative(root,p)==='index.ts')continue;for(const m of s.matchAll(/(?:from\s+|import\s*\(\s*)['"](\.[^'"]+)['"]/g)){const dest=resolve(dirname(p),m[1].replace(/\.js$/,'.ts'));if(changed.has(dest)){changed.add(p);grew=true;break;}}}}
  const registered=[...changed].flatMap(p=>[...(map.get(p)??'').matchAll(/export\s+const\s+(\w+)\s*=\s*on(?:Call|Request|DocumentCreated|DocumentUpdated|DocumentWritten)\s*\(/g)].map(m=>m[1])).sort();
- assert.deepEqual(registered,['getWhatsAppCrmLeadContext','readCrmReporting','setCrmLeadDisposition'].sort());
+ // The isolated BI publisher intentionally reuses existing CRM reporting calculations.
+ assert.deepEqual(registered,['getWhatsAppCrmLeadContext','publishBusinessIntelligenceProjection','readCrmReporting','setCrmLeadDisposition'].sort());
 });

@@ -18,7 +18,7 @@ function validateTree(v:unknown,depth=0):boolean{
 }
 export function verifyBiProjectionPayload(value:unknown,input:BiInput){
  if(!record(value)||value.version!==BI_VERSION||value.report!==input.report||!record(value.period)||value.period.from!==input.from||value.period.to!==input.to||value.period.timeZone!=='Asia/Kolkata'||!['complete','provisional','unavailable'].includes(String(value.state))||!Array.isArray(value.warnings)||!value.warnings.every(x=>typeof x==='string')||!Object.hasOwn(value,'data')||!validateTree(value))throw new HttpsError('data-loss','Projection is not a verified sanitized report.');
- const allowed=['version','report','period','generatedAt','snapshotReadAt','coverage','readBudgetLimit','sourceCounts','metadata','state','data','warnings'];
+ const allowed=['version','report','period','generatedAt','snapshotReadAt','coverage','readBudgetLimit','queryBudgetLimit','queriesChargedUpperBound','sourceCounts','metadata','state','data','warnings'];
  if(Object.keys(value).some(k=>!allowed.includes(k)))throw new HttpsError('data-loss','Projection contains unexpected fields.');
  return value;
 }

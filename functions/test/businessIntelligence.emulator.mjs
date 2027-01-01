@@ -109,6 +109,7 @@ test('all generated report families fit the isolated sanitized projection adapte
   const extra=report==='customer'?{customerId:'customer-1'}:{};
   const result=await call(report,extra);assertPrivate(result);
   assert.deepEqual(verifyBiProjectionPayload(JSON.parse(JSON.stringify(result)),parseBiInput(input(report,extra),now)),JSON.parse(JSON.stringify(result)),report);
+  assert.ok(Object.values(result.sourceCounts).reduce((a,b)=>a+b,0)<=9000);assert.ok(result.queriesChargedUpperBound<=500);
  }
 });
 test('bounded coverage returns no partial totals and never modifies source documents',async()=>{

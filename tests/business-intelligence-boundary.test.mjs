@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync,readdirSync} from 'node:fs';
 const root=new URL('..',import.meta.url);
 const read=path=>readFileSync(new URL(path,root),'utf8');
-test('BI candidate deliberately not registered or deployed, no rules changes required',()=>{
- assert.doesNotMatch(read('functions/src/index.ts'),/readBusinessIntelligence|\.\/bi\//);
+test('Only the reviewed publisher is registered; report core and primary Rules unchanged',()=>{
+ const index=read('functions/src/index.ts');assert.doesNotMatch(index,/readBusinessIntelligenceCandidate/);assert.deepEqual(index.match(/export \{ publishBusinessIntelligenceProjection \} from '\.\/bi\/publishBusinessIntelligenceProjection\.js';/g)?.length,1);
  for(const f of readdirSync(new URL('scripts/',root)).filter(f=>f.startsWith('functions-deploy-reviewed')))assert.ok(!JSON.parse(read('scripts/'+f)).reviewedExports.some(x=>/readBusinessIntelligence/.test(x)));
  const candidate=read('functions/src/bi/readBusinessIntelligence.ts');
  assert.match(candidate,/wellwith-bi-reader@wellwithosnew/);
@@ -33,4 +33,12 @@ test('isolated projection has GET-only access and no operational project or prod
  assert.match(adapter,/projectId==='wellwithosnew'/);assert.match(adapter,/method:'GET'/);assert.doesNotMatch(adapter,/method:'(?:POST|PATCH|DELETE|PUT)'/);
  assert.match(rules,/allow list, create, update, delete: if false/);assert.match(rules,/grant.data.active == true/);assert.match(rules,/!\('role' in request.auth.token\)/);
  assert.doesNotMatch(read('firebase.json'),/bi-projection|businessIntelligence/);
+});
+
+test('Publisher permits no primary writes and two daily create-only isolated slots',()=>{
+ const p=read('functions/src/bi/biProjectionPublisher.ts'),transport=read('functions/src/bi/publishBusinessIntelligenceProjection.ts');
+ assert.match(p,/PILOT_DAILY_GENERATIONS=2/);assert.match(p,/destinationApp.options.projectId!==SPARK_PROJECT/);assert.match(p,/biGenerationSlots/);
+ assert.match(transport,/timeoutSeconds:90,memory:'512MiB',cpu:1,minInstances:0,maxInstances:1,concurrency:1/);
+ assert.match(transport,/getAuth\(isolated\).verifyIdToken/);assert.match(transport,/checkGrant:checkGrantProof/);assert.doesNotMatch(transport,/getFirestore\(\).*(?:set|update|delete|create)\(/);
+ assert.deepEqual(JSON.parse(read('scripts/functions-deploy-reviewed-scope.json')).reviewedExports,['publishBusinessIntelligenceProjection']);
 });
