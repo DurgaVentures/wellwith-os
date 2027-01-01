@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onAuthStateChanged, signInWithCustomToken, signOut } from 'firebase/auth';
   import { onMount,tick } from 'svelte';
+  import CheckoutOrderServiceChoice from './CheckoutOrderServiceChoice.svelte';
   import CustomerCommunicationPreferences from './CustomerCommunicationPreferences.svelte';
   import {reconcileStorePushBinding,disableStorePush} from './customerPush';
   import { httpsCallable } from 'firebase/functions';
@@ -378,6 +379,7 @@
       document.head.appendChild(script);
     });
   }
+  let communicationRevision=$state(0);
   async function placeOrder() {
     error='';notice='';
     if (!functions) return;
@@ -705,6 +707,7 @@
         {#if selectedCombo}<p class="checkout-legal-note">Combo pricing applied: both selected products are charged at their Product Master minimum selling prices. Their previous-purchase prices are hidden while this combo remains active.</p>{/if}
         <div class="cart-total"><span>Subtotal · {cartQuantity} {cartQuantity===1?'item':'items'}</span><strong>{fmt(total)}</strong></div><div class="cart-line"><span>Delivery charge</span><b>{fmt(0)}</b></div><div class="cart-total payable"><span>Total payable</span><strong>{fmt(total)}</strong></div>
         </section>
+        {#if auth?.currentUser?.uid}{#key auth.currentUser.uid}<CheckoutOrderServiceChoice uid={auth.currentUser.uid} onSaved={()=>communicationRevision++}/>{/key}{/if}
         <div class="cart-secure-note"><span>✓</span><div><b>Secure checkout</b><small>Payments protected by Razorpay</small></div></div>
         <p class="checkout-legal-note">By placing your order, you acknowledge the <a href="?store=1&amp;policy=terms">Terms &amp; Conditions</a>. Please review our <a href="?store=1&amp;policy=shipping">Shipping Policy</a> and <a href="?store=1&amp;policy=returns">Returns &amp; Refund Policy</a>. Our <a href="?store=1&amp;policy=privacy">Privacy Policy</a> explains how your information is handled.</p>
         <small class="cart-fulfilment-note">Payment is collected now. WELLWITH staff will verify stock and accept your order before fulfilment.</small>
@@ -735,7 +738,7 @@
     </section>
   {/if}
   {/snippet}
-  {#if customerName&&!mustChangePin&&auth?.currentUser?.uid}{#key auth.currentUser.uid}<CustomerCommunicationPreferences uid={auth.currentUser.uid} profile={view==='account'} onboarding={view==='home'} onFeedback={()=>navigateStore('tickets')} offer={newYearReady&&newYearOffer?{productName:newYearOffer.productName,imageUrl:products.find(p=>p.id===newYearOffer?.productId)?.imageUrl??'',endsAtMs:newYearOffer.endsAtMs,quantity:newYearQty,maxQuantity:newYearCap,reserved:newYearOffer.reserved}:null} offerPending={newYearDay&&newYearLoading} autoOffer={view==='home'&&!busy&&!recommendation&&!newYearSelected&&cartQuantity===0} offerPrompt={newYearPrompt} onApplyOffer={selectNewYear} onOfferNotice={(message)=>{notice=message;}}>{@render signedInContent()}</CustomerCommunicationPreferences>{/key}{:else}{@render signedInContent()}{/if}
+  {#if customerName&&!mustChangePin&&auth?.currentUser?.uid}{#key auth.currentUser.uid}<CustomerCommunicationPreferences uid={auth.currentUser.uid} refreshRevision={communicationRevision} profile={view==='account'} onboarding={view==='home'} onFeedback={()=>navigateStore('tickets')} offer={newYearReady&&newYearOffer?{productName:newYearOffer.productName,imageUrl:products.find(p=>p.id===newYearOffer?.productId)?.imageUrl??'',endsAtMs:newYearOffer.endsAtMs,quantity:newYearQty,maxQuantity:newYearCap,reserved:newYearOffer.reserved}:null} offerPending={newYearDay&&newYearLoading} autoOffer={view==='home'&&!busy&&!recommendation&&!newYearSelected&&cartQuantity===0} offerPrompt={newYearPrompt} onApplyOffer={selectNewYear} onOfferNotice={(message)=>{notice=message;}}>{@render signedInContent()}</CustomerCommunicationPreferences>{/key}{:else}{@render signedInContent()}{/if}
  {/if}
  {#if customerName && !mustChangePin && cartQuantity>0 && ['home','shop','product','health'].includes(view)&&!(view==='product'&&newYearReady&&selectedProduct?.id===newYearOffer?.productId)}<button class="sticky-cart" onclick={()=>navigateStore('cart')}><span><b>{cartQuantity} {cartQuantity===1?'item':'items'}</b><small>View cart</small></span><strong>{fmt(total)}　→</strong></button>{/if}
  {#if customerName}<nav class="mobile-nav" aria-label="Mobile menu"><button class:active={view==='home'} onclick={()=>navigateStore('home')}>⌂<small>Home</small></button><button class:active={['shop','product','health'].includes(view)} onclick={()=>navigateStore('shop')}>▦<small>Shop</small></button><button class:active={view==='cart'} onclick={()=>navigateStore('cart')}>🛒<small>Cart {#if cartQuantity>0}<b>{cartQuantity}</b>{/if}</small></button><button class:active={view==='orders'} onclick={()=>navigateStore('orders')}>▤<small>Orders</small></button><button class:active={view==='account'} onclick={()=>navigateStore('account')}>◎<small>Account</small></button></nav>{/if}

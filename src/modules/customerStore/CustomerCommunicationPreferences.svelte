@@ -6,7 +6,7 @@
  import {COMMUNICATION_WORDING,STORE_COMMUNICATION_VERSION,type StoreCommunicationChoices} from '../../../functions/src/customerStore/communicationPreferenceWording';
  import {disableStorePush,enableStorePush,readStorePush,requestStorePushPermission,registerAllowedStorePush,sendStorePushTest} from './customerPush';
  type StoreOffer={productName:string;imageUrl:string;endsAtMs:number;quantity:number;maxQuantity:number;reserved:boolean};
- let {uid,profile=false,onboarding=false,onFeedback,children,offer=null,offerPending=false,autoOffer=false,offerPrompt=0,onApplyOffer,onOfferNotice}:{uid:string;profile?:boolean;onboarding?:boolean;onFeedback?:()=>void;children?:Snippet;offer?:StoreOffer|null;offerPending?:boolean;autoOffer?:boolean;offerPrompt?:number;onApplyOffer?:()=>boolean;onOfferNotice?:(message:string)=>void}=$props();
+ let {uid,refreshRevision=0,profile=false,onboarding=false,onFeedback,children,offer=null,offerPending=false,autoOffer=false,offerPrompt=0,onApplyOffer,onOfferNotice}:{uid:string;refreshRevision?:number;profile?:boolean;onboarding?:boolean;onFeedback?:()=>void;children?:Snippet;offer?:StoreOffer|null;offerPending?:boolean;autoOffer?:boolean;offerPrompt?:number;onApplyOffer?:()=>boolean;onOfferNotice?:(message:string)=>void}=$props();
  type Saved={version:number;revision:number;recorded:boolean;choices:StoreCommunicationChoices;whatsappVerification:string};
  const empty=():StoreCommunicationChoices=>({appOrder:false,appOffers:false,whatsappService:false,whatsappOffers:false});
  let saved=$state<Saved|null>(null),choices=$state<StoreCommunicationChoices>(empty()),busy=$state(false),loading=$state(true),error=$state(''),notice=$state(''),skipped=$state(false);
@@ -105,6 +105,8 @@
  async function testDevice(){if(!current()||deviceOn!==true||!saved?.choices.appOrder||busy||deviceBusy)return;deviceBusy=true;notice='';error='';try{await sendStorePushTest();if(current())notice='Test accepted by the notification service. Check your device alerts.';}catch(e){if(current())error=e instanceof Error?e.message:'Test delivery was not confirmed.';}finally{if(current())deviceBusy=false;}}
  async function disableDevice(){if(!current()||deviceBusy||busy)return;deviceBusy=true;error='';try{await disableStorePush();if(current())deviceOn=false;}catch{if(current())error='Could not confirm device registration removal. Please retry.';}finally{if(current())deviceBusy=false;}}
  $effect(()=>{if(profile&&needsReview&&!busy&&!loading){needsReview=false;void load();}});
+ let observedRevision=0;
+ $effect(()=>{const revision=refreshRevision;if(revision!==observedRevision&&!busy&&!loading){observedRevision=revision;void Promise.resolve().then(load);}});
  onMount(()=>{try{skipped=sessionStorage.getItem(deferKey())==='1';offerSkipped=sessionStorage.getItem(offerDeferKey())==='1';}catch{}offerSessionReady=true;void load();return()=>{disposed=true;};});
 </script>
 
