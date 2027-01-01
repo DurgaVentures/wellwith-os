@@ -1,8 +1,19 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
+function unwrapPurchaseDisplayReview(current){
+ if(current.reviewKind!=='reviewed_purchase_display_reads_noop')return current;
+ assert.equal(current.before,'844e3d462a7cacd9f215b455ce0c6985d12c7271');assert.deepEqual(current.reviewedExports,[]);
+ const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-read-efficiency-793.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+ assert.equal(sha,'f6e9931ee28559709d35d964606a7fbcedd4d2a0');assert.equal(current.blobs['scripts/functions-deploy-reviewed-read-efficiency-793.json'],sha);
+ const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_frontend_read_efficiency_noop');assert.deepEqual(previous.reviewedExports,[]);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(!current.paths.includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ for(const [p,h] of Object.entries(previous.unchangedBlobs))if(p.startsWith('functions/')||['firebase.json','firestore.rules','firestore.indexes.json','storage.rules'].includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ return previous;
+}
 export function readReviewedReleaseContext(){
  let current=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
+ current=unwrapPurchaseDisplayReview(current);
  if(current.reviewKind==="reviewed_frontend_read_efficiency_noop"){
   assert.equal(current.before,"87492f79d4c68fa9f03775a46fcff0a11e2b8ce2");assert.deepEqual(current.reviewedExports,[]);
   const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-bi-publisher-792.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
@@ -81,7 +92,7 @@ export function readReviewedReleaseContext(){
 // Exact reviewed publisher is a read-only dependency of historical MM scope
 // closures. Require its archived manifest and every registered source byte.
 export function readExactPublisherReview(){
- const current=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
+ const current=unwrapPurchaseDisplayReview(JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8')));
  assert.equal(current.reviewKind,'reviewed_frontend_read_efficiency_noop');assert.equal(current.before,'87492f79d4c68fa9f03775a46fcff0a11e2b8ce2');assert.deepEqual(current.reviewedExports,[]);
  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-bi-publisher-792.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
  assert.equal(sha,'e6b61915f2bec79cd4b731d0e7b8541080e4c784');assert.equal(current.blobs['scripts/functions-deploy-reviewed-bi-publisher-792.json'],sha);
