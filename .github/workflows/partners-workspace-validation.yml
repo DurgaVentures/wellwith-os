@@ -1,0 +1,41 @@
+name: Private Partners Workspace validation
+on:
+  pull_request:
+    paths:
+      - 'functions/src/partners/**'
+      - 'functions/src/index.ts'
+      - 'functions/test/partnersWorkspace.transport.mjs'
+      - 'src/modules/partners/**'
+      - 'src/app/AppShell.svelte'
+      - 'src/permissions/rbac.ts'
+      - 'tests/partners-workspace.browser.mjs'
+      - '.github/workflows/partners-workspace-validation.yml'
+  push:
+    branches: [main]
+    paths: ['functions/src/partners/**','functions/src/index.ts','functions/test/partnersWorkspace.transport.mjs','src/modules/partners/**','src/app/AppShell.svelte','src/permissions/rbac.ts','tests/partners-workspace.browser.mjs','.github/workflows/partners-workspace-validation.yml']
+permissions:
+  contents: read
+jobs:
+  private:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: npm run check
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: CHROMIUM_PATH="$(command -v google-chrome)" node --experimental-strip-types tests/partners-workspace.browser.mjs
+      - run: |
+          printf '%s\n' 'RAZORPAY_WEBHOOK_SECRET=synthetic-webhook' 'RAZORPAY_KEY_ID=rzp_live_synthetic' 'RAZORPAY_KEY_SECRET=synthetic-key' 'WHATSAPP_ACCESS_TOKEN=synthetic-token' 'WHATSAPP_PHONE_NUMBER_ID=1234567890' > functions/.secret.local
+          GCLOUD_PROJECT=demo-partners-workspace ./node_modules/.bin/firebase emulators:exec --config firebase.json --project demo-partners-workspace --only auth,firestore,functions "node functions/test/partnersWorkspace.transport.mjs"

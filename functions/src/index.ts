@@ -165,3 +165,5 @@ export {manageAutomationWorkflowDrafts} from './whatsapp/automationWorkflowDraft
 
 export {readCrmReporting,setCrmLeadDisposition} from './crm/crmReportingCallable.js';
 export {projectCrmCallerActivity,projectCrmCallerSale} from './crm/crmCallerStatsProjection.js';
+
+export {managePartnersWorkspace} from './partners/managePartnersWorkspace.js';

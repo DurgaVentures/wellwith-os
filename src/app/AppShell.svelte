@@ -12,6 +12,7 @@
   import {isExhibitionModule,preferredExhibitionModule} from '../modules/exhibition/exhibitionWorkspace';
   const moduleLoaders: Partial<Record<ModuleKey, () => Promise<any>>> = {
     dashboard: () => import('../modules/dashboard/Dashboard.svelte'),
+    partnersWorkspace: () => import('../modules/partners/PartnersWorkspace.svelte'),
     pos: () => import('../modules/pos/PosHome.svelte'),
     products: () => import('../modules/products/ProductWorkspace.svelte'),
     productCategories: () => import('../modules/products/ProductWorkspace.svelte'),
@@ -122,6 +123,7 @@
 
   const nav: { key: ModuleKey; label: string; group: string }[] = [
     { key: 'dashboard', label: 'Dashboard', group: 'Workspace' },
+    { key: 'partnersWorkspace', label: 'Partners Workspace', group: 'Workspace' },
     { key: 'staffAttendance', label: 'Staff Portal', group: 'Workspace' },
     { key: 'pos', label: 'Point of Sale', group: 'Sales & Customers' },
     { key: 'sales', label: 'Sales Register', group: 'Sales & Customers' },
@@ -421,9 +423,9 @@
             <span class="mobile-nav-icon" aria-hidden="true">◉</span><span>WhatsApp Inbox</span><span class="mobile-quick-tag">Messages</span>
           </button>
         {/if}
-        {#each allowedNav.filter(item => (item.key === 'dashboard' || item.key === 'staffAttendance' || item.key === 'pos') && (!mobileMenuSearch.trim() || navMatches(item))) as item}
+        {#each allowedNav.filter(item => (item.key === 'dashboard' || item.key === 'partnersWorkspace' || item.key === 'staffAttendance' || item.key === 'pos') && (!mobileMenuSearch.trim() || navMatches(item))) as item}
           <button class:active={isSelectedModule(item.key)} class="mobile-direct-link" onclick={() => selectModule(item.key)}>
-            <span class="mobile-nav-icon">{item.key === 'dashboard' ? '⌂' : item.key === 'staffAttendance' ? '◷' : '🛒'}</span>
+            <span class="mobile-nav-icon">{item.key === 'dashboard' ? '⌂' : item.key === 'partnersWorkspace' ? '▣' : item.key === 'staffAttendance' ? '◷' : '🛒'}</span>
             <span>{item.label}</span>
             {#if item.key === 'pos'}<span class="mobile-quick-tag">Quick Access</span>{/if}
           </button>
@@ -617,7 +619,7 @@
         <ActiveComponent role={currentRole} initialModule={active}/>
       {:else if active === 'staffAttendance'}
         <ActiveComponent onNavigate={selectModule} />
-      {:else if active === 'posAnalytics' || active === 'customerStoreMembers' || active === 'reports'}
+      {:else if active === 'posAnalytics' || active === 'customerStoreMembers' || active === 'reports' || active === 'partnersWorkspace'}
         <ActiveComponent readStaffSession={readVerifiedStaffSession}/>
       {:else if moduleLoaders[active]}
         <ActiveComponent />
