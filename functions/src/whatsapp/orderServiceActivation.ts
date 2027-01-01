@@ -25,7 +25,7 @@ function configuration(c:DocumentSnapshot,g:DocumentSnapshot,scope:Scope){
 }
 function exactProvider(c:DocumentSnapshot,p:Evidence){
  const rows=p.rows,stages=c.data()?.stages;if(!stages||!/^91[6-9]\d{9}$/.test(p.contactMobile)||rows.length!==5||new Set(rows.map(x=>x.stage)).size!==5||Object.keys(stages).length!==5)return false;
- return rows.every(r=>r.state==='matched'&&stages[r.stage]?.templateId===r.templateId&&stages[r.stage]?.name===r.name&&stages[r.stage]?.language===r.language&&stages[r.stage]?.componentDigest===r.componentDigest);
+ return Object.entries(stages).every(([stage,m]:[string,any])=>(p.compatible??rows).some(r=>r.stage===stage&&r.state==='matched'&&m?.templateId===r.templateId&&m?.name===r.name&&m?.language===r.language&&m?.componentDigest===r.componentDigest));
 }
 const reviewDigest=(uid:string,role:string,a:DocumentSnapshot,c:DocumentSnapshot,g:DocumentSnapshot,e:DocumentSnapshot,scope:Scope,when:number,p:Evidence)=>hash(['order-service-activation-v1',uid,role,rev(a),rev(c),rev(g),rev(e),scope,when,p]);
 export async function manageOrderServiceActivation(db:Firestore,uid:string,role:string,input:any,scope:Scope,readProvider:()=>Promise<Evidence>,clock=Date.now){

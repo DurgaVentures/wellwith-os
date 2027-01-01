@@ -30,3 +30,20 @@ export function projectOrderStageCatalogue(raw:unknown):StageCatalogueReview[]{
   return {...base,state:'matched',templateId:row.id,language:'en',componentDigest:digest};
  });
 }
+
+/** Compatible means exact approved utility BODY and positional semantics of one
+ * canonical stage. No arbitrary wording, named parameters, media or other stage. */
+export const compatibleOrderStageName=(stage:typeof stages[number],name:unknown):name is string=>typeof name==='string'&&/^[a-z0-9_]{1,128}$/.test(name)&&!ORDER_SERVICE_TEMPLATE_SPECS.some((spec,index)=>index!==stages.indexOf(stage)&&spec.name===name);
+export function compatibleOrderStageCatalogue(raw:unknown):StageCatalogueReview[]|null{
+ const complete=projectOrderStageCatalogue(raw);if(complete.some(row=>row.state==='catalogue_incomplete'))return null;
+ const data=(raw as {data:any[]}).data;
+ const results:StageCatalogueReview[]=[];
+ for(const stage of stages){
+  const spec=getOrderServiceTemplateForStage(stage);
+  for(const row of data){
+   if(!compatibleOrderStageName(stage,row.name)||row.language!=='en'||row.status!=='APPROVED'||row.category!=='UTILITY'||row.parameter_format!==undefined&&row.parameter_format!=='POSITIONAL'||typeof row.id!=='string'||! /^[1-9]\d{4,31}$/.test(row.id)||data.filter(v=>v.id===row.id).length!==1||data.filter(v=>v.name===row.name&&v.language===row.language).length!==1||!Array.isArray(row.components)||row.components.length!==1||row.components[0]?.type!=='BODY'||row.components[0]?.text!==spec.body)continue;
+   results.push({stage,label:spec.label,name:row.name,state:'matched',templateId:row.id,language:'en',componentDigest:orderLifecycleComponentDigest(row.id,row.name,'en','UTILITY',spec.body)});
+  }
+ }
+ return results;
+}

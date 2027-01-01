@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {orderLifecycleComponentDigest,getOrderServiceTemplateForStage} from './orderStageCatalogue.js';
+import {orderLifecycleComponentDigest,getOrderServiceTemplateForStage,compatibleOrderStageName} from './orderStageCatalogue.js';
 /**
  * Disconnected order-update outbox planner. Intentionally disabled and unregistered.
  * No provider, no enrollment writer, no status mutation and no replay sender.
@@ -75,7 +75,7 @@ export function rehearseOrderStage(n:Transition,e:Evidence){
   values.push(o.courier,o.trackingNumber);
  }
 
- if(!t||!mapping||t.stage!==n.stage||t.status!=='APPROVED'||t.category!=='UTILITY'||t.name!==spec.name||t.language!=='en'||t.bodyOnlyPositional!==true||t.exactBody!==spec.body||t.bodySlots!==values.length||t.bodySlots!==spec.examples.length||!/^[0-9]{5,32}$/.test(t.templateId)||!/^[a-z0-9_]{1,128}$/.test(t.name)||!/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(t.language)||!hex(t.componentDigest)||t.componentDigest!==orderLifecycleComponentDigest(t.templateId,t.name,t.language,t.category,t.exactBody)||t.reviewedDigest!==t.componentDigest||mapping.templateId!==t.templateId||mapping.name!==t.name||mapping.language!==t.language||mapping.componentDigest!==t.componentDigest||!nowValid(mapping.verifiedAtMs)||mapping.verifiedAtMs>e.nowMs||e.nowMs-mapping.verifiedAtMs>300000)return skip('template_unverified');
+ if(!t||!mapping||t.stage!==n.stage||t.status!=='APPROVED'||t.category!=='UTILITY'||!compatibleOrderStageName(n.stage,t.name)||t.language!=='en'||t.bodyOnlyPositional!==true||t.exactBody!==spec.body||t.bodySlots!==values.length||t.bodySlots!==spec.examples.length||!/^[0-9]{5,32}$/.test(t.templateId)||!/^[a-z0-9_]{1,128}$/.test(t.name)||!/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(t.language)||!hex(t.componentDigest)||t.componentDigest!==orderLifecycleComponentDigest(t.templateId,t.name,t.language,t.category,t.exactBody)||t.reviewedDigest!==t.componentDigest||mapping.templateId!==t.templateId||mapping.name!==t.name||mapping.language!==t.language||mapping.componentDigest!==t.componentDigest||!nowValid(mapping.verifiedAtMs)||mapping.verifiedAtMs>e.nowMs||e.nowMs-mapping.verifiedAtMs>300000)return skip('template_unverified');
  return {eligible:true as const,key:n.key,values,record:{schema:1,state:'prepared_for_review',orderId:n.orderId,stage:n.stage,expectedStatus:n.expectedStatus,customerId:n.customerId,recipientHash:hash(n.recipient),paymentIdHash:hash(n.paymentId),configVersion:c.version,epoch:f.epoch,enrollmentRevision:g.revision,templateId:t.templateId,templateName:t.name,language:t.language,componentDigest:t.componentDigest,parameterDigest:digest(values),createdAtMs:e.nowMs}};
 }
 /** A transaction-scoped outbox port. The caller must read every proof and
