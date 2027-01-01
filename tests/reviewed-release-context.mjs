@@ -3,6 +3,15 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 export function readReviewedReleaseContext(){
  let current=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
+ if(current.reviewKind==="reviewed_order_contact_declared_notice_v1"){
+  assert.equal(current.before,"e834b757e57031b798343eb1436a9522ebf16443");assert.deepEqual(current.reviewedExports,["notifyWhatsAppOrderService","acceptPaidOnlineOrder","manageOnlineOrders","manageWhatsAppBroadcastCentre","manageWhatsAppOrderServiceActivation","manageWhatsAppOrderServiceMapping","razorpayCustomerWebhook","verifyCustomerCheckoutPayment","createCustomerCheckoutOrder"]);
+  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-required-checkout-tick-787.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+  assert.equal(sha,"bc5bed63fd648ef671365e4d8551f20477f5945c");assert.equal(current.blobs["scripts/functions-deploy-reviewed-required-checkout-tick-787.json"],sha);
+  const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_required_checkout_service_tick_ui_noop');assert.deepEqual(previous.reviewedExports,[]);
+  const changed=new Set(["functions/src/customerStore/acceptOnlineOrder.ts","functions/src/customerStore/newYearStoreOffer.ts","functions/src/customerStore/onlineOrders.ts","functions/src/customerStore/orderContactSnapshot.ts","functions/src/customerStore/razorpay.ts","functions/src/whatsapp/orderDeclaredNoticeReview.ts","functions/src/whatsapp/orderServiceDelivery.ts","functions/src/whatsapp/orderServiceDeliveryProvider.ts","functions/src/whatsapp/orderServiceMapping.ts","functions/src/whatsapp/orderStageCatalogue.ts","functions/src/whatsapp/orderStatusOutboxPlan.ts","functions/src/whatsapp/orderStatusOutboxPrivate.ts","functions/test/newYearStoreOffer.emulator.mjs","functions/test/orderServiceDeliveryProvider.test.mjs","functions/test/orderStatusOutboxPlan.test.mjs","functions/test/orderStatusOutboxPrivate.emulator.mjs"]);
+  for(const [p,h] of Object.entries(previous.unchangedBlobs))if(p.startsWith('functions/')||['firebase.json','firestore.rules','firestore.indexes.json','storage.rules'].includes(p)){if(changed.has(p))assert.match(current.blobs[p],/^[a-f0-9]{40}$/);else assert.equal(current.unchangedBlobs[p],h,p);}
+  current=previous;
+ }
  if(current.reviewKind==="reviewed_required_checkout_service_tick_ui_noop"){
   assert.equal(current.before,"1ba7237970f6dbe9b167812593b31752887e1291");assert.deepEqual(current.reviewedExports,[]);
   const archive=readFileSync(new URL('../scripts/functions-deploy-reviewed-workspace-navigation-786.json',import.meta.url)),archiveSha=createHash('sha1').update('blob '+archive.length).update(Buffer.from([0])).update(archive).digest('hex');

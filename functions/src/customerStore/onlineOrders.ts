@@ -2,6 +2,7 @@ import {channelWarehouse,canonicalWarehousePair} from '../inventory/channelWareh
 import { FieldValue, getFirestore, type DocumentData, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
+import {readOrderContact} from './orderContactSnapshot.js';
 import {fullCodAcceptanceProjection,readFullCodCollection} from '../whatsapp/visualFullCodModel.js';
 import {visualCheckoutDemoDb} from '../whatsapp/visualCheckoutIntent.js';
 import {allowVisualFullCodStaff,verifyStaffFullCodReceipt} from '../whatsapp/visualFullCodStaffRelease.js';
@@ -35,9 +36,11 @@ async function manageOnlineOrdersCore(request:CallableRequest<any>,db:Firestore,
       const codSnapshot=allowStaffCod?await db.collection('customerStoreOrders').where('payment.status','==','awaiting_collection').limit(100).get():null;
       const records=await Promise.all([...snapshot.docs,...(codSnapshot?.docs??[])].map(async doc=>{const o=doc.data();if(o.source==='whatsapp_visual_full_cod_checkout'||o.payment?.status==='awaiting_collection'){if(!allowStaffCod||o.source!=='whatsapp_visual_full_cod_checkout'||o.payment?.status!=='awaiting_collection')return null;try{return await db.runTransaction(async tx=>{const latest=await tx.get(doc.ref),current=latest.data();if(!current)return null;const evidence=await inspectCod(db,tx,doc.id,current);return {doc,o:current,evidence};});}catch{return null;}}return {doc,o,evidence:null};}));
       const orders = records.filter(r=>r!==null).map(({doc,o,evidence}) => {
+        const contact=readOrderContact(o);
         return {
           id:doc.id, customerId:String(o.customerId ?? ''), customerName:String(o.customerName ?? ''),
           customerMobile:String(o.customerMobile ?? ''),
+          ...(contact.kind==='declared'?{deliveryCallingMobile:contact.contact.callingMobile,orderTrackingWhatsAppMobile:contact.contact.whatsappMobile,orderContactState:'declared'}:contact.kind==='invalid'?{orderContactState:'review_required'}:{}),
           items:Array.isArray(o.items) ? o.items.slice(0,30).map((item:any) => ({
             productId:String(item.productId ?? ''), sku:String(item.sku ?? ''), name:String(item.name ?? ''),
             quantity:Number(item.quantity ?? 0), unitPrice:Number(item.unitPrice ?? 0), lineTotal:Number(item.lineTotal ?? 0),

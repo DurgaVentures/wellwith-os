@@ -26,12 +26,16 @@
   let newPin = $state('');
   let customerName = $state('');
   let deliveryName = $state('');
+  let deliveryCallingMobile=$state(''),orderTrackingWhatsAppMobile=$state(''),sameWhatsAppMobile=$state(true),deliveryContactUid='';
+  function normalizeContact(value:string){const n=value.trim();if(!/^\+?[0-9 ()-]+$/.test(n))return '';const digits=n.replace(/\D/g,'').replace(/^91(?=\d{10}$)/,'').replace(/^0(?=\d{10}$)/,'');return /^[6-9]\d{9}$/.test(digits)?digits:'';}
+  const effectiveWhatsAppMobile=$derived(sameWhatsAppMobile?deliveryCallingMobile:orderTrackingWhatsAppMobile);
+  const deliveryContactsComplete=$derived(!!normalizeContact(deliveryCallingMobile)&&(!effectiveWhatsAppMobile.trim()||!!normalizeContact(effectiveWhatsAppMobile)));
   let address = $state('');
   let pinCode = $state('');
   let city = $state('');
   let stateName = $state('');
   let editingDelivery = $state(true);
-  const deliveryComplete = $derived(deliveryName.trim().length>=2 && address.trim().length>=8 && /^\d{6}$/.test(pinCode) && !!city.trim() && !!stateName.trim());
+  const deliveryComplete = $derived(deliveryName.trim().length>=2 && address.trim().length>=8 && /^\d{6}$/.test(pinCode) && !!city.trim() && !!stateName.trim() && deliveryContactsComplete);
   const indianStates = ['Andhra Pradesh','Arunachal Pradesh','Assam','Bihar','Chhattisgarh','Goa','Gujarat','Haryana','Himachal Pradesh','Jharkhand','Karnataka','Kerala','Madhya Pradesh','Maharashtra','Manipur','Meghalaya','Mizoram','Nagaland','Odisha','Punjab','Rajasthan','Sikkim','Tamil Nadu','Telangana','Tripura','Uttar Pradesh','Uttarakhand','West Bengal','Andaman and Nicobar Islands','Chandigarh','Dadra and Nagar Haveli and Daman and Diu','Delhi','Jammu and Kashmir','Ladakh','Lakshadweep','Puducherry'];
   let products = $state<Product[]>([]);
   let history = $state<History[]>([]);
@@ -220,8 +224,8 @@
     const call=httpsCallable(functions,'getCustomerStoreData');
     const result=await call({});
     const data=result.data as {customer:{name:string;mobile:string;shippingAddress:string;city:string;state:string;pincode:string};products:Product[];history:History[];orders?:OnlineOrder[];recentlyPurchasedProductIds?:string[]};
-    customerName=data.customer.name; mobile=data.customer.mobile??''; deliveryName=data.customer.name; address=data.customer.shippingAddress??''; pinCode=data.customer.pincode??''; city=data.customer.city??''; stateName=data.customer.state??'';
-    editingDelivery = !(deliveryName.trim().length>=2 && address.trim().length>=8 && /^\d{6}$/.test(pinCode) && !!city.trim() && !!stateName.trim());
+    customerName=data.customer.name; mobile=data.customer.mobile??''; deliveryName=data.customer.name; if(deliveryContactUid!==auth?.currentUser?.uid){deliveryContactUid=auth?.currentUser?.uid??'';deliveryCallingMobile=normalizeContact(mobile);orderTrackingWhatsAppMobile='';sameWhatsAppMobile=true;} address=data.customer.shippingAddress??''; pinCode=data.customer.pincode??''; city=data.customer.city??''; stateName=data.customer.state??'';
+    editingDelivery = !(deliveryName.trim().length>=2 && address.trim().length>=8 && /^\d{6}$/.test(pinCode) && !!city.trim() && !!stateName.trim() && deliveryContactsComplete);
     if(!newYearSelected&&!newYearLoading){newYearOffer=null;newYearChecked=false;}
     products=data.products; history=data.history; onlineOrders=data.orders??[]; recentlyPurchasedProductIds=data.recentlyPurchasedProductIds??[];
     if(newYearDay&&products.some(p=>p.sku==='pulp')&&!newYearChecked)void checkNewYear(true);
@@ -389,12 +393,20 @@
     if (cartItems.length===0) {error='Add at least one product to your cart.';return;}
     if (deliveryName.trim().length<2) {error='Enter the recipient name.';return;}
     if (address.trim().length<8) {error='Enter a complete delivery address.';return;}
+    if(!normalizeContact(deliveryCallingMobile)){error='Enter a valid calling mobile number.';return;}
+    if(effectiveWhatsAppMobile.trim()&&!normalizeContact(effectiveWhatsAppMobile)){error='Enter a valid WhatsApp number or leave it blank.';return;}
     if (!/^\d{6}$/.test(pinCode) || !city.trim() || !stateName.trim()) {error='Enter a valid 6-digit PIN code and confirm the city and state.';return;}
+    const consentContact={schema:1,callingMobile:normalizeContact(deliveryCallingMobile),whatsappMobile:normalizeContact(effectiveWhatsAppMobile),accepted:true},consentUid=auth?.currentUser?.uid;
     busy=true;
     try {
-      await loadRazorpay();
       const create=httpsCallable(functions,'createCustomerCheckoutOrder');
-      const result=await create({...(newYearSelected?{offerId:'new_year_2027',paymentMode:'prepaid'}:{}),items:cartItems.map(p=>({productId:p.id,quantity:cart[p.id]})),comboSelection:selectedCombo,expectedAmountPaise:totalPaise,addressLine:address.trim(),city:city.trim(),state:stateName.trim(),pincode:pinCode,deliveryName:deliveryName.trim()});
+      // Exact backend capability before any gateway creation: old callable
+      // must never silently ignore the newly declared contact snapshot.
+      let contactReady=false;try{const cap=(await create({action:'orderContactCapabilities'})).data as {orderContactSchema?:unknown};contactReady=cap?.orderContactSchema===1;}catch{}
+      if(!contactReady)throw new Error('Checkout contact update is not available yet. Refresh and try again. No payment was started.');
+      await loadRazorpay();
+      if(!checkoutAccepted||consentUid!==auth?.currentUser?.uid||consentContact.callingMobile!==normalizeContact(deliveryCallingMobile)||consentContact.whatsappMobile!==normalizeContact(effectiveWhatsAppMobile))throw new Error('Review your delivery contacts and accept the checkout terms again. No payment was started.');
+      const result=await create({...(newYearSelected?{offerId:'new_year_2027',paymentMode:'prepaid'}:{}),items:cartItems.map(p=>({productId:p.id,quantity:cart[p.id]})),comboSelection:selectedCombo,expectedAmountPaise:totalPaise,addressLine:address.trim(),city:city.trim(),state:stateName.trim(),pincode:pinCode,deliveryName:deliveryName.trim(),orderContact:consentContact});
       const order=result.data as {internalOrderId:string;razorpayOrderId:string;amount:number;currency:string;keyId:string;customerName:string;customerMobile:string;offerExpiresAtMs?:number};
       const Razorpay=getRazorpay();
       if (!Razorpay) throw new Error('Razorpay Checkout did not initialize. Please try again.');
@@ -437,7 +449,7 @@
     catch(e) { error=e instanceof Error?e.message:'Unable to sign out. Please try again.'; return; }
     finally { busy=false; }
     products=[];history=[];onlineOrders=[];cart={};newYearOffer=null;newYearSelected=false;newYearChecked=false;newYearLoading=false;newYearAccountUid='';newYearSessionUid='';newYearPrompt=0;newYearDesired=1;newYearHint='';regularOfferExpanded=false;newYearRequest++;selectedCombo=null;recommendation=null;recommendationLoading=false;view='home';mustChangePin=false;
-    customerName=''; deliveryName=''; address=''; pinCode=''; city=''; stateName=''; editingDelivery=true; mobile=''; pin=''; step='mobile';
+    customerName=''; deliveryName=''; deliveryCallingMobile='';orderTrackingWhatsAppMobile='';sameWhatsAppMobile=true;deliveryContactUid=''; address=''; pinCode=''; city=''; stateName=''; editingDelivery=true; mobile=''; pin=''; step='mobile';
   }
 </script>
 
@@ -703,13 +715,13 @@
       </section>
       <aside class="cart checkout-card cart-summary-editorial"><h2>Order summary</h2>
         <section class="checkout-delivery" aria-label="Delivery address">
-        <div class="delivery-heading"><h3>Delivery address</h3>{#if deliveryComplete && !editingDelivery}<button class="cart-continue" onclick={()=>editingDelivery=true}>Edit</button>{:else if deliveryComplete}<button class="cart-continue" onclick={()=>editingDelivery=false}>Done</button>{/if}</div>{#if deliveryComplete && !editingDelivery}<div class="saved-delivery-card"><strong>{deliveryName}</strong><p>{address}</p><p>{city}, {stateName} {pinCode}</p></div>{:else}<div class="checkout-fields"><label>Full name<input bind:value={deliveryName} autocomplete="name" placeholder="Name of recipient"/></label><label>Complete address<input bind:value={address} autocomplete="street-address" placeholder="House / flat, street, area, landmark"/></label><label>PIN code<input bind:value={pinCode} inputmode="numeric" maxlength="6" autocomplete="postal-code" placeholder="Enter 6-digit PIN code"/></label><div class="location-fields"><label>City<input bind:value={city} autocomplete="address-level2" maxlength="100" placeholder="Type your city"/></label><label>State<select bind:value={stateName} autocomplete="address-level1"><option value="">Select state / UT</option>{#each indianStates as state}<option value={state}>{state}</option>{/each}</select></label></div></div>{/if}
+        <div class="delivery-heading"><h3>Delivery address</h3>{#if deliveryComplete && !editingDelivery}<button class="cart-continue" onclick={()=>editingDelivery=true}>Edit</button>{:else if deliveryComplete}<button class="cart-continue" onclick={()=>editingDelivery=false}>Done</button>{/if}</div>{#if deliveryComplete && !editingDelivery}<div class="saved-delivery-card"><strong>{deliveryName}</strong><p>{address}</p><p>{city}, {stateName} {pinCode}</p><p>Calling: {normalizeContact(deliveryCallingMobile)} · WhatsApp: {normalizeContact(effectiveWhatsAppMobile)||'Not requested'}</p></div>{:else}<div class="checkout-fields"><label>Full name<input bind:value={deliveryName} autocomplete="name" placeholder="Name of recipient"/></label><div class="location-fields"><label>Calling mobile *<input bind:value={deliveryCallingMobile} oninput={()=>checkoutAccepted=false} autocomplete="tel" inputmode="tel" placeholder="10-digit mobile"/></label><label class="same-whatsapp-choice"><input type="checkbox" bind:checked={sameWhatsAppMobile} onchange={()=>checkoutAccepted=false}/><span>My WhatsApp number is the same</span></label></div>{#if !sameWhatsAppMobile}<label>WhatsApp tracking (optional)<input bind:value={orderTrackingWhatsAppMobile} oninput={()=>checkoutAccepted=false} inputmode="tel" placeholder="Leave blank to skip WhatsApp"/></label>{/if}<label>Complete address<input bind:value={address} autocomplete="street-address" placeholder="House / flat, street, area, landmark"/></label><label>PIN code<input bind:value={pinCode} inputmode="numeric" maxlength="6" autocomplete="postal-code" placeholder="Enter 6-digit PIN code"/></label><div class="location-fields"><label>City<input bind:value={city} autocomplete="address-level2" maxlength="100" placeholder="Type your city"/></label><label>State<select bind:value={stateName} autocomplete="address-level1"><option value="">Select state / UT</option>{#each indianStates as state}<option value={state}>{state}</option>{/each}</select></label></div></div>{/if}
         </section>
         <section class="checkout-totals" aria-label="Order amounts">
         {#if selectedCombo}<p class="checkout-legal-note">Combo pricing applied: both selected products are charged at their Product Master minimum selling prices. Their previous-purchase prices are hidden while this combo remains active.</p>{/if}
         <div class="cart-total"><span>Subtotal · {cartQuantity} {cartQuantity===1?'item':'items'}</span><strong>{fmt(total)}</strong></div><div class="cart-line"><span>Delivery charge</span><b>{fmt(0)}</b></div><div class="cart-total payable"><span>Total payable</span><strong>{fmt(total)}</strong></div>
         </section>
-        {#if auth?.currentUser?.uid}{#key auth.currentUser.uid}<CheckoutOrderServiceChoice uid={auth.currentUser.uid} bind:accepted={checkoutAccepted} onSaved={()=>communicationRevision++}/>{/key}{/if}
+        {#if auth?.currentUser?.uid}{#key auth.currentUser.uid}<CheckoutOrderServiceChoice uid={auth.currentUser.uid} registeredMobile={normalizeContact(mobile)} whatsappMobile={normalizeContact(effectiveWhatsAppMobile)} bind:accepted={checkoutAccepted} onSaved={()=>communicationRevision++}/>{/key}{/if}
         <div class="cart-secure-note"><span>✓</span><div><b>Secure checkout</b><small>Payments protected by Razorpay</small></div></div>
         <p class="checkout-legal-note">Review: <a href="?store=1&amp;policy=terms">Terms &amp; Conditions</a> · <a href="?store=1&amp;policy=shipping">Shipping Policy</a> · <a href="?store=1&amp;policy=returns">Returns &amp; Refund Policy</a> · <a href="?store=1&amp;policy=privacy">Privacy Policy</a>.</p>
         <small class="cart-fulfilment-note">Payment is collected now. WELLWITH staff will verify stock and accept your order before fulfilment.</small>
@@ -1412,6 +1424,8 @@
  .cart-summary-editorial .checkout-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding:0;min-width:0}
  .cart-summary-editorial .checkout-fields label{display:grid;gap:3px;margin:0;min-width:0;font-size:12px;line-height:1.2}
  .cart-summary-editorial .checkout-fields input,.cart-summary-editorial .checkout-fields select{display:block;width:100%;min-width:0;min-height:44px;margin:0;padding:7px 9px;font-size:16px;line-height:1.2;border-radius:9px}
+ .cart-summary-editorial .checkout-fields .same-whatsapp-choice{display:flex;align-items:center;gap:7px;min-height:44px;align-self:end;cursor:pointer}
+ .cart-summary-editorial .checkout-fields .same-whatsapp-choice input{width:20px;min-width:20px;height:20px;min-height:20px;padding:0;accent-color:var(--store-accent,#c2410c)}
  .cart-summary-editorial .checkout-fields .location-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;min-width:0}
  .checkout-totals{gap:0;margin-top:6px}
  .checkout-totals .cart-total,.checkout-totals .cart-line{padding:5px 0;margin:0;gap:6px;line-height:1.25;flex-wrap:wrap}

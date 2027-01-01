@@ -11,7 +11,7 @@
 
   type Sale = {
     id: string; invoiceNo: string; channel: string; status: string; paymentMode: string;
-    customerName: string; customerMobile: string; customerAlternateMobile: string; customerAddress: string;
+    customerName: string; customerMobile: string; customerAlternateMobile: string; customerAddress: string; deliveryCallingMobile?:string; orderContactDeclared?:boolean;
     shippingAddress: string; shippingCity: string; shippingState: string; shippingPincode: string; shippingPostOffice: string;
     shippingPostOfficeType: string; shippingPostOfficeDeliveryStatus: string; shippingPostOfficeCircle: string;
     shippingPostOfficeRegion: string; shippingPostOfficeDivision: string;
@@ -123,13 +123,16 @@
     return `Hello ${s.customerName || 'Customer'},\n\nWellwith order update: ${s.invoiceNo}\n${labels[status] || statusLabel(s)}.${tracking}\n\nFor assistance, please reply to this message.`;
   }
   function whatsAppUrl(s: Sale) {
+    // New declared delivery contacts are for calling/courier, not proof of
+    // WhatsApp identity. Never create a full-detail manual link for them.
+    if(s.orderContactDeclared)return '';
     const phone = (records[s.id]?.recipientMobile || s.customerMobile || '').replace(/\D/g, '');
     if (!phone) return '';
     return `https://wa.me/${phone.length === 10 ? `91${phone}` : phone}?text=${encodeURIComponent(customerUpdateMessage(s))}`;
   }
   const displayStatus = (s: Sale) => records[s.id]?.status ?? 'pending';
   async function recordWhatsAppPrepared(sale: Sale) {
-    if (!functions || !currentUid || !authorized || loading || auth?.currentUser?.uid!==currentUid || !isTelecaller || activePreparations.has(sale.id)) return;
+    if (sale.orderContactDeclared || !functions || !currentUid || !authorized || loading || auth?.currentUser?.uid!==currentUid || !isTelecaller || activePreparations.has(sale.id)) return;
     const operator=currentUid,message=customerUpdateMessage(sale),generation=listGeneration;
     let pending=pendingPreparations.get(sale.id);
     if(pending && pending.uid!==operator){pendingPreparations.delete(sale.id);pending=undefined;}
@@ -238,7 +241,7 @@
       const salesDocs=[...salesSnap.docs,...(targetSale?.exists()?[targetSale]:[])];
       const nextSales = salesDocs.map(d => { const v=d.data()!; return {
         id:d.id, invoiceNo:String(v.invoiceNo??d.id), channel:String(v.channel??'store'), status:String(v.status??''),
-        paymentMode:String(v.paymentMode??''), customerName:String(v.customerName??''), customerMobile:String(v.customerMobile??''), customerAlternateMobile:String(v.customerAlternateMobile??''),
+        paymentMode:String(v.paymentMode??''), customerName:String(v.customerName??''), customerMobile:String(v.customerMobile??''), customerAlternateMobile:String(v.customerAlternateMobile??''),deliveryCallingMobile:String(v.deliveryCallingMobile??''),orderContactDeclared:v.orderContactDeclared===true,
         customerAddress:String(v.customerAddress??''),
         shippingAddress:String(v.shippingAddress??v.customerAddress??''), shippingCity:String(v.shippingCity??''),
         shippingState:String(v.shippingState??''), shippingPincode:String(v.shippingPincode??''),
@@ -300,7 +303,7 @@
     const existing = records[sale.id];
     draft = existing ? { ...existing } : {
       id:sale.id, saleId:sale.id, invoiceNo:sale.invoiceNo, recipientName:sale.customerName,
-      recipientMobile:sale.customerMobile, addressLine:sale.shippingAddress || sale.customerAddress,
+      recipientMobile:sale.deliveryCallingMobile||sale.customerMobile, addressLine:sale.shippingAddress || sale.customerAddress,
       city:sale.shippingCity, state:sale.shippingState, pincode:sale.shippingPincode, postOffice:sale.shippingPostOffice,
       postOfficeType:sale.shippingPostOfficeType, postOfficeDeliveryStatus:sale.shippingPostOfficeDeliveryStatus,
       postOfficeCircle:sale.shippingPostOfficeCircle, postOfficeRegion:sale.shippingPostOfficeRegion,

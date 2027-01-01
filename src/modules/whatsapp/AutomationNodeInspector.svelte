@@ -14,7 +14,7 @@
  import {palette,defaultConfig,type WorkflowNode} from '../../../functions/src/whatsapp/automationWorkflowModel';
  let {node,actorUid,accessReady=true,workflowId='',draftRevision=0,draftDirty=true,onChange,onRemove}:{node:WorkflowNode;actorUid:string;accessReady?:boolean;workflowId?:string;draftRevision?:number;draftDirty?:boolean;onChange:(config:Record<string,unknown>)=>void;onRemove:()=>void}=$props();
  let c=$derived(node.data.config),kind=$derived(node.data.kind);
- const stageDetails=getContext<(()=>{stage:ServiceStage;state:string;name?:string;body?:string;expectedName:string}[])|undefined>('wellwith-order-stage-details');
+ const stageDetails=getContext<(()=>{stage:ServiceStage;state:string;name?:string;body?:string;expectedName:string;notice?:{name:string;body:string;state:string;providerStatus?:string}}[])|undefined>('wellwith-order-stage-details');
  const refreshMapping=getContext<(()=>void)|undefined>('wellwith-order-template-refresh');
  const selectedTemplate=$derived(stageDetails?.().find(row=>row.stage===c.stage));
  const choices:Record<string,string[]>={match:['any','keyword','exact'],origin:['meta_whatsapp','direct_whatsapp'],to:['accepted','dispatched','delivered'],state:['pending_2h','paid','failed'],timezone:['Asia/Kolkata'],policy:['existing_round_robin','staff'],stage:['new','contacted','follow_up','converted','lost'],recipient:['assignee','owner'],team:['sales','support','dispatch','telecaller','manager'],field:['conversation.windowOpen','lead.stage','lead.tags','order.totalPaise','reply.choice'],op:['eq','gte','lte']};
@@ -34,6 +34,8 @@
  {#if kind===ORDER_STAGE_ACTION}
    <strong>{selectedTemplate?.name??selectedTemplate?.expectedName??'Protected stage template'}</strong>
    {#if selectedTemplate?.state==='saved_verified'}<label>Saved approved template body<textarea value={selectedTemplate.body??''} readonly rows="5"></textarea></label><small>Existing approved mapping; live delivery revalidates approval. Choose a compatible approved template below. Approved wording is not edited directly.</small>{:else}<small>Saved mapping proof unverified. Review the protected template mapping rather than entering arbitrary message text.</small>{/if}
+   <small>Declared contact notice: {selectedTemplate?.notice?.name??'Approval not checked'} · {selectedTemplate?.notice?.state==='matched'?'Approved':selectedTemplate?.notice?.providerStatus==='PENDING'?'Pending Meta approval':'Not ready'}</small>
+   {#if selectedTemplate?.notice}<label>Static notice (no private details)<textarea value={selectedTemplate.notice.body} readonly rows="4"></textarea></label>{/if}
    <AutomationStageTemplateSelector stage={c.stage as ServiceStage} {actorUid} {accessReady} onChanged={()=>refreshMapping?.()}/>
  {/if}
  {#if kind===BUSINESS_TRIGGERS.invoice}<small>Completed eligible sale or its recorded permission event. Choose sales channels; invoice integrity, permission and deduplication checks remain mandatory.</small>{:else if kind===BUSINESS_ACTIONS.invoice}<small>Verified original invoice PDF utility template and existing delivery worker. No second sender is created; template and PDF checks remain protected.</small>{:else if kind===BUSINESS_TRIGGERS.order_service}<small>Current verified paid order transition or exact tracking enrichment, never an old order replay.</small>{:else if kind===BUSINESS_ACTIONS.order_service}<small>Choose each status to send through its existing approved utility template. Order payment, enrollment, STOP and duplicate checks remain mandatory.</small>{/if}

@@ -1,3 +1,5 @@
+import {readOrderContact} from '../customerStore/orderContactSnapshot.js';
+import {reviewDeclaredOrderNotice} from './orderDeclaredNoticeReview.js';
 import {readBusinessRoute,sameBusinessRoute} from './businessAutomationRoute.js';
 import {createHash} from 'node:crypto';
 import {readAutomationControl,automationEventAllowed,automationRevisionAllowed} from './conversationAutomationControl.js';
@@ -33,20 +35,25 @@ export async function dispatchFutureOrderService(db:Firestore,event:StageEvent,s
  const [c,g,p,grant]=await db.getAll(config,activation,receipt,db.doc('whatsappOrderServiceEnrollments/'+n.customerId));
  if(p.exists)return {state:'held',reason:'duplicate'};
  if(!currentGate(c.data(),g.data(),scope,event.eventAtMs))return {state:'held',reason:'off'};
- if(grant.data()?.state!=='granted')return {state:'held',reason:'no_verified_consent'};
+ const declared=readOrderContact(event.after);const notice=declared.kind==='declared'&&(declared.contact.whatsappMobile!==event.after.customerMobile||grant.data()?.state!=='granted');
+ if(!notice&&grant.data()?.state!=='granted')return {state:'held',reason:'no_verified_consent'};
+ if(notice&&route.mode!=='visual')return {state:'held',reason:'workflow_held'};
+ // A self-declaration never becomes a detailed send or a consent grant.
+ // Pending/withdrawn/wrong-account contacts hold without a provider POST.
+ if(notice){const preflight=await db.runTransaction(tx=>reviewDeclaredOrderNotice(db,tx,event,{...scope,nowMs:clock()}));if(!preflight.eligible)return {state:'held',reason:preflight.reason};}
  const ownerRef=db.doc('users/'+g.data()!.enabledBy);if(!activeOwner((await ownerRef.get()).data()))return {state:'held',reason:'owner_inactive'};
  const generation=Number(g.data()!.generation),version=Number(c.data()!.version);
  let live:Awaited<ReturnType<typeof readExactOrderServiceProvider>>;try{live=await provider.read();}catch{return {state:'held',reason:'provider_unavailable'};}
- const verifiedAtMs=clock(),mapping=c.data()?.stages?.[n.stage],row=(live.compatible??live.rows).find(r=>r.stage===n.stage&&r.state==='matched'&&r.templateId===mapping?.templateId&&r.name===mapping?.name&&r.language===mapping?.language&&r.componentDigest===mapping?.componentDigest);
+ const verifiedAtMs=clock(),mapping=c.data()?.stages?.[n.stage],noticeRow=notice?live.noticeRows?.find(r=>r.stage===n.stage&&r.state==='matched'&&r.providerStatus==='APPROVED'):undefined,row=notice?noticeRow:(live.compatible??live.rows).find(r=>r.stage===n.stage&&r.state==='matched'&&r.templateId===mapping?.templateId&&r.name===mapping?.name&&r.language===mapping?.language&&r.componentDigest===mapping?.componentDigest);
  if(!row||row.state!=='matched'||verifiedAtMs<start||verifiedAtMs-start>30000||live.contactMobile!==g.data()?.contactMobile)return {state:'held',reason:'unverified_template'};
  const review=await db.runTransaction(async tx=>{
   const [cfg,gate,prior,owner]=await tx.getAll(config,activation,receipt,ownerRef);
   if(prior.exists||!activeOwner(owner.data())||gate.data()?.enabledBy!==ownerRef.id||!currentGate(cfg.data(),gate.data(),scope,event.eventAtMs)||gate.data()?.generation!==generation||cfg.data()?.version!==version||gate.data()?.contactMobile!==live.contactMobile)return null;
   if(!sameBusinessRoute(route,await readBusinessRoute(db,tx,'order_service',scope,event.eventAtMs,n.stage)))return null;
   if(!automationRevisionAllowed(await readAutomationControl(db,tx,conversationId),automation.revision,event.eventAtMs))return null;
-  const v=await reviewPrivateOrderStage(db,tx,event,{...scope,nowMs:clock()},{row,verifiedAtMs});
-  if(!v.eligible)return null;
-  tx.create(receipt,{...v.record,state:'reserved',...(route.mode==='visual'?{businessWorkflowGeneration:route.generation,businessWorkflowDigest:route.digest}:{}),automationClaimRevision:automation.revision,activationGeneration:generation,eventAtMs:event.eventAtMs,providerCheckedAtMs:verifiedAtMs,createdAt:FieldValue.serverTimestamp()});return v;
+  const v=notice&&noticeRow?await reviewDeclaredOrderNotice(db,tx,event,{...scope,nowMs:clock()},{row:noticeRow,verifiedAtMs}):await reviewPrivateOrderStage(db,tx,event,{...scope,nowMs:clock()},{row,verifiedAtMs});
+  if(!v.eligible||!v.record)return null;
+  tx.create(receipt,{...v.record,configVersion:version,state:'reserved',...(route.mode==='visual'?{businessWorkflowGeneration:route.generation,businessWorkflowDigest:route.digest}:{}),automationClaimRevision:automation.revision,activationGeneration:generation,eventAtMs:event.eventAtMs,providerCheckedAtMs:verifiedAtMs,createdAt:FieldValue.serverTimestamp()});return {record:v.record,values:v.values};
  });
  if(!review)return {state:'held',reason:'proof_or_reservation'};
  const record=review.record;
@@ -55,12 +62,12 @@ export async function dispatchFutureOrderService(db:Firestore,event:StageEvent,s
   const p=prior.data();if(!p||!activeOwner(owner.data())||gate.data()?.enabledBy!==ownerRef.id||p.state!=='reserved'||p.activationGeneration!==generation||p.configVersion!==version||p.parameterDigest!==record.parameterDigest||!currentGate(cfg.data(),gate.data(),scope,event.eventAtMs)||gate.data()?.generation!==generation||cfg.data()?.version!==version||gate.data()?.contactMobile!==live.contactMobile)return false;
   if(!sameBusinessRoute(route,await readBusinessRoute(db,tx,'order_service',scope,event.eventAtMs,n.stage)))return false;
   if(!automationRevisionAllowed(await readAutomationControl(db,tx,conversationId),automation.revision,event.eventAtMs))return false;
-  const v=await reviewPrivateOrderStage(db,tx,event,{...scope,nowMs:clock()},{row,verifiedAtMs});
-  if(!v.eligible||v.record.parameterDigest!==record.parameterDigest||v.record.epoch!==record.epoch||v.record.enrollmentRevision!==record.enrollmentRevision||v.record.templateId!==record.templateId||v.record.componentDigest!==record.componentDigest)return false;
+  const v=notice&&noticeRow?await reviewDeclaredOrderNotice(db,tx,event,{...scope,nowMs:clock()},{row:noticeRow,verifiedAtMs}):await reviewPrivateOrderStage(db,tx,event,{...scope,nowMs:clock()},{row,verifiedAtMs});
+  if(!v.eligible||!v.record||v.record.parameterDigest!==record.parameterDigest||v.record.epoch!==record.epoch||v.record.enrollmentRevision!==record.enrollmentRevision||v.record.templateId!==record.templateId||v.record.componentDigest!==record.componentDigest||notice&&(!('declarationDigest' in v.record)||!('declarationDigest' in record)||v.record.declarationDigest!==record.declarationDigest||p.declarationDigest!==record.declarationDigest))return false;
   tx.update(receipt,{state:'sending',reservedAt:FieldValue.serverTimestamp()});return true;
  });
  let result:Awaited<ReturnType<typeof postReviewedOrderServiceDelivery>>;
- try{result=await provider.post({key:n.key,recipient:n.recipient,phoneNumberId:scope.phoneNumberId,stage:n.stage,templateId:record.templateId,name:record.templateName,language:record.language,componentDigest:record.componentDigest,parameterDigest:record.parameterDigest,values:review.values},guard);}catch{result={state:'unknown'};}
+ try{result=await provider.post({...(notice?{variant:'declared_notice' as const}:{}),key:n.key,recipient:n.recipient,phoneNumberId:scope.phoneNumberId,stage:n.stage,templateId:record.templateId,name:record.templateName,language:record.language,componentDigest:record.componentDigest,parameterDigest:record.parameterDigest,values:review.values},guard);}catch{result={state:'unknown'};}
  const final=await db.runTransaction(async tx=>{
   const p=(await tx.get(receipt)).data();if(!p||p.activationGeneration!==generation||p.parameterDigest!==record.parameterDigest||!['reserved','sending'].includes(p.state))return 'unknown';
   // A transport cannot claim provider acceptance without the exact pre-POST claim.

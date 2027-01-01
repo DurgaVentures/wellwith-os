@@ -4,7 +4,7 @@ import {defineSecret} from 'firebase-functions/params';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {callableCors} from '../config/cors.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
-import {ORDER_SERVICE_TEMPLATE_SPECS,compatibleOrderStageCatalogue,compatibleOrderStageName,orderLifecycleComponentDigest,projectOrderStageCatalogue,type StageCatalogueReview} from './orderStageCatalogue.js';
+import {ORDER_SERVICE_TEMPLATE_SPECS,compatibleOrderStageCatalogue,compatibleOrderStageName,orderLifecycleComponentDigest,projectOrderStageCatalogue,projectDeclaredOrderNoticeCatalogue,getDeclaredOrderNoticeSpec,type StageCatalogueReview} from './orderStageCatalogue.js';
 const runtime='wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com',token=defineSecret('WHATSAPP_ACCESS_TOKEN'),line=defineSecret('WHATSAPP_PHONE_NUMBER_ID');
 const cfg='whatsappOrderServiceRuntime/config',receiptBase='whatsappOrderServiceMappingReceipts/';
 const hash=(x:unknown)=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
@@ -43,13 +43,18 @@ export async function manageOrderServiceMapping(db:Firestore,uid:string,role:str
  if(!uid||!['owner','super_admin'].includes(role))throw new HttpsError('permission-denied','Only an active Owner or Super Admin can review order templates.');
  if(!numberId(scope.phoneNumberId)||scope.accountId!==WHATSAPP_BUSINESS_ACCOUNT_ID)return fail('Verified WhatsApp line is required.');
  if(['canvasCandidates','canvasSelect'].includes(input?.action))return manageCanvasTemplateSelection(db,uid,role,input,scope,readCatalogue,clock);
- if(!input||!['status','canvasDetails','review','save'].includes(input.action)||Object.keys(input).sort().join(',')!==(input.action==='save'?'action,confirmed,expectedVersion,reviewToken,reviewedAtMs':'action')||input.action==='save'&&(input.confirmed!==true||!validVersion(input.expectedVersion)||!hex(input.reviewToken)||!Number.isSafeInteger(input.reviewedAtMs)))throw new HttpsError('invalid-argument','Review the exact catalogue before saving.');
+ if(!input||!['status','canvasDetails','canvasNoticeDetails','review','save'].includes(input.action)||Object.keys(input).sort().join(',')!==(input.action==='save'?'action,confirmed,expectedVersion,reviewToken,reviewedAtMs':'action')||input.action==='save'&&(input.confirmed!==true||!validVersion(input.expectedVersion)||!hex(input.reviewToken)||!Number.isSafeInteger(input.reviewedAtMs)))throw new HttpsError('invalid-argument','Review the exact catalogue before saving.');
  const actorRef=db.doc('users/'+uid),configRef=db.doc(cfg),receiptRef=input.action==='save'?db.doc(receiptBase+hash([uid,input.reviewToken])):null;
  const first=await db.runTransaction(async tx=>{const [actor,config,receipt]=await Promise.all([tx.get(actorRef),tx.get(configRef),receiptRef?tx.get(receiptRef):Promise.resolve(null)]);check(actor,role);const current=state(config);
   if(receipt?.exists){const v=receipt.data();if(v?.actorUid!==uid||v.reviewToken!==input.reviewToken||v.expectedVersion!==input.expectedVersion||v.reviewedAtMs!==input.reviewedAtMs)return fail('Mapping receipt requires review.');return {actor,config,current,replayed:true as const,appliedVersion:Number(v.appliedVersion)};}
   return {actor,config,current,replayed:false as const,appliedVersion:0};
  },{readOnly:true});
  if(first.replayed)return {saved:true,replayed:true,version:first.appliedVersion,automationEnabled:false};
+ if(input.action==='canvasNoticeDetails'){
+  let raw:unknown;try{raw=await readCatalogue();}catch{return fail('Current notice catalogue unavailable.');}
+  const actor=await actorRef.get();check(actor,role);
+  return {rows:projectDeclaredOrderNoticeCatalogue(raw).map(row=>({...row,body:getDeclaredOrderNoticeSpec(row.stage)!.body}))};
+ }
  if(input.action==='status')return db.runTransaction(async tx=>{const [a,c,g]=await tx.getAll(actorRef,configRef,db.doc('whatsappOrderServiceRuntime/activation'));check(a,role);const v=state(c),r=g.data(),m=c.data();const enabled=v.enabled&&r?.schema===1&&r.enabled===true&&r.mappingVersion===v.version&&Number.isSafeInteger(r.generation)&&r.generation>0&&r.enabledAtMs===m?.enabledAtMs&&r.accountId===scope.accountId&&r.phoneNumberId===scope.phoneNumberId;if(v.enabled&&!enabled||!v.enabled&&r?.enabled===true)return fail('Activation record requires review.');return {version:v.version,automationEnabled:enabled,mappingEnabled:v.enabled,configuredStages:Object.keys(m?.stages??{}).filter(x=>['confirmation','packing','packed','dispatched','delivered'].includes(x))};},{readOnly:true});
  if(input.action==='canvasDetails')return db.runTransaction(async tx=>{
   const stages=['confirmation','packing','packed','dispatched','delivered'] as const;
