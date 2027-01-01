@@ -1,6 +1,7 @@
 import { adminAttendanceCorrection } from './adminAttendanceCorrection.js';
 import { saveAttendanceGeofence } from './saveAttendanceGeofence.js';
 import { saveExhibitionAttendanceSite } from './attendanceSites.js';
+import {saveEventAttendanceSite} from './exhibitionAttendanceSites.js';
 import { randomUUID } from 'node:crypto';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
@@ -65,7 +66,7 @@ export const manageHrRecords = onCall(
 
     if (action === 'saveExhibitionAttendanceSite') {
       if (!isHr) throw new HttpsError('permission-denied','HR access required.');
-      return saveExhibitionAttendanceSite(db,uid,data);
+      return data.eventId!==undefined?saveEventAttendanceSite(db,uid,data):saveExhibitionAttendanceSite(db,uid,data);
     }
 
     if (action === 'saveHoliday' || action === 'deleteHoliday') {

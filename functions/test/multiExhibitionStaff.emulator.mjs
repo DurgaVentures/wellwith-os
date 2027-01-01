@@ -11,15 +11,33 @@ const db=getFirestore();after(()=>db.terminate());
 for(const [uid,role,status] of [['owner','owner','active'],['manager','manager','active'],['staff-a','cashier','active'],['staff-b','cashier','active'],['inactive','cashier','inactive']])await db.doc('users/'+uid).set({role,status});
 const loc={eventName:'January Expo',venue:'Town Hall',city:'Mangaluru',state:'Karnataka',pincode:'575002',startDate:'2027-01-06',endDate:'2027-01-10'};
 const run=(data,uid='owner')=>manageExhibitionStaff.run({data,auth:uid?{uid}:undefined});
-const create=(event,uid='owner')=>createExhibitionEvent.run({data:{event,action:'create',requestId:randomUUID()},auth:{uid}});
-const request=async(eventId,staffUids)=>{const t=(await db.doc('exhibitionEvents/'+eventId).get()).data().updatedAt;return {eventId,expectedVersion:t.seconds+':'+t.nanoseconds,staffUids,requestId:randomUUID()}};
+const create=(event,uid='owner')=>createExhibitionEvent.run({data:{event,action:'create',executionVersion:1,requestId:randomUUID()},auth:{uid}});
+const request=async(eventId,staffUids)=>{const t=(await db.doc('exhibitionEvents/'+eventId).get()).data().updatedAt;return {eventId,executionVersion:1,expectedVersion:t.seconds+':'+t.nanoseconds,staffUids,requestId:randomUUID()}};
 let a,b;
+test('initial rollout OFF blocks scoped create/assignment; old client stays legacy; only owner activates exact marker',async()=>{
+ const off=await run({action:'executionStatus'});assert.deepEqual(off,{executionVersion:1,state:'off',version:null,canActivate:true});
+ assert.equal((await run({action:'executionStatus'},'manager')).canActivate,false);
+ await assert.rejects(run({action:'executionStatus'},'staff-a'),{code:'permission-denied'});
+ await assert.rejects(create(loc),{code:'failed-precondition'});
+ const legacy={...loc,eventName:'Legacy single event'},oldInput={event:legacy,action:'create',requestId:randomUUID()};
+ const old=await createExhibitionEvent.run({data:oldInput,auth:{uid:'owner'}});
+ assert.equal((await db.doc('exhibitionEvents/'+old.id).get()).get('stockScopeVersion'),undefined);
+ assert.equal((await createExhibitionEvent.run({data:oldInput,auth:{uid:'owner'}})).replayed,true);
+ await assert.rejects(run(await request(old.id,['staff-a'])),{code:'failed-precondition'});
+ const enable={action:'activateExecution',executionVersion:1,expectedVersion:null,requestId:randomUUID(),confirmed:true};
+ await assert.rejects(run(enable,'manager'),{code:'permission-denied'});
+ await assert.rejects(run({...enable,expectedVersion:'1:1'}),{code:'failed-precondition'});
+ const ready=await run(enable);assert.equal(ready.state,'ready');assert.equal(ready.canActivate,false);
+ assert.equal((await run(enable)).replayed,true);
+ await assert.rejects(run({...enable,requestId:randomUUID()}),{code:'failed-precondition'});
+ const persisted=await db.doc('businessSettings/multiExhibitionExecution').get();assert.equal(persisted.get('activatedBy'),'owner');assert.equal(persisted.get('state'),'ready');
+});
 test('same named events at different venues both exist; exact duplicate races safely',async()=>{
  const results=await Promise.all([create(loc),create({...loc,venue:'City Grounds',city:'Udupi'},'manager')]);
  [a,b]=results.map(x=>x.id);assert.notEqual(a,b);
  const replay=await Promise.all([create({...loc,venue:' TOWN  HALL '}),create(loc,'manager')]);
  assert.equal(replay[0].id,a);assert.equal(replay[1].id,a);
- assert.equal((await db.collection('exhibitionEvents').get()).size,2);
+ assert.equal((await db.collection('exhibitionEvents').where('eventName','==',loc.eventName).get()).size,2);
 });
 test('only active management may assign active staff; closed event rejects',async()=>{
  await assert.rejects(run(await request(a,['staff-a']),'staff-a'),{code:'permission-denied'});

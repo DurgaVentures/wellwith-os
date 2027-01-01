@@ -7,7 +7,7 @@ const scaled=(v:unknown):number|null=>typeof v==='number'&&Number.isFinite(v)&&v
 const date=(v:unknown):v is string=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&!isNaN(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
 const cost=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)&&v>0&&v<=10000000;
 const version=(s:DocumentSnapshot)=>s.updateTime?createHash('sha256').update(JSON.stringify([s.id,s.updateTime.seconds,s.updateTime.nanoseconds])).digest('hex'):null;
-export function lotIssueCodes(b:any,p:any,warehouse:string,today:string){
+export function lotIssueCodes(b:any,p:any,warehouse:string,today:string,eventId=''){
  const codes:string[]=[];
  if(!b){codes.push('inventory-lot-missing');return codes;}
  if(!p){codes.push('pos-mirror-missing');return codes;}
@@ -25,7 +25,7 @@ export function lotIssueCodes(b:any,p:any,warehouse:string,today:string){
  if(Object.hasOwn(b,'openingStockClosedId')||Object.hasOwn(p,'openingStockClosedId')||b.openingStockClosed||p.openingStockClosed)codes.push('historical-opening-stock-closed');
  if(b.locked||p.locked)codes.push('stock-locked');
  if(b.reservedQty||p.reservedQty)codes.push('stock-reserved');
- if(b.exhibitionId||p.exhibitionId)codes.push('exhibition-event-tag-requires-review');
+ if((b.exhibitionId??'')!==eventId||(p.exhibitionId??'')!==eventId)codes.push('exhibition-event-tag-requires-review');
  if(!key(b.lastMovementId)||b.lastMovementId!==p.lastMovementId)codes.push(!key(b.lastMovementId)&&key(b.initialMovementId)&&b.initialMovementId===p.lastMovementId?'inventory-last-movement-missing-initial-matches-mirror':'last-movement-mirror-mismatch');
  if(!cost(b.unitCost))codes.push('unit-cost-invalid');
  return codes;

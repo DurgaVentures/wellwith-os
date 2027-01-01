@@ -14,7 +14,7 @@ export const recordPurchaseInvoiceWithStock=onCall({cors:callableCors,region:'as
  const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in to WELLWITH OS.');
  const db=getFirestore(),actor=db.collection('users').doc(uid),d=request.data;
  if(!allowed((await actor.get()).data()))throw new HttpsError('permission-denied','Inventory leadership required.');
- if(!object(d)||Object.keys(d).sort().join(',')!=='invoice,receipt'||!object(d.invoice)||!object(d.receipt)||Object.keys(d.receipt).sort().join(',')!=='lines,receivedDate,warehouseId'||typeof d.invoice.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.invoice.requestId)||!Array.isArray(d.invoice.items)||!Array.isArray(d.receipt.lines)||d.invoice.items.length<1||d.invoice.items.length>MAX_PURCHASE_RECEIPT_LINES||d.receipt.lines.length!==d.invoice.items.length)throw new HttpsError('invalid-argument','Enter a complete purchase bill and batch details for every line (maximum 60).');
+ if(!object(d)||Object.keys(d).sort().join(',')!=='invoice,receipt'||!object(d.invoice)||!object(d.receipt)||!['lines,receivedDate,warehouseId','exhibitionId,lines,receivedDate,warehouseId'].includes(Object.keys(d.receipt).sort().join(','))||(Object.hasOwn(d.receipt,'exhibitionId')&&(d.receipt.warehouseId!=='exhibition'||typeof d.receipt.exhibitionId!=='string'||!d.receipt.exhibitionId||d.receipt.exhibitionId.length>150||d.receipt.exhibitionId.includes('/')||['.','..'].includes(d.receipt.exhibitionId)||/^__.*__$/.test(d.receipt.exhibitionId)))||typeof d.invoice.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(d.invoice.requestId)||!Array.isArray(d.invoice.items)||!Array.isArray(d.receipt.lines)||d.invoice.items.length<1||d.invoice.items.length>MAX_PURCHASE_RECEIPT_LINES||d.receipt.lines.length!==d.invoice.items.length)throw new HttpsError('invalid-argument','Enter a complete purchase bill and batch details for every line (maximum 60).');
  const indices=new Set<number>();
  const validDate=(v:any)=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&!isNaN(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
  const localDate=new Date(Date.now()+19800000).toISOString().slice(0,10);
@@ -32,11 +32,15 @@ export const recordPurchaseInvoiceWithStock=onCall({cors:callableCors,region:'as
   const received=d.receipt.lines.filter((l:any)=>l.quantity>0);
   // A zero-received item is an unpaid/paid-as-billed financial line with no physical
   // movement. Missing stock remains pending against the invoice and is received later.
+  if(!received.length&&d.receipt.exhibitionId){
+   const event=(await tx.get(db.doc('exhibitionEvents/'+d.receipt.exhibitionId))).data();
+   if(!event||event.stockScopeVersion!==1||!['active','draft','planned','upcoming'].includes(event.status)||event.closedAt!==undefined)throw new HttpsError('failed-precondition','Selected exhibition is not available for stock.');
+  }
   const goods=received.length?await postPurchaseGoodsReceipt({...request,data:{...d.receipt,lines:received,invoiceId:bill.id,requestId:d.invoice.requestId}},{tx,invoiceId:bill.id,invoice:deferred.invoice}):null;
   if(goods?.replayed)throw new HttpsError('already-exists','This receipt request is already recorded.');
   deferred.write();
   const lines=d.receipt.lines.map((l:any)=>goods?.lines.find((r:any)=>r.lineIndex===l.lineIndex)??{lineIndex:l.lineIndex,qty:0,saleableQty:0,damagedQty:0,productName:String(deferred.invoice!.items[l.lineIndex].productName),receiptId:'',movementId:'',batchId:''});
-  const result={saved:true,id:bill.id,purchaseNo:bill.purchaseNo,receiptNo:goods?.receiptNo??'',lines,replayed:false};
+  const result={saved:true,id:bill.id,purchaseNo:bill.purchaseNo,receiptNo:goods?.receiptNo??'',lines,replayed:false,...(goods?.exhibitionId?{exhibitionId:goods.exhibitionId}:{})};
   tx.create(ref,{uid,digest,result,createdAt:FieldValue.serverTimestamp()});
   return result;
  });

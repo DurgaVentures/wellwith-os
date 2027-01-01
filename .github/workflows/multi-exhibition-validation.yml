@@ -1,0 +1,71 @@
+name: Multi-exhibition existing POS integration
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'functions/src/exhibition/**'
+      - 'functions/src/pos/**'
+      - 'functions/src/hr/**'
+      - 'functions/src/inventory/**'
+      - 'functions/src/purchases/**'
+      - 'src/modules/pos/**'
+      - 'src/modules/exhibition/**'
+      - 'src/modules/customers/ExhibitionDesk.svelte'
+      - 'src/modules/inventory/**'
+      - 'src/modules/hr/**'
+      - 'firestore.rules*'
+      - 'tests/firestore/multi-exhibition-pos.rules.test.js'
+      - 'functions/test/multiExhibition*.mjs'
+      - 'functions/test/exhibitionCashAttendanceClosure.emulator.mjs'
+      - 'tests/pos-transaction-retry.browser.mjs'
+      - '.github/workflows/multi-exhibition-validation.yml'
+permissions:
+  contents: read
+jobs:
+  exact-event-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci --no-audit --no-fund
+      - run: npm --prefix functions install --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: node --test functions/test/multiExhibitionFoundation.test.mjs tests/exhibition-report-grouping.test.mjs
+      - name: Actual event state, staff assignments, payment receipts, held claims, cash, GPS and closure
+        run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":8787},"ui":{"enabled":false},"singleProjectMode":false}}' > .multi-exhibition-ci.json
+          trap 'rm -f .multi-exhibition-ci.json' EXIT
+          npx firebase emulators:exec --config .multi-exhibition-ci.json --project demo-multi-exhibition --only firestore "node --test --test-concurrency=1 functions/test/multiExhibitionStaff.emulator.mjs functions/test/multiExhibitionPosAttempt.emulator.mjs functions/test/exhibitionCashAttendanceClosure.emulator.mjs"
+      - name: Exact scoped stock, shared EX invoice sequence, transaction and authorization
+        run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":8080},"ui":{"enabled":false},"singleProjectMode":false}}' > .multi-exhibition-rules-ci.json
+          trap 'rm -f .multi-exhibition-rules-ci.json' EXIT
+          npx firebase emulators:exec --config .multi-exhibition-rules-ci.json --project demo-multi-exhibition-rules --only firestore "node --test --test-concurrency=1 tests/firestore/multi-exhibition-pos.rules.test.js tests/firestore/gated-warehouse-sales.rules.test.js tests/firestore/pos-invoice-atomicity.rules.test.js tests/firestore/migrated-held-pos.rules.test.js"
+  existing-pos-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node tests/pos-transaction-retry.browser.mjs
+          node tests/cashier-expenses.browser.mjs

@@ -87,6 +87,7 @@ export async function replaceStoreInvoice(db:Firestore,uid:string,input:unknown,
    const sourceRef=db.doc('inventoryBatches/'+row.source.batchId),targetRef=db.doc('inventoryBatches/'+target.batchId);
    const [source,dest,originalMovement]=await Promise.all([tx.get(sourceRef),tx.get(targetRef),tx.get(db.doc('inventoryMovements/'+row.movementId))]);
    requireState(source.exists&&dest.exists&&originalMovement.exists,'Original or target lot changed.');
+   requireState((source.get('exhibitionId')??'')===''&&(dest.get('exhibitionId')??'')===(event.stockScopeVersion===1?d.eventId:''),'Original or target event allocation changed.');
    const m=originalMovement.data()!;
    requireState(m.unitCost==null||m.unitCost===row.source.unitCost,'Original movement cost conflicts with the batch cost.');
    const rev=db.doc('inventoryMovements/channel_restore_'+hash([d.saleId,row.movementId])),out=db.doc('inventoryMovements/channel_deduct_'+hash([d.saleId,row.movementId]));
@@ -133,7 +134,7 @@ export async function replaceStoreInvoice(db:Firestore,uid:string,input:unknown,
    tx.update(p.targetRef,{...targetPatch,updatedBy:uid});tx.update(db.doc('posStockBatches/'+target.batchId),targetPatch);
    const movementBase={productId:row.productId,productName:row.productName,sku:m.sku??'',batchNo:row.batchNo,quantity:row.quantity,unitCost:row.source.unitCost,movementDate:s.saleDate,createdAt:stamp(),createdBy:uid};
    tx.create(rev,{...movementBase,type:'invoice_cancel_reversal',channel:'store',warehouseId:'store',warehouseType:'store',sourceType:'invoice_cancel',sourceId:d.saleId,sourceDocumentNo:d.invoiceNo,referenceNo:d.invoiceNo,batchId:row.source.batchId,reversalOfMovementId:row.movementId,cancellationId:d.saleId,replacementSaleId:replacementRef.id,note:'Restore Store allocation for cancelled invoice; payment retained on linked replacement.'});
-   tx.create(out,{...movementBase,type:'sales_out',channel:'exhibition',warehouseId:'exhibition',warehouseType:'exhibition',sourceType:'pos_sale',sourceId:replacementRef.id,sourceDocumentNo:invoiceNo,referenceNo:invoiceNo,batchId:target.batchId,channelCorrectionId:d.saleId,note:'Exhibition allocation for linked replacement invoice.'});
+   tx.create(out,{...movementBase,type:'sales_out',channel:'exhibition',warehouseId:'exhibition',warehouseType:'exhibition',...(event.stockScopeVersion===1?{exhibitionId:d.eventId,exhibitionName:event.eventName}:{}),sourceType:'pos_sale',sourceId:replacementRef.id,sourceDocumentNo:invoiceNo,referenceNo:invoiceNo,batchId:target.batchId,channelCorrectionId:d.saleId,note:'Exhibition allocation for linked replacement invoice.'});
   }
   tx.create(replacementRef,{
    ...Object.fromEntries(invoiceFields.filter(k=>Object.hasOwn(s,k)).map(k=>[k,s[k]])),

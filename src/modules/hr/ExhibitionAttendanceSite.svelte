@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { doc,getDocFromServer } from 'firebase/firestore';
+  import { collection,getDocsFromServer,doc,getDocFromServer } from 'firebase/firestore';
   import { httpsCallable } from 'firebase/functions';
   import { auth,db,functions } from '../../services/firebase/client';
   import { indiaAttendanceDate } from './attendanceDate';
-  type Change = {action:'saveExhibitionAttendanceSite';requestId:string;expectedVersion:string|null;enabled:boolean;siteName:string;latitude:number;longitude:number;radiusMeters:number;activeFrom:string;activeThrough:string};
+  let eventId=$state(''),events=$state<{id:string;eventName:string;startDate:string;endDate:string}[]>([]);
+  type Change = {eventId?:string;action:'saveExhibitionAttendanceSite';requestId:string;expectedVersion:string|null;enabled:boolean;siteName:string;latitude:number;longitude:number;radiusMeters:number;activeFrom:string;activeThrough:string};
   let siteName=$state('Exhibition'), latitude=$state(''), longitude=$state(''), radius=$state('150'), activeFrom=$state(indiaAttendanceDate()), activeThrough=$state(indiaAttendanceDate());
   let enabled=$state(false), version=$state<string|null|undefined>(undefined), busy=$state(false), locating=$state(false), loading=$state(true), message=$state(''), error=$state(''), owner=$state('');
   let attempt=$state<Change|null>(null);
@@ -16,9 +17,13 @@
     const uid=auth.currentUser.uid;owner=uid; const generation=++requestNumber;
     loading=true;version=undefined;error='';
     try{
-      const snap=await getDocFromServer(doc(db,'attendanceSettings','exhibition'));
+      const rows=await getDocsFromServer(collection(db,'exhibitionEvents')).catch(()=>null);
       if(auth?.currentUser?.uid!==uid||generation!==requestNumber)return;
-      if(!snap.exists()){version=null;loadedState=null;enabled=false;siteName='Exhibition';latitude='';longitude='';radius='150';activeFrom=indiaAttendanceDate();activeThrough=indiaAttendanceDate();return;}
+      if(rows)events=rows.docs.filter(d=>d.data().stockScopeVersion===1&&['active','draft','planned','upcoming'].includes(d.data().status)).map(d=>({id:d.id,eventName:String(d.data().eventName??d.id),startDate:String(d.data().startDate??''),endDate:String(d.data().endDate??'')}));
+      const selected=events.find(e=>e.id===eventId);
+      const snap=await getDocFromServer(eventId?doc(db,'exhibitionAttendanceSites',eventId):doc(db,'attendanceSettings','exhibition'));
+      if(auth?.currentUser?.uid!==uid||generation!==requestNumber)return;
+      if(!snap.exists()){version=null;loadedState=null;enabled=false;siteName=selected?.eventName??'Exhibition';latitude='';longitude='';radius='150';activeFrom=selected?.startDate??indiaAttendanceDate();activeThrough=selected?.endDate??indiaAttendanceDate();return;}
       const row=snap.data();const stamp=row.updatedAt;
       if(!Number.isInteger(stamp?.seconds)||!Number.isInteger(stamp?.nanoseconds)){error='The existing site has no valid revision. Ask HR administration to review.';return;}
       version=`${stamp.seconds}:${stamp.nanoseconds}`;enabled=row.enabled===true;siteName=String(row.siteName??'Exhibition');latitude=String(row.latitude??'');longitude=String(row.longitude??'');radius=String(row.radiusMeters??'150');activeFrom=String(row.activeFrom??indiaAttendanceDate());activeThrough=String(row.activeThrough??indiaAttendanceDate());
@@ -42,7 +47,7 @@
       if(!siteName.trim()||![latitude,longitude,radius].every(v=>v!==null&&v!==undefined&&String(v).trim()!=='')){error='Enter site name and all GPS details.';return;}
       const lat=Number(latitude),lon=Number(longitude),rad=Number(radius);
       if(!Number.isFinite(lat)||Math.abs(lat)>90||!Number.isFinite(lon)||Math.abs(lon)>180||!Number.isFinite(rad)||rad<25||rad>2000||!activeFrom||!activeThrough||activeFrom>activeThrough){error='Enter valid coordinates, radius of 25–2,000 metres and exhibition dates.';return;}
-      attempt={action:'saveExhibitionAttendanceSite',requestId:crypto.randomUUID(),expectedVersion:version,enabled,siteName:siteName.trim(),latitude:lat,longitude:lon,radiusMeters:rad,activeFrom,activeThrough};
+      attempt={...(eventId?{eventId}:{}),action:'saveExhibitionAttendanceSite',requestId:crypto.randomUUID(),expectedVersion:version,enabled,siteName:siteName.trim(),latitude:lat,longitude:lon,radiusMeters:rad,activeFrom,activeThrough};
     }
     const sent=$state.snapshot(attempt),uid=auth.currentUser.uid;busy=true;error='';message='';
     try{
@@ -59,9 +64,10 @@
   onMount(()=>{void load();return()=>{requestNumber++;};});
 </script>
 <section class="site-panel" aria-label="Exhibition GPS attendance area">
-  <header><div><h2>Exhibition GPS area</h2><p>Allow staff to finish a Store shift at an approved Exhibition site, or vice versa.</p></div><span class:active={activeToday}>{loading?'Loading':activeToday?'Active today':'Not active'}</span></header>
+  <header><div><h2>Exhibition GPS area</h2><p>Configure each exhibition’s GPS area. Assigned staff use only their current event site or the Store.</p></div><span class:active={activeToday}>{loading?'Loading':activeToday?'Active today':'Not active'}</span></header>
   {#if error}<p class="site-message error" role="alert">{error}</p>{/if}
   {#if message}<p class="site-message" role="status">{message}</p>{/if}
+  <label class="name">Exhibition event <select bind:value={eventId} onchange={load} disabled={loading||busy||locating||!!attempt}><option value="">Legacy shared exhibition</option>{#each events as event}<option value={event.id}>{event.eventName} · {event.startDate}</option>{/each}</select></label>
   <label class="enable"><input type="checkbox" bind:checked={enabled} disabled={loading||busy||locating||!!attempt}/> Enable Exhibition punches during these dates</label>
   <div class="site-grid">
     <label class="name">Site name<input bind:value={siteName} maxlength="80" disabled={loading||busy||locating||!!attempt} placeholder="e.g. Mysuru Exhibition"/></label>
