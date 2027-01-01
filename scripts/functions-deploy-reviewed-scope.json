@@ -36,6 +36,7 @@
     "functions/src/whatsapp/orderServiceDelivery.ts",
     "functions/test/businessAutomationCanvas.test.mjs",
     "functions/test/businessCanvasReleaseMarker.test.mjs",
+    "functions/test/invoiceDeployment.test.mjs",
     "functions/test/orderStatusOutboxPrivate.emulator.mjs",
     "functions/test/whatsappInvoiceAutoQueue.emulator.mjs",
     "scripts/deploy-functions-serial.mjs",
@@ -52,7 +53,9 @@
     "tests/customer-master-offer-scope.test.mjs",
     "tests/functions-deploy-serial.test.mjs",
     "tests/new-year-mm-sample-scope.test.mjs",
-    "tests/new-year-shared-bulk-scope.test.mjs"
+    "tests/new-year-shared-bulk-scope.test.mjs",
+    "tests/visual-address-runtime-scope.test.mjs",
+    "tests/visual-checkout-authoring-scope.test.mjs"
   ],
   "unchangedBlobs": {
     ".github/workflows/exhibition-install-review-validation.yml": "9e3a9bd73eaf7fc2825e9dc94a3d3ac87f7e2c60",
@@ -305,21 +308,24 @@
     "functions/src/whatsapp/orderServiceDelivery.ts": "e2161fc11f99a5533b6a1f41aae28c9536cf0013",
     "functions/test/businessAutomationCanvas.test.mjs": "f81fd7091bd0b2525a6338ba568033d23a470dd1",
     "functions/test/businessCanvasReleaseMarker.test.mjs": "24af0712900a9e201d02220018dfcc52fb71214e",
+    "functions/test/invoiceDeployment.test.mjs": "0eefbb7361ce5d3f5ac678bc44014f165af4f625",
     "functions/test/orderStatusOutboxPrivate.emulator.mjs": "026a4d0bc67f392e1a95ea37b14e425b333a9220",
     "functions/test/whatsappInvoiceAutoQueue.emulator.mjs": "86c3273d43d9ec27999871f68f84d957847a6fdd",
-    "scripts/deploy-functions-serial.mjs": "4b7154621d3ea36c0cd05115ce8a9b54c79ab1bd",
-    "src/modules/whatsapp/AutomationBusinessCutover.svelte": "b9db1ad34561c35efca36dac49e2e9b382d08426",
+    "scripts/deploy-functions-serial.mjs": "df68010c85678e1e947a863a944bb40214ec7579",
+    "src/modules/whatsapp/AutomationBusinessCutover.svelte": "320456dfe10219f43cbfd4667b50739a84c79aba",
     "src/modules/whatsapp/AutomationManagedWorkflows.svelte": "0a858afed3ef10a3d4ba4e9ddff22faca8b20831",
     "src/modules/whatsapp/AutomationNodeInspector.svelte": "e2171f36ee0e446e96fde3c0baad9f4f13b4bcaf",
     "src/modules/whatsapp/AutomationWorkflowDraftManager.svelte": "6f12773964f8315b50d87ebae33efd9b0d223cca",
-    "src/modules/whatsapp/AutomationWorkflowStudio.svelte": "2ff986a8c471bdd27a65022ab486c08035ad87a6",
+    "src/modules/whatsapp/AutomationWorkflowStudio.svelte": "398487a985f401b0d294ca52dbafcc2af7558708",
     "src/modules/whatsapp/WhatsAppInvoiceDeliveryConfig.svelte": "f7ce67ef268ab571035ac13df0b450e26c5be387",
     "src/modules/whatsapp/WhatsAppWorkflows.svelte": "c3fe6d6122f581d0af0ffaaadb129a068651c798",
     "tests/automation-workflow-phase1.browser.mjs": "6635f4eaa67d2f8bc2a026decf3a038bae6ab723",
     "tests/customer-crm-canonical-signed-sample-scope.test.mjs": "2059cbfe8250fcb1d78310968e13aa7ae262d8a6",
     "tests/customer-master-offer-scope.test.mjs": "dada92da3ad8104a966eae8b6b7e3d99a0847286",
-    "tests/functions-deploy-serial.test.mjs": "79926ce5bc85278412f702b8d9ab633b7331afec",
+    "tests/functions-deploy-serial.test.mjs": "2222becdfb460b9991951fd3563a51f927f56835",
     "tests/new-year-mm-sample-scope.test.mjs": "6bc77ad5a2e31fa113a92e39ed19cd6aee56cd65",
-    "tests/new-year-shared-bulk-scope.test.mjs": "30997baf0ac87d9a6f1410940f64651b58e0916c"
+    "tests/new-year-shared-bulk-scope.test.mjs": "30997baf0ac87d9a6f1410940f64651b58e0916c",
+    "tests/visual-address-runtime-scope.test.mjs": "4ef0458798c897ee48a63f100c8e64cfeb6e3c6f",
+    "tests/visual-checkout-authoring-scope.test.mjs": "ea37122468276992ff0803500ee4c7f3affe8388"
   }
 }

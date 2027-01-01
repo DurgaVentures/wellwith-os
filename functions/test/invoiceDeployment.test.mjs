@@ -16,9 +16,10 @@ test('registered correction endpoints have one explicit production deploy target
   assert.match(workflow, /if: github.event_name == 'push' && github.ref == 'refs\/heads\/main' && steps.deploy-plan.outputs.mode != 'scoped'\s+run: firebase deploy --only functions:materializeTelecallerPosFollowUp --project wellwithosnew/);
   const serial = [...workflow.matchAll(/node scripts\/deploy-functions-serial[.]mjs deploy (\S+)/g)];
   assert.equal(serial.length, 1);
-  const production = [...workflow.matchAll(/if: github.event_name == 'push' && github.ref == 'refs\/heads\/main'\s+env:\s+DEPLOY_MODE: \$\{\{ steps.deploy-plan.outputs.mode \}\}\s+run: node scripts\/deploy-functions-serial[.]mjs deploy (\S+)/g)];
+  const production = [...workflow.matchAll(/if: github.event_name == 'push' && github.ref == 'refs\/heads\/main'\s+env:\s+DEPLOY_MODE: \$\{\{ steps.deploy-plan.outputs.mode \}\}\s+run: (?:\|\s+set -euo pipefail\s+echo "BUSINESS_CANVAS_DEPLOY_STARTED_MS=\$\(date \+%s%3N\)" >> "\$GITHUB_ENV"\s+\{\s+)?node scripts\/deploy-functions-serial[.]mjs deploy (\S+)(?:\s+\} 2>&1 \| tee "\$RUNNER_TEMP\/wellwith-functions-deploy[.]log")?/g)];
   assert.equal(production.length, serial.length, 'every serial deployment remains push-main-only and uses the reviewed plan');
   assert.equal(production[0][1], serial[0][1]);
+  if(workflow.includes('record-business-canvas-adapter-release.mjs')){assert.match(workflow,/set -euo pipefail[\s\S]+\} 2>&1 \| tee "\$RUNNER_TEMP\/wellwith-functions-deploy[.]log"/);assert.match(workflow,/if: github.event_name == 'push' && github.ref == 'refs\/heads\/main' && steps.deploy-plan.outputs.mode == 'scoped' && steps.deploy-plan.outputs.review_kind == 'reviewed_business_canvas_automation_v1'\s+env:/);}
   const targets = [direct[0][1], ...deploymentBatches(production[0][1], 'full').flat()];
   assert.equal(new Set(targets).size, targets.length, 'full deploy targets are unique');
   const scoped = deploymentBatches(production[0][1], 'scoped').flat();
