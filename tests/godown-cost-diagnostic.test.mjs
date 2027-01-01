@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {reconcileGodownCosts} from '../src/modules/books/godownCostDiagnostic.ts';
+import test from 'node:test';import assert from 'node:assert/strict';import {reconcileGodownCosts} from '../functions/src/reporting/godownCostDiagnostic.ts';
 const stamp=(seconds)=>({seconds,nanoseconds:0}),row=(id,data)=>({id,data}),date='2026-12-26',epoch='opening-1';
 const gate={channelIsolation:{version:1,status:'active',openingStockId:epoch,activatedAt:stamp(100),quantityOfferWarehouse:'store'}};
 const opening=row('m0',{type:'opening_stock_inward',sourceType:'opening_stock_balance',sourceId:epoch,batchId:'open',productId:'p',warehouseId:'store',warehouseType:'store',unitCost:140,quantity:10,movementDate:date,createdAt:stamp(100)});

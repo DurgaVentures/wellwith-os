@@ -3,6 +3,14 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 export function readReviewedReleaseContext(){
  let current=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
+ if(current.reviewKind==="reviewed_dormant_bi_noop"){
+  assert.equal(current.before,"fdd087e072c1b0373d5b41a3208af15da1dbc5a7");assert.deepEqual(current.reviewedExports,[]);
+  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-multi-exhibition-790.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+  assert.equal(sha,"e83de25931dab1a6c8d8c038afa6ec1566454188");assert.equal(current.blobs["scripts/functions-deploy-reviewed-multi-exhibition-790.json"],sha);
+  const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_multi_exhibition_existing_pos_v1');
+  for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(!current.paths.includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+  current=previous;
+ }
  if(current.reviewKind==="reviewed_multi_exhibition_existing_pos_v1"){
   assert.equal(current.before,"809516df21b6bd80a08301403cbf8f0c12bd05f3");assert.deepEqual(current.reviewedExports,["manageInventoryTransactions","recordPurchaseGoodsReceipt","recordPurchaseInvoiceWithStock","createPurchaseReturn","reviewExhibitionStockCorrection","replaceStoreInvoiceWithExhibition","manageStaffCounterExpenses","voidDuplicateCounterExpenses","getCashierClosingSummary","openCashierShift","closeCashierShift","recordCashierPettyCash","manageCashierShiftIntervention","recordStaffAttendance","manageHrRecords","saveHeldPosBill","manageExhibitionPosAttempt","manageExhibitionClosure","createExhibitionEvent","manageExhibitionStaff"]);
   const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-registration-notifications-789.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');

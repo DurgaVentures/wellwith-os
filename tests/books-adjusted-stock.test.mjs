@@ -6,8 +6,8 @@ import {stripTypeScriptTypes} from 'node:module';
 // Exercise the actual pure projection functions in Books, without Firebase or a DOM.
 const helperCode=stripTypeScriptTypes(readFileSync(new URL('../functions/src/pos/closingPayments.ts',import.meta.url),'utf8'));
 const duplicateCode=stripTypeScriptTypes(readFileSync(new URL('../functions/src/expenses/counterExpenseDuplicateVoid.ts',import.meta.url),'utf8').replace(/import.*closingPayments[.]js';/,''));
-const source=readFileSync(new URL('../src/modules/books/Books.svelte',import.meta.url),'utf8');
-const projection=source.slice(source.indexOf('  type AccountType'),source.indexOf('  let loading='));
+const source=readFileSync(new URL('../functions/src/reporting/operationalJournal.ts',import.meta.url),'utf8');
+const projection=source.slice(source.indexOf('  export type AccountType')).replace(/^  export /gm,'  ');
 const {buildOperationalEntries,buildPaymentAudit}=await import('data:text/javascript;base64,'+
   Buffer.from(helperCode+'\n'+duplicateCode+'\n'+stripTypeScriptTypes(projection)+'\nexport {buildOperationalEntries,buildPaymentAudit}').toString('base64'));
 const invoice={status:'completed',customerId:'a',invoiceNo:'I1',total:100,paidAmount:0,balanceDue:100,paymentMode:'COD',paymentStatus:'unpaid'};

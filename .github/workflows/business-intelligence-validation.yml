@@ -1,0 +1,48 @@
+name: Read-only WELLWITH Business Intelligence validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'functions/src/bi/**'
+      - 'functions/src/reporting/**'
+      - 'functions/src/crm/crmStatusEvidence.ts'
+      - 'functions/test/businessIntelligence.emulator.mjs'
+      - 'functions/test/biProjectionAdapter.emulator.mjs'
+      - 'functions/test/fixtures/bi-projection.rules'
+      - 'src/modules/books/**'
+      - 'src/modules/sales/**'
+      - 'tests/business-intelligence-boundary.test.mjs'
+      - '.github/workflows/business-intelligence-validation.yml'
+permissions:
+  contents: read
+jobs:
+  read-only-bi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm --prefix functions install --no-audit --no-fund
+      - run: npm --prefix functions run build
+      - run: npm run check
+      - name: Verify shared calculations and dormant boundary
+        run: node --experimental-strip-types --test tests/business-intelligence-boundary.test.mjs tests/books-adjusted-stock.test.mjs tests/books-receivables.test.mjs tests/cashier-closing-payments.test.mjs tests/monthly-accounting-close.test.mjs tests/monthly-sold-goods.test.mjs tests/godown-cost-diagnostic.test.mjs tests/sales-analytics-metrics.test.mjs
+      - run: npm install --global firebase-tools@15.38.1
+      - name: Real synthetic Auth + Firestore read-only report tests
+        run: |
+          printf '%s\n' '{"firestore":{"rules":"firestore.rules","indexes":"firestore.indexes.json"},"emulators":{"firestore":{"host":"127.0.0.1","port":8788},"auth":{"host":"127.0.0.1","port":9098},"ui":{"enabled":false},"singleProjectMode":true}}' > .bi-test-config.json
+          firebase emulators:exec --project demo-wellwith-bi --config .bi-test-config.json --only auth,firestore "node --test --test-concurrency=1 functions/test/businessIntelligence.emulator.mjs"
+      - name: Isolated synthetic projection Rules and REST adapter proof
+        run: |
+          printf '%s\n' '{"firestore":{"rules":"functions/test/fixtures/bi-projection.rules"},"emulators":{"firestore":{"host":"127.0.0.1","port":8790},"auth":{"host":"127.0.0.1","port":9099},"ui":{"enabled":false},"singleProjectMode":true}}' > .bi-projection-test-config.json
+          firebase emulators:exec --project demo-wellwith-bi-projection --config .bi-projection-test-config.json --only auth,firestore "node --test --test-concurrency=1 functions/test/biProjectionAdapter.emulator.mjs"
