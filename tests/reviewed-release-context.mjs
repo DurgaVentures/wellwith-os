@@ -3,6 +3,14 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 export function readReviewedReleaseContext(){
  let current=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
+ if(current.reviewKind==="reviewed_required_checkout_service_tick_ui_noop"){
+  assert.equal(current.before,"1ba7237970f6dbe9b167812593b31752887e1291");assert.deepEqual(current.reviewedExports,[]);
+  const archive=readFileSync(new URL('../scripts/functions-deploy-reviewed-workspace-navigation-786.json',import.meta.url)),archiveSha=createHash('sha1').update('blob '+archive.length).update(Buffer.from([0])).update(archive).digest('hex');
+  assert.equal(archiveSha,"8142209a5eb7c4208e284e175a4101e50b0321c9");assert.equal(current.blobs["scripts/functions-deploy-reviewed-workspace-navigation-786.json"],archiveSha);
+  const previous=JSON.parse(archive);assert.equal(previous.reviewKind,"reviewed_workspace_navigation_ui_noop");assert.deepEqual(previous.reviewedExports,[]);
+  for(const [p,h] of Object.entries(previous.unchangedBlobs))if(p.startsWith('functions/')||['firebase.json','firestore.rules','firestore.indexes.json','storage.rules'].includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+  current=previous;
+ }
  if(current.reviewKind==="reviewed_workspace_navigation_ui_noop"){
   assert.equal(current.before,"848d8c15e921703436f93a70c81af760265a6831");assert.deepEqual(current.reviewedExports,[]);
   const archive=readFileSync(new URL('../scripts/functions-deploy-reviewed-checkout-pins-783.json',import.meta.url)),archiveSha=createHash('sha1').update('blob '+archive.length).update(Buffer.from([0])).update(archive).digest('hex');
