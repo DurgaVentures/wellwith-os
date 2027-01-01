@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildReport,datePreset,normalizeSale,readPagedSales,trendRows,validRange} from '../src/modules/sales/salesAnalyticsMetrics.ts';
+import {buildReport,datePreset,normalizeSale,readPagedSales,trendRows,validRange} from '../functions/src/reporting/salesAnalyticsMetrics.ts';
 const gst={calculation:'inclusive',taxableValue:100,totalTax:18,cgst:9,sgst:9,igst:0,grossValue:118};
 const item={productId:'p',productName:'Product',saleUnit:'pack',quantity:1,lineTotal:118,unitPrice:118,costSnapshot:{unitCost:50,lineCost:50,source:'product_master_at_sale'},gstSnapshot:gst};
 const sale=(id,patch={})=>normalizeSale(id,{invoiceNo:id,saleDate:'2026-12-02',channel:'store',status:'completed',paymentMode:'Cash',total:118,paidAmount:118,balanceDue:0,gstSnapshot:gst,items:[item],...patch});

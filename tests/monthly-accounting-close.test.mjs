@@ -1,4 +1,4 @@
-import {test} from 'node:test';import assert from 'node:assert/strict';import {monthlyAccountingClose,indiaBusinessDate} from '../src/modules/books/monthlyAccountingClose.ts';
+import {test} from 'node:test';import assert from 'node:assert/strict';import {monthlyAccountingClose,indiaBusinessDate} from '../functions/src/reporting/monthlyAccountingClose.ts';
 const l=(code,type,debit,credit)=>({accountCode:code,accountName:code,accountType:type,debit,credit});
 const sale=(id,date,ref,amount,tax)=>({id,date,reference:ref,source:'POS sale',lines:[l('1000','Asset',amount+tax,0),l('4000','Income',0,amount),l('2100','Liability',0,tax)]});
 const cost=(id,date,ref,amount)=>({id,date,reference:ref,source:'COGS',lines:[l('5000','Expense',amount,0),l('1200','Asset',0,amount)]});
