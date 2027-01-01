@@ -10,12 +10,12 @@ const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,150}$/.
 export const captureEligibleInvoice=onDocumentCreated({document:'sales/{saleId}',region:'asia-south1',serviceAccount:runtime,retry:true},async event=>{
  const saleId=event.params.saleId;
  if(!id(saleId)||event.data?.data().status!=='completed'||event.data?.data().channelCorrectionId)return;
- await enqueueOriginalInvoice(getFirestore(),saleId);
+ const at=event.data?.createTime?.toMillis();if(!at)return;await enqueueOriginalInvoice(getFirestore(),saleId,undefined,undefined,false,undefined,at);
 });
 /** The first invoice can follow actual staff-attested permission recorded just
  * after billing. Existing customer permissions do not renew on every sale. */
 export const captureInvoiceAfterPermission=onDocumentCreated({document:'whatsappInvoicePermissionReceipts/{receiptId}',region:'asia-south1',serviceAccount:runtime,retry:true},async event=>{
  const r=event.data?.data();
  if(!r||r.attested!==true||!id(r.saleId)||!((r.source==='staff-in-person'&&r.scope===INVOICE_PERMISSION_SCOPE)||(r.source===SINGLE_INVOICE_SOURCE&&r.scope===SINGLE_INVOICE_SCOPE)))return;
- await enqueueOriginalInvoice(getFirestore(),r.saleId);
+ const at=event.data?.createTime?.toMillis();if(!at)return;await enqueueOriginalInvoice(getFirestore(),r.saleId,undefined,undefined,false,undefined,at);
 });

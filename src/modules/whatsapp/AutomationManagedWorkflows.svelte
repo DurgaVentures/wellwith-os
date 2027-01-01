@@ -7,7 +7,7 @@
  import CtwaOrderingControl from './CtwaOrderingControl.svelte';
  import OwnerPaymentVerification from './OwnerPaymentVerification.svelte';
  import CrmAutomationPanel from '../crm/components/CrmAutomationPanel.svelte';
- let {actorUid,accessReady,crmCaptureEnabled,onOpenLegacy}:{actorUid:string;accessReady:boolean;crmCaptureEnabled:boolean|null;onOpenLegacy?:(target:'capture'|'legacy')=>void}=$props();
+ let {actorUid,accessReady,crmCaptureEnabled,onOpenLegacy,businessBindings=[]}:{actorUid:string;accessReady:boolean;crmCaptureEnabled:boolean|null;businessBindings?:('invoice'|'order_service')[];onOpenLegacy?:(target:'capture'|'legacy')=>void}=$props();
  type Id='invoice'|'orders'|'crm_capture'|'crm_assignment'|'crm_stale'|'crm_overdue'|'crm_reorder'|'ctwa'|'legacy'|'owner_test'|'customer_push'|'staff_push'|'dispatch_sync'|'exhibition_followup'|'role_sync'|'caller_stats';
  type Editor='invoice'|'order'|'crm'|'legacy'|'ctwa'|'pilot'|'system';
  type Card={id:Id;title:string;detail:string;steps:string[];editor:Editor;protect:string};
@@ -38,7 +38,8 @@
  const service:{[key:string]:StatusLabel}={legacy:{text:'Protected publication',tone:'held'},owner_test:{text:'Owner test only',tone:'held'}};
  let states=$state<Partial<Record<Id,StatusLabel>>>({}),selected=$state<Id|null>(null),showProtected=$state(false),showSystem=$state(false),busy=$state(false),role=$state(''),generation=0,mounted=false;
  const cards=[...flows,...protectedFlows,...system];
- const focused=$derived(cards.find(c=>c.id===selected));
+ const visibleFlows=$derived(flows.filter(c=>!(c.id==='invoice'&&businessBindings.includes('invoice')||c.id==='orders'&&businessBindings.includes('order_service'))));
+ const focused=$derived(cards.find(c=>c.id===selected&&!(c.id==='invoice'&&businessBindings.includes('invoice')||c.id==='orders'&&businessBindings.includes('order_service'))));
  const current=(g:number)=>mounted&&generation===g&&auth?.currentUser?.uid===actorUid;
  const boolStatus=(v:unknown,on='Enabled',off='Paused or not configured'):StatusLabel=>typeof v==='boolean'?{text:v?on:off,tone:v?'good':'neutral'}:unknown;
  function statusFor(c:Card):StatusLabel{
@@ -72,7 +73,7 @@
 {/snippet}
 <section class="managed-board" aria-label="Managed existing workflows">
  <header><div><h4>Existing automations</h4><small>Edit the existing runtime, not a duplicate draft · status at last check</small></div><button type="button" disabled={busy||!accessReady} onclick={()=>void refresh()}>{busy?'Checking…':'Refresh existing status'}</button></header>
- <div class="managed-grid">{#each flows as item (item.id)}{@render card(item)}{/each}</div>
+ <div class="managed-grid">{#each visibleFlows as item (item.id)}{@render card(item)}{/each}</div>
  <div class="secondary-list">
   <button type="button" class="group-toggle" aria-expanded={showProtected} onclick={()=>showProtected=!showProtected}>Protected legacy controls and tests <span>{showProtected?'−':'+'}</span></button>
   {#if showProtected}<div class="managed-grid">{#each protectedFlows as item (item.id)}{@render card(item)}{/each}</div>{/if}

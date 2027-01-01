@@ -1,3 +1,4 @@
+import {BUSINESS_ACTIONS} from './businessAutomationGraph.js';
 import {CHECKOUT_QUOTE_KIND,CHECKOUT_CONFIRM_KIND,CHECKOUT_QUOTE_PORTS,parseCheckoutQuote} from './automationCheckoutModel.js';
 import {ADDRESS_FLOW_KIND,ADDRESS_FORM_PORT} from './automationAddressFormModel.js';
 import {validateGraph,type WorkflowGraph,type WorkflowNode} from './automationWorkflowModel.js';
@@ -25,7 +26,7 @@ export function simulateAuthoringGraph(g:WorkflowGraph,s: SyntheticSample){
   }else if(node.type==='delay'){state='held';input='Sample delay '+c.minutes+' minutes';output='Waiting';reason='No timer scheduled. Durable wait runtime is not enabled.';}
   else if(k==='handoff'){state='held';output='Hand off to '+c.team;reason='Preview ends at human handover; no staff or customer state modified.';}
   else if(k==='end'){output='End of synthetic path';}
-  else if(['order.begin_verified_checkout','razorpay.send_existing_order_link','whatsapp.approved_template','crm.set_stage','crm.add_tag'].includes(k)){state='held';output='Review required';reason='This action needs a separately verified runtime/identity/provider adapter; no real operation performed.';}
+  else if(['order.begin_verified_checkout','razorpay.send_existing_order_link','whatsapp.approved_template','crm.set_stage','crm.add_tag',BUSINESS_ACTIONS.invoice,BUSINESS_ACTIONS.order_service].includes(k)){state='held';output='Review required';reason='This action needs a separately verified runtime/identity/provider adapter; no real operation performed.';}
   else if(k==='crm.assign'){output='Would request '+String(c.policy)+' assignment';}
   else if(k==='crm.create_follow_up'){output='Would request follow-up after '+String(c.minutes)+' minutes';}
   else if(k==='staff.alert'){output='Would request staff alert';}

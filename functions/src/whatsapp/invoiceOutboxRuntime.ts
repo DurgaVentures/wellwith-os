@@ -1,3 +1,4 @@
+import {readBusinessRoute} from './businessAutomationRoute.js';
 import {readAutomationControl,automationEventAllowed,automationTimestampMs} from './conversationAutomationControl.js';
 import {createHash} from 'node:crypto';
 import {FieldValue,Timestamp,type Firestore,type Transaction,type DocumentData} from 'firebase-admin/firestore';
@@ -39,7 +40,7 @@ const no=(reason:string)=>({queued:false,reason} as const);
  * requests, sender, payment action, historical scan, or production writes in tests.
  * Called only by verified sale-created event or staff evidence for that exact sale.
  */
-export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Timestamp.now(),expected?:{waId:string;customerId:string;templateId:string;templateName:string;templateLanguage:string;preview?:boolean;reviewVersion?:string},inspectOnly=false,register?:RegisterInvoiceRequest){
+export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Timestamp.now(),expected?:{waId:string;customerId:string;templateId:string;templateName:string;templateLanguage:string;preview?:boolean;reviewVersion?:string},inspectOnly=false,register?:RegisterInvoiceRequest,automaticEventAtMs?:number){
  if(!id(saleId))return no('sale');
  const manualReview=!!expected&&(expected.preview===true||/^[a-f0-9]{64}$/.test(expected.reviewVersion??''));
  return db.runTransaction(async tx=>{
@@ -102,6 +103,8 @@ export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Time
   const permission=await permissionForInvoiceSale(db,tx,saleId,now);
   if(!permission.eligible)return no(permission.reason);
   if(expected&&(permission.waId!==expected.waId||permission.customerId!==expected.customerId))return no('recipient-or-template');
+  const businessRoute=!manualReview&&!register&&!expected?await readBusinessRoute(db,tx,'invoice',{accountId:gate.accountId,phoneNumberId:gate.phoneNumberId},automaticEventAtMs??automationTimestampMs(saleSnap.createTime)??0,String(sale.channel)):null;
+  if(businessRoute&&!businessRoute.allowed)return no('workflow-held');
   if(!manualReview&&!register&&!automationEventAllowed(await readAutomationControl(db,tx,hash(gate.phoneNumberId+':'+permission.waId)),automationTimestampMs(saleSnap.createTime)))return no('conversation-automation-paused');
   // Freeze only seller fields needed for PDF reconstruction, never a live settings pointer.
   const sellerSnapshot=Object.fromEntries(['legalName','gstin','address','phone','stateCode','invoiceFooter'].map(k=>[k,seller[k]??'']));
@@ -121,7 +124,7 @@ export async function enqueueOriginalInvoice(db:Firestore,saleId:string,now=Time
   if(inspectOnly)return no('eligible-not-queued');
   tx.create(lock,{saleId,kind:'original',createdAt:FieldValue.serverTimestamp()});
   tx.create(existing.ref,{kind:'original',state:'ready_for_delivery',saleId,invoiceNo:sale.invoiceNo,saleVersion:saleSnap.updateTime,modelDigest,
-    sellerSnapshot,sellerVersion:settings.updateTime,...(manualReview?{manualReviewed:true}:{}),permissionVersion:permission.permissionVersion,permissionRevision:permission.revision,
+    sellerSnapshot,sellerVersion:settings.updateTime,...(businessRoute?.mode==='visual'?{businessWorkflowGeneration:businessRoute.generation,businessWorkflowDigest:businessRoute.digest}:{}),...(manualReview?{manualReviewed:true}:{}),permissionVersion:permission.permissionVersion,permissionRevision:permission.revision,
     customerId:permission.customerId,deliveryConfigVersion:gate.version,templateId:gate.templateId,templateName:gate.templateName,
     templateLanguage:gate.templateLanguage,templateBody:gate.templateBody,...(register?{registerRequestedBy:register.actor}:{}),createdAt:FieldValue.serverTimestamp()});
   return {queued:true,reason:'staged'} as const;

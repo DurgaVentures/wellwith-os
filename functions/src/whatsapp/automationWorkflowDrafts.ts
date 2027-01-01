@@ -1,3 +1,5 @@
+import {BUSINESS_RUNTIME_CAPABILITY,businessKind} from './businessAutomationGraph.js';
+import {manageBusinessWorkflowRoute} from './businessAutomationRoute.js';
 import {manageVisualCustomerCheckoutRuntime} from './visualCheckoutCustomerExecution.js';
 import {manageVisualCheckoutMerchantReview} from './visualCheckoutMerchantReadiness.js';
 import {readProductPricePin} from './visualCheckoutProductPrice.js';
@@ -55,14 +57,17 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   let q=root.where('scopeKey','==',scopeKey).orderBy('updatedAt','desc');
   if(i.beforeId){const cursor=await root.doc(i.beforeId).get();if(!cursor.exists||cursor.get('scopeKey')!==scopeKey)throw held('Draft list cursor changed.');q=q.startAfter(cursor);}
   const rows=await q.limit(51).get();
+  const businessRows=new Map(rows.docs.map(d=>{const graph=parseGraph(d.get('draftGraph'));return [d.id,graph?businessKind(graph):null] as const;}));
+  const keys=['invoice','order_service'] as const;const routes=new Map(await Promise.all(keys.map(async k=>[k,await db.doc('automationBusinessRoutes/'+k).get()] as const)));
   if(!active((await actor.get()).data(),role))throw denied();
-  return {workflows:rows.docs.slice(0,50).map(d=>({id:d.id,name:d.get('name'),draftRevision:d.get('draftRevision'),activationState:d.get('activationState')==='active'?(d.get('activationCustomerCheckout')===true?'customer_checkout_active':d.get('activationOwnerTest')===true?'owner_test':'crm_active'):'off',archived:d.get('archived')===true,publicationVersion:d.get('publicationVersion')??0,publishedDraftRevision:d.get('publishedDraftRevision')??null})),hasMore:rows.size>50,nextBeforeId:rows.size>50?rows.docs[49].id:null,executionEnabled:false};
+  return {businessBindings:keys.filter(k=>{const r=routes.get(k);return r?.get('scopeKey')===scopeKey&&r.get('mode')==='visual';}),workflows:rows.docs.slice(0,50).map(d=>({...(businessRows.get(d.id)?{businessKind:businessRows.get(d.id),businessBound:(()=>{const r=routes.get(businessRows.get(d.id)!);return r?.get('scopeKey')===scopeKey&&r.get('mode')==='visual'&&r.get('workflowId')===d.id;})()}:{}),id:d.id,name:d.get('name'),draftRevision:d.get('draftRevision'),activationState:d.get('activationState')==='active'?(d.get('activationCustomerCheckout')===true?'customer_checkout_active':d.get('activationOwnerTest')===true?'owner_test':'crm_active'):'off',archived:d.get('archived')===true,publicationVersion:d.get('publicationVersion')??0,publishedDraftRevision:d.get('publishedDraftRevision')??null})),hasMore:rows.size>50,nextBeforeId:rows.size>50?rows.docs[49].id:null,executionEnabled:false};
  }
  if(i?.action==='validate'||i?.action==='simulate'){
   if(!exact(i,['action','graph']))throw invalid();const graph=parseGraph(i.graph);if(!graph)throw invalid();
   return i.action==='validate'?{issues:validateGraph(graph),executionEnabled:false}:simulateGraph(graph);
  }
- if(!['get','save','history','restore','setArchived','reviewPublication','publish','runtimeStatus','reviewActivation','runLogs','activateCrmWorkflow','stopCrmWorkflow','issueOwnerTest','startOwnerTest','stopOwnerTest','activateCustomerCheckout','stopCustomerCheckout'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
+ if(!['get','save','history','restore','setArchived','reviewPublication','publish','runtimeStatus','reviewActivation','runLogs','activateCrmWorkflow','stopCrmWorkflow','issueOwnerTest','startOwnerTest','stopOwnerTest','activateCustomerCheckout','stopCustomerCheckout','businessRouteStatus','activateBusinessWorkflow','rollbackBusinessWorkflow'].includes(i?.action)||!uuid(i.workflowId))throw invalid();
+ if(['businessRouteStatus','activateBusinessWorkflow','rollbackBusinessWorkflow'].includes(i.action))return manageBusinessWorkflowRoute(db,uid,role,scope,i);
  const ref=root.doc(i.workflowId);
  const off=(r:any)=>r.exists&&r.get('scopeKey')===scopeKey&&r.get('activationState')==='off'&&r.get('activeVersion')===null&&Number.isSafeInteger(r.get('activationEpoch'))&&r.get('activationEpoch')>=0&&r.get('activationEpoch')<1000000&&r.get('deletionLocked')!==true&&Number.isSafeInteger(r.get('publicationVersion'))&&r.get('publicationVersion')>=0&&r.get('publicationVersion')<1000000;
  if(['issueOwnerTest','startOwnerTest','stopOwnerTest'].includes(i.action))return manageVisualOwnerTest(db,uid,role,scope,i,getAuth());
@@ -76,10 +81,10 @@ export async function manageAutomationWorkflowDraft(db:Firestore,uid:string,role
   return reviewVisualWorkflowPublication(db,uid,role,scope,i.workflowId,i.expectedRevision,undefined,providerAccess);
  }
  if(i.action==='publish'){
-  const video=Object.hasOwn(i,'expectedRuntimeDigest'),cap=Object.hasOwn(i,'expectedCapability'),crm=i.expectedCapability===VISUAL_CRM_RUNTIME_CAPABILITY,checkout=i.expectedCapability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY,address=i.expectedCapability===VISUAL_ADDRESS_RUNTIME_CAPABILITY||checkout;
-  if(!exact(i,['action','workflowId','requestId','expectedRevision','expectedDigest','expectedPublicationVersion','confirmed',...(video?['expectedRuntimeDigest']:[]),...(cap?['expectedCapability']:[])])||cap&&!crm&&!address||crm&&video||address&&!video||i.confirmed!==true||video&&(typeof i.expectedRuntimeDigest!=='string'||!/^[a-f0-9]{64}$/.test(i.expectedRuntimeDigest)))throw invalid();
+  const video=Object.hasOwn(i,'expectedRuntimeDigest'),cap=Object.hasOwn(i,'expectedCapability'),business=i.expectedCapability===BUSINESS_RUNTIME_CAPABILITY,crm=i.expectedCapability===VISUAL_CRM_RUNTIME_CAPABILITY,checkout=i.expectedCapability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY,address=i.expectedCapability===VISUAL_ADDRESS_RUNTIME_CAPABILITY||checkout;
+  if(!exact(i,['action','workflowId','requestId','expectedRevision','expectedDigest','expectedPublicationVersion','confirmed',...(video?['expectedRuntimeDigest']:[]),...(cap?['expectedCapability']:[])])||cap&&!crm&&!address&&!business||(crm||business)&&video||address&&!video||i.confirmed!==true||video&&(typeof i.expectedRuntimeDigest!=='string'||!/^[a-f0-9]{64}$/.test(i.expectedRuntimeDigest)))throw invalid();
   try{await root.where('scopeKey','==',scopeKey).orderBy('updatedAt','desc').limit(1).get();}catch{throw held('Workflow draft storage or index is not ready.');}
-  return publishVisualWorkflowReview(db,uid,role,scope,{workflowId:i.workflowId,requestId:i.requestId,expectedRevision:i.expectedRevision,expectedDigest:i.expectedDigest,expectedPublicationVersion:i.expectedPublicationVersion,...(video?{expectedRuntimeDigest:i.expectedRuntimeDigest}:{}),...(cap?{expectedCapability:crm?VISUAL_CRM_RUNTIME_CAPABILITY:checkout?VISUAL_CHECKOUT_RUNTIME_CAPABILITY:VISUAL_ADDRESS_RUNTIME_CAPABILITY}:{})},undefined,providerAccess);
+  return publishVisualWorkflowReview(db,uid,role,scope,{workflowId:i.workflowId,requestId:i.requestId,expectedRevision:i.expectedRevision,expectedDigest:i.expectedDigest,expectedPublicationVersion:i.expectedPublicationVersion,...(video?{expectedRuntimeDigest:i.expectedRuntimeDigest}:{}),...(cap?{expectedCapability:business?BUSINESS_RUNTIME_CAPABILITY:crm?VISUAL_CRM_RUNTIME_CAPABILITY:checkout?VISUAL_CHECKOUT_RUNTIME_CAPABILITY:VISUAL_ADDRESS_RUNTIME_CAPABILITY}:{})},undefined,providerAccess);
  }
  if(i.action==='setArchived'){
   if(!exact(i,['action','workflowId','requestId','expectedRevision','expectedArchived','archived'])||!uuid(i.requestId)||!Number.isSafeInteger(i.expectedRevision)||i.expectedRevision<1||typeof i.archived!=='boolean'||typeof i.expectedArchived!=='boolean'||i.archived===i.expectedArchived)throw invalid();

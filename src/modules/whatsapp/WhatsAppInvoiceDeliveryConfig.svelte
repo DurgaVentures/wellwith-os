@@ -13,6 +13,7 @@
   'invoice-not-found':'No invoice with this exact number was found.','duplicate-invoice-number':'Duplicate invoice number; review the billing record.',
   'unsupported-channel':'This check applies to Store and Exhibition bills.','job-review':'The delivery record needs review.',
   'delivery-disabled':'Automatic invoice delivery is paused or its template configuration needs review.',
+  'workflow-held':'The published Canvas workflow does not allow this event, or migration review is needed.',
   'conversation-automation-paused':'Automatic delivery is held by this conversation’s automation control. Explicit reviewed staff delivery remains separate.',
   'automation':'The automatic invoice was held before sending by this conversation’s automation control.',
   'not-final':'The invoice is not a completed original.','edited-invoice':'The original invoice was edited.','issue-timestamp':'The original invoice issue timestamp needs review.',
