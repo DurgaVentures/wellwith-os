@@ -14,7 +14,7 @@ export function monthlyAccountingClose(entries:MonthEntry[],month:string,asOf:st
  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)||month<ACCOUNTING_START_MONTH||!validDate(asOf)||month>asOf.slice(0,7))throw Error('Choose January 2027 or a later month up to today.');
  const byId=new Map<string,number>(),selected=entries.filter(e=>validDate(e.date)&&e.date.slice(0,7)===month&&e.date<=asOf);
  for(const e of selected)byId.set(e.id,(byId.get(e.id)??0)+1);
- const accounts=new Map<string,Amounts>(),sources=new Map<string,number>(),exceptions:{reference:string;reason:string}[]=[],sales=new Set<string>(),costs=new Set<string>();
+ const accounts=new Map<string,Amounts>(),sources=new Map<string,number>(),exceptions:{reference:string;reason:string}[]=[],sales=new Set<string>(),costs=new Set<string>(),costBySale=new Map<string,number>();
  let debit=0,credit=0,accepted=0;
  for(const e of selected){
   const ref=e.reference||e.id;
@@ -30,7 +30,7 @@ export function monthlyAccountingClose(entries:MonthEntry[],month:string,asOf:st
   debit+=dr;credit+=cr;accepted++;sources.set(e.source,(sources.get(e.source)??0)+1);
   for(const [code,a] of candidate){const b=accounts.get(code)??{debit:0,credit:0,name:a.name,type:a.type};b.debit+=a.debit;b.credit+=a.credit;accounts.set(code,b);}
   if(e.source==='POS sale'&&candidate.has('4000')&&e.reference)sales.add(e.reference);
-  if(e.source==='COGS'&&candidate.has('5000')&&e.reference)costs.add(e.reference);
+  if(e.source==='COGS'&&candidate.has('5000')&&e.reference){costs.add(e.reference);const c=candidate.get('5000')!;costBySale.set(e.reference,(costBySale.get(e.reference)??0)+c.debit-c.credit);}
  }
  const balance=(code:string)=>{const x=accounts.get(code);return x?x.debit-x.credit:0;};
  const netRevenue=-balance('4000')-balance('4050'),cogs=balance('5000'),grossProfit=netRevenue-cogs;
@@ -40,5 +40,5 @@ export function monthlyAccountingClose(entries:MonthEntry[],month:string,asOf:st
  const recordedProfit=grossProfit+otherIncome-operatingExpenses;
  const missingCosts=[...sales].filter(ref=>!costs.has(ref)).sort();
  const cutoff=month===asOf.slice(0,7)?asOf:month+'-'+String(new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5,7)),0)).getUTCDate()).padStart(2,'0');
- return {month,cutoff,selectedCount:selected.length,acceptedCount:accepted,excludedCount:selected.length-accepted,hasActivity:accepted>0,debitPaise:debit,creditPaise:credit,netRevenuePaise:netRevenue,cogsPaise:cogs,grossProfitPaise:grossProfit,grossMargin:netRevenue>0?grossProfit/netRevenue:null,otherIncomePaise:otherIncome,operatingExpensesPaise:operatingExpenses,recordedProfitPaise:recordedProfit,expenses,missingCosts,exceptions,sources:[...sources.entries()].map(([source,count])=>({source,count})).sort((a,b)=>a.source.localeCompare(b.source)),status:'provisional' as const};
+ return {month,cutoff,selectedCount:selected.length,acceptedCount:accepted,excludedCount:selected.length-accepted,hasActivity:accepted>0,debitPaise:debit,creditPaise:credit,netRevenuePaise:netRevenue,cogsPaise:cogs,grossProfitPaise:grossProfit,grossMargin:netRevenue>0?grossProfit/netRevenue:null,otherIncomePaise:otherIncome,operatingExpensesPaise:operatingExpenses,recordedProfitPaise:recordedProfit,expenses,missingCosts,costBySale:[...costBySale.entries()].map(([reference,paise])=>({reference,paise})),exceptions,sources:[...sources.entries()].map(([source,count])=>({source,count})).sort((a,b)=>a.source.localeCompare(b.source)),status:'provisional' as const};
 }
