@@ -5,6 +5,7 @@ on:
     paths:
       - 'src/modules/purchases/Purchases.svelte'
       - 'tests/purchase-entry.browser.mjs'
+      - 'tests/purchase-lazy-display.test.mjs'
       - '.github/workflows/purchase-entry-validation.yml'
 permissions:
   contents: read
@@ -26,4 +27,5 @@ jobs:
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
           test -x "$CHROMIUM_PATH"
+          node --test tests/purchase-lazy-display.test.mjs
           node tests/purchase-entry.browser.mjs

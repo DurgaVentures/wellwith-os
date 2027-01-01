@@ -1,8 +1,8 @@
 <script lang="ts">
-  import {tick} from 'svelte';
+  import {tick,onDestroy,untrack} from 'svelte';
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
-  import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
+  import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
   import { httpsCallable } from 'firebase/functions';
   
@@ -81,6 +81,11 @@
   let invoiceCancelReason = $state('');
   let invoiceActionSaving = $state(false);
   let purchaseInvoiceAuditRows = $state<any[]>([]);
+  let displayUid=$state(''),displayRole=$state(''),purchaseLoadEpoch=0,auditAttempt=0,receiptDisplayAttempt=0;
+  let auditLoading=$state(false),auditReadyFor=$state(''),auditError=$state('');
+  let receiptsLoading=$state(false),receiptsReady=$state(false),receiptsError=$state('');
+  function clearPurchaseDisplay(){auditAttempt++;receiptDisplayAttempt++;displayUid='';displayRole='';purchaseInvoiceAuditRows=[];receipts=[];auditLoading=false;auditReadyFor='';auditError='';receiptsLoading=false;receiptsReady=false;receiptsError='';}
+  onDestroy(()=>{purchaseLoadEpoch++;clearPurchaseDisplay();});
   let receiptDraft = $state({ batchNo:'', mfgDate:'', expiryDate:'', receivedDate:today, quantity:1, note:'', warehouseId:'store' });
   let selectedGrnInvoiceId = $state('');
   type GrnLinePayload={lineIndex:number;expectedProductId:string;batchNo:string;mfgDate:string;expiryDate:string;quantity:number;note:string;damagedQty?:number};
@@ -296,31 +301,32 @@
   const selectedInvoiceAudit = $derived(purchaseInvoiceAuditRows.filter((row:any)=>row.purchaseInvoiceId===selectedInvoiceId).sort((a:any,b:any)=>{const at=a.changedAt?.toMillis?.()??new Date(a.changedAt??0).getTime();const bt=b.changedAt?.toMillis?.()??new Date(b.changedAt??0).getTime();return bt-at;}));
 
   async function load(){
-    loading=true;error='';
+    const epoch=++purchaseLoadEpoch,uid=auth?.currentUser?.uid??'';
+    const current=()=>epoch===purchaseLoadEpoch&&auth?.currentUser?.uid===uid;
+    clearPurchaseDisplay();loading=true;error='';
     if(manualPending&&manualPending.uid!==auth?.currentUser?.uid)manualPending=null;
     if(editPending&&editPending.uid!==auth?.currentUser?.uid)editPending=null;
     if(grnPending&&grnPending.uid!==auth?.currentUser?.uid)grnPending=null;
     if(!db||!auth?.currentUser){authorized=false;loading=false;error='Sign in with an active WELLWITH OS account assigned to Purchases.';return;}
     try{
-      const profile=await getDoc(doc(db!,'users',auth!.currentUser!.uid));
+      const profile=await getDoc(doc(db!,'users',uid));
+      if(!current())return;
       if(!profile.exists()||!canAccessModule(profile.data().role, 'purchases')||profile.data().status!=='active')throw new Error('Your assigned role does not have access to this module.');
       authorized=true;
       canReceiveStock = ['super_admin', 'owner', 'manager', 'inventory_manager'].includes(String(profile.data().role));
       canCreateInvoice = canReceiveStock;
       canMaintainInvoice = ['super_admin', 'owner', 'manager', 'accounts'].includes(String(profile.data().role));
-      const [invoiceSnap,productSnap,supplierSnap,progressSnap,batchSnap,receiptSnap,poDeliverySnap,poGoodsSnap,auditSnap,eventSnap]=await Promise.all([
+      const [invoiceSnap,productSnap,supplierSnap,progressSnap,batchSnap,poDeliverySnap,poGoodsSnap,eventSnap]=await Promise.all([
         getDocs(collection(db!,'purchaseInvoices')),
         getDocs(collection(db!,'products')),
         getDocs(collection(db!,'suppliers')),
         getDocs(collection(db!,'purchaseReceiptProgress')),
         getDocs(collection(db!,'inventoryBatches')),
-        getDocs(collection(db!,'purchaseGoodsReceipts')),
         getDocs(collection(db!,'purchaseOrderLineProgress')),
         getDocs(collection(db!,'purchaseOrderGoodsReceiptProgress')),
-        getDocs(collection(db!,'purchaseInvoiceAudit')),
         getDocs(collection(db!,'exhibitionEvents'))
       ]);
-      purchaseInvoiceAuditRows=auditSnap.docs.map(d=>({id:d.id,...d.data()}));
+      if(!current())return;displayUid=uid;displayRole=String(profile.data().role);
       exhibitions=eventSnap.docs.map(d=>({id:d.id,eventName:String(d.data().eventName??''),city:String(d.data().city??''),status:String(d.data().status??'')})).filter(e=>e.id&&e.eventName).sort((a,b)=>b.eventName.localeCompare(a.eventName));
       invoices=invoiceSnap.docs.map(d=>{const v=d.data();return{id:d.id,purchaseOrderId:String(v.purchaseOrderId??''),purchaseNo:String(v.purchaseNo??d.id),supplierInvoiceNo:String(v.supplierInvoiceNo??''),supplierId:String(v.supplierId??''),supplierName:String(v.supplierName??''),supplierGstin:String(v.supplierGstin??''),invoiceDate:String(v.invoiceDate??''),dueDate:String(v.dueDate??''),status:String(v.status??'active'),paymentStatus:String(v.paymentStatus??'unpaid'),totalAmount:Number(v.totalAmount??0),taxableTotal:Number(v.taxableTotal??0),taxType:String(v.taxType??''),cgstTotal:Number(v.cgstTotal??0),sgstTotal:Number(v.sgstTotal??0),igstTotal:Number(v.igstTotal??0),paidAmount:Number(v.paidAmount??0),balanceDue:Number(v.balanceDue??0),purchaseReturnAmount:Number(v.purchaseReturnAmount??0),netBalanceDue:Number(v.netBalanceDue??0),notes:String(v.notes??''),items:Array.isArray(v.items)?v.items as PurchaseLine[]:[]};}).filter(i=>i.status==='active').sort((a,b)=>b.invoiceDate.localeCompare(a.invoiceDate));
       products=productSnap.docs.map(d=>{const v=d.data();return{id:d.id,name:String(v.name??''),sku:String(v.sku??''),unit:String(v.unit??'pcs'),purchaseCost:Number(v.purchaseCost??0),batchTracking:v.batchTracking!==false,expiryTracking:v.expiryTracking===true,status:String(v.status??'active')};}).filter(p=>p.status==='active');
@@ -329,11 +335,42 @@
       poDeliveryRows=poDeliverySnap.docs.map(d=>({id:d.id,receivedQty:Number(d.data().receivedQty??0),purchaseOrderId:String(d.data().purchaseOrderId??''),lineIndex:Number(d.data().lineIndex??0)}));
       poGoodsRows=poGoodsSnap.docs.map(d=>({id:d.id,receivedQty:Number(d.data().receivedQty??0),purchaseOrderId:String(d.data().purchaseOrderId??''),lineIndex:Number(d.data().lineIndex??0)}));
       batches=batchSnap.docs.map(d=>({id:d.id,productId:String(d.data().productId??''),batchNo:String(d.data().batchNo??'')}));
-      receipts=receiptSnap.docs.map(d=>{const v=d.data();return{id:d.id,receiptNo:String(v.receiptNo??d.id),purchaseNo:String(v.purchaseNo??''),supplierName:String(v.supplierName??''),productName:String(v.productName??''),sku:String(v.sku??''),batchNo:String(v.batchNo??''),quantity:Number(v.quantity??0),saleableQty:Number(v.saleableQty??v.quantity??0),damagedQty:Number(v.damagedQty??0),damageStatus:String(v.damageStatus??'none'),warehouseId:String(v.warehouseId??''),exhibitionId:String(v.exhibitionId??''),exhibitionName:String(v.exhibitionName??''),receivedDate:String(v.receivedDate??''),createdAt:v.createdAt};}).sort((a:Receipt,b:Receipt)=>b.receivedDate.localeCompare(a.receivedDate)).slice(0,100);
+
       if(selectedKey&&!lineRows.some((r:LineRow)=>r.key===selectedKey))selectedKey='';
-    }catch(e){authorized=false;error=e instanceof Error?e.message:'Unable to load purchases and goods receipts.';}
-    finally{loading=false;}
+    }catch(e){if(current()){authorized=false;clearPurchaseDisplay();error=e instanceof Error?e.message:'Unable to load purchase invoices.';}}
+    finally{if(current())loading=false;}
   }
+
+  async function loadInvoiceAudit(invoiceId:string){
+    if(!db||!authorized||loading||!invoiceId||selectedInvoiceId!==invoiceId||tab!=='register'||!displayUid||auth?.currentUser?.uid!==displayUid)return;
+    const uid=displayUid,role=displayRole,epoch=purchaseLoadEpoch,attempt=++auditAttempt;
+    const current=()=>epoch===purchaseLoadEpoch&&attempt===auditAttempt&&displayUid===uid&&displayRole===role&&auth?.currentUser?.uid===uid&&authorized&&selectedInvoiceId===invoiceId&&tab==='register';
+    auditLoading=true;auditReadyFor='';auditError='';purchaseInvoiceAuditRows=[];
+    try{
+      // The existing selected-invoice history filter only matches exact
+      // purchaseInvoiceId. Missing/other IDs were never shown as this invoice.
+      const snap=await getDocs(query(collection(db,'purchaseInvoiceAudit'),where('purchaseInvoiceId','==',invoiceId)));
+      if(!current())return;
+      if(snap.metadata.fromCache||snap.metadata.hasPendingWrites)throw Error('Invoice history requires server confirmation.');
+      purchaseInvoiceAuditRows=snap.docs.filter(d=>d.data().purchaseInvoiceId===invoiceId).map(d=>({id:d.id,...d.data()}));auditReadyFor=invoiceId;
+    }catch(e){if(current())auditError=e instanceof Error?e.message:'Invoice history unavailable.';}
+    finally{if(current())auditLoading=false;}
+  }
+  $effect(()=>{const id=selectedInvoiceId,show=tab==='register'&&!!id&&authorized&&!loading&&!!displayUid;void displayRole;untrack(()=>{if(show)void loadInvoiceAudit(id);else{auditAttempt++;auditLoading=false;auditReadyFor='';auditError='';purchaseInvoiceAuditRows=[];}});});
+  async function loadReceiptDisplay(){
+    if(!db||!authorized||loading||tab!=='receipts'||!displayUid||auth?.currentUser?.uid!==displayUid||receiptsReady||receiptsLoading)return;
+    const uid=displayUid,role=displayRole,epoch=purchaseLoadEpoch,attempt=++receiptDisplayAttempt;
+    const current=()=>epoch===purchaseLoadEpoch&&attempt===receiptDisplayAttempt&&displayUid===uid&&displayRole===role&&auth?.currentUser?.uid===uid&&authorized;
+    receiptsLoading=true;receiptsError='';receipts=[];
+    try{
+      const receiptSnap=await getDocs(collection(db,'purchaseGoodsReceipts'));if(!current())return;
+      if(receiptSnap.metadata.fromCache||receiptSnap.metadata.hasPendingWrites)throw Error('Goods receipt history requires server confirmation.');
+      receipts=receiptSnap.docs.map(d=>{const v=d.data();return{id:d.id,receiptNo:String(v.receiptNo??d.id),purchaseNo:String(v.purchaseNo??''),supplierName:String(v.supplierName??''),productName:String(v.productName??''),sku:String(v.sku??''),batchNo:String(v.batchNo??''),quantity:Number(v.quantity??0),saleableQty:Number(v.saleableQty??v.quantity??0),damagedQty:Number(v.damagedQty??0),damageStatus:String(v.damageStatus??'none'),warehouseId:String(v.warehouseId??''),exhibitionId:String(v.exhibitionId??''),exhibitionName:String(v.exhibitionName??''),receivedDate:String(v.receivedDate??''),createdAt:v.createdAt};}).sort((a:Receipt,b:Receipt)=>b.receivedDate.localeCompare(a.receivedDate)).slice(0,100);
+      receiptsReady=true;
+    }catch(e){if(current())receiptsError=e instanceof Error?e.message:'Goods receipts unavailable.';}
+    finally{if(current())receiptsLoading=false;}
+  }
+  $effect(()=>{const show=tab==='receipts'&&authorized&&!loading&&!!displayUid;void displayRole;untrack(()=>{if(show)void loadReceiptDisplay();});});
 
   async function receiveGoods(){
     if(saving||invoiceActionSaving||recoveryBlocked)return;if(grnPending){await submitGrn();return;}if(pendingAny()){pendingError();return;}
@@ -498,8 +535,8 @@
   {#if selectedInvoice.notes}<p class="footer-note"><b>Notes:</b> {selectedInvoice.notes}</p>{/if}
   <p class="hint">Original supplier bills must be retained in your approved external document archive. WELLWITH OS no longer uploads or stores invoice files.</p>
   <div class="invoice-audit-history">
-   <div class="section-head"><div><h3 class="detail-subtitle">Invoice change history</h3><p class="muted">Read-only record of supplier invoice metadata corrections.</p></div><span class="status">{selectedInvoiceAudit.length} changes</span></div>
-   {#if selectedInvoiceAudit.length===0}
+   <div class="section-head"><div><h3 class="detail-subtitle">Invoice change history</h3><p class="muted">Read-only record of supplier invoice metadata corrections.</p></div><span class="status">{auditLoading?'Loading…':auditReadyFor===selectedInvoiceId?selectedInvoiceAudit.length+' changes':'Not verified'}</span></div>
+   {#if auditLoading}<p role="status">Loading invoice change history…</p>{:else if auditError}<p role="alert">{auditError} <button type="button" onclick={()=>loadInvoiceAudit(selectedInvoiceId)}>Retry history</button></p>{:else if auditReadyFor!==selectedInvoiceId}<p>Invoice history not verified.</p>{:else if selectedInvoiceAudit.length===0}
     <p class="empty-cell">No recorded corrections for this invoice.</p>
    {:else}
     {#each selectedInvoiceAudit as entry (entry.id)}
@@ -557,7 +594,7 @@
 {#if searchFiltered.length===0}<tr><td colspan="9" class="empty-cell">No purchase invoice lines match the selected filter.</td></tr>{/if}
 </tbody></table></div><p class="footer-note">For PO-linked invoices, supplier delivery is recorded once in Purchase Orders and reused here. A multi-product GRN groups selected lines under one receipt number and warehouse; each line creates its own Inventory batch and purchase_inward movement. Supplier payable is not changed by physical stock receipt.</p></section>
 {/if}
-{#if !showManualInvoiceForm&&tab==='receipts'}<section class="panel"><div class="section-head"><div><h2>Recent goods receipts</h2><p class="muted">Latest 100 receipts across suppliers.</p></div></div><div class="table-wrap"><table class="receipts-table"><thead><tr><th>Receipt no.</th><th>Date</th><th>Purchase no.</th><th>Supplier</th><th>Product / SKU</th><th>Batch</th><th>Warehouse</th><th>Received</th><th>Saleable</th><th>Damaged</th></tr></thead><tbody>{#each receipts as r (r.id)}<tr><td><b>{r.receiptNo}</b></td><td>{r.receivedDate}</td><td>{r.purchaseNo}</td><td>{r.supplierName}</td><td>{r.productName}<small>{r.sku}</small></td><td>{r.batchNo}</td><td>{r.warehouseId||'—'}{#if r.exhibitionId}<small>{r.exhibitionName||r.exhibitionId}</small>{:else if r.warehouseId==='exhibition'}<small>Shared stock</small>{/if}</td><td>{r.quantity}</td><td>{r.saleableQty}</td><td>{r.damagedQty}{#if r.damagedQty>0}<small>Supplier resolution pending</small>{/if}</td></tr>{/each}{#if receipts.length===0}<tr><td colspan="10" class="empty-cell">No goods receipts recorded yet.</td></tr>{/if}</tbody></table></div></section>
+{#if !showManualInvoiceForm&&tab==='receipts'}<section class="panel"><div class="section-head"><div><h2>Recent goods receipts</h2><p class="muted">Latest 100 receipts across suppliers.</p></div></div><div class="table-wrap"><table class="receipts-table"><thead><tr><th>Receipt no.</th><th>Date</th><th>Purchase no.</th><th>Supplier</th><th>Product / SKU</th><th>Batch</th><th>Warehouse</th><th>Received</th><th>Saleable</th><th>Damaged</th></tr></thead><tbody>{#if receiptsLoading}<tr><td colspan="10">Loading goods receipts…</td></tr>{:else if receiptsError}<tr><td colspan="10" role="alert">{receiptsError} <button type="button" onclick={loadReceiptDisplay}>Retry receipts</button></td></tr>{:else if receiptsReady}{#each receipts as r (r.id)}<tr><td><b>{r.receiptNo}</b></td><td>{r.receivedDate}</td><td>{r.purchaseNo}</td><td>{r.supplierName}</td><td>{r.productName}<small>{r.sku}</small></td><td>{r.batchNo}</td><td>{r.warehouseId||'—'}{#if r.exhibitionId}<small>{r.exhibitionName||r.exhibitionId}</small>{:else if r.warehouseId==='exhibition'}<small>Shared stock</small>{/if}</td><td>{r.quantity}</td><td>{r.saleableQty}</td><td>{r.damagedQty}{#if r.damagedQty>0}<small>Supplier resolution pending</small>{/if}</td></tr>{/each}{#if receipts.length===0}<tr><td colspan="10" class="empty-cell">No goods receipts recorded yet.</td></tr>{/if}{:else}<tr><td colspan="10">Receipt history not verified.</td></tr>{/if}</tbody></table></div></section>
 {/if}
 {/if}
 </div>

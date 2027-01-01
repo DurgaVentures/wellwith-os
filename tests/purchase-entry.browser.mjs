@@ -5,14 +5,15 @@ import {chromium} from 'playwright-core';
 const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5181,strictPort:true},plugins:[{name:'purchase-fixture',enforce:'pre',transform(source,id){
  if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Purchases from './modules/purchases/Purchases.svelte';import './styles/global.css';mount(Purchases,{target:document.getElementById('app')});`;
  if(id.endsWith('/Purchases.svelte'))return source
- .replace("import { observeComponentAuth } from '../../services/firebase/componentAuth';",`const observeComponentAuth=(_a:any,cb:()=>void)=>cb();`)
- .replace("import { collection, doc, getDoc, getDocs } from 'firebase/firestore';",`
+ .replace("import { observeComponentAuth } from '../../services/firebase/componentAuth';",`const observeComponentAuth=(a:any,cb:()=>void)=>{(window as any).__purchaseAuth=(uid:string|null)=>{a.currentUser=uid?{uid}:null;cb();};cb();};`)
+ .replace("import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';",`
  const collection=(_db:any,name:string)=>name,doc=(_db:any,name:string,id:string)=>({name,id});
+ const query=(name:string,...filters:any[])=>({name,filters}),where=(field:string,op:string,value:string)=>({field,op,value});
  const getDoc=async()=>({exists:()=>true,data:()=>({role:'owner',status:'active'})});
  const product={id:'p',name:'Synthetic bottle',sku:'FIX',purchaseCost:100,expiryTracking:true,status:'active'};
  const supplier={id:'s',name:'Synthetic supplier',status:'active'};
  const legacy={id:'old',purchaseNo:'LEGACY-PO',supplierInvoiceNo:'LEGACY',supplierId:'s',supplierName:'Synthetic supplier',status:'active',purchaseOrderId:'old-po',items:[{productId:'p',productName:'Synthetic bottle',quantity:3,unitCost:100,purchaseOrderLineIndex:0}]};
- const getDocs=async(name:string)=>{const done=JSON.parse(sessionStorage.getItem('fixture-posted')||'null');const rows:Record<string,any[]>={exhibitionEvents:[{id:'a',eventName:'Synthetic Expo',venue:'Hall A',city:'City A',status:'active',stockScopeVersion:1},{id:'b',eventName:'Synthetic Expo',venue:'Hall B',city:'City B',status:'active',stockScopeVersion:1},{id:'closed',eventName:'Closed',status:'closed',stockScopeVersion:1}],products:[product],suppliers:[supplier],purchaseInvoices:[legacy,...(done?[{...legacy,id:'new',purchaseOrderId:'',purchaseNo:'FIX-1',supplierInvoiceNo:'SYN-1',items:done.invoice.items.map((x:any)=>({...x,productName:'Synthetic bottle'})),totalAmount:1100,balanceDue:1100}]:[])],purchaseOrderLineProgress:[{id:'old-po_0',purchaseOrderId:'old-po',lineIndex:0,receivedQty:3}],purchaseReceiptProgress:done?[{id:'progress',purchaseInvoiceId:'new',lineIndex:0,receivedQty:done.receipt.lines[0].quantity}]:[]};return {docs:(rows[name]||[]).map(x=>({id:x.id,data:()=>x}))};};
+ const getDocs=async(request:any)=>{const name=typeof request==='string'?request:request.name;const filters=typeof request==='string'?[]:request.filters;((window as any).__purchaseReads??=[]).push({name,filters});const done=JSON.parse(sessionStorage.getItem('fixture-posted')||'null');const rows:Record<string,any[]>={exhibitionEvents:[{id:'a',eventName:'Synthetic Expo',venue:'Hall A',city:'City A',status:'active',stockScopeVersion:1},{id:'b',eventName:'Synthetic Expo',venue:'Hall B',city:'City B',status:'active',stockScopeVersion:1},{id:'closed',eventName:'Closed',status:'closed',stockScopeVersion:1}],products:[product],suppliers:[supplier],purchaseInvoices:[legacy,...(done?[{...legacy,id:'new',purchaseOrderId:'',purchaseNo:'FIX-1',supplierInvoiceNo:'SYN-1',items:done.invoice.items.map((x:any)=>({...x,productName:'Synthetic bottle'})),totalAmount:1100,balanceDue:1100}]:[])],purchaseOrderLineProgress:[{id:'old-po_0',purchaseOrderId:'old-po',lineIndex:0,receivedQty:3}],purchaseReceiptProgress:done?[{id:'progress',purchaseInvoiceId:'new',lineIndex:0,receivedQty:done.receipt.lines[0].quantity}]:[],purchaseInvoiceAudit:[{id:'a1',purchaseInvoiceId:'old',reason:'Old invoice exact correction',changedAt:'2027-01-01'},{id:'a2',purchaseInvoiceId:'new',reason:'New invoice exact correction',changedAt:'2027-01-02'},{id:'missing',reason:'Unlinked legacy audit'}],purchaseGoodsReceipts:Array.from({length:105},(_,i)=>({id:'receipt-'+i,receiptNo:'FIX-R-'+i,receivedDate:i>=103?'':'2027-01-'+String(1+i%28).padStart(2,'0')}))};if(name==='purchaseInvoiceAudit'&&(window as any).__holdPurchaseAudit){(window as any).__holdPurchaseAudit=false;await new Promise<void>(resolve=>(window as any).__releasePurchaseAudit=resolve);}const matching=(rows[name]||[]).filter(x=>filters.every((f:any)=>f.op==='=='&&x[f.field]===f.value));return {docs:matching.map(x=>({id:x.id,data:()=>x})),metadata:{fromCache:false,hasPendingWrites:false}};};
  `)
  .replace("import { auth, db, functions } from '../../services/firebase/client';",`const auth={currentUser:{uid:'fixture'}},db={},functions={};`)
  .replace("import { httpsCallable } from 'firebase/functions';",`
@@ -60,11 +61,31 @@ try{
  assert.equal(retry.length,2);assert.deepEqual(retry[1],retry[0]);
  assert.equal(await p.evaluate(()=>sessionStorage.getItem('wellwith-purchases-v1:fixture')),null);
  assert.equal(await p.locator('.manual-invoice-form').count(),0);
+ // Open register: omitted purely presentational collections. Exact audit query,
+ // missing-key legacy excluded identically to prior selectedInvoiceId filter.
+ assert.equal(await p.evaluate(()=>window.__purchaseReads.filter(x=>['purchaseInvoiceAudit','purchaseGoodsReceipts'].includes(x.name)).length),0);
+ const oldDetails=p.locator('tr').filter({hasText:'LEGACY-PO'}).getByRole('button',{name:'Details',exact:true});
+ const newDetails=p.locator('tr').filter({hasText:'FIX-1'}).getByRole('button',{name:'Details',exact:true});
+ await oldDetails.click();await p.getByText(/Old invoice exact correction/).waitFor();assert.equal(await p.getByText(/Unlinked legacy audit/).count(),0);assert.equal(await p.getByText(/New invoice exact correction/).count(),0);
+ assert.deepEqual(await p.evaluate(()=>window.__purchaseReads.find(x=>x.name==='purchaseInvoiceAudit').filters),[{field:'purchaseInvoiceId',op:'==',value:'old'}]);
+ await p.getByRole('button',{name:'Close details',exact:true}).click();
+ await p.evaluate(()=>window.__holdPurchaseAudit=true);await oldDetails.click();await p.getByText('Loading invoice change history…',{exact:true}).waitFor();await p.waitForFunction(()=>typeof window.__releasePurchaseAudit==='function');
+ await p.getByRole('button',{name:'Close details',exact:true}).click();await newDetails.click();await p.getByText(/New invoice exact correction/).waitFor();await p.evaluate(()=>window.__releasePurchaseAudit());assert.equal(await p.getByText(/Old invoice exact correction/).count(),0);
+ await p.getByRole('button',{name:'Close details',exact:true}).click();await p.getByRole('button',{name:'Receipts',exact:true}).click();
+ const receiptRows=p.locator('.receipts-table tbody tr');await receiptRows.first().waitFor();await p.waitForFunction(()=>document.querySelectorAll('.receipts-table tbody tr').length===100);
+ const expected=Array.from({length:105},(_,i)=>({label:'FIX-R-'+i,date:i>=103?'':'2027-01-'+String(1+i%28).padStart(2,'0')})).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,100).map(x=>x.label);
+ assert.deepEqual(await receiptRows.locator('td:first-child b').allTextContents(),expected);
+ const count=await p.evaluate(()=>window.__purchaseReads.filter(x=>x.name==='purchaseGoodsReceipts').length);assert.equal(count,1);
+ await p.getByRole('button',{name:/Bills/}).click();await p.getByRole('button',{name:'Receipts',exact:true}).click();assert.equal(await p.evaluate(()=>window.__purchaseReads.filter(x=>x.name==='purchaseGoodsReceipts').length),count);
+
  await p.getByRole('button',{name:/Pending stock/}).click();assert.equal(await p.getByRole('button',{name:'Receive remaining',exact:true}).count(),2);
  await p.getByRole('button',{name:'Receive remaining',exact:true}).first().click();
  await p.getByRole('button',{name:'Confirm remaining stock · 1 lines'}).waitFor();
  assert.equal(await p.evaluate(()=>JSON.parse(sessionStorage.getItem('fixture-calls')).length),2);
  console.log('Single manual bill, full payable/7 saleable/1 damaged/2 missing, exact retry after reload, legacy PO remaining-stock path retained; no external network.');
+ const revoked=await browser.newPage({viewport:{width:390,height:844}});revoked.setDefaultTimeout(20000);await revoked.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());await revoked.goto('http://127.0.0.1:5181/');
+ await revoked.evaluate(()=>window.__holdPurchaseAudit=true);await revoked.locator('tr').filter({hasText:'LEGACY-PO'}).getByRole('button',{name:'Details',exact:true}).click();await revoked.waitForFunction(()=>typeof window.__releasePurchaseAudit==='function');await revoked.evaluate(()=>window.__purchaseAuth(null));await revoked.evaluate(()=>window.__releasePurchaseAudit());await revoked.getByText(/Purchases access unavailable/).waitFor();assert.equal(await revoked.getByText(/Old invoice exact correction/).count(),0);await revoked.close();
+ console.log('Purchase display fixture: no startup receipt/audit queries, exact invoice filter, missing-key legacy excluded as before, old response discarded, exact top100 sort and same-scope reuse, late auth revocation blocked.');
 
  for(const width of [320,390,768,1280]){
   const page=await browser.newPage({viewport:{width,height:844}});page.setDefaultTimeout(20000);
