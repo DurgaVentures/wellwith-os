@@ -1,7 +1,18 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
+function unwrapReportsProfitReview(current){
+ if(current.reviewKind!=='reviewed_reports_profitability_reads_noop')return current;
+ assert.equal(current.before,'3de7a8c23c087052c70dbd12f3ece7aef91e8cee');assert.deepEqual(current.reviewedExports,[]);
+ const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-purchase-display-794.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+ assert.equal(sha,'57ec2c96def0f8ea902c023714531c69679459f8');assert.equal(current.blobs['scripts/functions-deploy-reviewed-purchase-display-794.json'],sha);
+ const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_purchase_display_reads_noop');assert.deepEqual(previous.reviewedExports,[]);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(!current.paths.includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ for(const [p,h] of Object.entries(previous.unchangedBlobs))if(p.startsWith('functions/')||['firebase.json','firestore.rules','firestore.indexes.json','storage.rules'].includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ return previous;
+}
 function unwrapPurchaseDisplayReview(current){
+ current=unwrapReportsProfitReview(current);
  if(current.reviewKind!=='reviewed_purchase_display_reads_noop')return current;
  assert.equal(current.before,'844e3d462a7cacd9f215b455ce0c6985d12c7271');assert.deepEqual(current.reviewedExports,[]);
  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-read-efficiency-793.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
