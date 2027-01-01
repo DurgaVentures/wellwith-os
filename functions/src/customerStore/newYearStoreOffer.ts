@@ -53,7 +53,7 @@ export async function manageNewYearOffer(db:Firestore,uid:string,input:Record<st
  const out={checkoutActive,hsnRevalidationReady,currentOfferDigest:current?.digest??null,hsnCode:String(p.get('hsnCode')??''),gstRate:Number(p.get('gstRate')??0),config:cfg.exists?cfg.data():null,quantityConfig:v2.exists?v2.data():null,productId:p.id,productName:String(p.get('name')??''),productRevision:rev(p),floorPaise:money(p.get('minimumOnlinePrice')),mrpPaise:money(p.get('mrp')),includeOneFreeNewYearGift:true,ready:productOkay(p),upgradeReady:!v2.exists&&validOfferDigest(prior)&&prior.schema===1&&prior.productId===p.id&&productOkay(p),priorOfferDigest:prior?.digest??null,maxQuantity:NEW_YEAR_MAX_QUANTITY,startsAtMs:NEW_YEAR_START,endsAtMs:NEW_YEAR_END,amountPaise:NEW_YEAR_AMOUNT};
  if(input.action==='newYearReview')return out;
  if(input.action==='newYearHsnReviewSave'){
-  if(input.confirmed!==true||!current||input.expectedOfferDigest!==current.digest||input.expectedProductRevision!==rev(p)||!newYearWindow(now))fail('Review exact offer and product revision.');
+  if(input.confirmed!==true||!current||input.expectedOfferDigest!==current.digest||input.expectedProductRevision!==rev(p)||!newYearWindow(now))return fail('Review exact offer and product revision.');
   if(checkoutActive&&taxReviewMatches(review.data(),current,p))return out;
   if(!hsnRevalidationReady)fail('Only the verified Pulp HSN correction can be revalidated. Existing order proofs remain unchanged.');
   const value={schema:1 as const,offerDigest:current.digest,productId:p.id,originalRevision:current.productRevision,productRevision:rev(p),hsnCode:REVIEWED_PULP_HSN,gstRate:5,approvedBy:uid,reviewedAtMs:now};
@@ -61,8 +61,8 @@ export async function manageNewYearOffer(db:Firestore,uid:string,input:Record<st
  }
  if(input.confirmed!==true||now>=NEW_YEAR_END||!productOkay(p)||input.expectedProductRevision!==rev(p))fail('Review exact product; ₹700 must meet the current floor.');
  const base={enabled:true as const,productId:p.id,productRevision:rev(p),approvedBy:uid,startsAtMs:NEW_YEAR_START,endsAtMs:NEW_YEAR_END,pricePaise:NEW_YEAR_AMOUNT,includeOneFreeNewYearGift:true as const};
- if(input.action==='newYearUpgradeSave'){if(v2.exists||!validOfferDigest(prior)||prior.schema!==1||prior.productId!==p.id||input.expectedPriorOfferDigest!==prior.digest)fail('Existing offer revision needs review.');const v={...base,schema:2 as const,quantityPolicy:'multi_v2' as const,maxQuantity:NEW_YEAR_MAX_QUANTITY as 50,priorOfferDigest:prior!.digest};const quantityConfig={...v,digest:offerDigest(v)};tx.create(v2.ref,quantityConfig);return {...out,quantityConfig,upgradeReady:false};}
- if(input.action!=='newYearSave'||cfg.exists||v2.exists)fail('Offer already configured. Preserve immutable promotion and prior redemptions.');const v={schema:1 as const,...base};const config={...v,digest:offerDigest(v)};tx.create(cfg.ref,config);return {...out,config};
+ if(input.action==='newYearUpgradeSave'){if(v2.exists||!validOfferDigest(prior)||prior.schema!==1||prior.productId!==p.id||input.expectedPriorOfferDigest!==prior.digest)fail('Existing offer revision needs review.');const v={...base,schema:2 as const,quantityPolicy:'multi_v2' as const,maxQuantity:NEW_YEAR_MAX_QUANTITY as 50,priorOfferDigest:prior!.digest};const quantityConfig={...v,digest:offerDigest(v)};tx.create(v2.ref,quantityConfig);return {...out,quantityConfig,upgradeReady:false,checkoutActive:newYearWindow(now)};}
+ if(input.action!=='newYearSave'||cfg.exists||v2.exists)fail('Offer already configured. Preserve immutable promotion and prior redemptions.');const v={schema:1 as const,...base};const config={...v,digest:offerDigest(v)};tx.create(cfg.ref,config);return {...out,config,checkoutActive:newYearWindow(now)};
  });
 }
 export async function readNewYearIdentity(db:Firestore,tx:Transaction,customerId:string){
