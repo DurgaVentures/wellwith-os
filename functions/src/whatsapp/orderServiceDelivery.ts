@@ -1,3 +1,4 @@
+import {readBusinessRoute,sameBusinessRoute} from './businessAutomationRoute.js';
 import {createHash} from 'node:crypto';
 import {readAutomationControl,automationEventAllowed,automationRevisionAllowed} from './conversationAutomationControl.js';
 import {FieldValue,getFirestore,type Firestore} from 'firebase-admin/firestore';
@@ -25,6 +26,7 @@ function currentGate(config:Row|undefined,gate:Row|undefined,scope:Scope,eventAt
 export async function dispatchFutureOrderService(db:Firestore,event:StageEvent,scope:Scope,provider:{read:()=>ReturnType<typeof readExactOrderServiceProvider>;post:(x:OrderServiceDelivery,guard:()=>Promise<boolean>)=>ReturnType<typeof postReviewedOrderServiceDelivery>},clock=Date.now){
  const n=orderStageTransition(event.orderId,event.before,event.after),start=clock();
  if(!n||scope.accountId!==WHATSAPP_BUSINESS_ACCOUNT_ID||! /^[1-9]\d{4,31}$/.test(scope.phoneNumberId)||!positive(event.eventAtMs)||event.eventAtMs>start||start-event.eventAtMs>300000)return {state:'held',reason:'no_current_transition'};
+ const route=await db.runTransaction(tx=>readBusinessRoute(db,tx,'order_service',scope,event.eventAtMs,n.stage));if(!route.allowed)return {state:'held',reason:'workflow_held'};
  const config=db.doc(configPath),activation=db.doc(activationPath),receipt=db.doc('whatsappOrderServiceOutbox/'+n.key);
  const conversationId=createHash('sha256').update(scope.phoneNumberId+':'+n.recipient).digest('hex');
  const automation=await db.runTransaction(tx=>readAutomationControl(db,tx,conversationId));if(!automationEventAllowed(automation,event.eventAtMs))return {state:'held',reason:'conversation_automation_paused'};
@@ -40,16 +42,18 @@ export async function dispatchFutureOrderService(db:Firestore,event:StageEvent,s
  const review=await db.runTransaction(async tx=>{
   const [cfg,gate,prior,owner]=await tx.getAll(config,activation,receipt,ownerRef);
   if(prior.exists||!activeOwner(owner.data())||gate.data()?.enabledBy!==ownerRef.id||!currentGate(cfg.data(),gate.data(),scope,event.eventAtMs)||gate.data()?.generation!==generation||cfg.data()?.version!==version||gate.data()?.contactMobile!==live.contactMobile)return null;
+  if(!sameBusinessRoute(route,await readBusinessRoute(db,tx,'order_service',scope,event.eventAtMs,n.stage)))return null;
   if(!automationRevisionAllowed(await readAutomationControl(db,tx,conversationId),automation.revision,event.eventAtMs))return null;
   const v=await reviewPrivateOrderStage(db,tx,event,{...scope,nowMs:clock()},{row,verifiedAtMs});
   if(!v.eligible)return null;
-  tx.create(receipt,{...v.record,state:'reserved',automationClaimRevision:automation.revision,activationGeneration:generation,eventAtMs:event.eventAtMs,providerCheckedAtMs:verifiedAtMs,createdAt:FieldValue.serverTimestamp()});return v;
+  tx.create(receipt,{...v.record,state:'reserved',...(route.mode==='visual'?{businessWorkflowGeneration:route.generation,businessWorkflowDigest:route.digest}:{}),automationClaimRevision:automation.revision,activationGeneration:generation,eventAtMs:event.eventAtMs,providerCheckedAtMs:verifiedAtMs,createdAt:FieldValue.serverTimestamp()});return v;
  });
  if(!review)return {state:'held',reason:'proof_or_reservation'};
  const record=review.record;
  const guard=()=>db.runTransaction(async tx=>{
   const [cfg,gate,prior,owner]=await tx.getAll(config,activation,receipt,ownerRef);
   const p=prior.data();if(!p||!activeOwner(owner.data())||gate.data()?.enabledBy!==ownerRef.id||p.state!=='reserved'||p.activationGeneration!==generation||p.configVersion!==version||p.parameterDigest!==record.parameterDigest||!currentGate(cfg.data(),gate.data(),scope,event.eventAtMs)||gate.data()?.generation!==generation||cfg.data()?.version!==version||gate.data()?.contactMobile!==live.contactMobile)return false;
+  if(!sameBusinessRoute(route,await readBusinessRoute(db,tx,'order_service',scope,event.eventAtMs,n.stage)))return false;
   if(!automationRevisionAllowed(await readAutomationControl(db,tx,conversationId),automation.revision,event.eventAtMs))return false;
   const v=await reviewPrivateOrderStage(db,tx,event,{...scope,nowMs:clock()},{row,verifiedAtMs});
   if(!v.eligible||v.record.parameterDigest!==record.parameterDigest||v.record.epoch!==record.epoch||v.record.enrollmentRevision!==record.enrollmentRevision||v.record.templateId!==record.templateId||v.record.componentDigest!==record.componentDigest)return false;

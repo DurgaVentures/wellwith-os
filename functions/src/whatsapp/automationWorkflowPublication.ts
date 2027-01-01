@@ -1,3 +1,4 @@
+import {BUSINESS_RUNTIME_CAPABILITY,businessKind,readBusinessPlan} from './businessAutomationGraph.js';
 /** Offline publication foundation. Configuration review only; never imported by inbound or provider workers.
  * No provider upload/send, activation, scheduling, or customer access. Publication is an immutable
  * review snapshot, not a runnable version. The future worker must enforce each limit again. */
@@ -33,8 +34,9 @@ const outbound=(n:WorkflowNode)=>boundary(n)||n.data.kind==='whatsapp.reply_text
 
 export function reviewVisualRuntime(input:unknown,capability:unknown=VISUAL_RUNTIME_CAPABILITY):{graph:WorkflowGraph|null;issues:string[];executionEnabled:false}{
  const graph=parseGraph(input);
- if(![VISUAL_RUNTIME_CAPABILITY,VISUAL_VIDEO_RUNTIME_CAPABILITY,VISUAL_ADDRESS_RUNTIME_CAPABILITY,VISUAL_CHECKOUT_RUNTIME_CAPABILITY,VISUAL_CRM_RUNTIME_CAPABILITY].includes(capability as string))return {graph:null,issues:['Unknown runtime capability.'],executionEnabled:false};
+ if(![VISUAL_RUNTIME_CAPABILITY,VISUAL_VIDEO_RUNTIME_CAPABILITY,VISUAL_ADDRESS_RUNTIME_CAPABILITY,VISUAL_CHECKOUT_RUNTIME_CAPABILITY,VISUAL_CRM_RUNTIME_CAPABILITY,BUSINESS_RUNTIME_CAPABILITY].includes(capability as string))return {graph:null,issues:['Unknown runtime capability.'],executionEnabled:false};
  if(!graph)return {graph:null,issues:['Invalid workflow graph.'],executionEnabled:false};
+ if(capability===BUSINESS_RUNTIME_CAPABILITY)return {graph,issues:[...validateGraph(graph),...(readBusinessPlan(graph)?[]:['Business workflow requires its exact event → protected delivery action → End path.'])],executionEnabled:false};
  if(capability===VISUAL_CRM_RUNTIME_CAPABILITY)return {graph,issues:readVisualCrmPlan(graph)?[]:['CRM runtime requires Incoming WhatsApp (any) → Assign lead (existing round-robin) → Call follow-up (60 minutes) → End.'],executionEnabled:false};
  // Authoring permits cycles only through a fresh interactive reply boundary.
  const issues=validateGraph(graph).map(x=>x.startsWith('Cycle without a fresh interactive reply: ')?x.replace('Cycle without a fresh interactive reply:', 'Automatic cycle at'):x);
@@ -105,13 +107,13 @@ export type VisualAddressPin={nodeId:string;binding:AddressFlowAsset};
 export type VisualRuntimeManifest={graph:WorkflowGraph;videoAssets:VisualVideoPin[];runtimeDigest:string;formAssets?:VisualAddressPin[];productPrice?:ProductPricePin};
 const addressNodes=(g:WorkflowGraph)=>g.nodes.filter(n=>n.data.kind===ADDRESS_FLOW_KIND).sort((a,b)=>a.id.localeCompare(b.id));
 const videoNodes=(g:WorkflowGraph)=>g.nodes.filter(n=>n.data.kind==='whatsapp.interactive'&&(n.data.config as any).header?.kind==='video').sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
-const capabilityFor=(g:WorkflowGraph)=>visualCheckoutConfigurationReviewAvailable()&&g.nodes.some(n=>n.data.kind===CHECKOUT_QUOTE_KIND)?VISUAL_CHECKOUT_RUNTIME_CAPABILITY:readVisualCrmPlan(g)?VISUAL_CRM_RUNTIME_CAPABILITY:visualAddressRuntimeAvailable()&&addressNodes(g).length?VISUAL_ADDRESS_RUNTIME_CAPABILITY:videoNodes(g).length?VISUAL_VIDEO_RUNTIME_CAPABILITY:VISUAL_RUNTIME_CAPABILITY;
+const capabilityFor=(g:WorkflowGraph)=>businessKind(g)?BUSINESS_RUNTIME_CAPABILITY:visualCheckoutConfigurationReviewAvailable()&&g.nodes.some(n=>n.data.kind===CHECKOUT_QUOTE_KIND)?VISUAL_CHECKOUT_RUNTIME_CAPABILITY:readVisualCrmPlan(g)?VISUAL_CRM_RUNTIME_CAPABILITY:visualAddressRuntimeAvailable()&&addressNodes(g).length?VISUAL_ADDRESS_RUNTIME_CAPABILITY:videoNodes(g).length?VISUAL_VIDEO_RUNTIME_CAPABILITY:VISUAL_RUNTIME_CAPABILITY;
 export function readVisualRuntimeManifest(input:unknown,capability:unknown,assets:unknown,scope:Scope,forms?:unknown,productPrice?:unknown):VisualRuntimeManifest|null{
  try{
   const review=reviewVisualRuntime(input,capability);
   if(!review.graph||review.issues.length||scope?.accountId!=='1024692244044681'||!/^[1-9]\d{0,31}$/.test(scope.phoneNumberId))return null;
   const graph=review.graph,graphDigest=hash(graph);
-  if(capability===VISUAL_RUNTIME_CAPABILITY||capability===VISUAL_CRM_RUNTIME_CAPABILITY)return assets===undefined&&forms===undefined&&productPrice===undefined?{graph,videoAssets:[],runtimeDigest:graphDigest}:null;
+  if(capability===VISUAL_RUNTIME_CAPABILITY||capability===VISUAL_CRM_RUNTIME_CAPABILITY||capability===BUSINESS_RUNTIME_CAPABILITY)return assets===undefined&&forms===undefined&&productPrice===undefined?{graph,videoAssets:[],runtimeDigest:graphDigest}:null;
   const nodes=videoNodes(graph);if(!Array.isArray(assets)||assets.length!==nodes.length)return null;
   const pins:VisualVideoPin[]=assets.map((pin,i)=>{
    const n=nodes[i];if(!pin||typeof pin!=='object'||Object.keys(pin).length!==2||pin.nodeId!==n.id||pin.binding?.id!==(n.data.config as any).header.mediaId||pin.binding?.scope?.accountId!==scope.accountId||pin.binding?.scope?.phoneNumberId!==scope.phoneNumberId)throw Error('Invalid asset manifest');
@@ -138,7 +140,7 @@ async function pinAddressNodes(scope:Scope,graph:WorkflowGraph,access:()=>string
 const held=(message:string)=>new HttpsError('failed-precondition',message);
 const denied=()=>new HttpsError('permission-denied','Verified owner required.');
 const invalid=()=>new HttpsError('invalid-argument','Invalid publication request.');
-type PublishRequest={workflowId:string;requestId:string;expectedRevision:number;expectedDigest:string;expectedPublicationVersion:number;expectedRuntimeDigest?:string;expectedCapability?:typeof VISUAL_CRM_RUNTIME_CAPABILITY|typeof VISUAL_ADDRESS_RUNTIME_CAPABILITY|typeof VISUAL_CHECKOUT_RUNTIME_CAPABILITY};
+type PublishRequest={workflowId:string;requestId:string;expectedRevision:number;expectedDigest:string;expectedPublicationVersion:number;expectedRuntimeDigest?:string;expectedCapability?:typeof BUSINESS_RUNTIME_CAPABILITY|typeof VISUAL_CRM_RUNTIME_CAPABILITY|typeof VISUAL_ADDRESS_RUNTIME_CAPABILITY|typeof VISUAL_CHECKOUT_RUNTIME_CAPABILITY};
 const isHash=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const rootOff=(r:DocumentSnapshot,scope:Scope,scopeKey:string)=>r.exists&&r.get('scopeKey')===scopeKey&&r.get('scope.accountId')===scope.accountId&&r.get('scope.phoneNumberId')===scope.phoneNumberId&&r.get('activationState')==='off'&&r.get('activeVersion')===null&&Number.isSafeInteger(r.get('activationEpoch'))&&r.get('activationEpoch')>=0&&r.get('activationEpoch')<1000000&&r.get('archived')!==true&&r.get('deletionLocked')!==true;
 const draftExact=(r:DocumentSnapshot,d:DocumentSnapshot,scopeKey:string,revision:number,digest:string)=>r.get('draftRevision')===revision&&r.get('draftDigest')===digest&&d.exists&&d.get('kind')==='draft_snapshot'&&d.get('scopeKey')===scopeKey&&d.get('revision')===revision&&d.get('publicationEnabled')===false&&d.get('executionEnabled')===false&&d.get('digest')===digest&&hash(d.get('graph'))===digest&&hash(r.get('draftGraph'))===digest;
@@ -153,8 +155,8 @@ function checkOwnerScope(uid:string,role:string,scope:Scope){
  * rechecked inside the committing transaction. No provider upload or execution. */
 export async function publishVisualWorkflowReview(db:Firestore,uid:string,role:string,scope:Scope,input:PublishRequest,reader?:VideoObjectReader,providerAccess?:()=>string){
  checkOwnerScope(uid,role,scope);
- const v2=input?.expectedRuntimeDigest!==undefined,crm=input?.expectedCapability===VISUAL_CRM_RUNTIME_CAPABILITY,checkout=input?.expectedCapability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY,address=input?.expectedCapability===VISUAL_ADDRESS_RUNTIME_CAPABILITY||checkout,capability=crm?VISUAL_CRM_RUNTIME_CAPABILITY:checkout?VISUAL_CHECKOUT_RUNTIME_CAPABILITY:address?VISUAL_ADDRESS_RUNTIME_CAPABILITY:v2?VISUAL_VIDEO_RUNTIME_CAPABILITY:VISUAL_RUNTIME_CAPABILITY;
- if(!input||checkout&&!visualCheckoutConfigurationReviewAvailable()||v2&&crm||address&&(!v2||!visualAddressRuntimeAvailable()||!providerAccess)||input.expectedCapability!==undefined&&!crm&&!address||Object.keys(input).length!==(address?7:v2||crm?6:5)||!uuid(input.workflowId)||!uuid(input.requestId)||
+ const v2=input?.expectedRuntimeDigest!==undefined,business=input?.expectedCapability===BUSINESS_RUNTIME_CAPABILITY,crm=input?.expectedCapability===VISUAL_CRM_RUNTIME_CAPABILITY,checkout=input?.expectedCapability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY,address=input?.expectedCapability===VISUAL_ADDRESS_RUNTIME_CAPABILITY||checkout,capability=business?BUSINESS_RUNTIME_CAPABILITY:crm?VISUAL_CRM_RUNTIME_CAPABILITY:checkout?VISUAL_CHECKOUT_RUNTIME_CAPABILITY:address?VISUAL_ADDRESS_RUNTIME_CAPABILITY:v2?VISUAL_VIDEO_RUNTIME_CAPABILITY:VISUAL_RUNTIME_CAPABILITY;
+ if(!input||checkout&&!visualCheckoutConfigurationReviewAvailable()||v2&&(crm||business)||address&&(!v2||!visualAddressRuntimeAvailable()||!providerAccess)||input.expectedCapability!==undefined&&!crm&&!business&&!address||Object.keys(input).length!==(address?7:v2||crm||business?6:5)||!uuid(input.workflowId)||!uuid(input.requestId)||
     !Number.isSafeInteger(input.expectedRevision)||input.expectedRevision<1||input.expectedRevision>999999||
     !isHash(input.expectedDigest)||v2&&!isHash(input.expectedRuntimeDigest)||!Number.isSafeInteger(input.expectedPublicationVersion)||
     input.expectedPublicationVersion<0||input.expectedPublicationVersion>=999999)throw invalid();

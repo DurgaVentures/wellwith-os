@@ -15,6 +15,7 @@
   // The new board is the primary page. Legacy management is separately routed from Configuration.
   let {legacyMode=false}:{legacyMode?:boolean}=$props();
   let managedLegacyOpen=$state(false);
+  let businessBindings=$state<('invoice'|'order_service')[]>([]);
   const triggers = [
     {value:'message_received',label:'Incoming message'},
     {value:'keyword',label:'Exact keyword'},
@@ -299,7 +300,7 @@
 <section class="wa-wf-workflows" aria-label="WhatsApp workflows">
   {#if !legacyMode&&!managedLegacyOpen}
     <h3 class="wa-wf-main-heading">Workflows</h3>
-    {#if studioAuthorizedUid&&studioAuthorizedUid===runtimeActorUid}{#key runtimeActorUid}<AutomationManagedWorkflows actorUid={runtimeActorUid} accessReady={studioAccessReady} crmCaptureEnabled={runtime?.enabled??null} onOpenLegacy={openManagedLegacy}/><AutomationWorkflowStudio actorUid={runtimeActorUid} accessReady={studioAccessReady} accessChecking={runtimeLoading} onRetryAccess={()=>void loadRuntime()}/>{/key}
+    {#if studioAuthorizedUid&&studioAuthorizedUid===runtimeActorUid}{#key runtimeActorUid}<AutomationManagedWorkflows actorUid={runtimeActorUid} accessReady={studioAccessReady} crmCaptureEnabled={runtime?.enabled??null} {businessBindings} onOpenLegacy={openManagedLegacy}/><AutomationWorkflowStudio actorUid={runtimeActorUid} accessReady={studioAccessReady} accessChecking={runtimeLoading} onBusinessBindings={v=>businessBindings=v} onRetryAccess={()=>void loadRuntime()}/>{/key}
     {:else if runtimeLoading}<p role="status">Verifying workflow access…</p>
     {:else if runtimeError}<p class="wa-wf-message wa-wf-error" role="alert">Workflow access could not be verified.</p><button class="wa-wf-secondary" onclick={()=>void loadRuntime()}>Retry access check</button>
     {:else}<p class="wa-wf-message" role="status">Owner or super administrator access required.</p>{/if}
