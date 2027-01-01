@@ -167,3 +167,6 @@ export {readCrmReporting,setCrmLeadDisposition} from './crm/crmReportingCallable
 export {projectCrmCallerActivity,projectCrmCallerSale} from './crm/crmCallerStatsProjection.js';
 
 export {managePartnersWorkspace} from './partners/managePartnersWorkspace.js';
+
+
+export {manageExhibitionStaff} from './exhibition/manageExhibitionStaff.js';
