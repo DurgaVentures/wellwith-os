@@ -8,7 +8,8 @@ import {createHash} from 'node:crypto';
 import type {Firestore,Transaction,DocumentSnapshot} from 'firebase-admin/firestore';
 import {HttpsError} from 'firebase-functions/v2/https';
 import {resolveCustomerMasterBroadcastAudience} from '../customerLists/manageCustomerLists.js';
-import {readCurrentNewYearOfferForBroadcast} from '../customerStore/newYearStoreOffer.js';
+import {readCurrentNewYearOfferForBroadcast,readCurrentNewYearOfferForSavedListBroadcast} from '../customerStore/newYearStoreOffer.js';
+import {resolveExactList,type ListBinding} from './reusableBroadcastReader.js';
 import {readPhysicalSuppression} from './exhibitionBroadcastPhysicalPaperReader.js';
 import {reusablePriorDeliveryAllowed} from './reusableBroadcastQueue.js';
 import {grantKey,reusableGrantValid,type Grant,type GrantReceipt,type ListIdentity} from './reusableBroadcastModel.js';
@@ -62,11 +63,19 @@ export async function verifyCustomerMasterContactProof(db:Firestore,tx:Transacti
  else if(p.kind==='signed_delivery')fresh=await deliveredProof(db,tx,r,line,p.campaignId,p.recipientId,p.attemptId);
  return !!fresh&&fresh.kind===p.kind&&fresh.digest===p.digest;
 }
-export async function readCustomerMasterOfferAudienceCore(db:Firestore,tx:Transaction,uid:string,claim:string,line:string,requestId:string,now=Date.now(),cohort:CustomerOfferCohort='verified'){
+export async function readCustomerMasterOfferAudienceCore(db:Firestore,tx:Transaction,uid:string,claim:string,line:string,requestId:string,now=Date.now(),cohort:CustomerOfferCohort='verified',savedList?:ListBinding){
  if(!owner((await tx.get(db.doc('users/'+uid))).data(),claim))throw new HttpsError('permission-denied','Active Owner required.');
  if(!id(requestId)||!/^\d{1,64}$/.test(line)||!validCohort(cohort))throw new HttpsError('invalid-argument','Exact customer audience required.');
- const a=await resolveCustomerMasterBroadcastAudience(db,tx,uid,claim),promo=await readCurrentNewYearOfferForBroadcast(db,tx,now);
- const summary={state:'customer_master_offer_review' as const,sourceCount:a.selectedCount,allCustomerSourceCount:a.allCustomerSourceCount,excludedB2B:a.excludedB2B,uniqueCurrentCustomers:a.identities.length,identityHeld:a.identityHeld,inactiveHeld:a.inactiveHeld,statusHeld:a.statusHeld,duplicateRows:a.duplicateRows,alreadyAttempted:0,suppressed:0,historyHeld:0,providerHeld:0,noVerifiedWhatsAppContact:0,otherCohortHeld:0,firstContactHistoryHeld:0,permissionHeld:0,cohort,eligible:0,verifiedWhatsAppContacts:0,offerReady:promo?.offer.schema===2,offerDigest:promo?.offer.schema===2?promo.offer.digest:null,sources:a.sources,sendEnabled:false as const,phonesExposed:false as const};
+ const master=await resolveCustomerMasterBroadcastAudience(db,tx,uid,claim);
+ // A saved-list campaign may only use the exact reviewed Jan 1 remaining
+ // customer list. This intersection excludes nonretail and historical rows.
+ const exact=savedList?await resolveExactList(db,tx,uid,claim,savedList):null;
+ if(exact&&(exact.filter.kind!=='customers'||exact.filter.excludeBroadcastDate!=='2027-01-01'))throw new HttpsError('failed-precondition','Select the exact current remaining-customer list.');
+ const selected=exact?new Map(exact.identities.filter(r=>!r.sourceHeld).map(r=>[r.customerId,r.mobile])):null;
+ const identities=selected?master.identities.filter(r=>selected.get(r.customerId)===r.mobile):master.identities;
+ const a=exact?{...master,identities,selectedCount:exact.selectedCount,allCustomerSourceCount:exact.selectedCount,excludedB2B:0,identityHeld:exact.identityHeld+exact.identities.length-identities.length,inactiveHeld:exact.inactiveHeld,statusHeld:0,duplicateRows:exact.duplicateRows,sources:['store','exhibition','online'].map(channel=>({channel,selected:identities.filter(r=>r.channel===channel).length})),digest:hash(['saved-list-new-year-customer-master-v1',master.digest,exact.digest,identities])}:master;
+ const promo=savedList?await readCurrentNewYearOfferForSavedListBroadcast(db,tx,now):await readCurrentNewYearOfferForBroadcast(db,tx,now);
+ const summary={state:'customer_master_offer_review' as const,sourceCount:a.selectedCount,allCustomerSourceCount:a.allCustomerSourceCount,excludedB2B:a.excludedB2B,uniqueCurrentCustomers:a.identities.length,identityHeld:a.identityHeld,inactiveHeld:a.inactiveHeld,statusHeld:a.statusHeld,duplicateRows:a.duplicateRows,alreadyAttempted:0,suppressed:0,historyHeld:0,providerHeld:0,noVerifiedWhatsAppContact:0,otherCohortHeld:0,firstContactHistoryHeld:0,permissionHeld:0,cohort,...(exact?{savedListDigest:exact.digest}:{}),eligible:0,verifiedWhatsAppContacts:0,offerReady:promo?.offer.schema===2,offerDigest:promo?.offer.schema===2?promo.offer.digest:null,sources:a.sources,sendEnabled:false as const,phonesExposed:false as const};
  const rows:{identity:typeof a.identities[number];proof:ContactProof;grantDigest:string;receiptId:string;suppressionDigest:string;recipientHash:string}[]=[];
  for(let i=0;i<a.identities.length;i+=20){
   const results=await Promise.all(a.identities.slice(i,i+20).map(async identity=>{

@@ -38,6 +38,12 @@ async function readCurrentNewYearOfferForCheckout(db:Firestore,tx:Transaction,no
  if(v2.exists)return validQuantityChain(prior,next,p)&&(validOffer(next,p)||taxReviewMatches(review.data(),next,p))?{offer:next,product:p}:null;
  return validOffer(prior,p)&&prior.schema===1?{offer:prior,product:p}:null;
 }
+/** Only a newly reviewed saved-list campaign can use the same owner-approved
+ * HSN restoration. Original offer version/digest and sample proofs stay exact.
+ * The legacy broadcast reader below intentionally remains unchanged. */
+export async function readCurrentNewYearOfferForSavedListBroadcast(db:Firestore,tx:Transaction,now=Date.now()){
+ return readCurrentNewYearOfferForCheckout(db,tx,now);
+}
 const maxFor=(o:Offer)=>o.schema===2?o.maxQuantity:1;
 export async function readCurrentNewYearOfferForBroadcast(db:Firestore,tx:Transaction,now=Date.now()){
  if(!newYearWindow(now))return null;const [v1,v2,products]=await Promise.all([tx.get(db.doc(NEW_YEAR_CONFIG)),tx.get(db.doc(NEW_YEAR_QUANTITY_CONFIG)),tx.get(db.collection('products').where('sku','==','pulp').limit(2))]);if(products.size!==1)return null;
