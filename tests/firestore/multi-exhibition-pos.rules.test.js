@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import {initializeTestEnvironment,assertFails,assertSucceeds} from '@firebase/rules-unit-testing';
 import {doc,setDoc,getDoc,runTransaction,serverTimestamp,Timestamp,writeBatch} from 'firebase/firestore';
 let env;const today=new Date(Date.now()+19800000).toISOString().slice(0,10);
-before(async()=>{env=await initializeTestEnvironment({projectId:'demo-multi-expo-pos-rules',firestore:{rules:fs.readFileSync('firestore.rules','utf8'),host:'127.0.0.1',port:8080}});});
+before(async()=>{env=await initializeTestEnvironment({projectId:'demo-multi-expo-pos-rules',firestore:{rules:fs.readFileSync(new URL('../../firestore.rules',import.meta.url),'utf8'),host:'127.0.0.1',port:8080}});});
 after(async()=>env?.cleanup());
 beforeEach(async()=>{await env.clearFirestore();await env.withSecurityRulesDisabled(async c=>{const db=c.firestore();
  await setDoc(doc(db,'businessSettings','warehouseLocations'),{channelIsolation:{version:1,status:'active'},locations:Object.fromEntries(['store','exhibition','online'].map(id=>[id,{id,type:id,status:'active'}]))});

@@ -273,7 +273,7 @@
         const event=eventOptions.find(e=>e.id===v.eventId);if(!event)throw Error('Your original exhibition is not currently assigned. Ask management to reconcile it.');
         const b=v.bill;
         const restored:CartLine[]=b.cart.map((l:any)=>{const product=products.find(p=>p.id===l.productId);if(!product)throw Error('An original bill product changed. Ask management to reconcile payment.');return {...l,product};});
-        resetBillChoices();activeExhibition=event;channel='exhibition';channelChosen=true;cart=restored;customerName=b.customerName;customerMobile=b.customerMobile;customerAlternateMobile=b.alternateMobile;selectedCustomerId=b.customerId;walkInSale=b.walkInSale;selectedSaleDate=v.requestedSaleDate;saleDateReason=b.saleDateReason;creditDueDate=b.creditDueDate;paymentMode=v.paymentMode;paymentConfirmed=v.paymentConfirmed;splitTenders=b.splitTenders;cardTerminalProvider=b.card.provider;cardTerminalTxnRef=b.card.transaction;cardTerminalRrn=b.card.rrn;cardTerminalApprovalCode=b.card.approval;cardTerminalLast4=b.card.last4;resumedExhibitionHeldId=v.heldBillId??'';checkoutOpen=true;exhibitionSelectionError='';notice='Original bill restored. Do not collect payment again; complete this same payment record.';
+        resetBillChoices();activeExhibition=event;channel='exhibition';channelChosen=true;cart=restored;customerName=b.customerName;customerMobile=b.customerMobile;customerAlternateMobile=b.alternateMobile;selectedCustomerId=b.customerId;walkInSale=b.walkInSale;selectedSaleDate=v.requestedSaleDate;saleDateReason=b.saleDateReason;creditDueDate=b.creditDueDate;paymentMode=v.paymentMode;paymentConfirmed=v.paymentConfirmed;splitTenders=b.splitTenders;cardTerminalProvider=b.card.provider;cardTerminalTxnRef=b.card.transaction;cardTerminalRrn=b.card.rrn;cardTerminalApprovalCode=b.card.approval;cardTerminalLast4=b.card.last4;resumedExhibitionHeldId=v.heldBillId??'';checkoutOpen=window.innerWidth>=768;mobileCartOpen=window.innerWidth<768;exhibitionSelectionError='';notice='Original bill restored. Do not collect payment again; complete this same payment record.';
   }
   async function recoverExhibitionAttempt(restore=false){
     if(!functions||!auth?.currentUser||expoRecovering||!hasScopedEvents)return;
@@ -2908,7 +2908,7 @@ authorized = true;
 {#if invoicePermissionRetry}<div class="pos-message warning"><strong>WhatsApp invoice permission needs confirmation.</strong> Billing is already recorded. <button type="button" disabled={invoicePermissionRetryBusy||connectivityState!=='online'} onclick={()=>void retryInvoicePermission()}>{invoicePermissionRetryBusy?'Checking…':'Retry permission only'}</button></div>{/if}
 {#if invoicePermissionNotice}<div class="pos-message success" role="status">{invoicePermissionNotice}</div>{/if}
 {#if error}<div class="pos-message error">{error}</div>{/if}
-{#if expoRecoveryError||expoPending()}<div class="pos-message warning"><strong>Exhibition payment recovery</strong><p>{expoRecoveryError||'Complete the original bill only. Do not collect payment again.'}</p><button class="secondary" onclick={()=>recoverExhibitionAttempt(true)} disabled={expoRecovering||saving}>Recover original bill</button></div>{/if}
+{#if (expoRecoveryError||expoPending())&&!mobileCartOpen&&!checkoutOpen}<div class="pos-message warning"><strong>Exhibition payment recovery</strong><p>{expoRecoveryError||'Complete the original bill only. Do not collect payment again.'}</p><button class="secondary" onclick={()=>recoverExhibitionAttempt(true)} disabled={expoRecovering||saving}>Recover original bill</button></div>{/if}
 {#if offlineQueueError}<div class="pos-message error">{offlineQueueError}</div>{/if}
 {#if pendingOfflineOrders.length > 0}<div class="pos-message offline-prepared-note"><strong>Offline order queue · {pendingOfflineOrders.length} waiting</strong>{#each pendingOfflineOrders as order (order.id)}<div>{order.channel.toUpperCase()} · {new Date(order.createdAt).toLocaleString('en-IN')} · {order.status === 'blocked' ? 'Needs review: ' + order.lastError : order.status === 'syncing' ? 'Syncing…' : 'Waiting to sync'}</div>{/each}</div>{/if}
 {#if notice}<div class="pos-message success">{notice}</div>{/if}
@@ -3428,6 +3428,7 @@ authorized = true;
         {/if}
         <p class="mobile-payment-hint">Confirming records the sale and deducts stock. No automatic payment verification is connected.</p>
         {#if error}<div class="pos-message error mobile-checkout-error" role="alert">{error}</div>{/if}
+        {#if expoRecoveryError||expoPending()}<div class="pos-message warning" role="status"><strong>Exhibition payment recovery</strong><p>{expoRecoveryError||'Complete the original invoice only. Do not collect payment again.'}</p><button type="button" class="secondary" onclick={()=>recoverExhibitionAttempt(true)} disabled={expoRecovering||saving}>Recover original bill</button></div>{/if}
       </div>
     </div>
     <div class="mobile-drawer-footer">
@@ -3445,7 +3446,7 @@ authorized = true;
       {#if priorCheckoutWarning()}<div class="previous-price-state previous-checkout-warning" role="alert">{priorCheckoutWarning()}</div>{/if}
       <button class="primary-button" onclick={completeSale}
         disabled={saving || loading || !authorized || !channelChosen || !paymentChosen || cart.length === 0 || (!paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))}>
-        {saving ? 'Saving sale…' : 'Confirm & complete sale'} <span>· {money(subtotal)}</span>
+        {saving ? 'Saving sale…' : expoPending()?'Retry original invoice':'Confirm & complete sale'} <span>· {money(subtotal)}</span>
       </button>
     </div>
   </section>
@@ -3534,6 +3535,7 @@ authorized = true;
         {/if}
       </div>
       {#if error}<div class="pos-message error checkout-error" role="alert">{error}</div>{/if}
+      {#if expoRecoveryError||expoPending()}<div class="pos-message warning" role="status"><strong>Exhibition payment recovery</strong><p>{expoRecoveryError||'Complete the original invoice only. Do not collect payment again.'}</p><button type="button" class="secondary" onclick={()=>recoverExhibitionAttempt(true)} disabled={expoRecovering||saving}>Recover original bill</button></div>{/if}
       {#if editingExistingInvoice && invoiceEditError}<div class="pos-message error checkout-error" role="alert">{invoiceEditError}</div>{/if}
       {@render invoiceConsentPanel()}
       <p class="checkout-safety-note">{editingExistingInvoice ? 'Saving applies the validated differences to the original sale, linked stock batches, customer record and append-only correction audit in one Firestore transaction.' : 'Confirming records the sale and deducts stock atomically. No payment gateway or automatic UPI verification is connected.'}</p>
@@ -3544,7 +3546,7 @@ authorized = true;
         <button type="button" class="checkout-cancel" onclick={closeCheckout} disabled={saving || invoiceEditSaving}>Back to bill</button>
         <button type="button" class="checkout-confirm" onclick={editingExistingInvoice ? saveExistingInvoiceEdit : completeSale}
           disabled={saving || invoiceEditSaving || (!editingExistingInvoice && (!channelChosen || !paymentChosen || (!paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))))}>
-          {editingExistingInvoice ? (invoiceEditSaving ? 'Saving correction…' : 'Save correction to original invoice') : (saving ? 'Saving sale…' : 'Confirm & complete sale')}
+          {editingExistingInvoice ? (invoiceEditSaving ? 'Saving correction…' : 'Save correction to original invoice') : (saving ? 'Saving sale…' : expoPending()?'Retry original invoice':'Confirm & complete sale')}
         </button>
       </div>
     </section>

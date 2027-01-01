@@ -85,7 +85,8 @@
     "tests/inventory-workspace.browser.mjs",
     "tests/pos-transaction-retry.browser.mjs",
     "tests/purchase-entry.browser.mjs",
-    "tests/reviewed-release-context.mjs"
+    "tests/reviewed-release-context.mjs",
+    "tests/staff-portal.browser.mjs"
   ],
   "unchangedBlobs": {
     ".github/workflows/automation-workflow-phase1-validation.yml": "d449f5279424927d7f9ff47e57a951d6327e0b5c",
@@ -353,7 +354,6 @@
     "tests/product-workspace.browser.mjs": "561a7214befbb8bb52d67ff13676510147215d1a",
     "tests/report-promotion-customer-workspaces.browser.mjs": "28cd7857916df815be4354f7f1697ca9dc123efb",
     "tests/staff-portal-navigation.browser.mjs": "56138c545df75adf330c0f1d7b7549bf39fa15e2",
-    "tests/staff-portal.browser.mjs": "bab89076bbae0b87d96b9ce175c4db672efc013f",
     "tests/visual-address-runtime-scope.test.mjs": "b62f2b400378e8435104afdf3405a1f14afe3a0c",
     "tests/visual-checkout-authoring-scope.test.mjs": "42f0e06d46003a817de2dd838d58e0d154a2a910",
     "tests/visual-crm-internal-scope.test.mjs": "a95a278203d7104d7d858624309feb80ab7241df",
@@ -431,7 +431,7 @@
     "functions/test/multiExhibitionPosAttempt.emulator.mjs": "b4f290a32e2316f1ff017ab043ed6f4c7c296352",
     "functions/test/multiExhibitionStaff.emulator.mjs": "91847148f79a370be7b92c522759636f078ac4fe",
     "functions/test/recordPurchaseGoodsReceipt.emulator.mjs": "ec2dece6ec38c22b081760b66076fd366598d66b",
-    "scripts/deploy-functions-serial.mjs": "14ecfba0984894c3626d5567f5bc14a9930cbc4b",
+    "scripts/deploy-functions-serial.mjs": "2025ad04a081580d643e2535410c07b14e1c47c1",
     "scripts/functions-deploy-reviewed-registration-notifications-789.json": "4150b69c893ac3d0487e7d16c11b176df165df5e",
     "src/modules/customers/ExhibitionDesk.svelte": "a48d9c928158fcaf3cc98e4c2c879ad84653909e",
     "src/modules/exhibition/ExhibitionPerformance.svelte": "042c886fd076f38390f45970ff7e57aa54f342fe",
@@ -439,9 +439,9 @@
     "src/modules/hr/ExhibitionAttendanceSite.svelte": "7559c405c7eb8bc43f1fb2471ddec535ec3e200c",
     "src/modules/hr/StaffAttendance.svelte": "1913e82c1555a696f905e38c23ad8067b437ac87",
     "src/modules/inventory/BulkWarehouseTransfer.svelte": "ce6614765b9e8b7d51fe570934e635db87bd12ef",
-    "src/modules/inventory/Inventory.svelte": "f0886fe40ebeba4938c8354e281e66d2da6d57db",
+    "src/modules/inventory/Inventory.svelte": "cedb925b0c0755e1f6bee57d9d5be5fcc3cf9804",
     "src/modules/pos/CashierShiftPanel.svelte": "4aaf0e1fc2aefd1477e4dd109eb1a664add6d8ff",
-    "src/modules/pos/PosHome.svelte": "cbb2c61e1ec56378035b35c7abee615db52a2ada",
+    "src/modules/pos/PosHome.svelte": "e74944fb6fca6b1bac627af5c995c81e1a37d867",
     "src/modules/pos/managerInterventionRecovery.ts": "f5a2fb296fd0f797f1ceaa9211b1a24dc42f853a",
     "src/modules/purchases/Purchases.svelte": "5794454424b82054515daea5ab24a70165f48e4a",
     "src/modules/returns/PurchaseReturns.svelte": "01f6212e4fa43bb18469e6a7d3ba607b8f3c0eec",
@@ -451,11 +451,12 @@
     "tests/exhibition-replacement-review.browser.mjs": "3790db59b5be89716f2c2dc24a9a01bc85081d17",
     "tests/exhibition-report-grouping.test.mjs": "44b07966efdbab53a97ec1fcf85b774eaa0337b9",
     "tests/exhibition-workspace.browser.mjs": "ca6ddd5f9335ad1b49d6a702ed2f74f5c35d6a35",
-    "tests/firestore/multi-exhibition-pos.rules.test.js": "ef8032886f8302d1e8cb5d8904256ba96016c780",
-    "tests/functions-deploy-serial.test.mjs": "18064ec64162e236f194bb9dbf517ceca23eeeb8",
-    "tests/inventory-workspace.browser.mjs": "9b6aa0ac66f3fa17ec504542fec6e55c81a2e583",
+    "tests/firestore/multi-exhibition-pos.rules.test.js": "123668a9cf58c2dba6277cae83dd5e483168e837",
+    "tests/functions-deploy-serial.test.mjs": "c47522738244665be73100600898ec0faaa8401a",
+    "tests/inventory-workspace.browser.mjs": "7973e1b416f93fc5adb2a7b366dd4dcde6f0fb4d",
     "tests/pos-transaction-retry.browser.mjs": "e527b102908d70d4747c58d6d5b92e9a4abda226",
     "tests/purchase-entry.browser.mjs": "711884b6e4666014b9bcdf40a98d64ca4fed12dd",
-    "tests/reviewed-release-context.mjs": "6114cee79755bd250c957f17155162d40873da9e"
+    "tests/reviewed-release-context.mjs": "6114cee79755bd250c957f17155162d40873da9e",
+    "tests/staff-portal.browser.mjs": "8c9d74ce63950b92ba18a6ab801b67fc7d9c17c8"
   }
 }
