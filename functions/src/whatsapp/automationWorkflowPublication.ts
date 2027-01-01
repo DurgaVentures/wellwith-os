@@ -36,7 +36,7 @@ export function reviewVisualRuntime(input:unknown,capability:unknown=VISUAL_RUNT
  const graph=parseGraph(input);
  if(![VISUAL_RUNTIME_CAPABILITY,VISUAL_VIDEO_RUNTIME_CAPABILITY,VISUAL_ADDRESS_RUNTIME_CAPABILITY,VISUAL_CHECKOUT_RUNTIME_CAPABILITY,VISUAL_CRM_RUNTIME_CAPABILITY,BUSINESS_RUNTIME_CAPABILITY].includes(capability as string))return {graph:null,issues:['Unknown runtime capability.'],executionEnabled:false};
  if(!graph)return {graph:null,issues:['Invalid workflow graph.'],executionEnabled:false};
- if(capability===BUSINESS_RUNTIME_CAPABILITY)return {graph,issues:[...validateGraph(graph),...(readBusinessPlan(graph)?[]:['Business workflow requires its exact event → protected delivery action → End path.'])],executionEnabled:false};
+ if(capability===BUSINESS_RUNTIME_CAPABILITY)return {graph,issues:[...validateGraph(graph),...(readBusinessPlan(graph)?[]:['Business workflow requires its exact protected event path or five distinct verified order-stage actions → End.'])],executionEnabled:false};
  if(capability===VISUAL_CRM_RUNTIME_CAPABILITY)return {graph,issues:readVisualCrmPlan(graph)?[]:['CRM runtime requires Incoming WhatsApp (any) → Assign lead (existing round-robin) → Call follow-up (60 minutes) → End.'],executionEnabled:false};
  // Authoring permits cycles only through a fresh interactive reply boundary.
  const issues=validateGraph(graph).map(x=>x.startsWith('Cycle without a fresh interactive reply: ')?x.replace('Cycle without a fresh interactive reply:', 'Automatic cycle at'):x);

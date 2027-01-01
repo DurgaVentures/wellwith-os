@@ -157,7 +157,7 @@ jobs:
 
       - name: Verify and record exact Business Canvas adapter release (no activation)
         id: business-canvas-release-marker
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.deploy-plan.outputs.mode == 'scoped' && steps.deploy-plan.outputs.review_kind == 'reviewed_business_canvas_automation_v1'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.deploy-plan.outputs.mode == 'scoped' && (steps.deploy-plan.outputs.review_kind == 'reviewed_business_canvas_automation_v1' || steps.deploy-plan.outputs.review_kind == 'reviewed_order_stage_canvas_v2')
         env:
           DEPLOY_MODE: ${{ steps.deploy-plan.outputs.mode }}
           REVIEWED_DEPLOY_KIND: ${{ steps.deploy-plan.outputs.review_kind }}

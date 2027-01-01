@@ -1,4 +1,6 @@
 <script lang="ts">
+ import {getContext} from 'svelte';
+ import AutomationStageTemplateSelector from './AutomationStageTemplateSelector.svelte';
  import WhatsAppInvoiceDeliveryConfig from './WhatsAppInvoiceDeliveryConfig.svelte';
  import OrderLifecycleReview from './OrderLifecycleReview.svelte';
  import AutomationCheckoutEditor from './AutomationCheckoutEditor.svelte';
@@ -8,10 +10,13 @@
  import AutomationInteractiveMessageEditor from './AutomationInteractiveMessageEditor.svelte';
  import {auth,functions} from '../../services/firebase/client';
  import {httpsCallable} from 'firebase/functions';
- import {BUSINESS_ACTIONS,BUSINESS_TRIGGERS} from '../../../functions/src/whatsapp/businessAutomationGraph';
+ import {BUSINESS_ACTIONS,BUSINESS_TRIGGERS,ORDER_STAGE_ACTION,ORDER_STAGE_TRIGGER,SERVICE_STAGE_LABELS,type ServiceStage} from '../../../functions/src/whatsapp/businessAutomationGraph';
  import {palette,defaultConfig,type WorkflowNode} from '../../../functions/src/whatsapp/automationWorkflowModel';
  let {node,actorUid,accessReady=true,workflowId='',draftRevision=0,draftDirty=true,onChange,onRemove}:{node:WorkflowNode;actorUid:string;accessReady?:boolean;workflowId?:string;draftRevision?:number;draftDirty?:boolean;onChange:(config:Record<string,unknown>)=>void;onRemove:()=>void}=$props();
  let c=$derived(node.data.config),kind=$derived(node.data.kind);
+ const stageDetails=getContext<(()=>{stage:ServiceStage;state:string;name?:string;body?:string;expectedName:string}[])|undefined>('wellwith-order-stage-details');
+ const refreshMapping=getContext<(()=>void)|undefined>('wellwith-order-template-refresh');
+ const selectedTemplate=$derived(stageDetails?.().find(row=>row.stage===c.stage));
  const choices:Record<string,string[]>={match:['any','keyword','exact'],origin:['meta_whatsapp','direct_whatsapp'],to:['accepted','dispatched','delivered'],state:['pending_2h','paid','failed'],timezone:['Asia/Kolkata'],policy:['existing_round_robin','staff'],stage:['new','contacted','follow_up','converted','lost'],recipient:['assignee','owner'],team:['sales','support','dispatch','telecaller','manager'],field:['conversation.windowOpen','lead.stage','lead.tags','order.totalPaise','reply.choice'],op:['eq','gte','lte']};
  const labels:Record<string,string>={body:'Message text',productId:'Product master ID (draft reference)',value:'Value',onceAt:'Scheduled timestamp (ISO)',staffUid:'Staff UID (draft reference)',tagId:'Tag ID (planned)',minutes:'Minutes',message:'Alert text'};
  let transportOpen=$state(false);
@@ -26,10 +31,16 @@
 <aside class="inspector" aria-label="Node inspector">
  <div class="title"><span>{node.type}</span><strong>{selection}</strong><small>Configuration only; not a live action.</small></div>
  {#if error}<p role="alert">{error}</p>{/if}
+ {#if kind===ORDER_STAGE_ACTION}
+   <strong>{selectedTemplate?.name??selectedTemplate?.expectedName??'Protected stage template'}</strong>
+   {#if selectedTemplate?.state==='saved_verified'}<label>Saved approved template body<textarea value={selectedTemplate.body??''} readonly rows="5"></textarea></label><small>Existing approved mapping; live delivery revalidates approval. Choose a compatible approved template below. Approved wording is not edited directly.</small>{:else}<small>Saved mapping proof unverified. Review the protected template mapping rather than entering arbitrary message text.</small>{/if}
+   <AutomationStageTemplateSelector stage={c.stage as ServiceStage} {actorUid} {accessReady} onChanged={()=>refreshMapping?.()}/>
+ {/if}
  {#if kind===BUSINESS_TRIGGERS.invoice}<small>Completed eligible sale or its recorded permission event. Choose sales channels; invoice integrity, permission and deduplication checks remain mandatory.</small>{:else if kind===BUSINESS_ACTIONS.invoice}<small>Verified original invoice PDF utility template and existing delivery worker. No second sender is created; template and PDF checks remain protected.</small>{:else if kind===BUSINESS_TRIGGERS.order_service}<small>Current verified paid order transition or exact tracking enrichment, never an old order replay.</small>{:else if kind===BUSINESS_ACTIONS.order_service}<small>Choose each status to send through its existing approved utility template. Order payment, enrollment, STOP and duplicate checks remain mandatory.</small>{/if}
  {#if kind==='whatsapp.interactive'}<AutomationInteractiveMessageEditor config={c} {actorUid} {accessReady} {onChange}/>{:else if kind===CHECKOUT_QUOTE_KIND||kind===CHECKOUT_CONFIRM_KIND}<AutomationCheckoutEditor {kind} config={c} {actorUid} {accessReady} {onChange}/>{:else if kind===ADDRESS_FLOW_KIND}<AutomationAddressFormEditor config={c} {onChange} {actorUid} {accessReady} {workflowId} {draftRevision} {draftDirty} nodeId={node.id}/>{:else}
  {#each Object.entries(c) as [key,value]}
-  {#if key==='header'}
+  {#if kind===ORDER_STAGE_ACTION&&key==='stage'}<small>Stage: {SERVICE_STAGE_LABELS[value as ServiceStage]} · fixed router branch</small>
+  {:else if key==='header'}
    {@const header=value as {kind:string;mediaId:string}}
    <label>Media header<select value={header.kind} onchange={e=>setHeader('kind',e.currentTarget.value)}><option value="none">None</option><option value="video">Video</option><option value="image">Image</option></select></label>
    {#if header.kind!=='none'}<button disabled={loading||!accessReady} onclick={()=>void load('media')}>Load saved media</button><label>Saved file<select value={header.mediaId} onchange={e=>setHeader('mediaId',e.currentTarget.value)}><option value="">Choose saved file</option>{#if header.mediaId&&!media.some(m=>m.id===header.mediaId)}<option value={header.mediaId}>Saved reference</option>{/if}{#each media.filter(m=>m.mimeType.startsWith(header.kind+'/')) as m}<option value={m.id}>{m.name}</option>{/each}</select></label>{/if}
@@ -51,7 +62,7 @@
   {:else}<label>{labels[key]??key}<input value={String(value??'')} maxlength="150" oninput={e=>set(key,e.currentTarget.value)}/></label>{/if}
  {/each}
  {/if}
- {#if kind===BUSINESS_ACTIONS.invoice||kind===BUSINESS_ACTIONS.order_service}<button disabled={!accessReady} onclick={()=>transportOpen=!transportOpen}>{transportOpen?'Close protected template settings':'Review protected delivery template settings'}</button>{#if transportOpen}{#if kind===BUSINESS_ACTIONS.invoice}<WhatsAppInvoiceDeliveryConfig call={invoiceCall}/>{:else}<OrderLifecycleReview {actorUid}/>{/if}{/if}{/if}
- <button onclick={()=>onChange(defaultConfig(kind))}>Reset node fields</button><button class="remove" onclick={onRemove}>Remove node from draft</button>
+ {#if kind===BUSINESS_ACTIONS.invoice||kind===BUSINESS_ACTIONS.order_service||kind===ORDER_STAGE_ACTION}<button disabled={!accessReady} onclick={()=>transportOpen=!transportOpen}>{transportOpen?'Close protected template settings':'Review protected delivery template settings'}</button>{#if transportOpen}{#if kind===BUSINESS_ACTIONS.invoice}<WhatsAppInvoiceDeliveryConfig call={invoiceCall}/>{:else}<OrderLifecycleReview {actorUid}/>{/if}{/if}{/if}
+ <button onclick={()=>onChange(kind===ORDER_STAGE_ACTION?{stage:c.stage,enabled:true}:defaultConfig(kind))}>Reset node fields</button><button class="remove" onclick={onRemove}>Remove node from draft</button>
 </aside>
 <style>.inspector{display:grid;gap:10px;align-content:start;padding:12px;min-width:0;color:#292524}.title{display:grid;gap:4px}.title span{font-size:10px;text-transform:uppercase;color:#c2410c;font-weight:700}.title small,small{font-size:11px;color:#78716c}.inspector label{display:grid;gap:4px;font-size:12px;font-weight:650}.inspector input:not([type=checkbox]),.inspector textarea,.inspector select,.inspector button{box-sizing:border-box;width:100%;min-width:0;min-height:40px;border:1px solid #fed7aa;border-radius:8px;padding:8px;background:#fff;color:#292524;font:inherit;font-size:12px}.inspector button{text-align:left;cursor:pointer;background:#fff7ed}.inspector .remove{color:#9a3412}.inspector p{font-size:12px;color:#9a3412}</style>

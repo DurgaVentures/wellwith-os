@@ -37,7 +37,7 @@ export async function dispatchFutureOrderService(db:Firestore,event:StageEvent,s
  const ownerRef=db.doc('users/'+g.data()!.enabledBy);if(!activeOwner((await ownerRef.get()).data()))return {state:'held',reason:'owner_inactive'};
  const generation=Number(g.data()!.generation),version=Number(c.data()!.version);
  let live:Awaited<ReturnType<typeof readExactOrderServiceProvider>>;try{live=await provider.read();}catch{return {state:'held',reason:'provider_unavailable'};}
- const verifiedAtMs=clock(),row=live.rows.find(r=>r.stage===n.stage);
+ const verifiedAtMs=clock(),mapping=c.data()?.stages?.[n.stage],row=(live.compatible??live.rows).find(r=>r.stage===n.stage&&r.state==='matched'&&r.templateId===mapping?.templateId&&r.name===mapping?.name&&r.language===mapping?.language&&r.componentDigest===mapping?.componentDigest);
  if(!row||row.state!=='matched'||verifiedAtMs<start||verifiedAtMs-start>30000||live.contactMobile!==g.data()?.contactMobile)return {state:'held',reason:'unverified_template'};
  const review=await db.runTransaction(async tx=>{
   const [cfg,gate,prior,owner]=await tx.getAll(config,activation,receipt,ownerRef);
