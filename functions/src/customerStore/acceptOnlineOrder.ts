@@ -187,7 +187,7 @@ async function acceptOnlineOrderCore(request:CallableRequest<any>,db:Firestore,a
         saleItems.push({
           productId, sku: String(product.sku ?? item.sku ?? ''), productName: String(product.name ?? item.name ?? ''),
           category: String(product.category ?? ''), subcategory: String(product.subcategory ?? ''),
-          hsn: String(cod?item.hsn??'':product.hsn??''), unit: String(product.unit ?? 'pcs'), quantity,
+          hsn: String(cod?item.hsn??'':product.hsnCode??product.hsn??''), unit: String(product.unit ?? 'pcs'), quantity,
           stockQuantity: quantity, saleUnit: 'pack', piecesPerPack: null,
           masterUnitPrice: unitPrice, unitPrice, isFree: false, lineType: 'sale', offerCode: String(item.offerCode ?? ''),
           lineTotal: gross, gstRate: rate, ...(promotion?{pricingBasis:'quantity_offer',quantityPromotion:promotion}:cod?{pricingBasis:'cod_mrp'}:newYear?{pricingBasis:'quantity_offer',offerKind:'new_year_2027'}:{}),
