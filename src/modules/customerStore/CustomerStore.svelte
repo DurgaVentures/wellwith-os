@@ -3,7 +3,8 @@
   import { onMount,tick } from 'svelte';
   import CheckoutOrderServiceChoice from './CheckoutOrderServiceChoice.svelte';
   import CustomerCommunicationPreferences from './CustomerCommunicationPreferences.svelte';
-  import {reconcileStorePushBinding,disableStorePush} from './customerPush';
+  import {reconcileStorePushBinding,disableStorePush,requestStorePushPermission,readStorePush,registerAllowedStorePush} from './customerPush';
+  import {STORE_COMMUNICATION_VERSION,type StoreCommunicationChoices} from '../../../functions/src/customerStore/communicationPreferenceWording';
   import { httpsCallable } from 'firebase/functions';
   import { auth, functions } from '../../services/firebase/client';
   import CustomerSupport from './CustomerSupport.svelte';
@@ -22,6 +23,61 @@
   let pin = $state('');
   let step = $state('mobile');
   let registrationName = $state('');
+  let registrationNotifications=$state(false),registrationChoiceSettled=$state(false),registrationOnboardingUid=$state('');
+  let registrationPermission:Promise<boolean>|undefined;
+  let registrationAttempt=0;
+  function resetRegistrationNotifications(){registrationNotifications=false;registrationChoiceSettled=false;registrationPermission=undefined;registrationAttempt++;}
+  function registrationNotificationChanged(event:Event){
+    registrationNotifications=(event.currentTarget as HTMLInputElement).checked;
+    if(!registrationNotifications||registrationPermission)return;
+    // The native Allow/Don't Allow prompt must start during this gesture.
+    const attempt=registrationAttempt;
+    registrationPermission=isIosDevice&&!isAppInstalled?Promise.resolve(false):requestStorePushPermission().catch(()=>false);
+    void registrationPermission.then(()=>{if(registrationAttempt===attempt)registrationChoiceSettled=true;});
+  }
+  type RegistrationChoice={version:number;revision:number;recorded:boolean;choices:StoreCommunicationChoices;whatsappVerification:string};
+  function registrationChoice(raw:unknown):RegistrationChoice{
+    const v=raw as RegistrationChoice;
+    if(v?.version!==STORE_COMMUNICATION_VERSION||!Number.isSafeInteger(v.revision)||v.revision<0||typeof v.recorded!=='boolean'||!v.choices||Object.keys(v.choices).sort().join(',')!=='appOffers,appOrder,whatsappOffers,whatsappService'||!Object.values(v.choices).every(x=>typeof x==='boolean')||v.whatsappVerification!=='separate_verification_required')throw Error('Communication choices not confirmed');
+    return v;
+  }
+  function deferRegistrationOnboarding(uid:string){
+    registrationOnboardingUid=uid;
+    // Same-account tab deferral only; never a consent or delivery record.
+    try{sessionStorage.setItem(`wellwith-store-communication-defer-v${STORE_COMMUNICATION_VERSION}:${uid}`,'1');}catch{}
+  }
+  async function saveRegistrationNotifications(uid:string,attempt:number,selected:boolean,permission?:Promise<boolean>){
+    const current=()=>!!uid&&auth?.currentUser?.uid===uid&&registrationAttempt===attempt;
+    if(!current()||!functions)return;
+    try{
+      const allowed=selected&&!!permission&&await permission;
+      if(!current())return;
+      const call=httpsCallable(functions,'manageCustomerStoreCommunicationPreferences',{timeout:10000});
+      let saved=registrationChoice((await call({action:'read'})).data);
+      if(!current())return;
+      if(!saved.recorded||allowed&&!saved.choices.appOrder){
+        // Initial skip records no opt-in. Existing marketing and service
+        // choices remain untouched; this tap enables only app order alerts.
+        const choices=allowed?{...saved.choices,appOrder:true}:saved.choices;
+        const revision=saved.revision;
+        saved=registrationChoice((await call({action:'save',version:STORE_COMMUNICATION_VERSION,expectedRevision:revision,choices})).data);
+        if(!current()||!saved.recorded||saved.revision<revision||Object.keys(choices).some(k=>saved.choices[k as keyof StoreCommunicationChoices]!==choices[k as keyof StoreCommunicationChoices]))return;
+        communicationRevision++;
+      }
+      if(!allowed||!saved.choices.appOrder||!current())return;
+      const existing=await readStorePush();if(!current()||existing.enabled)return;
+      await registerAllowedStorePush(false,uid);
+    }catch{/* Account creation remains successful even when optional device alerts cannot be confirmed. */}
+  }
+  async function finishFirstPin(customToken:string,attempt:number,selected:boolean,permission?:Promise<boolean>){
+    // Suppress the duplicate onboarding invitation before any auth listener
+    // can mount the customer home; tie the actual preference to the new UID.
+    await signInWithCustomToken(auth!,customToken);
+    const uid=auth?.currentUser?.uid??'';
+    if(uid&&registrationAttempt===attempt)deferRegistrationOnboarding(uid);
+    await loadStore();
+    if(uid&&registrationAttempt===attempt)void saveRegistrationNotifications(uid,attempt,selected,permission);
+  }
   let currentPin = $state('');
   let newPin = $state('');
   let customerName = $state('');
@@ -196,7 +252,7 @@
     if (!functions || !/^\d{10}$/.test(normalized)) { error='Enter a valid 10-digit mobile number.'; return; }
     busy=true;
     try { const result=await httpsCallable(functions,'checkCustomerStoreMobile')({mobile:normalized}); const data=result.data as {registered:boolean;pinConfigured:boolean};
-      step=!data.registered?'register':data.pinConfigured?'pin':'create';
+      resetRegistrationNotifications();step=!data.registered?'register':data.pinConfigured?'pin':'create';
       notice=!data.registered?'You are not registered with WELLWITH. Please create a new customer account.':data.pinConfigured?'Customer account found. Enter your PIN.':'Your customer record was found. Create your 4-digit PIN.';
     } catch(e) { error=e instanceof Error?e.message:'Unable to check this mobile number.'; } finally { busy=false; }
   }
@@ -206,16 +262,18 @@
     catch(e) { error=e instanceof Error?e.message:'Unable to sign in. Check your PIN.'; } finally { busy=false; }
   }
   async function createPin() {
-    error=''; notice=''; if(!functions || !/^\d{4}$/.test(pin)) { error='Choose a 4-digit PIN.'; return; } busy=true;
-    try { const result=await httpsCallable(functions,'createCustomerStorePin')({mobile,pin}); const data=result.data as {customToken:string}; await signInWithCustomToken(auth!,data.customToken); await loadStore(); }
+    error=''; notice=''; if(!registrationNotifications||!registrationChoiceSettled)return; if(!functions || !/^\d{4}$/.test(pin)) { error='Choose a 4-digit PIN.'; return; } busy=true;
+    const attempt=registrationAttempt,selected=registrationNotifications,permission=registrationPermission;
+    try { const result=await httpsCallable(functions,'createCustomerStorePin')({mobile,pin}); const data=result.data as {customToken:string}; await finishFirstPin(data.customToken,attempt,selected,permission); }
     catch(e) { error=e instanceof Error?e.message:'Unable to create your PIN.'; } finally { busy=false; }
   }
   async function registerCustomer() {
-    error=''; notice=''; if(!functions || !/^\d{4}$/.test(pin) || registrationName.trim().length<2) { error='Enter your name and choose a 4-digit PIN.'; return; } busy=true;
-    try { const result=await httpsCallable(functions,'registerCustomerStoreAccount')({mobile,pin,name:registrationName.trim()}); const data=result.data as {customToken:string}; await signInWithCustomToken(auth!,data.customToken); await loadStore(); }
+    error=''; notice=''; if(!registrationNotifications||!registrationChoiceSettled)return; if(!functions || !/^\d{4}$/.test(pin) || registrationName.trim().length<2) { error='Enter your name and choose a 4-digit PIN.'; return; } busy=true;
+    const attempt=registrationAttempt,selected=registrationNotifications,permission=registrationPermission;
+    try { const result=await httpsCallable(functions,'registerCustomerStoreAccount')({mobile,pin,name:registrationName.trim()}); const data=result.data as {customToken:string}; await finishFirstPin(data.customToken,attempt,selected,permission); }
     catch(e) { error=e instanceof Error?e.message:'Unable to create your account.'; } finally { busy=false; }
   }
-  function backToMobile() { step='mobile'; pin=''; error=''; notice=''; }
+  function backToMobile() { if(busy)return;resetRegistrationNotifications();step='mobile'; pin=''; error=''; notice=''; }
   async function loadStore() {
     if (!functions) return;
     resetNewYearSession(auth?.currentUser?.uid??'');
@@ -449,7 +507,7 @@
     catch(e) { error=e instanceof Error?e.message:'Unable to sign out. Please try again.'; return; }
     finally { busy=false; }
     products=[];history=[];onlineOrders=[];cart={};newYearOffer=null;newYearSelected=false;newYearChecked=false;newYearLoading=false;newYearAccountUid='';newYearSessionUid='';newYearPrompt=0;newYearDesired=1;newYearHint='';regularOfferExpanded=false;newYearRequest++;selectedCombo=null;recommendation=null;recommendationLoading=false;view='home';mustChangePin=false;
-    customerName=''; deliveryName=''; deliveryCallingMobile='';orderTrackingWhatsAppMobile='';sameWhatsAppMobile=true;deliveryContactUid=''; address=''; pinCode=''; city=''; stateName=''; editingDelivery=true; mobile=''; pin=''; step='mobile';
+    resetRegistrationNotifications();registrationOnboardingUid='';customerName=''; deliveryName=''; deliveryCallingMobile='';orderTrackingWhatsAppMobile='';sameWhatsAppMobile=true;deliveryContactUid=''; address=''; pinCode=''; city=''; stateName=''; editingDelivery=true; mobile=''; pin=''; step='mobile';
   }
 </script>
 
@@ -485,10 +543,12 @@
     <button class="primary" onclick={login} disabled={busy}>{busy?'Signing in…':'Sign in'}</button><button class="text-button" onclick={backToMobile}>Use a different mobile number</button>
    {:else if step==='create'}
     <p>Your WELLWITH customer record was found. Create your personal 4-digit PIN.</p><label>Mobile number<input value={mobile} disabled/></label><label>Create 4-digit PIN<input bind:value={pin} inputmode="numeric" maxlength="4" type="password" placeholder="Choose your PIN"/></label>
-    <button class="primary" onclick={createPin} disabled={busy}>{busy?'Creating…':'Create PIN & continue'}</button><button class="text-button" onclick={backToMobile}>Use a different mobile number</button>
+    <label class="registration-notification-choice"><input type="checkbox" checked={registrationNotifications} onchange={registrationNotificationChanged} disabled={busy}/><span>Choose notifications for order confirmations and delivery updates.<small>Allow or don’t allow on your device to continue.</small></span></label>{#if registrationNotifications&&isIosDevice&&!isAppInstalled}<small class="registration-notification-note">On iPhone, add WELLWITH to your Home Screen to receive app alerts.</small>{/if}
+    <button class="primary" onclick={createPin} disabled={busy||!registrationNotifications||!registrationChoiceSettled}>{busy?'Creating…':'Create PIN & continue'}</button><button class="text-button" onclick={backToMobile}>Use a different mobile number</button>
    {:else}
     <p>You are not registered with WELLWITH. Please create a new customer account.</p><label>Mobile number<input value={mobile} disabled/></label><label>Your name<input bind:value={registrationName} autocomplete="name" maxlength="100" placeholder="Enter your name"/></label><label>Create 4-digit PIN<input bind:value={pin} inputmode="numeric" maxlength="4" type="password" placeholder="Choose your PIN"/></label>
-    <button class="primary" onclick={registerCustomer} disabled={busy}>{busy?'Creating account…':'Create account & continue'}</button><button class="text-button" onclick={backToMobile}>Use a different mobile number</button>
+    <label class="registration-notification-choice"><input type="checkbox" checked={registrationNotifications} onchange={registrationNotificationChanged} disabled={busy}/><span>Choose notifications for order confirmations and delivery updates.<small>Allow or don’t allow on your device to continue.</small></span></label>{#if registrationNotifications&&isIosDevice&&!isAppInstalled}<small class="registration-notification-note">On iPhone, add WELLWITH to your Home Screen to receive app alerts.</small>{/if}
+    <button class="primary" onclick={registerCustomer} disabled={busy||!registrationNotifications||!registrationChoiceSettled}>{busy?'Creating account…':'Create account & continue'}</button><button class="text-button" onclick={backToMobile}>Use a different mobile number</button>
    {/if}<small>Your PIN is securely stored. No SMS OTP is required.</small><div class="login-help"><a href="tel:+918618486377">Need help or forgot your PIN? Contact support</a><small>We’ll help you recover access securely. Never share your PIN.</small></div>
    {#if !isAppInstalled && (canInstallApp || isIosDevice)}
     <div class="install-panel">
@@ -752,7 +812,7 @@
     </section>
   {/if}
   {/snippet}
-  {#if customerName&&!mustChangePin&&auth?.currentUser?.uid}{#key auth.currentUser.uid}<CustomerCommunicationPreferences uid={auth.currentUser.uid} refreshRevision={communicationRevision} profile={view==='account'} onboarding={view==='home'} onFeedback={()=>navigateStore('tickets')} offer={newYearReady&&newYearOffer?{productName:newYearOffer.productName,imageUrl:products.find(p=>p.id===newYearOffer?.productId)?.imageUrl??'',endsAtMs:newYearOffer.endsAtMs,quantity:newYearQty,maxQuantity:newYearCap,reserved:newYearOffer.reserved}:null} offerPending={newYearDay&&newYearLoading} autoOffer={view==='home'&&!busy&&!recommendation&&!newYearSelected&&cartQuantity===0} offerPrompt={newYearPrompt} onApplyOffer={selectNewYear} onOfferNotice={(message)=>{notice=message;}}>{@render signedInContent()}</CustomerCommunicationPreferences>{/key}{:else}{@render signedInContent()}{/if}
+  {#if customerName&&!mustChangePin&&auth?.currentUser?.uid}{#key auth.currentUser.uid}<CustomerCommunicationPreferences uid={auth.currentUser.uid} refreshRevision={communicationRevision} profile={view==='account'} onboarding={view==='home'&&step!=='create'&&step!=='register'&&registrationOnboardingUid!==auth.currentUser.uid} onFeedback={()=>navigateStore('tickets')} offer={newYearReady&&newYearOffer?{productName:newYearOffer.productName,imageUrl:products.find(p=>p.id===newYearOffer?.productId)?.imageUrl??'',endsAtMs:newYearOffer.endsAtMs,quantity:newYearQty,maxQuantity:newYearCap,reserved:newYearOffer.reserved}:null} offerPending={newYearDay&&newYearLoading} autoOffer={view==='home'&&!busy&&!recommendation&&!newYearSelected&&cartQuantity===0} offerPrompt={newYearPrompt} onApplyOffer={selectNewYear} onOfferNotice={(message)=>{notice=message;}}>{@render signedInContent()}</CustomerCommunicationPreferences>{/key}{:else}{@render signedInContent()}{/if}
  {/if}
  {#if customerName && !mustChangePin && cartQuantity>0 && ['home','shop','product','health'].includes(view)&&!(view==='product'&&newYearReady&&selectedProduct?.id===newYearOffer?.productId)}<button class="sticky-cart" onclick={()=>navigateStore('cart')}><span><b>{cartQuantity} {cartQuantity===1?'item':'items'}</b><small>View cart</small></span><strong>{fmt(total)}　→</strong></button>{/if}
  {#if customerName}<nav class="mobile-nav" aria-label="Mobile menu"><button class:active={view==='home'} onclick={()=>navigateStore('home')}>⌂<small>Home</small></button><button class:active={['shop','product','health'].includes(view)} onclick={()=>navigateStore('shop')}>▦<small>Shop</small></button><button class:active={view==='cart'} onclick={()=>navigateStore('cart')}>🛒<small>Cart {#if cartQuantity>0}<b>{cartQuantity}</b>{/if}</small></button><button class:active={view==='orders'} onclick={()=>navigateStore('orders')}>▤<small>Orders</small></button><button class:active={view==='account'} onclick={()=>navigateStore('account')}>◎<small>Account</small></button></nav>{/if}
@@ -1078,6 +1138,10 @@
 .login-card>p:not(.eyebrow){font-size:15px;line-height:1.55;margin-bottom:22px;color:#737d6e}
 .login-card label{font-size:12px;margin:14px 0 16px}
 .login-card input{min-height:52px;margin-top:8px;padding:14px 15px;border-radius:12px;font-size:15px}
+.login-card .registration-notification-choice{display:flex;align-items:center;gap:9px;min-height:44px;margin:4px 0 10px;line-height:1.35;cursor:pointer;font-size:13px}
+.login-card .registration-notification-choice input{width:20px;height:20px;min-height:20px;flex:0 0 20px;margin:0;padding:0;accent-color:#c2410c}
+.login-card .registration-notification-choice small{display:block;margin-top:2px;font-weight:400;font-size:11px}
+.login-card .registration-notification-note{display:block;margin:0 0 8px;line-height:1.35}
 .login-card .primary{min-height:52px;border-radius:12px;font-size:14px;letter-spacing:.1px}
 .login-card>small{margin-top:15px;font-size:11px;line-height:1.55;color:#858d80}
 .login-card .login-policy-links{display:none}
