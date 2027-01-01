@@ -4,9 +4,11 @@
  import { db } from '../../services/firebase/client';
  import CashierShiftPanel from '../pos/CashierShiftPanel.svelte';
  import CounterHandoverExceptions from '../hr/CounterHandoverExceptions.svelte';
- type HomeAction='menu'|'dashboard'|'whatsapp'|'whatsappInbox'|'pos'|'sales'|'customers'|'crm'|'inventory'|'products'|'customerLedger'|'reports'|'fulfilment'|'purchases'|'supplierLedger'|'hr'|'books'|'expenses'|'appOrders'|'settings';
- let {canViewSales=false,canViewCrm=false,canViewInventory=false,canViewCustomerLedger=false,canViewReports=false,canViewDispatch=false,canViewDispatchWorkspace=false,canViewPurchases=false,canViewHr=false,canViewInventoryAudit=false,canViewBooks=false,canViewWhatsApp=false,canViewPos=false,canViewCustomers=false,canViewProducts=false,canViewSupplierLedger=false,canViewExpenses=false,canViewAppOrders=false,canViewSettings=false,currentName='',roleLabel='',onNavigate,showLegacyDashboard=true}:{
-  canViewSales?:boolean;canViewCrm?:boolean;canViewInventory?:boolean;canViewCustomerLedger?:boolean;canViewReports?:boolean;canViewDispatch?:boolean;canViewDispatchWorkspace?:boolean;canViewPurchases?:boolean;canViewHr?:boolean;canViewInventoryAudit?:boolean;canViewBooks?:boolean;canViewWhatsApp?:boolean;canViewPos?:boolean;canViewCustomers?:boolean;canViewProducts?:boolean;canViewSupplierLedger?:boolean;canViewExpenses?:boolean;canViewAppOrders?:boolean;canViewSettings?:boolean;currentName?:string;roleLabel?:string;onNavigate?:(key:HomeAction)=>void;showLegacyDashboard?:boolean
+ import type {ModuleKey} from '../../permissions/rbac';
+ import type {dailyActionsFor,workspaceGroupsFor} from '../../app/workspaceNavigation';
+ type HomeAction='menu'|ModuleKey;
+ let {canViewSales=false,canViewCrm=false,canViewInventory=false,canViewCustomerLedger=false,canViewReports=false,canViewDispatch=false,canViewDispatchWorkspace=false,canViewPurchases=false,canViewHr=false,canViewInventoryAudit=false,canViewBooks=false,canViewWhatsApp=false,canViewPos=false,canViewCustomers=false,canViewProducts=false,canViewSupplierLedger=false,canViewExpenses=false,canViewAppOrders=false,canViewSettings=false,currentName='',roleLabel='',dailyActions=[],workspaceGroups=[],onNavigate,showLegacyDashboard=true}:{
+  canViewSales?:boolean;canViewCrm?:boolean;canViewInventory?:boolean;canViewCustomerLedger?:boolean;canViewReports?:boolean;canViewDispatch?:boolean;canViewDispatchWorkspace?:boolean;canViewPurchases?:boolean;canViewHr?:boolean;canViewInventoryAudit?:boolean;canViewBooks?:boolean;canViewWhatsApp?:boolean;canViewPos?:boolean;canViewCustomers?:boolean;canViewProducts?:boolean;canViewSupplierLedger?:boolean;canViewExpenses?:boolean;canViewAppOrders?:boolean;canViewSettings?:boolean;currentName?:string;roleLabel?:string;dailyActions?:ReturnType<typeof dailyActionsFor>;workspaceGroups?:ReturnType<typeof workspaceGroupsFor>;onNavigate?:(key:HomeAction)=>void;showLegacyDashboard?:boolean
  }=$props();
  type Card={label:string;value:string;note:string;action:HomeAction;icon:string;count?:number;partial?:boolean};
  type Quick={label:string;icon:string;action:HomeAction};
@@ -18,24 +20,8 @@
  let online=$state(typeof navigator!=='undefined'?navigator.onLine:true);
  let refreshing=$state(false),loadedAt=$state(''),cards=$state<Card[]>([]),generation=0;
  let date=$state(dateLabel());
- const quick=$derived.by(()=>{
-  const all:Quick[]=[];
-  if(canViewPos)all.push({label:'New sale',icon:'＋',action:'pos'});
-  if(canViewWhatsApp)all.push({label:'WhatsApp',icon:'◉',action:'whatsappInbox'});
-  if(canViewAppOrders||canViewDispatchWorkspace||canViewDispatch)all.push({label:'App Orders',icon:'▤',action:canViewAppOrders?'appOrders':'fulfilment'});
-  if(canViewInventory)all.push({label:'Stock',icon:'◇',action:'inventory'});
-  if(canViewSales)all.push({label:'Sales',icon:'▤',action:'sales'});
-  if(canViewCrm)all.push({label:'CRM',icon:'◎',action:'crm'});
-  if(canViewCustomers)all.push({label:'Customers',icon:'♙',action:'customers'});
-  if(canViewHr)all.push({label:'HR',icon:'◷',action:'hr'});
-  if(canViewBooks)all.push({label:'Accounts',icon:'₹',action:'books'});
-  return all.slice(0,4);
- });
- const groups=$derived.by(()=>[
-  {title:'Sales & customers',items:[{label:'Sales register',icon:'▤',action:'sales' as HomeAction,enabled:canViewSales},{label:'Customers',icon:'♙',action:'customers' as HomeAction,enabled:canViewCustomers},{label:'Customer ledger',icon:'₹',action:'customerLedger' as HomeAction,enabled:canViewCustomerLedger},{label:'CRM & leads',icon:'◎',action:'crm' as HomeAction,enabled:canViewCrm}]},
-  {title:'Inventory & supply',items:[{label:'Inventory',icon:'◇',action:'inventory' as HomeAction,enabled:canViewInventory},{label:'Product master',icon:'▦',action:'products' as HomeAction,enabled:canViewProducts},{label:'Purchases',icon:'▱',action:'purchases' as HomeAction,enabled:canViewPurchases},{label:'Supplier ledger',icon:'₹',action:'supplierLedger' as HomeAction,enabled:canViewSupplierLedger}]},
-  {title:'Operations & finance',items:[{label:'App Orders',icon:'▤',action:(canViewAppOrders?'appOrders':'fulfilment') as HomeAction,enabled:canViewAppOrders||canViewDispatchWorkspace||canViewDispatch},{label:'Reports',icon:'▥',action:'reports' as HomeAction,enabled:canViewReports},{label:'HR & attendance',icon:'◷',action:'hr' as HomeAction,enabled:canViewHr},{label:'Books',icon:'▣',action:'books' as HomeAction,enabled:canViewBooks},{label:'Expenses',icon:'↗',action:'expenses' as HomeAction,enabled:canViewExpenses},{label:'Settings',icon:'⚙',action:'settings' as HomeAction,enabled:canViewSettings}]}
- ].map(g=>({...g,items:g.items.filter(i=>i.enabled&&!quick.some(q=>q.action===i.action))})).filter(g=>g.items.length));
+ const quick=$derived(dailyActions.map(item=>({label:item.label,icon:item.icon,action:item.key})));
+ const groups=$derived(workspaceGroups.map(group=>({title:group.label,icon:group.icon,items:group.items.map(item=>({label:item.label,icon:group.icon,action:item.key}))})));
  const attention=$derived(cards.filter(c=>c.count!==undefined&&c.count>0&&['whatsappInbox','inventory','fulfilment','books'].includes(c.action)));
  function metricEligible(card:Card){return card.action==='sales'?canViewSales:card.action==='customerLedger'?canViewSales&&canViewCustomerLedger:card.action==='fulfilment'?canViewDispatch:card.action==='inventory'?canViewInventory&&canViewInventoryAudit:card.action==='whatsappInbox'?canViewWhatsApp:card.action==='books'?canViewBooks:false;}
  const visibleCards=$derived(cards.filter(metricEligible));
@@ -98,9 +84,12 @@
  </header>
  <div class="welcome-line"><div><p>COMMAND CENTRE</p><h1>{currentName?'Hello, '+currentName.split(' ')[0]:'Your workspace'}</h1></div><button class="refresh-button" disabled={refreshing} onclick={loadSummary} aria-label="Refresh dashboard">↻</button></div>
  {#if canViewPos}<CounterHandoverExceptions {roleLabel}/><section class="cashier-compact" aria-label="Cashier shift management"><CashierShiftPanel /></section>{/if}
+ <div class="command-section-head"><h2>Daily actions</h2><span>{quick.length} shortcuts</span></div>
  <section aria-label="Quick actions" class="action-strip">
-  {#each quick as action}<button class:featured={action.action==='pos'} onclick={()=>go(action.action)}><span aria-hidden="true">{action.icon}</span><b>{action.label}</b></button>{/each}
-  {#if quick.length<4}<button onclick={()=>go('menu')}><span aria-hidden="true">☷</span><b>All modules</b></button>{/if}
+  {#each quick as action,index}<button class:featured={index===0} onclick={()=>go(action.action)}><span aria-hidden="true">{action.icon}</span><b>{action.label}</b></button>{/each}
+ </section>
+ <section class="modules-section" aria-label="All modules"><div class="command-section-head"><h2>Workspaces</h2><button class="text-link" onclick={()=>go('menu')}>All modules ›</button></div>
+  <div class="workspace-grid">{#each groups as group}<details class="module-group"><summary><span class="workspace-card-title"><i aria-hidden="true">{group.icon}</i>{group.title}</span><span>{group.items.length} <i>⌄</i></span></summary><div class="module-links">{#each group.items as item}<button onclick={()=>go(item.action)}><span>{item.icon}</span>{item.label}<i>›</i></button>{/each}</div></details>{/each}</div>
  </section>
  {#if overview.length||refreshing}
  <section class="overview-section" aria-label="Today overview">
@@ -112,9 +101,6 @@
   <div class="command-section-head"><h2>Needs attention</h2><span>{attention.length?attention.length+' work areas':'Check work queues'}</span></div>
   <div class="attention-list">{#each visibleCards.filter(c=>attention.includes(c)||['whatsappInbox','books'].includes(c.action)) as item}<button onclick={()=>go(item.action)}><span class="attention-icon">{item.icon}</span><span class="attention-copy"><b>{item.label}</b><small>{item.note}</small></span><strong>{item.value}</strong><span class="chevron" aria-hidden="true">›</span></button>{/each}</div>
  </section>{/if}
- <section class="modules-section" aria-label="All modules"><div class="command-section-head"><h2>Workspaces</h2><button class="text-link" onclick={()=>go('menu')}>All modules ›</button></div>
-  {#each groups as group}<details class="module-group"><summary>{group.title}<span>{group.items.length} <i>⌄</i></span></summary><div class="module-links">{#each group.items as item}<button onclick={()=>go(item.action)}><span>{item.icon}</span>{item.label}<i>›</i></button>{/each}</div></details>{/each}
- </section>
  <p class="command-footnote">Network status reflects device connectivity. Dashboard figures are read-only, bounded summaries; open the relevant workspace for full records.</p>
 </div>
 <style>
@@ -153,4 +139,20 @@
  @media(max-width:1000px){.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.action-strip button{flex-direction:column;justify-content:center;gap:4px;text-align:center;padding:6px 4px;min-height:58px}.action-strip b{font-size:10px}}
  @media(max-width:760px){.command-centre{padding:4px 5px 20px}.command-header{padding-bottom:8px}.welcome-line{margin:10px 0 8px}.overview-section,.attention-section,.cashier-compact,.modules-section{margin-bottom:12px}.action-strip{gap:5px;margin-bottom:12px}.action-strip button span{width:28px;height:28px;flex-basis:28px;font-size:19px}.metric-card{padding:9px;min-height:78px}.metric-card small{font-size:9px}.command-section-head{margin-bottom:6px}.module-group summary{min-height:40px;padding:9px}}
 
+ .command-centre{color:#292524}
+ .command-brand strong,.welcome-line h1{color:#292524}
+ .brand-tile{background:#292524}.profile-tile{background:#fff7ed;color:#9a3412}
+ .welcome-line p,.text-link{color:#c2410c}
+ .action-strip{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .action-strip button{min-height:76px;border-color:#e7e5e4;color:#292524;background:white;flex-direction:column;align-items:flex-start;padding:10px 12px;gap:8px;text-align:left}
+ .action-strip button span{background:#fff7ed;color:#c2410c}.action-strip button.featured{background:#c2410c;color:white;border-color:#c2410c}.action-strip button.featured span{background:#ffffff29;color:white}
+ .action-strip b{font-size:13px}
+ .workspace-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;align-items:start}
+ .module-group{border-color:#e7e5e4;margin-bottom:0}
+ .module-group summary{min-height:57px;padding:10px;gap:5px}
+ .module-group summary .workspace-card-title{color:#292524;font-size:13px;font-weight:750;display:flex;align-items:center;gap:8px;min-width:0}
+ .workspace-card-title i{display:grid;place-items:center;flex:0 0 30px;min-height:30px;padding:0;border-radius:8px;background:#fff7ed;color:#c2410c;font-size:18px}
+ .module-links{grid-template-columns:1fr}.module-links button{background:#fff7ed;color:#292524}
+ .module-links button span,.module-links button i{color:#c2410c}
+ @media(max-width:650px){.action-strip,.workspace-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.action-strip button{min-height:72px;padding:9px;gap:6px}.action-strip b{font-size:12px}.module-group summary{padding:8px;min-height:52px}.module-group summary .workspace-card-title{font-size:12px;gap:5px}.workspace-card-title i{flex-basis:24px;min-height:28px;font-size:16px}}
 </style>

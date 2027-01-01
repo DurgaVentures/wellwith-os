@@ -30,7 +30,7 @@ for(const width of [320,390,768,1280])for(const role of ['super_admin','owner','
  await p.addInitScript(()=>{window.__reads=[];window.__calls=[];});
  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
  await p.goto('http://127.0.0.1:5207/?role='+role);
- await p.waitForFunction(()=>document.querySelector('.sidebar')?.textContent.includes('Dashboard'));
+ await p.waitForFunction(()=>document.querySelector('.sidebar')?.textContent.includes('Home'));
  const allowed=['super_admin','owner','manager','accounts'].includes(role);
  assert.equal(await p.locator('.sidebar').getByRole('button',{name:'Expenses',exact:true,includeHidden:true}).count(),Number(allowed));
  assert.equal(await p.locator('.sidebar').getByRole('button',{name:'Expense Master',exact:true,includeHidden:true}).count(),0);

@@ -10,7 +10,8 @@ assert.equal(canAccessModule('super_admin', 'partnersWorkspace'), true);
 for (const role of ['manager','cashier','telecaller','inventory_manager','accounts','dispatch','hr','marketing',null]) assert.equal(canAccessModule(role, 'partnersWorkspace'), false);
 const shell = await readFile(new URL('../src/app/AppShell.svelte', import.meta.url), 'utf8');
 assert.match(shell, /partnersWorkspace: \(\) => import\('..\/modules\/partners\/PartnersWorkspace.svelte'\)/);
-assert.match(shell, /item.key === 'partnersWorkspace'/, 'Workspace module is available through mobile navigation');
+const navigation = await readFile(new URL('../src/app/workspaceNavigation.ts', import.meta.url), 'utf8');
+assert.match(navigation, /key:'partnersWorkspace',label:'Partners',group:'Home & team'/, 'Workspace module is available through mobile navigation');
 const modules = `
 const now=Date.now(), members=[{uid:'admin',name:'Partner Two',role:'super_admin'},{uid:'owner',name:'Partner One',role:'owner'}];
 const entries={discussions:[{id:'a'.repeat(64),kind:'discussions',title:'Partner update',body:'Initial business discussion',authorUid:'owner',authorName:'Partner One',createdAtMs:now,updatedAtMs:now,updatedByName:'Partner One',version:1}],decisions:[],tasks:[]};
