@@ -1,56 +1,90 @@
 <script lang="ts">
- import {onMount} from 'svelte';
+ import {onDestroy} from 'svelte';
  import {httpsCallable} from 'firebase/functions';
  import {auth,functions} from '../../services/firebase/client';
  import {STORE_COMMUNICATION_VERSION,type StoreCommunicationChoices} from '../../../functions/src/customerStore/communicationPreferenceWording';
- import OrderServicePermission from './OrderServicePermission.svelte';
+ import {requestStorePushPermission,registerAllowedStorePush,readStorePush} from './customerPush';
  type Saved={version:number;revision:number;recorded:boolean;choices:StoreCommunicationChoices;whatsappVerification:string};
- let {uid,onSaved=()=>{}}:{uid:string;onSaved?:()=>void}=$props();
- let saved=$state<Saved|null>(null),busy=$state(false),loading=$state(true),error=$state('');
- let alive=true,seq=0;
- const current=(stamp:number)=>alive&&seq===stamp&&auth?.currentUser?.uid===uid;
+ let {uid,accepted=$bindable(false),onSaved=()=>{}}:{uid:string;accepted?:boolean;onSaved?:()=>void}=$props();
+ let busy=$state(false),preferenceNotice=$state(''),deviceNotice=$state(''),whatsappNotice=$state('');
+ let alive=true;
+ const sameAccount=()=>auth?.currentUser?.uid===uid;
  function reviewed(raw:unknown):Saved{
   const r=raw as Saved;
   if(r?.version!==STORE_COMMUNICATION_VERSION||!Number.isSafeInteger(r.revision)||r.revision<0||typeof r.recorded!=='boolean'||!r.choices||Object.keys(r.choices).sort().join(',')!=='appOffers,appOrder,whatsappOffers,whatsappService'||!Object.values(r.choices).every(v=>typeof v==='boolean')||r.whatsappVerification!=='separate_verification_required')throw Error('Communication choices not confirmed');
   return r;
  }
- async function load(){
-  if(!alive||!functions||auth?.currentUser?.uid!==uid||busy)return;
-  const stamp=++seq;loading=true;error='';
-  try{const r=reviewed((await httpsCallable(functions,'manageCustomerStoreCommunicationPreferences',{timeout:10000})({action:'read'})).data);if(current(stamp))saved=r;}
-  catch{if(current(stamp)){saved=null;error='Could not check your WhatsApp choice. You can still pay.';}}
-  finally{if(current(stamp))loading=false;}
+ function iosBrowserRequiresInstall(){
+  const ios=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+  const standalone=(navigator as Navigator&{standalone?:boolean}).standalone===true||window.matchMedia('(display-mode: standalone)').matches;
+  return ios&&!standalone;
  }
- async function change(event:Event){
-  const selected=(event.currentTarget as HTMLInputElement).checked,old=saved;if(!old||busy||loading||!functions||auth?.currentUser?.uid!==uid)return;
-  const stamp=++seq;busy=true;error='';
+ function change(event:Event){
+  const selected=(event.currentTarget as HTMLInputElement).checked;
+  accepted=selected;
+  if(!selected||busy||!sameAccount())return;
+  // Native permission MUST be requested directly inside the checkbox gesture,
+  // before awaiting account reads/writes. Safari iOS Web Push requires install.
+  const needsInstall=iosBrowserRequiresInstall();
+  const permission=needsInstall?Promise.resolve(false):requestStorePushPermission().catch(()=>false);
+  void saveChoice(permission,needsInstall);
+ }
+ async function saveChoice(permission:Promise<boolean>,needsInstall:boolean){
+  busy=true;preferenceNotice='';deviceNotice='';whatsappNotice='';
   try{
-   // Change only the explicit service preference. Never infer marketing, app
-   // push permission, a verified mobile, a grant, or a purchase from this checkbox.
-   const choices={...old.choices,whatsappService:selected};
-   const r=reviewed((await httpsCallable(functions,'manageCustomerStoreCommunicationPreferences',{timeout:10000})({action:'save',version:STORE_COMMUNICATION_VERSION,expectedRevision:old.revision,choices})).data);
-   if(!current(stamp))return;
+   if(!functions||!sameAccount())throw Error('Choice not confirmed');
+   const call=httpsCallable(functions,'manageCustomerStoreCommunicationPreferences',{timeout:10000});
+   const old=reviewed((await call({action:'read'})).data);
+   if(!sameAccount())return;
+   // A required order/terms acknowledgement is NOT a marketing opt-in.
+   // Preserve both existing offer preferences without adding a new offer grant.
+   const choices={...old.choices,appOrder:true,whatsappService:true};
+   const r=reviewed((await call({action:'save',version:STORE_COMMUNICATION_VERSION,expectedRevision:old.revision,choices})).data);
+   if(!sameAccount())return;
    if(!r.recorded||!Object.keys(choices).every(key=>r.choices[key as keyof StoreCommunicationChoices]===choices[key as keyof StoreCommunicationChoices])||r.revision<old.revision)throw Error('Choice not confirmed');
-   saved=r;onSaved();
-  }catch{if(current(stamp)){saved=null;error='Choice not confirmed. Refresh before trying again. You can still pay.';}}
-  finally{if(current(stamp))busy=false;}
+   onSaved();
+   // Registration is separate from browser permission, and only follows a
+   // confirmed service preference. Never register under another account.
+   const device=(async()=>{
+    try{
+     const allowed=await permission;
+     if(!sameAccount())return;
+     if(!allowed){if(alive)deviceNotice=needsInstall?'For iPhone app alerts, add WELLWITH to your Home Screen.':'Device notifications are not enabled. You can still pay.';return;}
+     const existing=await readStorePush();if(!sameAccount())return;
+     // Do not add marketing to a new device or overwrite an existing
+     // device's separately saved marketing state from the checkout tick.
+     const result=existing.enabled?existing:await registerAllowedStorePush(false,uid);
+     if(alive&&sameAccount())deviceNotice=result.enabled?'App alerts enabled on this device.':'Device alerts not confirmed. You can still pay.';
+    }catch{if(alive&&sameAccount())deviceNotice='Device alerts not confirmed. You can still pay.';}
+   })();
+   // Read the canonical signed grant; checkout never issues a challenge
+   // or fabricates a WhatsApp grant. Account retains the one-time action.
+   const whatsapp=(async()=>{
+    try{
+     if(!functions||!sameAccount())return;
+     const reply=(await httpsCallable(functions,'manageCustomerStoreOrderServiceEnrollment',{timeout:10000})({action:'status'})).data as {state?:string};
+     if(!alive||!sameAccount())return;
+     whatsappNotice=reply?.state==='granted'?'WhatsApp order updates verified.':reply?.state==='withdrawn_review_required'||reply?.state==='identity_review_required'?'WhatsApp verification needs review in Account.':'Confirm WhatsApp once in Account for future order messages.';
+    }catch{if(alive&&sameAccount())whatsappNotice='WhatsApp verification not confirmed; review in Account.';}
+   })();
+   await Promise.all([device,whatsapp]);
+  }catch{if(alive&&sameAccount())preferenceNotice='Order-update choices were not confirmed. You can still pay and review them in Account.';}
+  finally{if(alive)busy=false;}
  }
- onMount(()=>{void load();return()=>{alive=false;seq++;};});
+ onDestroy(()=>{alive=false;});
 </script>
-<section class="checkout-whatsapp" aria-label="WhatsApp order updates at checkout">
- {#if loading}<small role="status">Checking WhatsApp choice…</small>
- {:else if saved}
- <label class="service-choice"><input type="checkbox" checked={saved.choices.whatsappService} disabled={busy} onchange={change}/><span>Send me WELLWITH service updates on my registered WhatsApp.<small>Orders, invoices, delivery &amp; support · optional, no offers.</small></span></label>
- {#if saved.recorded&&saved.choices.whatsappService}<OrderServicePermission {uid} autoCheck={true} compact={true}/>{/if}
- {#if busy}<small role="status">Saving your choice…</small>{/if}
- {:else}<small role="alert">{error}</small><button type="button" disabled={busy} onclick={()=>void load()}>Refresh choice</button>{/if}
+<section class="checkout-whatsapp" aria-label="Checkout terms and order updates">
+ <label class="service-choice"><input type="checkbox" checked={accepted} required onchange={change}/><span>I accept the Terms and Privacy Policy and agree to order updates via WhatsApp and app notifications.<small>Orders, invoices, delivery &amp; support only; no offers.</small></span></label>
+ {#if accepted}
+  {#if preferenceNotice}<small role="status">{preferenceNotice}</small>{/if}
+  {#if deviceNotice||whatsappNotice}<small role="status">{[deviceNotice,whatsappNotice].filter(Boolean).join(' ')}</small>{/if}
+ {/if}
 </section>
 <style>
- .checkout-whatsapp{display:grid;gap:4px;min-width:0;color:#17342b;font-size:13px}
+ .checkout-whatsapp{display:grid;gap:2px;min-width:0;color:#17342b;font-size:13px}
  .checkout-whatsapp small{font-size:11px;line-height:1.3;color:#49675a;display:block}
  .service-choice{display:flex;align-items:center;gap:8px;min-height:44px;cursor:pointer;margin:0}
  .service-choice input{flex:0 0 auto;margin:0;width:19px;height:19px}
  .service-choice span{font-weight:600;min-width:0;line-height:1.25}
  .service-choice small{font-weight:400;margin-top:2px}
- .checkout-whatsapp button{min-height:44px;border:1px solid #dce7df;background:white;border-radius:8px;color:#175c43;font:inherit}
 </style>

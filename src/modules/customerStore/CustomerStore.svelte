@@ -131,7 +131,7 @@
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       const switched=!!user?.uid&&!!newYearSessionUid&&user.uid!==newYearSessionUid;
       resetNewYearSession(user?.uid??'');
-      if(switched){customerName='';products=[];history=[];onlineOrders=[];cart={};selectedCombo=null;view='home';}
+      if(switched){checkoutAccepted=false;customerName='';products=[];history=[];onlineOrders=[];cart={};selectedCombo=null;view='home';}
       await reconcileStorePushBinding(user?.uid??'');
       if (!user || customerName) return;
       busy = true;
@@ -379,10 +379,12 @@
       document.head.appendChild(script);
     });
   }
-  let communicationRevision=$state(0);
+  let communicationRevision=$state(0),checkoutAccepted=$state(false);
+  $effect(()=>{if(view!=='cart'||cartItems.length===0)checkoutAccepted=false;});
   async function placeOrder() {
     error='';notice='';
     if (!functions) return;
+    if(!checkoutAccepted){error='Accept the checkout terms and order-update choice first.';return;}
     if(newYearSelected&&!newYearReady){error='The New Year offer has expired or needs review. Choose normal pricing to continue at the regular price.';return;}
     if (cartItems.length===0) {error='Add at least one product to your cart.';return;}
     if (deliveryName.trim().length<2) {error='Enter the recipient name.';return;}
@@ -414,7 +416,7 @@
             const payment=verified.data as {verified:boolean;orderId:string;total:number};
             if (!payment.verified) throw new Error('Payment confirmation is pending. Please contact WELLWITH before trying again.');
             notice=`Payment received — ${fmt(payment.total)}. Your order is awaiting WELLWITH staff stock verification.`;
-            cart={};newYearSelected=false;newYearChecked=false;
+            checkoutAccepted=false;cart={};newYearSelected=false;newYearChecked=false;
             selectedCombo=null;
             await loadStore();
             view='orders';
@@ -707,11 +709,11 @@
         {#if selectedCombo}<p class="checkout-legal-note">Combo pricing applied: both selected products are charged at their Product Master minimum selling prices. Their previous-purchase prices are hidden while this combo remains active.</p>{/if}
         <div class="cart-total"><span>Subtotal · {cartQuantity} {cartQuantity===1?'item':'items'}</span><strong>{fmt(total)}</strong></div><div class="cart-line"><span>Delivery charge</span><b>{fmt(0)}</b></div><div class="cart-total payable"><span>Total payable</span><strong>{fmt(total)}</strong></div>
         </section>
-        {#if auth?.currentUser?.uid}{#key auth.currentUser.uid}<CheckoutOrderServiceChoice uid={auth.currentUser.uid} onSaved={()=>communicationRevision++}/>{/key}{/if}
+        {#if auth?.currentUser?.uid}{#key auth.currentUser.uid}<CheckoutOrderServiceChoice uid={auth.currentUser.uid} bind:accepted={checkoutAccepted} onSaved={()=>communicationRevision++}/>{/key}{/if}
         <div class="cart-secure-note"><span>✓</span><div><b>Secure checkout</b><small>Payments protected by Razorpay</small></div></div>
-        <p class="checkout-legal-note">By placing your order, you acknowledge the <a href="?store=1&amp;policy=terms">Terms &amp; Conditions</a>. Please review our <a href="?store=1&amp;policy=shipping">Shipping Policy</a> and <a href="?store=1&amp;policy=returns">Returns &amp; Refund Policy</a>. Our <a href="?store=1&amp;policy=privacy">Privacy Policy</a> explains how your information is handled.</p>
+        <p class="checkout-legal-note">Review: <a href="?store=1&amp;policy=terms">Terms &amp; Conditions</a> · <a href="?store=1&amp;policy=shipping">Shipping Policy</a> · <a href="?store=1&amp;policy=returns">Returns &amp; Refund Policy</a> · <a href="?store=1&amp;policy=privacy">Privacy Policy</a>.</p>
         <small class="cart-fulfilment-note">Payment is collected now. WELLWITH staff will verify stock and accept your order before fulfilment.</small>
-        <div class="checkout-action">{#if error}<p class="checkout-error" role="alert">{error}</p>{/if}<button class="cart-primary cart-pay-button" onclick={placeOrder} disabled={busy||cartItems.length===0}>{busy?'Preparing checkout…':'Pay '+fmt(total)} <span>→</span></button></div>
+        <div class="checkout-action">{#if error}<p class="checkout-error" role="alert">{error}</p>{/if}<button class="cart-primary cart-pay-button" onclick={placeOrder} disabled={busy||cartItems.length===0||!checkoutAccepted}>{busy?'Preparing checkout…':'Pay '+fmt(total)} <span>→</span></button></div>
       </aside></div>
     {/if}
     {:else if view==='tickets'}
