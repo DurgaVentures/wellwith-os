@@ -10,6 +10,7 @@
   import { httpsCallable } from 'firebase/functions';
   import { auth, db, functions } from '../../services/firebase/client';
   import DailyClosingDashboard from './DailyClosingDashboard.svelte';
+  import MonthlyAccountingClose from './MonthlyAccountingClose.svelte';
   import GodownCostReview from './GodownCostReview.svelte';
   import { reconcileGodownCosts } from './godownCostDiagnostic';
   import { currentDrawer, type ClosingData } from './dailyClosingView';
@@ -20,7 +21,7 @@
   type Journal = { id:string; entryNo:string; date:string; reference:string; description:string; source:string; lines:JournalLine[]; debitTotal:number; creditTotal:number; createdAt?:unknown; manual:boolean };
   type Raw = { id:string; data:Record<string, any> };
   type DraftLine = { accountCode:string; debit:string; credit:string; memo:string };
-  type Tab = 'godown'|'overview'|'reconcile'|'payments'|'daybook'|'outstanding'|'journal'|'cashbank'|'cashcontrol'|'shiftaudit'|'cashdaily'|'trial'|'pl'|'balance'|'accounts'|'ledger';
+  type Tab = 'monthlyclose'|'godown'|'overview'|'reconcile'|'payments'|'daybook'|'outstanding'|'journal'|'cashbank'|'cashcontrol'|'shiftaudit'|'cashdaily'|'trial'|'pl'|'balance'|'accounts'|'ledger';
   type ReconciliationIssue = { id:string; severity:'error'|'warning'|'info'; area:string; reference:string; detail:string };
   type PaymentIssue = { id:string; severity:'error'|'warning'|'info'; reference:string; customer:string; mode:string; detail:string; amount:number };
   type CashierShift = { id:string; cashierUid:string; cashierName:string; status:string; automaticCounterReview?:AutomaticCounterReview; closedBy?:string; openingCash:number; closingCash?:number; lastManagerEventId?:string; counterExpenseCorrectionVersion?:string; counterExpenseCorrectionIds?:string[]; counterExpenseCorrectionPaidPaise?:number; managerCorrectionReason?:string; managerCorrectionOldCash?:number; managerCorrectionNewCash?:number; managerCorrectionBy?:string; openedAt?:any; closedAt?:any; openedAtClient?:string; closedAtClient?:string; closingNote?:string; expectedCash?:number; cashIn?:number; cashOut?:number; variance?:number; unmatchedCashEntries?:number; reviewedAt?:any; reviewedBy?:string; closingReconciliation?:CounterClosingSummary & {observedCashPaise:number;observedUpiPaise:number;observedCardPaise:number;variances:{cashPaise:number;upiPaise:number;cardPaise:number}} };
@@ -736,7 +737,7 @@
 <div class="source-note"><b>Live subledger compilation</b><span>Operational transactions are mapped into balanced journal lines for reporting. Manual journals are stored in Firestore. No operational invoices or source transactions are modified.</span></div>
 <div class="metric-grid metrics"><div class="metric-card"><span>Revenue after returns</span><strong>{money(netRevenue)}</strong><small>GST excluded</small></div><div class="metric-card"><span>Operating expenses + COGS</span><strong>{money(cogs+operatingExpenses)}</strong><small>Based on loaded transaction records</small></div><div class="metric-card"><span>Net profit / (loss)</span><strong class:negative={netProfit<0}>{money(netProfit)}</strong><small>Current filtered period</small></div><div class="metric-card"><span>Trial balance</span><strong>{money(tbDebit)}</strong><small>Debit total · Credit {money(tbCredit)}</small></div></div>
 <div class="filters panel"><label>From<input type="date" bind:value={fromDate}/></label><label>To<input type="date" bind:value={toDate}/></label><input class="search" bind:value={search} placeholder="Search journal, invoice, reference or narration…"/><button class="text-button" onclick={clearFilters}>Clear filters</button><span class="record-count">{filteredEntries.length} entries</span></div>
-<div class="tabs">{#each [['overview','Overview'],['reconcile','Reconciliation'],...(canManageCashShifts?[['godown','Batch-cost review']]:[]),['payments','Payments'],['daybook','Day Book'],['outstanding','Outstanding'],['journal','Journal'],['cashbank','Cash & Bank'],['cashcontrol','Cash Control'],['shiftaudit','Shift Audit'],['cashdaily','Daily Cash Report'],['trial','Trial Balance'],['pl','Profit & Loss'],['balance','Balance Sheet'],['ledger','General Ledger'],['accounts','Chart of Accounts']] as item}<button class:active={tab===item[0]} onclick={()=>tab=item[0] as Tab}>{item[1]}</button>{/each}</div>
+<div class="tabs">{#each [['overview','Overview'],['monthlyclose','Monthly Close'],['reconcile','Reconciliation'],...(canManageCashShifts?[['godown','Batch-cost review']]:[]),['payments','Payments'],['daybook','Day Book'],['outstanding','Outstanding'],['journal','Journal'],['cashbank','Cash & Bank'],['cashcontrol','Cash Control'],['shiftaudit','Shift Audit'],['cashdaily','Daily Cash Report'],['trial','Trial Balance'],['pl','Profit & Loss'],['balance','Balance Sheet'],['ledger','General Ledger'],['accounts','Chart of Accounts']] as item}<button class:active={tab===item[0]} onclick={()=>tab=item[0] as Tab}>{item[1]}</button>{/each}</div>
 {#if tab==='overview'}
   <div class="metric-grid party-metrics">
     <button class="metric-card clickable-metric" onclick={()=>tab='outstanding'}><span>You'll Get · Customer receivables</span><strong>{money(customerReceivables)}</strong><small>Open customer invoice balances · as of selected date</small></button>
@@ -751,6 +752,8 @@
   {#if warnings.length}<section class="panel warning-panel"><h2>Source records needing review</h2><p class="hint">These records were not included because their generated journal lines did not balance.</p>{#each warnings.slice(0,10) as w}<div class="warning-line">{w}</div>{/each}</section>{/if}
 {:else if tab==='godown'&&canManageCashShifts}
   <GodownCostReview diagnostic={godownDiagnostic}/>
+{:else if tab==='monthlyclose'}
+  <MonthlyAccountingClose entries={allEntries}/>
 {:else if tab==='reconcile'}
   <section class="panel">
     <div class="panel-title"><div><h2>Transaction Reconciliation Centre</h2><p>Read-only cross-checks using the operational records already loaded by Books & Accounts.</p></div><button class="secondary" onclick={load} disabled={loading}>↻ Re-run checks</button></div>
