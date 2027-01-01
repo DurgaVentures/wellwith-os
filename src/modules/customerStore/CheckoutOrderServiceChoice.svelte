@@ -38,12 +38,19 @@
  onMount(()=>{void load();return()=>{alive=false;seq++;};});
 </script>
 <section class="checkout-whatsapp" aria-label="WhatsApp order updates at checkout">
- <strong>WhatsApp order updates <small>Optional</small></strong>
- {#if loading}<small role="status">Checking your saved choice…</small>
+ {#if loading}<small role="status">Checking WhatsApp choice…</small>
  {:else if saved}
- <label class="service-choice"><input type="checkbox" checked={saved.choices.whatsappService} disabled={busy} onchange={change}/><span>Send me WELLWITH service updates on my registered WhatsApp number.<small>Invoices, orders, delivery and support, not offers. Change this anytime.</small></span></label>
- {#if saved.recorded&&saved.choices.whatsappService}<OrderServicePermission {uid} autoCheck={true} compact={true}/>{:else}<small>You can pay without WhatsApp updates. Verify once before paying to receive them.</small>{/if}
+ <label class="service-choice"><input type="checkbox" checked={saved.choices.whatsappService} disabled={busy} onchange={change}/><span>Send me WELLWITH service updates on my registered WhatsApp.<small>Orders, invoices, delivery &amp; support · optional, no offers.</small></span></label>
+ {#if saved.recorded&&saved.choices.whatsappService}<OrderServicePermission {uid} autoCheck={true} compact={true}/>{/if}
  {#if busy}<small role="status">Saving your choice…</small>{/if}
  {:else}<small role="alert">{error}</small><button type="button" disabled={busy} onclick={()=>void load()}>Refresh choice</button>{/if}
 </section>
-<style>.checkout-whatsapp{display:grid;gap:6px;border:1px solid #dce7df;border-radius:9px;padding:9px;min-width:0;background:#f8fbf9;color:#17342b;font-size:13px}.checkout-whatsapp>strong{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}.checkout-whatsapp small{font-size:11px;line-height:1.35;color:#49675a;display:block}.service-choice{display:flex;align-items:flex-start;gap:8px;min-height:44px;cursor:pointer}.service-choice input{flex:0 0 auto;margin-top:3px;width:19px;height:19px}.service-choice span{font-weight:600;min-width:0}.service-choice small{font-weight:400;margin-top:3px}.checkout-whatsapp button{min-height:40px;border:1px solid #dce7df;background:white;border-radius:8px;color:#175c43;font:inherit}</style>
+<style>
+ .checkout-whatsapp{display:grid;gap:4px;min-width:0;color:#17342b;font-size:13px}
+ .checkout-whatsapp small{font-size:11px;line-height:1.3;color:#49675a;display:block}
+ .service-choice{display:flex;align-items:center;gap:8px;min-height:44px;cursor:pointer;margin:0}
+ .service-choice input{flex:0 0 auto;margin:0;width:19px;height:19px}
+ .service-choice span{font-weight:600;min-width:0;line-height:1.25}
+ .service-choice small{font-weight:400;margin-top:2px}
+ .checkout-whatsapp button{min-height:44px;border:1px solid #dce7df;background:white;border-radius:8px;color:#175c43;font:inherit}
+</style>

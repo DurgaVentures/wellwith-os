@@ -20,17 +20,18 @@
   }catch(e){if(current(stamp)){notice=String((e as {code?:string})?.code??'').includes('failed-precondition')?'Order-update verification is not available yet. You can continue shopping.':'Could not check verification. Try again later.';}}
   finally{if(current(stamp))busy=false;}
  }
- onMount(()=>{if(!autoCheck)return;void action('status');const returned=()=>{if(document.visibilityState==='visible'&&verification==='challenge'&&!busy)void action('status');};document.addEventListener('visibilitychange',returned);return()=>document.removeEventListener('visibilitychange',returned);});
+ onMount(()=>{if(!autoCheck)return;void action('status');const returned=()=>{if(document.visibilityState==='visible'&&url&&!busy)void action('status');};document.addEventListener('visibilitychange',returned);return()=>document.removeEventListener('visibilitychange',returned);});
  onDestroy(()=>{mounted=false;seq++;});
 </script>
 <section class="verified-order-service" class:compact aria-label="Verify WhatsApp order updates">
- {#if !compact}<strong>WhatsApp order updates</strong>{/if}{#if !compact||verification!=='granted'}<small>{compact?'Verify once before paying. No offers; reply STOP anytime.':'Optional · verify your registered number once. No marketing; reply STOP anytime.'}</small>{/if}
+ {#if !compact}<strong>WhatsApp order updates</strong><small>Optional · verify your registered number once. No marketing; reply STOP anytime.</small>{/if}
  {#if verification==='granted'}<small role="status">Verified permission</small>{:else}
  <div class="verify-controls"><button type="button" disabled={busy||verification==='held'} onclick={()=>void action('issue')}>{busy?'Checking…':verification==='challenge'?'Prepare a fresh code':'Verify WhatsApp number'}</button>{#if url}<a href={url} target="_blank" rel="noopener noreferrer" onclick={(e)=>{if(Date.now()>=expiry){e.preventDefault();url='';notice='Code expired. Prepare a fresh one.';}}}>Open WhatsApp</a>{/if}</div>
  {/if}
- {#if !compact||verification!=='granted'}<button type="button" disabled={busy} onclick={()=>void action('status')}>Check verification</button>{/if}
+ {#if !compact||(verification!=='granted'&&(url||verification==='held'||verification==='unknown'))}<button type="button" disabled={busy} onclick={()=>void action('status')}>Check verification</button>{/if}
  {#if notice&&(!compact||verification!=='granted')}<small role="status">{notice}</small>{/if}
+ {#if compact&&verification!=='granted'&&!url}<small>Verify once before paying. Optional; reply STOP anytime.</small>{/if}
 </section>
 <style>
- .verified-order-service.compact{padding:6px;background:white;border-radius:7px}.verified-order-service{display:grid;gap:7px;padding:10px;border:1px solid #dce7df;border-radius:12px;min-width:0}small{line-height:1.4}.verify-controls{display:flex;flex-wrap:wrap;gap:8px}.verified-order-service button,.verified-order-service a{border-radius:8px;min-height:44px;padding:8px 12px;border:1px solid #dce7df;background:white;color:#175c43;font:inherit;font-size:13px;font-weight:650;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;text-decoration:none}.verified-order-service a{background:#175c43;color:white}button:disabled{opacity:.55;cursor:wait}
+ .verified-order-service.compact{padding:0;border:0;gap:4px;background:transparent}.verified-order-service{display:grid;gap:7px;padding:10px;border:1px solid #dce7df;border-radius:12px;min-width:0}small{line-height:1.4}.verify-controls{display:flex;flex-wrap:wrap;gap:8px}.verified-order-service button,.verified-order-service a{border-radius:8px;min-height:44px;padding:8px 12px;border:1px solid #dce7df;background:white;color:#175c43;font:inherit;font-size:13px;font-weight:650;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;text-decoration:none}.verified-order-service a{background:#175c43;color:white}button:disabled{opacity:.55;cursor:wait}
 </style>
