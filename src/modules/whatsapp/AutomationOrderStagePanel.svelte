@@ -6,7 +6,8 @@
  import AutomationStageTemplateSelector from './AutomationStageTemplateSelector.svelte';
  import OrderLifecycleReview from './OrderLifecycleReview.svelte';
  type Stage=typeof lifecycleStages[number]['stage'];
- type OrderCanvasStageRow={stage:Stage;label:string;expectedName:string;state:'saved_verified'|'not_configured'|'review_required';name?:string;language?:'en';category?:'UTILITY';body?:string;verifiedAtMs?:number};
+ type NoticeRow={stage:Stage;name:string;state:'matched'|'not_found'|'review_required'|'catalogue_incomplete';providerStatus?:string;body:string};
+ type OrderCanvasStageRow={notice?:NoticeRow;stage:Stage;label:string;expectedName:string;state:'saved_verified'|'not_configured'|'review_required';name?:string;language?:'en';category?:'UTILITY';body?:string;verifiedAtMs?:number};
  type Details={version:number;automationEnabled:boolean;rows:OrderCanvasStageRow[]};
  let {actorUid,accessReady,editable,flags,layoutVersion,refreshKey=0,onToggle,onNames=()=>{},onDetails=()=>{}}:{actorUid:string;accessReady:boolean;editable:boolean;flags:Record<string,unknown>;layoutVersion:1|2;refreshKey?:number;onNames?:(names:Partial<Record<Stage,string>>)=>void;onDetails?:(rows:OrderCanvasStageRow[])=>void;onToggle:(stage:Stage,enabled:boolean)=>void}=$props();
  let details=$state<Details|null>(null),loading=$state(false),error=$state(''),mappingOpen=$state(false),expanded=$state<Stage|null>(null),generation=0;
@@ -15,7 +16,9 @@
   return lifecycleStages.every(s=>d.rows.filter(row=>row?.stage===s.stage).length===1)&&d.rows.every(row=>['saved_verified','not_configured','review_required'].includes(row.state)&&typeof row.expectedName==='string'&&/^[a-z0-9_]{1,128}$/.test(row.expectedName)&&(row.state!=='saved_verified'||typeof row.name==='string'&&/^[a-z0-9_]{1,128}$/.test(row.name)&&row.language==='en'&&row.category==='UTILITY'&&typeof row.body==='string'&&row.body.length>0&&row.body.length<=1024&&Number.isSafeInteger(row.verifiedAtMs)));
  };
  async function refresh(){const f=functions;const uid=actorUid;if(!accessReady||!f||auth?.currentUser?.uid!==uid)return;const stamp=++generation;loading=true;details=null;onNames({});onDetails([]);error='';
-  try {const r=await httpsCallable(f,'manageWhatsAppOrderServiceMapping',{timeout:45000})({action:'canvasDetails'});if(stamp!==generation||!accessReady||auth?.currentUser?.uid!==uid)return;if(!valid(r.data))throw Error();details=r.data;onDetails(r.data.rows);onNames(Object.fromEntries(r.data.rows.filter(row=>row.state==='saved_verified').map(row=>[row.stage,row.name!] )));}
+  try {const r=await httpsCallable(f,'manageWhatsAppOrderServiceMapping',{timeout:45000})({action:'canvasDetails'});if(stamp!==generation||!accessReady||auth?.currentUser?.uid!==uid)return;if(!valid(r.data))throw Error();details=r.data;onDetails(r.data.rows);onNames(Object.fromEntries(r.data.rows.filter(row=>row.state==='saved_verified').map(row=>[row.stage,row.name!] )));
+   // A separate live catalogue read never changes saved detailed mappings.
+   try{const result=await httpsCallable(f,'manageWhatsAppOrderServiceMapping',{timeout:45000})({action:'canvasNoticeDetails'});if(stamp!==generation||!accessReady||auth?.currentUser?.uid!==uid)return;const notices=(result.data as {rows?:NoticeRow[]})?.rows;if(Array.isArray(notices)&&notices.length===5&&lifecycleStages.every(s=>notices.filter(n=>n.stage===s.stage).length===1)&&notices.every(n=>/^[a-z0-9_]{1,128}$/.test(n.name)&&['matched','not_found','review_required','catalogue_incomplete'].includes(n.state)&&typeof n.body==='string'&&n.body.length<=1024)){details={...r.data,rows:r.data.rows.map(row=>({...row,notice:notices.find(n=>n.stage===row.stage)}))};onDetails(details.rows);}}catch{/* Unavailable notice proof is shown as unverified, never ready. */}}
   catch{if(stamp===generation){details=null;error='Saved template proof unavailable. No template or delivery setting changed.';}}
   finally{if(stamp===generation)loading=false;}
  }
@@ -35,6 +38,9 @@
     {#if expanded===stage.stage}<pre>{row.body}</pre><small>Saved approved Utility / English proof · {format(row.verifiedAtMs!)}</small>{/if}
    {:else if row}<small>{row.expectedName}</small><small role="status">{row.state==='not_configured'?'Not mapped':'Mapping requires review'}</small>
    {:else}<small>Template not verified</small>{/if}
+   <small>Declared contact: {row?.notice?.name??'Notice approval not checked'}</small>
+   <small role="status">{row?.notice?.state==='matched'?'Approved static notice':row?.notice?.providerStatus==='PENDING'?'Meta approval pending': 'Notice unavailable until approved'}</small>
+   {#if expanded===stage.stage&&row?.notice}<pre>{row.notice.body}</pre><small>No private order details; sign-in required.</small>{/if}
    {#if expanded===stage.stage}<AutomationStageTemplateSelector stage={stage.stage} {actorUid} {accessReady} onChanged={()=>void refresh()}/>{:else if row?.state!=='saved_verified'}<button onclick={()=>expanded=stage.stage}>Choose template</button>{/if}
   </article>
  {/each}

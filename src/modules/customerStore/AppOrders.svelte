@@ -7,7 +7,7 @@
 
   type Item = { productId:string; sku:string; name:string; hsn?:string; gstRate?:number; quantity:number; unitPrice:number; lineTotal:number };
   type AppOrder = {
-    id:string; customerId:string; customerName:string; customerMobile:string; items:Item[];
+    id:string; customerId:string; customerName:string; customerMobile:string; deliveryCallingMobile?:string; orderTrackingWhatsAppMobile?:string; orderContactState?:'declared'|'review_required'; items:Item[];
     total:number; deliveryAddress:string; deliveryName?:string; status:string; paymentStatus:string; paymentMethod?:string;
     invoiceNo?:string; saleId?:string; courier?:string; trackingNumber?:string; createdAt:string; staffNote:string; orderType:string; codCollectionState?:'awaiting_collection'|'verified_receipt'|'collection_review'|'reversal_review'; codCollectible?:number; codReceived?:number; codReceiptNo?:string; procurementStatus?:string; procurementShortfalls?:{productId:string;productName:string;sku:string;orderedQuantity:number;allocatedQuantity:number;pendingQuantity:number}[];
   };
@@ -40,7 +40,7 @@
   const filtered = $derived(orders.filter(o => {
     const stageMatch = activeStage==='all' || (activeStage==='new' ? ['paid_pending_stock_check','cod_pending_stock_check','contact_customer'].includes(o.status) : activeStage==='prebookings' ? o.procurementStatus==='pending' : activeStage==='returned'?['returned','rto'].includes(o.status):o.status===activeStage);
     const q=search.trim().toLowerCase();
-    const text=[o.id,o.customerName,o.customerMobile,o.deliveryAddress,...o.items.map(i=>i.name+' '+i.sku)].join(' ').toLowerCase();
+    const text=[o.id,o.customerName,o.customerMobile,o.deliveryCallingMobile,o.orderTrackingWhatsAppMobile,o.deliveryAddress,...o.items.map(i=>i.name+' '+i.sku)].join(' ').toLowerCase();
     return stageMatch && (!q || text.includes(q));
   }));
   const money=(v:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(v||0);
@@ -164,7 +164,7 @@
     <button class="back-order" onclick={()=>void backToOrders()} disabled={saving}>{@render icon('back')} Back to orders</button>
     {#if !selected}<div class="empty">Select an app order to view details.</div>
     {:else}
-      <div class="detail-head"><div><p class="eyebrow">ORDER DETAILS</p><h2>{selected.customerName||'Customer order'}</h2><p class="muted">{selected.customerMobile} · {date(selected.createdAt)}</p></div><span class="status">{labels[selected.status]??selected.status}</span></div>
+      <div class="detail-head"><div><p class="eyebrow">ORDER DETAILS</p><h2>{selected.customerName||'Customer order'}</h2><p class="muted">{selected.customerMobile} · {date(selected.createdAt)}</p>{#if selected.orderContactState==='declared'}<p class="muted">Calling: {selected.deliveryCallingMobile}<br/>WhatsApp tracking: {selected.orderTrackingWhatsAppMobile||'Not requested'}</p>{:else if selected.orderContactState==='review_required'}<p class="muted">Order contacts need review.</p>{/if}</div><span class="status">{labels[selected.status]??selected.status}</span></div>
       {#if isCod(selected)}<div class="payment"><strong><span>{selected.codCollectionState==='verified_receipt'?'COD receipt verified':codHeld(selected)?'COD · Finance review required':'Collect on delivery'}</span>{money(selected.codCollectionState==='verified_receipt'?selected.codReceived??0:selected.codCollectible??selected.total)}</strong><small>{selected.codCollectionState==='verified_receipt'?'Existing receipt '+(selected.codReceiptNo??''):'No advance or online payment. Delivery does not mark this paid.'}</small>{#if selected.codCollectionState==='reversal_review'}<small>RTO / reversal requires linked invoice review. No automatic refund or invoice cancellation.</small>{:else if selected.saleId&&selected.codCollectionState!=='verified_receipt'}<small>Finance: record actual received money against this ONL invoice in Customer Ledger with its unique collection reference, then refresh.</small>{/if}</div>{:else}<div class="payment"><strong><span>Payment captured</span>{money(selected.total)}</strong><small>Razorpay · {selected.paymentStatus}{selected.paymentMethod?' · '+selected.paymentMethod:''}</small></div>{/if}
       <h3>Items</h3>
       {#each selected.items as item}

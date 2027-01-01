@@ -8,6 +8,7 @@ import {handleWhatsAppPaymentLinkEvent,linkCaptureSecrets} from '../whatsapp/pay
 import {handleOwnerVerificationEvent} from '../whatsapp/paymentLinkOwnerLiveVerification.js';
 import {handleVisualCheckoutPaymentEvent,isVisualCheckoutPaymentEvent} from '../whatsapp/visualCheckoutCaptureRoute.js';
 import {reserveNewYearOrder,settleNewYearGateway,verifyNewYearCapture,captureNewYearLocks,NEW_YEAR_END,newYearWindow,manageNewYearOffer,newYearOfferSummary} from './newYearStoreOffer.js';
+import {declaredOrderContact,type OrderContactSnapshot} from './orderContactSnapshot.js';
 import {capturedPaymentAction,canRecordFailedPayment} from './orderStatusRegressionGuard.js';
 
 const REGION = 'asia-south1';
@@ -58,6 +59,8 @@ export const createCustomerCheckoutOrder = onCall(
     }
     const customerId = await requireCustomer(request);
     if(request.data?.action==='newYearSummary')return {newYearOffer:await newYearOfferSummary(getFirestore(),customerId)};
+    if(request.data?.action==='orderContactCapabilities'){if(Object.keys(request.data).join(',')!=='action')throw new HttpsError('invalid-argument','Review checkout contact capability.');return {orderContactSchema:1};}
+    let orderContact:OrderContactSnapshot|null;try{orderContact=declaredOrderContact(request.data?.orderContact,customerId,String(request.auth?.uid??''));}catch{throw new HttpsError('invalid-argument','Enter a valid calling mobile, optional WhatsApp number, and accept checkout terms.');}
     const input = request.data?.items;
     const addressLine = typeof request.data?.addressLine === 'string' ? request.data.addressLine.trim() : '';
     const city = typeof request.data?.city === 'string' ? request.data.city.trim() : '';
@@ -71,7 +74,7 @@ export const createCustomerCheckoutOrder = onCall(
 
     if(request.data?.offerId==='new_year_2027'){
       if(request.data?.comboSelection||request.data?.paymentMode==='cod')throw new HttpsError('invalid-argument','New Year offer is online payment only.');
-      const db=getFirestore(),r=await reserveNewYearOrder(db,customerId,{items:input,expectedAmountPaise:request.data?.expectedAmountPaise,addressLine,city,state,pincode,deliveryName});
+      const db=getFirestore(),r=await reserveNewYearOrder(db,customerId,{items:input,expectedAmountPaise:request.data?.expectedAmountPaise,addressLine,city,state,pincode,deliveryName,orderContact});
       let gatewayOrderId=r.existingGatewayOrderId;
       if(!newYearWindow(Date.now()))throw new HttpsError('failed-precondition','New Year offer expired.');
       if(!gatewayOrderId){const gateway=await api('orders','POST',{amount:r.amountPaise,currency:'INR',receipt:r.orderId,notes:{internalOrderId:r.orderId,customerId,offerId:'new_year_2027'}});await settleNewYearGateway(db,r.orderId,r.proof.digest,gateway);gatewayOrderId=String(gateway.id);}
@@ -134,7 +137,7 @@ export const createCustomerCheckoutOrder = onCall(
       notes: { internalOrderId: orderRef.id, customerId }
     });
     await orderRef.set({
-      customerId, customerName: String(customer.name ?? ''), deliveryName, customerMobile: String(customer.mobile ?? ''),
+      customerId, customerName: String(customer.name ?? ''), deliveryName, customerMobile: String(customer.mobile ?? ''),...(orderContact?{orderContact}:{}),
       items, combo: comboRule ? { ...comboRule, pricingBasis: 'minimum_selling_price' } : null,
       subtotal: amount / 100, deliveryCharge: 0, total: amount / 100,
       currency: 'INR', deliveryAddress: address, deliveryAddressLine: addressLine, deliveryCity: city, deliveryState: state, deliveryPincode: pincode, status: 'payment_pending',

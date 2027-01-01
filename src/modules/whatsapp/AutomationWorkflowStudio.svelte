@@ -53,7 +53,7 @@
  setContext('wellwith-canvas-runtime-label',()=>runtimeLabel);
  let orderNames=$state<Partial<Record<ServiceStage,string>>>({});setContext('wellwith-order-stage-names',()=>orderNames);
  let mappingRefresh=$state(0);setContext('wellwith-order-template-refresh',()=>mappingRefresh++);
- let orderDetails=$state<{stage:ServiceStage;state:string;name?:string;body?:string;expectedName:string}[]>([]);setContext('wellwith-order-stage-details',()=>orderDetails);
+ let orderDetails=$state<{stage:ServiceStage;state:string;name?:string;body?:string;expectedName:string;notice?:{stage:ServiceStage;name:string;body:string;state:string;providerStatus?:string}}[]>([]);setContext('wellwith-order-stage-details',()=>orderDetails);
  function changeOrderStage(stage:string,enabled:boolean){const p=orderPlan;if(!p||!accessReady||busy||pending||publicationOpen||!Object.hasOwn(p.allowed,stage))return;const n=nodes.find(x=>p.layoutVersion===1?x.data.kind===BUSINESS_ACTIONS.order_service:x.data.kind===ORDER_STAGE_ACTION&&x.data.config.stage===stage);if(!n)return;remember();saveBlocked=false;nodes=nodes.map(x=>x.id===n.id?{...x,data:{...x.data,config:{...x.data.config,[p.layoutVersion===1?stage:'enabled']:enabled}}}:x);issues=[];trace=[];}
  function expandOrderStageGraph(){if(!orderPlan||orderPlan.layoutVersion!==1||busy||pending||!accessReady)return;remember();autoSave=false;const next=businessStageRecipe(orderPlan.allowed,graph.name);restore(next);void tick().then(()=>{if(canvas)viewport=fitDraftViewport(next,canvas.clientWidth,canvas.clientHeight);});status='Five exact stage actions prepared in this draft. Existing bound version stays unchanged. Save and review publication before switching.';}
 

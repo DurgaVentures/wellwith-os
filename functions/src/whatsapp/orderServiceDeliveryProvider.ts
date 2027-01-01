@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {getOrderServiceTemplateForStage,compatibleOrderStageName,compatibleOrderStageCatalogue,orderLifecycleComponentDigest,projectOrderStageCatalogue,type StageCatalogueReview} from './orderStageCatalogue.js';
+import {getOrderServiceTemplateForStage,compatibleOrderStageName,compatibleOrderStageCatalogue,orderLifecycleComponentDigest,projectOrderStageCatalogue,projectDeclaredOrderNoticeCatalogue,getDeclaredOrderNoticeSpec,type StageCatalogueReview,type DeclaredOrderNoticeReview} from './orderStageCatalogue.js';
 import type {OrderStage} from './orderStatusOutboxPlan.js';
 import {WHATSAPP_BUSINESS_ACCOUNT_ID} from './templateSync.js';
 const graph='https://graph.facebook.com/v27.0/';
@@ -11,7 +11,7 @@ async function json(r:Response,max=524288){
  try{for(;;){const v=await reader.read();if(v.done)break;size+=v.value.byteLength;if(size>max){await reader.cancel();throw Error('oversize');}parts.push(v.value);}}finally{reader.releaseLock();}
  const bytes=new Uint8Array(size);let p=0;for(const part of parts){bytes.set(part,p);p+=part.length;}return JSON.parse(new TextDecoder().decode(bytes));
 }
-export async function readExactOrderServiceProvider(token:string,line:string,fetcher=fetch):Promise<{rows:StageCatalogueReview[];contactMobile:string;compatible?:StageCatalogueReview[]}>{
+export async function readExactOrderServiceProvider(token:string,line:string,fetcher=fetch):Promise<{rows:StageCatalogueReview[];contactMobile:string;compatible?:StageCatalogueReview[];noticeRows?:DeclaredOrderNoticeReview[]}>{
  if(!token||!id(line))throw Error('Provider unavailable');
  const get=async(path:string,fields:string)=>{const u=new URL(graph+path);u.searchParams.set('fields',fields);u.searchParams.set('limit','100');const r=await fetcher(u,{headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error('Provider unavailable');return json(r);};
  const [phones,catalogue]=await Promise.all([get(WHATSAPP_BUSINESS_ACCOUNT_ID+'/phone_numbers','id,display_phone_number'),get(WHATSAPP_BUSINESS_ACCOUNT_ID+'/message_templates','id,name,status,category,language,components,parameter_format')]);
@@ -21,10 +21,15 @@ export async function readExactOrderServiceProvider(token:string,line:string,fet
  const contactMobile=raw.replace(/\D/g,'');if(!/^91[6-9]\d{9}$/.test(contactMobile))throw Error('Provider line unavailable');
  const rows=projectOrderStageCatalogue(catalogue);if(rows.length!==5||rows.some(x=>x.state==='catalogue_incomplete'))throw Error('Provider catalogue unavailable');
  const compatible=compatibleOrderStageCatalogue(catalogue);if(!compatible)throw Error('Provider catalogue unavailable');
- return {rows,compatible,contactMobile};
+ return {rows,compatible,contactMobile,noticeRows:projectDeclaredOrderNoticeCatalogue(catalogue)};
 }
-export type OrderServiceDelivery={stage:OrderStage;templateId:string;name:string;language:string;componentDigest:string;parameterDigest:string;values:string[];key:string;recipient:string;phoneNumberId:string};
+export type OrderServiceDelivery={variant?:'declared_notice';stage:OrderStage;templateId:string;name:string;language:string;componentDigest:string;parameterDigest:string;values:string[];key:string;recipient:string;phoneNumberId:string};
 export function exactOrderServicePayload(x:OrderServiceDelivery){
+ if(x.variant==='declared_notice'){
+  const notice=getDeclaredOrderNoticeSpec(x.stage);
+  if(!notice||!id(x.phoneNumberId)||!id(x.templateId)||x.name!==notice.name||x.language!=='en'||x.componentDigest!==orderLifecycleComponentDigest(x.templateId,x.name,x.language,'UTILITY',notice.body)||!hex(x.key)||!/^91[6-9]\d{9}$/.test(x.recipient)||!Array.isArray(x.values)||x.values.length!==0||hash(x.values)!==x.parameterDigest)return null;
+  return {messaging_product:'whatsapp',recipient_type:'individual',to:x.recipient,type:'template',template:{name:x.name,language:{code:'en'}},biz_opaque_callback_data:'ww-order-stage:'+x.key};
+ }
  const spec=getOrderServiceTemplateForStage(x.stage);
  if(!spec||!id(x.phoneNumberId)||!id(x.templateId)||!compatibleOrderStageName(x.stage,x.name)||x.language!=='en'||x.componentDigest!==orderLifecycleComponentDigest(x.templateId,x.name,x.language,'UTILITY',spec.body)||!hex(x.key)||!/^91[6-9]\d{9}$/.test(x.recipient)||!Array.isArray(x.values)||x.values.length!==spec.examples.length||x.values.some(v=>typeof v!=='string'||!v.length||v.length>180||v!==v.trim()||/[\x00-\x1f\x7f]/.test(v))||!/^[-A-Za-z0-9_]{1,160}$/.test(x.values[0])||hash(x.values)!==x.parameterDigest)return null;
  if(x.stage==='confirmation'&&(!/^\d+\.\d{2}$/.test(x.values[1])||Number(x.values[1])<=0||!/[\p{L}\p{N}]/u.test(x.values[2])))return null;

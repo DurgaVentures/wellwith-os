@@ -78,6 +78,13 @@ test('default OFF, explicit current owner activation and exact future transition
  let reads=0,posts=0;
  const provider={read:async()=>{reads++;return live;},post:async(x,guard)=>postReviewedOrderServiceDelivery('fixture-token',x,guard,async(url,options)=>{posts++;assert.equal(String(url),'https://graph.facebook.com/v27.0/'+phone+'/messages');assert.equal(options.redirect,'error');const body=JSON.parse(options.body);assert.equal(body.to,recipient);assert.equal(body.template.name,templates[stages.indexOf(x.stage)].name);return Response.json({contacts:[{wa_id:recipient}],messages:[{id:'wamid.synthetic-stage'}]});})};
  const event=eventFor('payment_pending','paid_pending_stock_check'),dispatch=e=>dispatchFutureOrderService(db,e,scope,provider,()=>now);
+ const {declaredOrderContact}=await import('../lib/customerStore/orderContactSnapshot.js');
+ for(const whatsappMobile of ['', '9000001234']){
+  const c=declaredOrderContact({schema:1,callingMobile:'9000002222',whatsappMobile,accepted:true},customerId,'customer_'+customerId,paidAt-1000);
+  const declared={...event,before:{...event.before,orderContact:c},after:{...event.after,orderContact:c}};
+  assert.equal((await dispatch(declared)).reason,whatsappMobile?'off':'no_current_transition');assert.equal(reads,0);assert.equal(posts,0);
+ }
+
  assert.equal((await dispatch(event)).reason,'off');assert.equal(reads,0);assert.equal(posts,0);
  const call=(data,role='owner',owner=actor)=>manageOrderServiceActivation(db,owner,role,data,scope,async()=>live,()=>now-4000);
  await assert.rejects(()=>call({action:'status'},'cashier'));
@@ -143,6 +150,23 @@ test('Canvas order-status graph claims the existing stage receipt once with mock
  const selectedProvider={read:async()=>({...live,compatible:[...live.rows,{...alternate,state:'matched'}]}),post:async(x,guard)=>{assert.equal(x.name,alternate.name);assert.deepEqual(x.values,[orderId,'749.00','Synthetic Pulp × 1']);return postReviewedOrderServiceDelivery('fixture-token',x,guard,async()=>{posts++;return Response.json({contacts:[{wa_id:recipient}],messages:[{id:'wamid.canvas-confirmation-fixture'}]});});}};
  const newOrder=await dispatchFutureOrderService(db,confirmation,scope,selectedProvider,()=>now);assert.equal(newOrder.state,'accepted',JSON.stringify(newOrder));assert.equal(posts,2);assert.equal((await confirmationReceipt.get()).get('templateName'),alternate.name);
  assert.equal((await dispatchFutureOrderService(db,confirmation,scope,selectedProvider,()=>now)).reason,'duplicate');assert.equal(posts,2);
+ // Separate synthetic captured orders: one static variant for the declared
+ // alternate contact, exact same Canvas stage receipt, no full detail.
+ const {DECLARED_ORDER_NOTICE_SPECS,projectDeclaredOrderNoticeCatalogue}=await import('../lib/whatsapp/orderStageCatalogue.js');
+ const {declaredOrderContact}=await import('../lib/customerStore/orderContactSnapshot.js');
+ const target='9000007777',wa='91'+target,spec=DECLARED_ORDER_NOTICE_SPECS[0];
+ const rowsFor=status=>DECLARED_ORDER_NOTICE_SPECS.map((s,i)=>({id:String(55321+i),name:s.name,status,category:'UTILITY',language:'en',components:[{type:'BODY',text:s.body}]}));
+ const pending=projectDeclaredOrderNoticeCatalogue({data:rowsFor('PENDING')}),approved=projectDeclaredOrderNoticeCatalogue({data:rowsFor('APPROVED')});
+ let noticePosts=0,noticeReads=0;
+ const providerFor=(noticeRows,result='accepted')=>({read:async()=>{noticeReads++;return {...live,noticeRows}},post:async(x,guard)=>{assert.equal(x.variant,'declared_notice');assert.equal(x.name,spec.name);assert.deepEqual(x.values,[]);return postReviewedOrderServiceDelivery('fixture-token',x,guard,async(_url,options)=>{noticePosts++;const body=JSON.parse(options.body);assert.equal(body.to,wa);assert.equal(body.template.components,undefined);assert.ok(!JSON.stringify(body.template).includes(orderId));if(result==='unknown')throw Error('synthetic timeout');if(result==='rejected')return Response.json({error:{code:131026}},{status:400});return Response.json({contacts:[{wa_id:wa}],messages:[{id:'wamid.synthetic-declared-notice'}]});});}});
+ const prepareNotice=async(id,selected=target)=>{const contact=declaredOrderContact({schema:1,callingMobile:'9000008888',whatsappMobile:selected,accepted:true},customerId,'customer_'+customerId,paidAt-1000);const e={...confirmation,orderId:id,before:{...confirmation.before,orderContact:contact},after:{...confirmation.after,orderContact:contact}};await db.doc('customerStoreOrders/'+id).set(e.after);return e;};
+ const noticeDispatch=(e,p)=>dispatchFutureOrderService(db,e,scope,p,()=>now);
+ const firstPending=await prepareNotice('notice-pending');assert.equal((await noticeDispatch(firstPending,providerFor(pending))).reason,'unverified_template');assert.equal(noticePosts,0);
+ const blank=await prepareNotice('notice-blank','');assert.equal((await noticeDispatch(blank,providerFor(approved))).reason,'no_current_transition');assert.equal(noticePosts,0);
+ const fresh=await prepareNotice('notice-valid');assert.equal((await noticeDispatch(fresh,providerFor(approved))).state,'accepted');assert.equal(noticePosts,1);assert.equal((await noticeDispatch(fresh,providerFor(approved))).reason,'duplicate');assert.equal(noticePosts,1);
+ const stopRef=db.doc('whatsappOrderServiceStops/'+hash(phone+':'+wa));await stopRef.set({schema:1});const stopped=await prepareNotice('notice-stopped');const readsBefore=noticeReads;assert.equal((await noticeDispatch(stopped,providerFor(approved))).reason,'declared_withdrawn');assert.equal(noticeReads,readsBefore);assert.equal(noticePosts,1);await stopRef.delete();
+ const rejected=await prepareNotice('notice-rejected');assert.equal((await noticeDispatch(rejected,providerFor(approved,'rejected'))).state,'rejected');assert.equal((await noticeDispatch(rejected,providerFor(approved))).reason,'duplicate');assert.equal(noticePosts,2);
+ const unknown=await prepareNotice('notice-unknown');assert.equal((await noticeDispatch(unknown,providerFor(approved,'unknown'))).state,'unknown');assert.equal((await noticeDispatch(unknown,providerFor(approved))).reason,'duplicate');assert.equal(noticePosts,3);
  await manageBusinessWorkflowRoute(db,actor,'owner',bindingScope,{action:'pauseBusinessWorkflow',workflowId,kind:'order_service',expectedGeneration:1,confirmed:true},()=>now+1);
  const heldEvent={...eventFor('accepted','ready_to_pack'),eventAtMs:now+2};assert.equal((await dispatchFutureOrderService(db,heldEvent,scope,provider,()=>now+3)).reason,'workflow_held');assert.equal(posts,2);
 });

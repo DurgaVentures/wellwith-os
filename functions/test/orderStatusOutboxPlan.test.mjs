@@ -59,3 +59,26 @@ test('confirmation rejects unsafe product snapshot; dispatch requires actual bou
  assert.equal(orderStageTransition('demo_order',{...d,trackingNumber:''},d).key,event.key);
  assert.equal(orderStageTransition('demo_order',d,{...d,trackingNumber:'AB987654321IN'}),null);
 });
+
+test('independent declared calling/WhatsApp contacts: exact authenticated snapshot, blank skipped, alternate declared recipient distinct from detailed identity; old identity and dedup preserved',async()=>{
+ const {declaredOrderContact,readOrderContact,orderContactDigest,sameOrderContactRetry}=await import('../lib/customerStore/orderContactSnapshot.js');
+ const claim=(whatsappMobile,callingMobile='9000000002')=>declaredOrderContact({schema:1,callingMobile,whatsappMobile,accepted:true},order.customerId,'customer_'+order.customerId,now-4000);
+ assert.equal(declaredOrderContact(undefined,order.customerId,'legacy',now),null);
+ for(const invalid of [{schema:1,callingMobile:'',whatsappMobile:'',accepted:true},{schema:1,callingMobile:'9000000002',whatsappMobile:'bad',accepted:true},{schema:1,callingMobile:'9000000002',whatsappMobile:'',accepted:false}])assert.throws(()=>declaredOrderContact(invalid,order.customerId,'customer_'+order.customerId,now));
+ assert.throws(()=>declaredOrderContact({schema:1,callingMobile:'9000000002',whatsappMobile:'',accepted:true},order.customerId,'other',now));
+ for(const c of [claim(''),claim('9000000003')]){
+  assert.equal(readOrderContact({...order,orderContact:c}).kind,'declared');
+  const candidate=orderStageTransition('demo_order',{...before,orderContact:c},{...order,orderContact:c});if(!c.whatsappMobile)assert.equal(candidate,null);else{assert.equal(candidate.recipient,'91'+c.whatsappMobile);assert.equal(candidate.key,n.key);assert.equal(rehearseOrderStage(candidate,evidence).eligible,false,'Alternate declaration cannot use detailed proof');}
+  assert.equal(orderStageTransition('demo_order',before,{...order,orderContact:c}),null);
+  assert.equal(sameOrderContactRetry({...order,orderContact:c},claim(mobile),mobile),false);
+ }
+ const good=claim('+91 '+mobile),next={...order,orderContact:good},prior={...before,orderContact:good};
+ assert.equal(good.callingMobile,'9000000002');assert.equal(good.whatsappMobile,mobile);assert.equal(next.customerMobile,mobile);
+ assert.equal(orderStageTransition('demo_order',prior,next).key,n.key);
+ assert.equal(orderStageTransition('demo_order',prior,{...next,orderContact:{...good,callingMobile:'9000000003'}}),null);
+ assert.equal(orderStageTransition('demo_order',prior,{...next,orderContact:{...good,verified:true}}),null);
+ assert.equal(sameOrderContactRetry(next,{...good,declaredAtMs:now},mobile),true);
+ assert.notEqual(orderContactDigest(good),orderContactDigest({...good,callingMobile:'9000000003'}));
+ assert.equal(sameOrderContactRetry(order,claim(mobile,mobile),mobile),true);
+ assert.equal(sameOrderContactRetry(order,claim('',mobile),mobile),false);
+});

@@ -2,6 +2,7 @@ import {channelWarehouse,canonicalWarehousePair,quantityOfferCode} from '../inve
 import { FieldValue, getFirestore, type DocumentData, type DocumentReference, type Firestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
 import { callableCors } from '../config/cors.js';
+import {readOrderContact} from './orderContactSnapshot.js';
 import {verifyNewYearCapture} from './newYearStoreOffer.js';
 import {validPromotion} from './quantityPricing.js';
 import {fullCodAcceptanceProjection} from '../whatsapp/visualFullCodModel.js';
@@ -238,6 +239,8 @@ async function acceptOnlineOrderCore(request:CallableRequest<any>,db:Firestore,a
       const customer = customerSnap.data()!;
       const customerState = String(current.deliveryState ?? '');
       const shippingAddress = String(current.deliveryAddressLine ?? current.deliveryAddress ?? '');
+      const declaredContact=readOrderContact(current);if(declaredContact.kind==='invalid')throw new HttpsError('failed-precondition','Order delivery contact needs review.');
+      const callingMobile=declaredContact.kind==='declared'?declaredContact.contact.callingMobile:String(current.customerMobile??customer.mobile??'');
       tx.update(sequenceRef, {lastNumber:nextNumber,lastInvoiceNo:invoiceNo,lastSaleId:saleRef.id,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});
       tx.create(saleRef, {
         invoiceNo, invoiceSequenceId:sequenceId, invoiceSequenceNumber:nextNumber,
@@ -247,6 +250,7 @@ async function acceptOnlineOrderCore(request:CallableRequest<any>,db:Firestore,a
         customerName:String(current.deliveryName ?? current.customerName ?? customer.name ?? ''),
         customerMobile:String(current.customerMobile ?? customer.mobile ?? ''),
         customerAlternateMobile:String(customer.alternateMobile ?? ''),
+        ...(declaredContact.kind==='declared'?{orderContactDeclared:true,deliveryCallingMobile:callingMobile}:{}),
         customerGstin:String(customer.gstin ?? ''),
         customerAddress:[shippingAddress,current.deliveryCity,customerState,current.deliveryPincode].filter(Boolean).join(', '),
         customerState, customerStateCode:placeCode,
@@ -271,7 +275,7 @@ async function acceptOnlineOrderCore(request:CallableRequest<any>,db:Firestore,a
         tx.create(dispatchRef, {
           saleId: saleRef.id, invoiceNo,
           recipientName: String(current.deliveryName ?? current.customerName ?? customer.name ?? ''),
-          recipientMobile: String(current.customerMobile ?? customer.mobile ?? ''),
+          recipientMobile: callingMobile,
           addressLine: shippingAddress,
           city: String(current.deliveryCity ?? ''), state: customerState,
           pincode: String(current.deliveryPincode ?? ''),

@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {sameOrderContact,readOrderContact} from '../customerStore/orderContactSnapshot.js';
 import {orderLifecycleComponentDigest,getOrderServiceTemplateForStage,compatibleOrderStageName} from './orderStageCatalogue.js';
 /**
  * Disconnected order-update outbox planner. Intentionally disabled and unregistered.
@@ -19,6 +20,8 @@ const nowValid=(v:unknown)=>Number.isSafeInteger(v)&&Number(v)>0;
 const tracking=(o:Row|undefined)=>!!o&&typeof o.courier==='string'&&/^[-A-Za-z0-9 .&()]{2,60}$/.test(o.courier)&&o.courier.trim()===o.courier&&typeof o.trackingNumber==='string'&&/^[-A-Za-z0-9]{5,50}$/.test(o.trackingNumber);
 export function orderStageTransition(idValue:unknown,before:Row|undefined,after:Row|undefined){
  if(!id(idValue)||!after||!id(after.customerId)||!phone('91'+after.customerMobile)||after.payment?.provider!=='razorpay'||after.payment?.status!=='captured'||typeof after.payment?.paymentId!=='string'||!/^pay_[A-Za-z0-9]{4,100}$/.test(after.payment.paymentId)||after.currency!=='INR'||typeof after.total!=='number'||!Number.isFinite(after.total)||after.total<=0||!Number.isSafeInteger(Math.round(after.total*100))||Math.abs(after.total*100-Math.round(after.total*100))>1e-6)return null;
+ if(!before||!sameOrderContact(before,after))return null;const declared=readOrderContact(after);if(declared.kind==='invalid'||declared.kind==='declared'&&!declared.contact.whatsappMobile)return null;
+ const chosenRecipient=declared.kind==='declared'?'91'+declared.contact.whatsappMobile:'91'+after.customerMobile;
  if(!['customer_store','whatsapp_razorpay_link'].includes(String(after.source??'customer_store'))||!['','prepaid','razorpay_link'].includes(String(after.paymentMode??''))||after.cod!=null)return null;
  const stage=Object.hasOwn(paths,after.status)?paths[after.status]:undefined;const dispatchEnrichment=stage==='dispatched'&&before?.status==='dispatched'&&!tracking(before)&&tracking(after);
  if(!stage||(before?.status===after.status&&!dispatchEnrichment))return null;
@@ -30,7 +33,7 @@ export function orderStageTransition(idValue:unknown,before:Row|undefined,after:
  else return null; // No retrospective creation or newly observed captured snapshot.
  const allowed:Record<OrderStage,string[]>={confirmation:['payment_pending'],packing:['accepted'],packed:['ready_to_pack'],dispatched:['packed'],delivered:['dispatched','in_transit']};
  if(before&&!dispatchEnrichment&&!allowed[stage].includes(before.status))return null;
- return {orderId:idValue,stage,expectedStatus:String(after.status),customerId:String(after.customerId),recipient:'91'+after.customerMobile,paymentId:String(after.payment.paymentId),grossPaise:Math.round(after.total*100),key:digest(['wa-order-stage-v1',idValue,stage])};
+ return {orderId:idValue,stage,expectedStatus:String(after.status),customerId:String(after.customerId),recipient:chosenRecipient,paymentId:String(after.payment.paymentId),grossPaise:Math.round(after.total*100),key:digest(['wa-order-stage-v1',idValue,stage])};
 }
 type Transition=NonNullable<ReturnType<typeof orderStageTransition>>;
 export type ReviewedStageTemplate={stage:OrderStage;templateId:string;name:string;language:string;status:'APPROVED';category:'UTILITY';componentDigest:string;reviewedDigest:string;bodySlots:number;exactBody:string;bodyOnlyPositional:true};

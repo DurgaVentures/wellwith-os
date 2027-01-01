@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {sameOrderContact,verifiedOrderRecipientCandidate} from '../customerStore/orderContactSnapshot.js';
 import {Timestamp,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {orderStageTransition,rehearseOrderStage,WHATSAPP_ORDER_STATUS_RELEASE_ENABLED,type ReviewedStageTemplate} from './orderStatusOutboxPlan.js';
 import {ORDER_ONLY_PERMISSION_TEXT,challengeHash} from './orderEnrollmentChallengePlan.js';
@@ -33,6 +34,7 @@ export async function reviewPrivateOrderStage(db:Firestore,tx:Transaction,event:
  const c=config.data(),o=latest.data(),g=grant.data(),f=epoch.data(),k=customer.data(),p=credential.data(),pre=pref.data(),t=templateProof.data();
  const crmOnly=g?.identityMode==='ctwa_crm_only';
  const paidAt=millis(o?.paidAt),verifiedAt=millis(o?.payment?.verifiedAt),eventPaidAt=millis(event.after.paidAt),eventVerifiedAt=millis(event.after.payment?.verifiedAt);
+ if(!o||!sameOrderContact(event.after,o)||!verifiedOrderRecipientCandidate(o,event.eventAtMs))return blocked('declared_whatsapp_unavailable');
  if(!c||c.enabled!==true||c.stopIntakeReviewed!==true||!Number.isSafeInteger(c.enabledAtMs)||paidAt===null||verifiedAt!==paidAt||eventPaidAt!==paidAt||eventVerifiedAt!==verifiedAt||c.enabledAtMs>=paidAt||paidAt>event.eventAtMs||!o||o.source!==event.after.source||o.payment?.orderId!==event.after.payment?.orderId||! /^order_[A-Za-z0-9]{4,100}$/.test(o.payment?.orderId??'')||o.payment?.status!=='captured')return blocked('capture_or_activation_unverified');
  if(!g||!hex(g.consentEvidenceDigest)||!Number.isSafeInteger(g.grantedAtMs)||g.grantedAtMs>=paidAt||!Number.isSafeInteger(g.epoch)||serviceStop.exists||invoiceStop.exists||adStop.exists||!k||k.mobileNormalized!==n.recipient.slice(2)||normalize(k.mobile)!==n.recipient.slice(2)||(crmOnly?credential.exists:!p||p.mustChangePin!==false||normalize(p.mobile)!==n.recipient.slice(2)))return blocked('enrollment_or_identity_unverified');
  const [proof,customers,credentials]=await Promise.all([tx.get(db.doc('whatsappOrderServiceConsentEvidence/'+g.consentEvidenceDigest)),tx.get(dir.select('mobile','mobileNormalized','alternateMobile').limit(5001)),tx.get(db.collection('customerStoreCredentials').where('mobile','==',n.recipient.slice(2)).limit(2))]);

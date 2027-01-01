@@ -22,3 +22,14 @@ test('strict template payload and exact response, guard before POST; foreign con
  for(const mock of invalid)assert.equal((await postReviewedOrderServiceDelivery('fixture',x,async()=>true,mock)).state,'unknown');
  assert.equal((await postReviewedOrderServiceDelivery('fixture',x,async()=>true,async()=>Response.json({error:{code:100}},{status:400}))).state,'rejected');
 });
+
+test('exact static declared notice approved only, zero parameters and no private templates',async()=>{
+ const {DECLARED_ORDER_NOTICE_SPECS,projectDeclaredOrderNoticeCatalogue}=await import('../lib/whatsapp/orderStageCatalogue.js');
+ const mockRows=DECLARED_ORDER_NOTICE_SPECS.map((s,i)=>({id:String(453210+i),name:s.name,status:'APPROVED',category:'UTILITY',language:'en',components:[{type:'BODY',text:s.body}]}));
+ const noticeRows=projectDeclaredOrderNoticeCatalogue({data:mockRows});assert.equal(noticeRows.filter(x=>x.state==='matched').length,5);
+ assert.equal(projectDeclaredOrderNoticeCatalogue({data:mockRows.map(x=>({...x,status:'PENDING'}))}).filter(x=>x.state==='matched').length,0);
+ assert.equal(projectDeclaredOrderNoticeCatalogue({data:[...mockRows.slice(0,1),{...mockRows[1],components:[{type:'BODY',text:'Different'}]},...mockRows.slice(2)]})[1].state,'review_required');
+ const n=noticeRows[0],y={...x,variant:'declared_notice',name:n.name,templateId:n.templateId,componentDigest:n.componentDigest,values:[],parameterDigest:hash([])};
+ const body=exactOrderServicePayload(y);assert.equal(body.template.components,undefined);assert.equal(body.template.name,n.name);assert.ok(!JSON.stringify(body.template).includes('synthetic-order'));
+ assert.equal(exactOrderServicePayload({...y,values:['private-id'],parameterDigest:hash(['private-id'])}),null);assert.equal(exactOrderServicePayload({...y,name:x.name,componentDigest:x.componentDigest}),null);
+});

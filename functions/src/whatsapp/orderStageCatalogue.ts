@@ -47,3 +47,27 @@ export function compatibleOrderStageCatalogue(raw:unknown):StageCatalogueReview[
  }
  return results;
 }
+
+// Fixed owner-reviewed privacy-safe variants; provider APPROVED status is
+// checked live, never inferred from the submission or template name alone.
+export const DECLARED_ORDER_NOTICE_SPECS=[
+ {stage:'confirmation',name:'wellwith_order_received_notice_v1',body:'WELLWITH: Payment received. Your order is confirmed. Thank you for shopping with us. Sign in to view your order: https://store.wellwithkarnataka.in/'},
+ {stage:'packing',name:'wellwith_order_ready_to_pack_notice_v1',body:'WELLWITH: Your order is ready to pack. We will let you know when it is packed. Sign in to track your order: https://store.wellwithkarnataka.in/'},
+ {stage:'packed',name:'wellwith_order_packed_notice_v1',body:'WELLWITH: Your order has been packed and is awaiting dispatch. Sign in to track your order: https://store.wellwithkarnataka.in/'},
+ {stage:'dispatched',name:'wellwith_order_dispatched_notice_v1',body:'WELLWITH: Your order has been dispatched. Sign in to view your delivery and tracking details: https://store.wellwithkarnataka.in/'},
+ {stage:'delivered',name:'wellwith_order_delivered_notice_v1',body:'WELLWITH: Your order has been delivered. Thank you for shopping with us. Sign in to view your order: https://store.wellwithkarnataka.in/'}
+] as const;
+export const getDeclaredOrderNoticeSpec=(stage:typeof stages[number])=>DECLARED_ORDER_NOTICE_SPECS.find(s=>s.stage===stage);
+export type DeclaredOrderNoticeReview=StageCatalogueReview&{providerStatus?:'APPROVED'|'PENDING'|'REJECTED'|'PAUSED'|'DISABLED'|'OTHER'};
+export function projectDeclaredOrderNoticeCatalogue(raw:unknown):DeclaredOrderNoticeReview[]{
+ const complete=projectOrderStageCatalogue(raw).every(r=>r.state!=='catalogue_incomplete');
+ return DECLARED_ORDER_NOTICE_SPECS.map((spec,index)=>{
+  const base={stage:spec.stage,name:spec.name,label:ORDER_SERVICE_TEMPLATE_SPECS[index].label};
+  if(!complete)return {...base,state:'catalogue_incomplete' as const};
+  const rows=(raw as {data:any[]}).data,matched=rows.filter(r=>r.name===spec.name&&r.language==='en');
+  if(!matched.length)return {...base,state:'not_found' as const};
+  const r=matched[0],status=['APPROVED','PENDING','REJECTED','PAUSED','DISABLED'].includes(r.status)?r.status:'OTHER';
+  if(matched.length!==1||rows.filter(x=>x.id===r.id).length!==1||r.status!=='APPROVED'||r.category!=='UTILITY'||typeof r.id!=='string'||!/^[1-9]\d{4,31}$/.test(r.id)||!Array.isArray(r.components)||r.components.length!==1||r.components[0]?.type!=='BODY'||r.components[0]?.text!==spec.body)return {...base,state:'review_required' as const,providerStatus:status};
+  return {...base,state:'matched' as const,providerStatus:'APPROVED' as const,templateId:r.id,language:'en' as const,componentDigest:orderLifecycleComponentDigest(r.id,r.name,'en','UTILITY',spec.body)};
+ });
+}

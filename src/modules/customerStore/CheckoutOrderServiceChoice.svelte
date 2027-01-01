@@ -5,7 +5,7 @@
  import {STORE_COMMUNICATION_VERSION,type StoreCommunicationChoices} from '../../../functions/src/customerStore/communicationPreferenceWording';
  import {requestStorePushPermission,registerAllowedStorePush,readStorePush} from './customerPush';
  type Saved={version:number;revision:number;recorded:boolean;choices:StoreCommunicationChoices;whatsappVerification:string};
- let {uid,accepted=$bindable(false),onSaved=()=>{}}:{uid:string;accepted?:boolean;onSaved?:()=>void}=$props();
+ let {uid,registeredMobile,whatsappMobile,accepted=$bindable(false),onSaved=()=>{}}:{uid:string;registeredMobile:string;whatsappMobile:string;accepted?:boolean;onSaved?:()=>void}=$props();
  let busy=$state(false),preferenceNotice=$state(''),deviceNotice=$state(''),whatsappNotice=$state('');
  let alive=true;
  const sameAccount=()=>auth?.currentUser?.uid===uid;
@@ -27,9 +27,9 @@
   // before awaiting account reads/writes. Safari iOS Web Push requires install.
   const needsInstall=iosBrowserRequiresInstall();
   const permission=needsInstall?Promise.resolve(false):requestStorePushPermission().catch(()=>false);
-  void saveChoice(permission,needsInstall);
+  void saveChoice(permission,needsInstall,whatsappMobile,registeredMobile);
  }
- async function saveChoice(permission:Promise<boolean>,needsInstall:boolean){
+ async function saveChoice(permission:Promise<boolean>,needsInstall:boolean,chosenWhatsApp:string,registered:string){
   busy=true;preferenceNotice='';deviceNotice='';whatsappNotice='';
   try{
    if(!functions||!sameAccount())throw Error('Choice not confirmed');
@@ -38,7 +38,8 @@
    if(!sameAccount())return;
    // A required order/terms acknowledgement is NOT a marketing opt-in.
    // Preserve both existing offer preferences without adding a new offer grant.
-   const choices={...old.choices,appOrder:true,whatsappService:true};
+   const exactRegistered=!!chosenWhatsApp&&chosenWhatsApp===registered;
+   const choices={...old.choices,appOrder:true,whatsappService:exactRegistered?true:old.choices.whatsappService};
    const r=reviewed((await call({action:'save',version:STORE_COMMUNICATION_VERSION,expectedRevision:old.revision,choices})).data);
    if(!sameAccount())return;
    if(!r.recorded||!Object.keys(choices).every(key=>r.choices[key as keyof StoreCommunicationChoices]===choices[key as keyof StoreCommunicationChoices])||r.revision<old.revision)throw Error('Choice not confirmed');
@@ -62,10 +63,12 @@
    const whatsapp=(async()=>{
     try{
      if(!functions||!sameAccount())return;
+     if(!chosenWhatsApp){if(alive)whatsappNotice='No WhatsApp updates requested for this order.';return;}
+     if(!exactRegistered){if(alive)whatsappNotice='WhatsApp notices requested; delivery depends on approved templates.';return;}
      const reply=(await httpsCallable(functions,'manageCustomerStoreOrderServiceEnrollment',{timeout:10000})({action:'status'})).data as {state?:string};
      if(!alive||!sameAccount())return;
-     whatsappNotice=reply?.state==='granted'?'WhatsApp order updates verified.':reply?.state==='withdrawn_review_required'||reply?.state==='identity_review_required'?'WhatsApp verification needs review in Account.':'Confirm WhatsApp once in Account for future order messages.';
-    }catch{if(alive&&sameAccount())whatsappNotice='WhatsApp verification not confirmed; review in Account.';}
+     whatsappNotice=reply?.state==='granted'?'WhatsApp order updates verified.':reply?.state==='withdrawn_review_required'||reply?.state==='identity_review_required'?'WhatsApp tracking is paused or needs review.':'WhatsApp notices requested; delivery depends on approved templates.';
+    }catch{if(alive&&sameAccount())whatsappNotice='WhatsApp tracking is not confirmed for this number.';}
    })();
    await Promise.all([device,whatsapp]);
   }catch{if(alive&&sameAccount())preferenceNotice='Order-update choices were not confirmed. You can still pay and review them in Account.';}
@@ -74,7 +77,7 @@
  onDestroy(()=>{alive=false;});
 </script>
 <section class="checkout-whatsapp" aria-label="Checkout terms and order updates">
- <label class="service-choice"><input type="checkbox" checked={accepted} required onchange={change}/><span>I accept the Terms and Privacy Policy and agree to order updates via WhatsApp and app notifications.<small>Orders, invoices, delivery &amp; support only; no offers.</small></span></label>
+ <label class="service-choice"><input type="checkbox" checked={accepted} required onchange={change}/><span>I accept the Terms and Privacy Policy and agree to order updates via app alerts and the WhatsApp number I provide (if any).<small>I have permission to receive WELLWITH order updates at that number. No offers.</small></span></label>
  {#if accepted}
   {#if preferenceNotice}<small role="status">{preferenceNotice}</small>{/if}
   {#if deviceNotice||whatsappNotice}<small role="status">{[deviceNotice,whatsappNotice].filter(Boolean).join(' ')}</small>{/if}
