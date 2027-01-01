@@ -52,7 +52,7 @@ async function api(path: string, method: 'GET' | 'POST', body?: Record<string, u
 export const createCustomerCheckoutOrder = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [keyId, keySecret] },
   async request => {
-    if(request.data?.action==='newYearReview'||request.data?.action==='newYearSave'||request.data?.action==='newYearUpgradeSave'){
+    if(request.data?.action==='newYearReview'||request.data?.action==='newYearSave'||request.data?.action==='newYearUpgradeSave'||request.data?.action==='newYearHsnReviewSave'){
       const uid=request.auth?.uid;if(!uid)throw new HttpsError('unauthenticated','Sign in first.');
       return manageNewYearOffer(getFirestore(),uid,request.data);
     }
