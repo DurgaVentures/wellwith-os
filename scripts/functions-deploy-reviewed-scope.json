@@ -17,6 +17,7 @@
     "functions/src/index.ts",
     "functions/test/biProjectionPublisher.emulator.mjs",
     "functions/test/businessIntelligence.emulator.mjs",
+    "functions/test/crmReportingModel.test.mjs",
     "scripts/deploy-functions-serial.mjs",
     "scripts/functions-deploy-reviewed-dormant-bi-791.json",
     "scripts/functions-deploy-reviewed-scope.json",
@@ -423,10 +424,11 @@
     "functions/src/index.ts": "ab6c1b35f7a183cd1edf414afde8137db48204e6",
     "functions/test/biProjectionPublisher.emulator.mjs": "68759628f8251dc355349bea517e902cb06db657",
     "functions/test/businessIntelligence.emulator.mjs": "329f81c1218d62e3e455dfa2b0ffd6776e4bd214",
-    "scripts/deploy-functions-serial.mjs": "470c4d079b43612d7bbdc4026a20408b53afe3e7",
+    "functions/test/crmReportingModel.test.mjs": "856b9e448fdc18768d4a6a0482f34068ee93811d",
+    "scripts/deploy-functions-serial.mjs": "e76e93b185c635f9e2a2aac076bc7483195d8f2d",
     "scripts/functions-deploy-reviewed-dormant-bi-791.json": "e56f7a1f9407b2dd48f9d79c4251e03c2fe46ddc",
     "tests/business-intelligence-boundary.test.mjs": "bc884ad14c6706ba48d26cde237db83a188a54bf",
-    "tests/functions-deploy-serial.test.mjs": "7e4d47dae7a287d60032832be53053519336de61",
+    "tests/functions-deploy-serial.test.mjs": "bddc3c28c66d1ce86249aed56e2c417b154fb80a",
     "tests/reviewed-release-context.mjs": "2d5b5bdc50840cf38f785f3f27d06956a8198231"
   }
 }
