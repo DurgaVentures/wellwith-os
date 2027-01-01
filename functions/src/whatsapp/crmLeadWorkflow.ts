@@ -19,7 +19,8 @@ const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(v);
 const validId=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&v!=='.'&&v!=='..'&&!/^__.*__$/.test(v);
 const activeOwner=(p:FirebaseFirestore.DocumentData|undefined)=>p?.status==='active'&&typeof p.role==='string'&&roles.has(p.role);
-export const validRecipe=(d:FirebaseFirestore.DocumentData|undefined)=>d?.status==='draft'&&d?.definition?.trigger?.kind==='message_received'&&d.definition.trigger.match===''&&d.definition.trigger.template===''&&d.definition.requireConsent===false&&Array.isArray(d.definition.steps)&&d.definition.steps.length===1&&d.definition.steps[0]?.kind==='create_crm_lead'&&d.definition.steps[0]?.value==='default'&&d.definition.steps[0]?.language==='';
+import {validRecipe} from './legacyCrmRecipeModel.js';
+export {validRecipe} from './legacyCrmRecipeModel.js';
 function norm(value:unknown):string{
  if(typeof value!=='string')return '';
  let v=value.replace(/[^0-9]/g,'');
@@ -27,7 +28,7 @@ function norm(value:unknown):string{
  if(v.length===11&&v.startsWith('0'))v=v.slice(1);
  return /^\d{10}$/.test(v)?v:'';
 }
-const publicState=(d:FirebaseFirestore.DocumentData|undefined)=>({enabled:d?.enabled===true,version:d?.version??0,draftId:String(d?.draftId??''),draftRevision:Number(d?.draftRevision??0),enabledAt:d?.enabledAt?.toDate?.()?.toISOString?.()??'',...(d?.routingMode===PRESENT_ROUTING_MODE?{routingMode:PRESENT_ROUTING_MODE}:{})});
+const publicState=(d:FirebaseFirestore.DocumentData|undefined)=>({...(d?.legacyBusinessRetired===true?{legacyBusinessRetired:true}:{}),enabled:d?.enabled===true,version:d?.version??0,draftId:String(d?.draftId??''),draftRevision:Number(d?.draftRevision??0),enabledAt:d?.enabledAt?.toDate?.()?.toISOString?.()??'',...(d?.routingMode===PRESENT_ROUTING_MODE?{routingMode:PRESENT_ROUTING_MODE}:{})});
 const runtimeAccount='wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com';
 
 const reviewReasons=['invalid_link','missing_lead','link_mismatch','multiple_leads','multiple_customers','customer_leads','customer_mismatch'] as const;
@@ -116,7 +117,7 @@ export const manageWhatsAppCrmLeadWorkflow=onCall({cors:callableCors,region:'asi
  }
  if(input.action==='status'){
   const [state,recent]=await Promise.all([ref.get(),db.collection(runs).orderBy('createdAt','desc').limit(20).get()]);
-  return {...publicState(state.data()),canReviewIdentity:activeOwner(actor),recent:recent.docs.map(s=>({id:s.id,result:String(s.data().result??''),leadNo:String(s.data().leadNo??''),createdAt:s.data().createdAt?.toDate?.()?.toISOString?.()??''}))};
+  return {...publicState(state.data()),retirementGuardReady:true,canReviewIdentity:activeOwner(actor),recent:recent.docs.map(s=>({id:s.id,result:String(s.data().result??''),leadNo:String(s.data().leadNo??''),createdAt:s.data().createdAt?.toDate?.()?.toISOString?.()??''}))};
  }
  const enabling=input.action==='enable',changingMode=input.action==='setRoutingMode';
  const legacyMode='legacy_default';
@@ -135,6 +136,7 @@ export const manageWhatsAppCrmLeadWorkflow=onCall({cors:callableCors,region:'asi
   if(!activeOwner(actor.data()))throw new HttpsError('permission-denied','Your access changed.');
   if(prior.exists){if(prior.data()?.fingerprint!==fingerprint)throw new HttpsError('already-exists','Activation request already used.');return {...publicState(old.data()),replayed:true,...(prior.data()?.after?{applied:prior.data()?.after}:{})};}
   const current=old.data(),v=current?.version??0;
+  if(current?.legacyBusinessRetired===true)throw new HttpsError('failed-precondition','Legacy CRM capture was retired. Use Workflow Canvas.');
   if(v!==input.expectedVersion)throw new HttpsError('aborted','Workflow state changed. Reload.');
   const before=auditState(current);
   if(changingMode){

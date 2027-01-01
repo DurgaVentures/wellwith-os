@@ -1,0 +1,2 @@
+/** Exact existing legacy internal CRM capture recipe; no sends or runtime control. */
+export const validRecipe=(d:FirebaseFirestore.DocumentData|undefined)=>d?.status==='draft'&&d?.definition?.trigger?.kind==='message_received'&&d.definition.trigger.match===''&&d.definition.trigger.template===''&&d.definition.requireConsent===false&&Array.isArray(d.definition.steps)&&d.definition.steps.length===1&&d.definition.steps[0]?.kind==='create_crm_lead'&&d.definition.steps[0]?.value==='default'&&d.definition.steps[0]?.language==='';

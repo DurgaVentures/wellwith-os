@@ -27,19 +27,19 @@ async function crmReady(db:Firestore,tx:Transaction){
  const [actor,draft]=await Promise.all([tx.get(db.doc('users/'+state.enabledBy)),tx.get(db.doc('whatsappWorkflowDrafts/'+state.draftId))]);
  const p=actor.data();return p?.status==='active'&&['owner','super_admin'].includes(p.role)&&draft.get('status')==='draft'&&draft.get('revision')===state.draftRevision;
 }
-const publicState=(d:FirebaseFirestore.DocumentData|undefined)=>({paymentMode:'razorpay_link' as const,enabled:d?.paymentMode==='razorpay_link'&&d?.enabled===true&&d?.prepaidEnabled===true,version:readVersion(d),adId:typeof d?.adIds?.[0]==='string'?d.adIds[0]:'',productId:typeof d?.product?.productId==='string'?d.product.productId:'',sku:typeof d?.product?.sku==='string'?d.product.sku:'',...(validReviewedOffer(d?.offer)?{offer:d.offer}:{}),copy:WELCOME_BODY,prefill:PROPOSED_PREFILL,buttons:[BUTTONS.ww_order_now,BUTTONS.ww_product_info,BUTTONS.ww_talk_team],prepaidOnly:true});
+const publicState=(d:FirebaseFirestore.DocumentData|undefined)=>({...(d?.legacyBusinessRetired===true?{legacyBusinessRetired:true}:{}),paymentMode:'razorpay_link' as const,enabled:d?.paymentMode==='razorpay_link'&&d?.enabled===true&&d?.prepaidEnabled===true,version:readVersion(d),adId:typeof d?.adIds?.[0]==='string'?d.adIds[0]:'',productId:typeof d?.product?.productId==='string'?d.product.productId:'',sku:typeof d?.product?.sku==='string'?d.product.sku:'',...(validReviewedOffer(d?.offer)?{offer:d.offer}:{}),copy:WELCOME_BODY,prefill:PROPOSED_PREFILL,buttons:[BUTTONS.ww_order_now,BUTTONS.ww_product_info,BUTTONS.ww_talk_team],prepaidOnly:true});
 export async function manageCtwaConfig(db:Firestore,actor:Actor,input:any,phoneNumberId:string,providerReadiness?:PrepaidReadinessCheck,requirePlannedAd=false){
  if(!input||typeof input!=='object'||Array.isArray(input))throw new HttpsError('invalid-argument','Invalid request.');
  const action=input.action,ref=db.doc(path),profile=db.doc('users/'+actor.uid);
  if(action==='status'){
   if(Object.keys(input).length!==1)throw new HttpsError('invalid-argument','Invalid status request.');
-  return db.runTransaction(async tx=>{const [p,d,recent,runs]=await Promise.all([tx.get(profile),tx.get(ref),tx.get(db.collection('whatsappAdOrderOutbox').orderBy('createdAt','desc').limit(20)),tx.get(db.collection('whatsappAdOrderRuns').orderBy('createdAt','desc').limit(20))]);requireActor(actor,p.data());return {...publicState(d.data()),readiness:providerReadiness?'review_required':'payment_link_not_ready',recent:recent.docs.map(x=>({state:String(x.get('state')??''),stage:String(x.get('stage')??''),createdAt:x.get('createdAt') instanceof Timestamp?x.get('createdAt').toDate().toISOString():''})),recentRuns:runs.docs.map(x=>({result:String(x.get('result')??''),createdAt:x.get('createdAt') instanceof Timestamp?x.get('createdAt').toDate().toISOString():''}))};},{readOnly:true});
+  return db.runTransaction(async tx=>{const [p,d,recent,runs]=await Promise.all([tx.get(profile),tx.get(ref),tx.get(db.collection('whatsappAdOrderOutbox').orderBy('createdAt','desc').limit(20)),tx.get(db.collection('whatsappAdOrderRuns').orderBy('createdAt','desc').limit(20))]);requireActor(actor,p.data());return {...publicState(d.data()),retirementGuardReady:true,readiness:providerReadiness?'review_required':'payment_link_not_ready',recent:recent.docs.map(x=>({state:String(x.get('state')??''),stage:String(x.get('stage')??''),createdAt:x.get('createdAt') instanceof Timestamp?x.get('createdAt').toDate().toISOString():''})),recentRuns:runs.docs.map(x=>({result:String(x.get('result')??''),createdAt:x.get('createdAt') instanceof Timestamp?x.get('createdAt').toDate().toISOString():''}))};},{readOnly:true});
  }
  if(action==='review'){
   if(Object.keys(input).sort().join(',')!=='action,adId,productId,sku')throw new HttpsError('invalid-argument','Review exact ad and product.');
   const choice=proposal(input);
   return db.runTransaction(async tx=>{
-   const [p,d]=await Promise.all([tx.get(profile),tx.get(ref)]);requireActor(actor,p.data());
+   const [p,d]=await Promise.all([tx.get(profile),tx.get(ref)]);requireActor(actor,p.data());if(d.get('legacyBusinessRetired')===true)throw new HttpsError('failed-precondition','Legacy ad ordering was retired. Use Workflow Canvas.');
    if(!numeric(phoneNumberId))throw new HttpsError('failed-precondition','Configured WhatsApp line requires review.');
    const current=readVersion(d.data());if(current===null)throw new HttpsError('failed-precondition','Existing configuration version requires review.');
    const providerResult=d.get('enabled')===true&&d.get('paymentMode')!=='razorpay_link'?{ready:false as const,blocker:'other_payment_mode_active'}:providerReadiness?await providerReadiness(tx,{accountId:WHATSAPP_BUSINESS_ACCOUNT_ID,phoneNumberId,productId:choice.productId,sku:choice.sku,adId:choice.adId}):{ready:false as const,blocker:'payment_link_not_ready'};
@@ -57,6 +57,7 @@ export async function manageCtwaConfig(db:Firestore,actor:Actor,input:any,phoneN
  return db.runTransaction(async tx=>{
   const [p,d,prior]=await Promise.all([tx.get(profile),tx.get(ref),tx.get(receipt)]);requireActor(actor,p.data());
   if(prior.exists){if(prior.get('fingerprint')!==fingerprint)throw new HttpsError('already-exists','Request ID already used.');return {...publicState(d.data()),replayed:true,applied:{enabled:prior.get('action')==='enable',version:prior.get('version')}};}
+  if(d.get('legacyBusinessRetired')===true)throw new HttpsError('failed-precondition','Legacy ad ordering was retired. Use Workflow Canvas.');
   const current=readVersion(d.data());if(d.get('enabled')===true&&d.get('paymentMode')!=='razorpay_link')throw new HttpsError('failed-precondition','A different payment mode is active. Review it separately.');if(current===null||current!==input.expectedVersion)throw new HttpsError('aborted','Configuration changed. Review again.');
   if(current>=Number.MAX_SAFE_INTEGER-1)throw new HttpsError('failed-precondition','Version requires review.');
   const stamp=FieldValue.serverTimestamp(),nextVersion=current+1;

@@ -7,7 +7,7 @@
  import CtwaOrderingControl from './CtwaOrderingControl.svelte';
  import OwnerPaymentVerification from './OwnerPaymentVerification.svelte';
  import CrmAutomationPanel from '../crm/components/CrmAutomationPanel.svelte';
- let {actorUid,accessReady,crmCaptureEnabled,onOpenLegacy,businessBindings=[]}:{actorUid:string;accessReady:boolean;crmCaptureEnabled:boolean|null;businessBindings?:('invoice'|'order_service')[];onOpenLegacy?:(target:'capture'|'legacy')=>void}=$props();
+ let {actorUid,accessReady,crmCaptureEnabled,legacyRetired=false,onRetired=()=>{},onOpenLegacy,businessBindings=[]}:{actorUid:string;accessReady:boolean;crmCaptureEnabled:boolean|null;legacyRetired?:boolean;onRetired?:()=>void;businessBindings?:('invoice'|'order_service')[];onOpenLegacy?:(target:'capture'|'legacy')=>void}=$props();
  type Id='invoice'|'orders'|'crm_capture'|'crm_assignment'|'crm_stale'|'crm_overdue'|'crm_reorder'|'ctwa'|'legacy'|'owner_test'|'customer_push'|'staff_push'|'dispatch_sync'|'exhibition_followup'|'role_sync'|'caller_stats';
  type Editor='invoice'|'order'|'crm'|'legacy'|'ctwa'|'pilot'|'system';
  type Card={id:Id;title:string;detail:string;steps:string[];editor:Editor;protect:string};
@@ -36,10 +36,13 @@
  type StatusLabel={text:string;tone:'good'|'neutral'|'held'|'unknown'};
  const unknown:StatusLabel={text:'Status not checked',tone:'unknown'};
  const service:{[key:string]:StatusLabel}={legacy:{text:'Protected publication',tone:'held'},owner_test:{text:'Owner test only',tone:'held'}};
+ let retiredNow=$state(false),retiring=$state(false),retirementMessage=$state(''),retirementError=$state('');
+ const oldBusiness=new Set<Id>(['crm_capture','crm_assignment','crm_reorder','crm_stale','crm_overdue','ctwa']);
+ const retiredConfirmed=$derived(legacyRetired||retiredNow);
  let states=$state<Partial<Record<Id,StatusLabel>>>({}),selected=$state<Id|null>(null),showProtected=$state(false),showSystem=$state(false),busy=$state(false),role=$state(''),generation=0,mounted=false;
  const cards=[...flows,...protectedFlows,...system];
- const visibleFlows=$derived(flows.filter(c=>!(c.id==='invoice'&&businessBindings.includes('invoice')||c.id==='orders'&&businessBindings.includes('order_service'))));
- const focused=$derived(cards.find(c=>c.id===selected&&!(c.id==='invoice'&&businessBindings.includes('invoice')||c.id==='orders'&&businessBindings.includes('order_service'))));
+ const visibleFlows=$derived(flows.filter(c=>!(retiredConfirmed&&oldBusiness.has(c.id))&&!(c.id==='invoice'&&businessBindings.includes('invoice')||c.id==='orders'&&businessBindings.includes('order_service'))));
+ const focused=$derived(cards.find(c=>c.id===selected&&!(retiredConfirmed&&oldBusiness.has(c.id))&&!(c.id==='invoice'&&businessBindings.includes('invoice')||c.id==='orders'&&businessBindings.includes('order_service'))));
  const current=(g:number)=>mounted&&generation===g&&auth?.currentUser?.uid===actorUid;
  const boolStatus=(v:unknown,on='Enabled',off='Paused or not configured'):StatusLabel=>typeof v==='boolean'?{text:v?on:off,tone:v?'good':'neutral'}:unknown;
  function statusFor(c:Card):StatusLabel{
@@ -62,7 +65,10 @@
   ];
   await Promise.allSettled(checks);if(current(g))busy=false;
  }
- function choose(id:Id){if(!accessReady||auth?.currentUser?.uid!==actorUid)return;selected=selected===id?null:id;if(selected&&cards.find(c=>c.id===selected)?.editor==='crm'&&!role)void readRole(generation);}
+ async function retireOld(){
+  if(retiring||busy||retiredConfirmed||!accessReady||auth?.currentUser?.uid!==actorUid)return;retiring=true;retirementError='';retirementMessage='';const uid=actorUid;try{const guardStatus=await Promise.all(['manageWhatsAppCrmLeadWorkflow','manageWhatsAppCtwaOrdering','manageCrmAutomation'].map(name=>rpc(name,{action:'status'})));if(auth?.currentUser?.uid!==uid||actorUid!==uid||!accessReady||!guardStatus.every(x=>x.retirementGuardReady===true))throw Error('Wait for all three permanent legacy activation guards to finish deploying.');const reviewed=await rpc('manageWhatsAppWorkflowDrafts',{action:'reviewLegacyBusinessRetirement'}),plan=reviewed.plan as {kind?:string;drafts?:{id:string;versionIds:string[]}[];alreadyRetired?:boolean};if(auth?.currentUser?.uid!==uid||actorUid!==uid||!accessReady||plan?.kind!=='retire_legacy_business_v1'||!Array.isArray(plan.drafts)||typeof reviewed.planDigest!=='string'||!/^[a-f0-9]{64}$/.test(reviewed.planDigest))throw Error('Exact retirement review unavailable');const result=await rpc('manageWhatsAppWorkflowDrafts',{action:'retireLegacyBusiness',expectedDigest:reviewed.planDigest,requestId:crypto.randomUUID(),confirmed:true});if(auth?.currentUser?.uid!==uid||actorUid!==uid||result.retired!==true||!Number.isSafeInteger(result.deletedDrafts)||!Number.isSafeInteger(result.deletedVersions))throw Error('Retirement receipt not confirmed');const status=await rpc('manageWhatsAppWorkflowDrafts',{action:'legacyBusinessRetirementStatus'});if(auth?.currentUser?.uid!==uid||actorUid!==uid||status.retired!==true||status.crmEnabled!==false||status.ctwaEnabled!==false||status.reorderEnabled!==false)throw Error('Retirement read-back unavailable');retiredNow=true;selected=null;retirementMessage='Removed '+result.deletedDrafts+' old CRM recipe(s) and '+result.deletedVersions+' old version(s). Existing Canvas and transactional records unchanged.';onRetired();}catch(e){if(auth?.currentUser?.uid===uid)retirementError='Retirement not confirmed. Refresh and review before retrying. '+(e instanceof Error?e.message:'');}finally{retiring=false;}
+ }
+ function choose(id:Id){if(!accessReady||retiring||retiredConfirmed&&oldBusiness.has(id)||auth?.currentUser?.uid!==actorUid)return;selected=selected===id?null:id;if(selected&&cards.find(c=>c.id===selected)?.editor==='crm'&&!role)void readRole(generation);}
  onMount(()=>{mounted=true;return()=>{mounted=false;generation++;};});
 </script>
 {#snippet card(item:Card)}
@@ -72,7 +78,8 @@
  </button>
 {/snippet}
 <section class="managed-board" aria-label="Managed existing workflows">
- <header><div><h4>Existing automations</h4><small>Edit the existing runtime, not a duplicate draft · status at last check</small></div><button type="button" disabled={busy||!accessReady} onclick={()=>void refresh()}>{busy?'Checking…':'Refresh existing status'}</button></header>
+ <header><div><h4>{retiredConfirmed?'Protected system controls':'Existing automations'}</h4><small>Edit the existing runtime, not a duplicate draft · status at last check</small></div><button type="button" disabled={busy||!accessReady} onclick={()=>void refresh()}>{busy?'Checking…':'Refresh existing status'}</button></header>
+ {#if !retiredConfirmed}<div class="retirement"><small>Remove old CRM capture/assignment, reminder, SLA and legacy WhatsApp ordering configurations and their exact CRM versions. Current Canvas flows, roster, orders, payments and audit records are preserved.</small><button type="button" disabled={retiring||busy||!accessReady} onclick={()=>void retireOld()}>{retiring?'Retiring exact old automations…':'Permanently remove old automations'}</button></div>{/if}{#if retirementMessage}<p role="status">{retirementMessage}</p>{/if}{#if retirementError}<p role="alert">{retirementError}</p>{/if}
  <div class="managed-grid">{#each visibleFlows as item (item.id)}{@render card(item)}{/each}</div>
  <div class="secondary-list">
   <button type="button" class="group-toggle" aria-expanded={showProtected} onclick={()=>showProtected=!showProtected}>Protected legacy controls and tests <span>{showProtected?'−':'+'}</span></button>
