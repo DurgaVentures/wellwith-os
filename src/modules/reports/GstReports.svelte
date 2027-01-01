@@ -1,4 +1,6 @@
 <script lang="ts">
+  import JanuaryGstr1SalesWorkpaper from './JanuaryGstr1SalesWorkpaper.svelte';
+  import {januaryGstr1Inputs,type GstSource} from './januaryGstr1SalesWorkpaper';
   import {counterExpenseDuplicateVoid} from '../../../functions/src/expenses/counterExpenseDuplicateVoid';
   import RecordPager from '../shared/RecordPager.svelte';
   import { canAccessModule } from '../../permissions/rbac';
@@ -20,7 +22,7 @@
     tax: number; total: number; itcEligible?: boolean; itcAmount?: number; source: string;
   };
   type HsnRow = { hsn: string; description: string; uqc: string; quantity: number; rate: number; taxable: number; cgst: number; sgst: number; igst: number; totalTax: number; total: number };
-  type Tab = 'overview' | 'outward' | 'creditNotes' | 'inward' | 'hsn' | 'gstr3b';
+  type Tab = 'gstr1January' | 'overview' | 'outward' | 'creditNotes' | 'inward' | 'hsn' | 'gstr3b';
 
   const today = () => {
     const d = new Date();
@@ -59,6 +61,7 @@
   let sellerGstin = $state('29ABAFD3264A1ZV');
   let sellerStateCode = $state('29');
   let sellerStateName = $state('Karnataka');
+  let gstr1Source=$state.raw<{sales:GstSource[];credits:GstSource[]}>({sales:[],credits:[]});
   let sourceCounts = $state({ sales: 0, salesReturns: 0, purchases: 0, purchaseReturns: 0, expenses: 0 });
   let buildWarnings = $state<string[]>([]);
 
@@ -328,6 +331,7 @@
         sellerStateCode = String(v.stateCode ?? '29');
         sellerStateName = String(v.stateName ?? 'Karnataka');
       }
+      gstr1Source=januaryGstr1Inputs(raw(0),raw(1));
       const built = buildRows({ sales: raw(0), salesReturns: raw(1), purchases: raw(2), purchaseReturns: raw(3), expenses: raw(4), products: raw(5) });
       buildWarnings = built.warnings;
       outwardRows = built.outward.sort((a, b) => a.date.localeCompare(b.date) || a.documentNo.localeCompare(b.documentNo));
@@ -380,7 +384,7 @@
   </div>
 
   <nav class="tabs gst-tabs" aria-label="GST report sections">
-    {#each [['overview','Overview'],['outward','Outward supplies'],['creditNotes','Credit notes'],['inward','Inward supplies'],['hsn','HSN summary'],['gstr3b','GSTR-3B workpaper']] as item}
+    {#each [['overview','Overview'],['gstr1January','GSTR-1 Workpaper'],['outward','Outward supplies'],['creditNotes','Credit notes'],['inward','Inward supplies'],['hsn','HSN summary'],['gstr3b','GSTR-3B workpaper']] as item}
       <button class:active={tab===item[0]} aria-pressed={tab===item[0]} onclick={()=>tab=item[0] as Tab}>{item[1]}</button>
     {/each}
   </nav>
@@ -405,6 +409,8 @@
     {#if noHsnCount || missingPlaceCount || buildWarnings.length}
       <section class="panel warning-panel"><h2>Data quality review</h2><p>These are data completeness checks, not errors in a filed return.</p>{#if noHsnCount}<div class="warning-line">{noHsnCount} outward line(s) have no HSN/SAC in the sale record or Product Master.</div>{/if}{#if missingPlaceCount}<div class="warning-line">{missingPlaceCount} outward invoice(s) have no customer state code. Confirm place of supply before classifying CGST/SGST or IGST.</div>{/if}</section>
     {/if}
+  {:else if tab === 'gstr1January'}
+    <JanuaryGstr1SalesWorkpaper source={gstr1Source} sellerGstin={sellerGstin} sellerState={sellerStateCode}/>
   {:else if tab === 'outward'}
     <section class="panel">
       <div class="panel-title"><div><h2>Outward supplies register</h2><p>Invoice line level, GST-inclusive POS pricing decomposed into taxable value and tax.</p></div><button class="secondary" onclick={()=>exportRows('outward')}>Export outward CSV</button></div>
