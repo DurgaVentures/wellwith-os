@@ -25,7 +25,7 @@
     {value:'payment_verified',label:'Payment verified'},
     {value:'follow_up_due',label:'Follow-up due'}
   ];
-  const actionTypes = [
+  const allActionTypes = [
     {value:'reply_text',label:'Reply with text'}, {value:'send_template',label:'Send template'},
     {value:'add_tag',label:'Add conversation tag'}, {value:'assign_team',label:'Hand off to team'}, {value:'create_crm_lead',label:'Create CRM lead'}
   ];
@@ -36,7 +36,7 @@
   type Run={id:string;result:string;leadNo:string;createdAt:string};
   type RoutingMode='legacy_default'|'present_round_robin';
   type Applied={enabled:boolean;version:number;draftId:string;draftRevision:number;routingMode:RoutingMode};
-  type Runtime={canReviewIdentity?:boolean;enabled:boolean;version:number;draftId:string;draftRevision:number;routingMode?:RoutingMode;recent?:Run[];applied?:Applied};
+  type Runtime={legacyBusinessRetired?:boolean;canReviewIdentity?:boolean;enabled:boolean;version:number;draftId:string;draftRevision:number;routingMode?:RoutingMode;recent?:Run[];applied?:Applied};
   type Activation={action:'enable'|'disable'|'setRoutingMode';draftId?:string;draftRevision?:number;expectedVersion:number;requestId:string;routingMode?:RoutingMode};
   type Preview={simulation:boolean;matched:boolean;conditionMet:boolean;executed:boolean;actions:Array<Step&{result:string;reason:string}>};
   type Template={id?:string;name:string;language:string;status:string;category:string;bodyVariableCount?:number;buttonMetadataState?:string;workflowButtons?:{index:number;kind:'reply'|'external_url'|'phone'|'unsupported';label:string}[]};
@@ -54,6 +54,7 @@
   let runtimeMounted=true, runtimeGeneration=0;
   let studioAuthorizedUid=$state(''),studioAccessReady=$state(false);
   let runtimeActorUid=$state(''),pendingActivationUid=$state(''),enableRoutingMode=$state<RoutingMode>('legacy_default');
+  const actionTypes=$derived(runtime?.legacyBusinessRetired===true?allActionTypes.filter(x=>x.value!=='create_crm_lead'):allActionTypes);
   const activeRoutingMode=$derived(runtime?.routingMode==='present_round_robin'?'present_round_robin':'legacy_default');
   const policyLabel=(mode:RoutingMode)=>mode==='present_round_robin'?'Present telecallers only':'Default assignment';
   const verifiedOwner=$derived(!!runtimeActorUid&&runtime?.canReviewIdentity===true);
@@ -144,7 +145,7 @@
     finally{if(editorCurrent(uid,generation)){loading=false;resumeSharedActive();}}
   }
   function openManagedLegacy(target:'capture'|'legacy'){
-    if(legacyMode||!studioAccessReady||!verifiedOwner||!editorCurrent(runtimeActorUid,runtimeGeneration))return;
+    if(legacyMode||!studioAccessReady||!verifiedOwner||target==='capture'&&runtime?.legacyBusinessRetired===true||!editorCurrent(runtimeActorUid,runtimeGeneration))return;
     managedLegacyOpen=true;editor=false;advancedOpen=target==='legacy';resumeSharedActiveId=target==='capture'&&runtime?.enabled?runtime.draftId:'';
     void load();
   }
@@ -221,7 +222,7 @@
     }finally{if(current())activating=false;}
   }
   function newCrmWorkflow(){
-    if(locked)return;newDraft('message_received');definition.name='New WhatsApp inquiry → CRM lead';definition.steps=[{kind:'create_crm_lead',value:'default',language:''}];definition.requireConsent=false;resetSample();
+    if(locked||runtime?.legacyBusinessRetired===true)return;newDraft('message_received');definition.name='New WhatsApp inquiry → CRM lead';definition.steps=[{kind:'create_crm_lead',value:'default',language:''}];definition.requireConsent=false;resetSample();
   }
   async function loadTemplates(){
     const uid=runtimeActorUid,generation=runtimeGeneration;if(!functions||templateLoading||!editorCurrent(uid,generation))return;
@@ -300,7 +301,7 @@
 <section class="wa-wf-workflows" aria-label="WhatsApp workflows">
   {#if !legacyMode&&!managedLegacyOpen}
     <h3 class="wa-wf-main-heading">Workflows</h3>
-    {#if studioAuthorizedUid&&studioAuthorizedUid===runtimeActorUid}{#key runtimeActorUid}<AutomationManagedWorkflows actorUid={runtimeActorUid} accessReady={studioAccessReady} crmCaptureEnabled={runtime?.enabled??null} {businessBindings} onOpenLegacy={openManagedLegacy}/><AutomationWorkflowStudio actorUid={runtimeActorUid} accessReady={studioAccessReady} accessChecking={runtimeLoading} onBusinessBindings={v=>businessBindings=v} onRetryAccess={()=>void loadRuntime()}/>{/key}
+    {#if studioAuthorizedUid&&studioAuthorizedUid===runtimeActorUid}{#key runtimeActorUid}<AutomationManagedWorkflows actorUid={runtimeActorUid} accessReady={studioAccessReady} crmCaptureEnabled={runtime?.enabled??null} legacyRetired={runtime?.legacyBusinessRetired===true} onRetired={()=>void loadRuntime()} {businessBindings} onOpenLegacy={openManagedLegacy}/><AutomationWorkflowStudio actorUid={runtimeActorUid} accessReady={studioAccessReady} accessChecking={runtimeLoading} onBusinessBindings={v=>businessBindings=v} onRetryAccess={()=>void loadRuntime()}/>{/key}
     {:else if runtimeLoading}<p role="status">Verifying workflow access…</p>
     {:else if runtimeError}<p class="wa-wf-message wa-wf-error" role="alert">Workflow access could not be verified.</p><button class="wa-wf-secondary" onclick={()=>void loadRuntime()}>Retry access check</button>
     {:else}<p class="wa-wf-message" role="status">Owner or super administrator access required.</p>{/if}
@@ -388,7 +389,7 @@
     {#if hasMore}<p class="wa-wf-hint">Showing 100 most recently updated drafts.</p>{/if}</div>
     {#if verifiedOwner}{#key runtimeActorUid}<TemplateJourneyBuilder actorUid={runtimeActorUid} {templates} {templatesLoaded} {templateLoading} {templateError} {catalogueHasMore} onLoadTemplates={loadTemplates}/>{/key}{/if}
     <div class="wa-wf-home-grid">
-    <div class="wa-wf-flow-card wa-wf-runtime">
+    {#if !runtime?.legacyBusinessRetired}<div class="wa-wf-flow-card wa-wf-runtime">
       <div class="wa-wf-monitor-head"><div><h3>CRM lead automation</h3><small>{runtimeLoading?'Checking status…':runtimeCheckedAt?'Checked '+runTime(runtimeCheckedAt):'Status not verified'}</small></div><button class="wa-wf-secondary wa-wf-small" disabled={runtimeLoading||activating||!!activationPending} onclick={()=>void loadRuntime()} aria-label="Refresh CRM workflow status">↻ Refresh</button></div>
       {#if runtimeError}<p class="wa-wf-message wa-wf-error" role="alert">{runtimeError}</p>{/if}
       <div class="wa-wf-monitor-status"><span class:wa-wf-live={runtime?.enabled===true}>{runtime ? (runtime.enabled?'● Active':'○ Disabled') : '○ Unknown'}</span><small>{runtime?.enabled?policyLabel(activeRoutingMode):'Checks every minute while open'}</small></div>
@@ -438,12 +439,12 @@
         {:else}<p class="wa-wf-hint">No workflow results recorded yet.</p>{/if}
       {/if}
     </div>
-    <div class="wa-wf-quick-start"><h3 class="wa-wf-preset-title">Quick start</h3>
-    <button class="wa-wf-preset" onclick={newCrmWorkflow}><strong>WhatsApp → CRM lead</strong><small>Automatically capture new inquiries without duplicates</small><span aria-hidden="true">›</span></button>
+    {/if}<div class="wa-wf-quick-start"><h3 class="wa-wf-preset-title">Quick start</h3>
+    {#if !runtime?.legacyBusinessRetired}<button class="wa-wf-preset" onclick={newCrmWorkflow}><strong>WhatsApp → CRM lead</strong><small>Automatically capture new inquiries without duplicates</small><span aria-hidden="true">›</span></button>{/if}
     <div class="wa-wf-presets">{#each [{kind:'keyword',title:'Keyword reply',description:'Respond to a specific phrase'},{kind:'button_reply',title:'Button journey',description:'Route a template quick reply'},{kind:'order_dispatched',title:'Dispatch notification',description:'Prepare an order status message'},{kind:'follow_up_due',title:'Follow-up',description:'Plan a reminder for consented customers'}] as p}
       <button class="wa-wf-preset" onclick={()=>newDraft(p.kind)}><strong>{p.title}</strong><small>{p.description}</small><span aria-hidden="true">›</span></button>
     {/each}</div></div></div>
-    {#if verifiedOwner}{#key runtimeActorUid}<section class="wa-wf-owner-tools" aria-label="Owner automation controls"><h3>Owner controls</h3><div class="wa-wf-owner-grid"><CtwaOrderingControl actorUid={runtimeActorUid}/><OwnerPaymentVerification actorUid={runtimeActorUid}/><OrderLifecycleReview actorUid={runtimeActorUid}/></div></section>{/key}{/if}
+    {#if verifiedOwner}{#key runtimeActorUid}<section class="wa-wf-owner-tools" aria-label="Owner automation controls"><h3>Owner controls</h3><div class="wa-wf-owner-grid">{#if !runtime?.legacyBusinessRetired}<CtwaOrderingControl actorUid={runtimeActorUid}/>{/if}<OwnerPaymentVerification actorUid={runtimeActorUid}/><OrderLifecycleReview actorUid={runtimeActorUid}/></div></section>{/key}{/if}
     {/if}
     </details>
   {/if}

@@ -39,6 +39,7 @@ jobs:
       - run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
           node tests/automation-workflow-phase1.browser.mjs
+          node tests/automation-workflow-legacy-retirement.browser.mjs
           node tests/automation-workflow-phase11.browser.mjs
           node tests/automation-workflow-management.browser.mjs
           node tests/workflow-editor-stability.browser.mjs

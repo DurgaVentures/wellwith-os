@@ -1,3 +1,4 @@
+import { manageLegacyBusinessRetirement } from './legacyBusinessRetirement.js';
 import { createHash } from 'node:crypto';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
@@ -99,7 +100,8 @@ export const manageWhatsAppWorkflowDrafts = onCall(
     const authorized = (data:FirebaseFirestore.DocumentData|undefined) => {
       if (data?.status!=='active' || !ROLES.has(String(data.role))) throw new HttpsError('permission-denied','Only active owners or super administrators manage workflow drafts.');
     };
-    authorized((await profile.get()).data());
+    const actor=(await profile.get()).data();authorized(actor);
+    if(['legacyBusinessRetirementStatus','reviewLegacyBusinessRetirement','retireLegacyBusiness'].includes(request.data?.action))return manageLegacyBusinessRetirement(db,uid,String(actor?.role),request.data);
     const input = obj(request.data,['action','id','revision','definition','event']);
     const collection = db.collection(COLLECTION);
     if (input.action==='list') {
@@ -114,6 +116,7 @@ export const manageWhatsAppWorkflowDrafts = onCall(
     return db.runTransaction(async tx=>{
       const ref=collection.doc(id), [p,old,runtime]=await Promise.all([tx.get(profile),tx.get(ref),tx.get(db.doc('whatsappWorkflowRuntime/crmLead'))]);
       authorized(p.data());
+      if(runtime.get('legacyBusinessRetired')===true&&definition.steps.some(s=>s.kind==='create_crm_lead'))throw new HttpsError('failed-precondition','Legacy CRM capture was retired. Use Workflow Canvas.');
       if (runtime.data()?.enabled===true && runtime.data()?.draftId===id) throw new HttpsError('failed-precondition','Disable the active CRM workflow before editing.');
       const existing=old.data();
       if (old.exists) {

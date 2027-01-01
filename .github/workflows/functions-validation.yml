@@ -78,6 +78,11 @@ jobs:
           printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18511},"ui":{"enabled":false},"singleProjectMode":false}}' > "$RUNNER_TEMP/invoice-auto.json"
           firebase emulators:exec --config "$RUNNER_TEMP/invoice-auto.json" --project demo-wa-invoice-all --only firestore "cd functions && node --test --test-concurrency=1 test/whatsappInvoiceConsentIntake.emulator.mjs test/whatsappInvoiceIntakeWebhook.emulator.mjs test/whatsappInvoiceInPersonPermission.emulator.mjs test/whatsappInvoicePermissionForSale.emulator.mjs test/whatsappInvoiceOutboxRuntime.emulator.mjs test/whatsappInvoiceAutoQueue.emulator.mjs test/whatsappInvoiceDispatchGuard.emulator.mjs test/whatsappInvoiceProvider.emulator.mjs test/whatsappInvoiceDeliveryConfig.emulator.mjs test/whatsappInvoiceConsentCallable.emulator.mjs"
 
+      - name: Test exact old business automation retirement and protected Canvas guards
+        run: |
+          printf '%s\n' '{"emulators":{"firestore":{"host":"127.0.0.1","port":18511},"ui":{"enabled":false},"singleProjectMode":false}}' > "$RUNNER_TEMP/legacy-retirement.json"
+          firebase emulators:exec --config "$RUNNER_TEMP/legacy-retirement.json" --project demo-legacy-business-retirement --only firestore "node --test functions/test/legacyBusinessRetirement.emulator.mjs"
+
       - name: Test reviewed order template submission locks in isolated Firestore
         run: firebase emulators:exec --config firebase.json --project demo-wa-reviewed-template --only firestore "GCLOUD_PROJECT=demo-wa-reviewed-template node functions/test/reviewedOrderTemplateSubmission.emulator.mjs"
 
