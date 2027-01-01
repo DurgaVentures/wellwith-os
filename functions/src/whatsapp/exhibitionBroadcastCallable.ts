@@ -24,7 +24,7 @@ import {readBroadcastResultRows} from './exhibitionBroadcastResultRows.js';
 import {readCrmExhibitionRosterCounts,readCrmLegacyAliasReview} from './exhibitionBroadcastRosterReader.js';
 import {BROADCAST_RUNTIME_ENABLED} from './exhibitionBroadcastModel.js';
 import {REUSABLE_MARKETING_ENABLED} from './reusableBroadcastModel.js';
-import {reusablePaperRosterPage,reviewReusablePaper,recordReusablePaper} from './reusableBroadcastReader.js';
+import {reusablePaperRosterPage,reviewReusablePaper,recordReusablePaper,reviewManualListPermission,recordManualListPermission} from './reusableBroadcastReader.js';
 import {reviewReusableQueue,stageReusableQueue,approveReusableQueue,sendReusableQueueBatch} from './reusableBroadcastQueue.js';
 import {MM_MARKETING_RELEASE_ENABLED,MARKETING_MESSAGES_TRANSPORT,validCampaignTransport,readMarketingMessagesOnboarding} from './marketingMessagesTransport.js';
 import {readReusableApprovedTemplate,readApprovedMarketingDescriptor,exactNewYearCustomerOfferShape} from './reusableBroadcastProvider.js';
@@ -57,6 +57,8 @@ export const manageWhatsAppBroadcastCentre=onCall({region:'asia-south1',timeoutS
  }
  if(i.action==='reusableStatus')return {enabled:REUSABLE_MARKETING_ENABLED,scope:'wellwith_reorder_offers_whatsapp_v1',sendEnabled:false};
  if(i.action==='reusablePaperRoster')return checked(reusablePaperRosterPage(db,uid,claim,BROADCAST_LINE.value(),i.list,i.page));
+ if(i.action==='reviewManualListPermission')return checked(reviewManualListPermission(db,uid,claim,BROADCAST_LINE.value(),i.input));
+ if(i.action==='recordManualListPermission')return recordManualListPermission(db,uid,claim,BROADCAST_LINE.value(),i.input,i.review);
  if(i.action==='reviewReusablePaper')return checked(reviewReusablePaper(db,uid,claim,BROADCAST_LINE.value(),i.input));
  if(i.action==='recordReusablePaper')return recordReusablePaper(db,uid,claim,BROADCAST_LINE.value(),i.input,i.review);
  if(['reviewReusableCampaign','stageReusableCampaign','approveReusableCampaign','sendReusableCampaignBatch'].includes(i.action)){
