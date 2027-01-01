@@ -1,9 +1,10 @@
+import {readExactPublisherReview} from './reviewed-release-context.mjs';
 import assert from 'node:assert/strict';import {readFileSync,readdirSync} from 'node:fs';import {resolve,dirname,relative} from 'node:path';
 const root=resolve('functions/src'),files=[];function walk(dir){for(const ent of readdirSync(dir,{withFileTypes:true})){const p=resolve(dir,ent.name);if(ent.isDirectory())walk(p);else if(ent.name.endsWith('.ts'))files.push(p);}}walk(root);
 const src=new Map(files.map(p=>[p,readFileSync(p,'utf8')]));
 const changed=new Set(['ownerFutureOffersAttestationModel','ownerFutureOffersAttestationReader','reusableBroadcastModel','newYearExhibitionAudience','exhibitionBroadcastCallable'].map(n=>resolve(root,'whatsapp',n+'.ts')));
 let grew=true;while(grew){grew=false;for(const [p,s] of src){if(changed.has(p)||relative(root,p)==='index.ts')continue;for(const x of s.matchAll(/(?:from\s+|import\s*\(\s*)['"](\.[^'"]+)['"]/g)){if(changed.has(resolve(dirname(p),x[1].replace(/\.js$/,'.ts')))){changed.add(p);grew=true;break;}}}}
 const registered=[...changed].flatMap(p=>[...(src.get(p)??'').matchAll(/export\s+const\s+(\w+)\s*=\s*on(?:Call|Request|DocumentCreated|DocumentUpdated|DocumentWritten|Schedule|TaskDispatched)\s*\(/g)].map(x=>x[1])).sort();
-assert.deepEqual(registered,['manageCustomerLists','manageWhatsAppBroadcastCentre','whatsappWebhook']);console.log('Exact owner future-offers source closure',registered);
+assert.deepEqual(readExactPublisherReview().reviewedExports,['publishBusinessIntelligenceProjection']);assert.deepEqual(registered,['manageCustomerLists','manageWhatsAppBroadcastCentre','publishBusinessIntelligenceProjection','whatsappWebhook']);console.log('Exact owner future-offers source closure',registered);
 const reader=src.get(resolve(root,'whatsapp/ownerFutureOffersAttestationReader.ts')),callable=src.get(resolve(root,'whatsapp/exhibitionBroadcastCallable.ts'));
 assert.match(reader,/OWNER_FUTURE_OFFERS_WRITES_ENABLED=true/);assert.match(reader,/tx\.create\(ref,/);assert.match(reader,/tx\.create\(db\.doc\(grants/);assert.doesNotMatch(reader,/\bfetch\s*\(|\btx\.(?:update|set|delete)\s*\(/);assert.match(callable,/marketing_messages_bulk_release_pending/);assert.match(src.get(resolve(root,'whatsapp/marketingMessagesTransport.ts')),/MM_MARKETING_RELEASE_ENABLED=false/);

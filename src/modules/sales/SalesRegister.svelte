@@ -4,6 +4,7 @@
   import { onDestroy, untrack } from 'svelte';
   import { indiaSaleWindow, summarizeSales, formatRegisterMoney, type RegisterMetricRow, type RegisterSummary } from './salesRegisterMetrics.mjs';
   import { canAccessModule } from '../../permissions/rbac';
+  import {dashboardDisplayReadCache} from '../../services/firebase/displayReadCache';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, getDoc, getDocFromServer, getDocs, getDocsFromServer, onSnapshot, limit, startAfter, orderBy, documentId, query, where, doc, runTransaction, serverTimestamp, type QuerySnapshot, type DocumentData } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
@@ -206,7 +207,7 @@
       if(!current())return;
       if(!result?.saved||result.originalInvoiceNo!==payload.invoiceNo||!result.replacementInvoiceNo||!result.replacementSaleId)throw Error('Replacement outcome not confirmed.');
       transferNotice=payload.invoiceNo+' cancelled and replaced by '+result.replacementInvoiceNo+'. Store restored, Exhibition deducted; existing payment retained.';
-      pendingTransfer=null;await loadSales();
+      pendingTransfer=null;dashboardDisplayReadCache.clear();await loadSales();
     }catch(e){
       if(current()){
         const code=(e as {code?:string})?.code;
@@ -441,16 +442,17 @@
         if(!todayOnly||shared){summaryByChannel=result;monthVerifiedAt=verifiedTime();}
       }
     }catch(e){if(stillCurrent()){if(todayOnly||shared)todayError=e instanceof Error?e.message:'Today’s totals unavailable.';if(!todayOnly||shared)summaryError=e instanceof Error?e.message:'Monthly totals unavailable.';}}
-    finally{if(stillCurrent()){if(todayOnly||shared)todayLoading=false;if(!todayOnly||shared)summaryLoading=false;}}
+    finally{if(stillCurrent()){if(todayOnly||shared){todayLoading=false;if(todayRefreshPending)scheduleSummary(epoch,uid,true);}if(!todayOnly||shared){summaryLoading=false;if(!shared&&monthRefreshPending)scheduleSummary(epoch,uid,false);}}}
   }
   function refreshTotals(epoch:number,uid:string){const w=indiaSaleWindow();void loadRegisterSummary(epoch,uid,true);if(w.today!==w.monthStart)void loadRegisterSummary(epoch,uid);}
-  function scheduleTotals(epoch:number,uid:string){
-    // At most one scheduled full-month refresh per burst of live-head changes.
-    // This is a verified as-of summary, not a live subscription to all sales.
-    todayRefreshPending=true;monthRefreshPending=true;
-    if(!todayTimer)todayTimer=setTimeout(()=>{todayTimer=undefined;todayRefreshPending=false;if(indiaSaleWindow().today===indiaSaleWindow().monthStart)monthRefreshPending=false;if(isCurrent(epoch,uid)&&authorized)void loadRegisterSummary(epoch,uid,true);},500);
-    if(indiaSaleWindow().today!==indiaSaleWindow().monthStart&&!summaryTimer)summaryTimer=setTimeout(()=>{summaryTimer=undefined;monthRefreshPending=false;if(isCurrent(epoch,uid)&&authorized)void loadRegisterSummary(epoch,uid);},30000);
+  function scheduleSummary(epoch:number,uid:string,todayOnly:boolean){
+    if(!isCurrent(epoch,uid)||!authorized)return;
+    const shared=indiaSaleWindow().today===indiaSaleWindow().monthStart;
+    if(todayOnly||shared){todayRefreshPending=true;if(shared)monthRefreshPending=true;
+      if(!todayTimer&&!todayLoading)todayTimer=setTimeout(()=>{todayTimer=undefined;if(!isCurrent(epoch,uid)||!authorized||todayLoading)return;todayRefreshPending=false;if(indiaSaleWindow().today===indiaSaleWindow().monthStart)monthRefreshPending=false;void loadRegisterSummary(epoch,uid,true);},500);
+    }else{monthRefreshPending=true;if(!summaryTimer&&!summaryLoading)summaryTimer=setTimeout(()=>{summaryTimer=undefined;if(!isCurrent(epoch,uid)||!authorized||summaryLoading)return;monthRefreshPending=false;void loadRegisterSummary(epoch,uid);},30000);}
   }
+  function scheduleTotals(epoch:number,uid:string){scheduleSummary(epoch,uid,true);if(indiaSaleWindow().today!==indiaSaleWindow().monthStart)scheduleSummary(epoch,uid,false);}
   function requestOlder(){olderWanted=true;registerPartialError='';if(headSnapshot&&registerFresh&&!registerComplete&&!registerMoreLoading)void loadRemainingSales(headSnapshot,loadEpoch,auth?.currentUser?.uid??'',headRevision);}
   async function loadRemainingSales(first:QuerySnapshot<DocumentData>,epoch:number,uid:string,revision:number){
     if(!db||!isCurrent(epoch,uid)||headRevision!==revision||!registerFresh||registerMoreLoading)return;
@@ -515,12 +517,16 @@
           sales=verifiedHead;registerPartialError='Waiting for server confirmation. Only previously verified recent invoices are shown.';return;
         }
         if(headTimer)clearTimeout(headTimer);
+        // A server-confirmed metadata-only notification does not alter the head,
+        // older cursor, invoice detail or financial totals. Reconnect after a
+        // stale snapshot still takes the full verification path below.
+        if(!firstServer&&registerFresh&&snapshot.docChanges({includeMetadataChanges:false}).length===0)return;
         // Rebuild the entire ordered head; removed rows never linger or append out of order.
         headRevision++;headSnapshot=snapshot;verifiedHead=decodeRegister(snapshot);verifiedUid=uid;verifiedRole=role;headVerifiedAt=verifiedTime();
         sales=verifiedHead;loading=false;registerMoreLoading=false;olderVerifiedAt='';registerComplete=snapshot.size<pageSize;registerPartialError='';setRegisterFresh(true);
         if(selectedSale&&!showTransferModal&&!showDateCorrection&&!showDuplicateReview&&!showCustomerProfileEditor&&!showDeleteConfirm){const fresh=verifiedHead.find(s=>s.id===selectedSale?.id);if(fresh){detailEpoch++;selectedSale=fresh;billWhatsappMobile=normalizeIndianMobile(fresh.customerMobile||'');detailVerified=true;detailLoading=false;detailError='';}else void verifySelectedDetail(selectedSale.id);}
         if(olderWanted&&!registerComplete)void loadRemainingSales(snapshot,epoch,uid,headRevision);
-        if(!firstServer)scheduleTotals(epoch,uid);firstServer=false;
+        if(!firstServer){dashboardDisplayReadCache.clear();scheduleTotals(epoch,uid);}firstServer=false;
       },err=>{
         if(!isCurrent(epoch,uid))return;
         if(headTimer)clearTimeout(headTimer);headRevision++;headSnapshot=null;loading=false;setRegisterFresh(false);registerComplete=false;registerMoreLoading=false;
@@ -854,7 +860,7 @@
    duplicateRequest=payload;duplicateBusy=true;duplicateError='';
    try{const v=(await httpsCallable(functions,'correctInvoice')(payload)).data as {saved:boolean;invoiceNo:string;retainedPayment:number;retainedQuantity:number;stockChange:number};
     if(v.saved!==true||v.invoiceNo!==payload.invoiceNo||v.retainedPayment!==750||v.retainedQuantity!==1||v.stockChange!==0)throw Error('Exact correction receipt not confirmed. Refresh before any retry.');
-    if(auth?.currentUser?.uid!==uid)return;duplicateRequest=null;showDuplicateReview=false;duplicateReview=null;duplicateConfirmed=false;dateCorrectionNotice='EX514 duplicate line repaired. Original ₹750 payment and stock deduction retained.';showDetails=false;selectedSale=null;await loadSales();
+    if(auth?.currentUser?.uid!==uid)return;duplicateRequest=null;showDuplicateReview=false;duplicateReview=null;duplicateConfirmed=false;dateCorrectionNotice='EX514 duplicate line repaired. Original ₹750 payment and stock deduction retained.';showDetails=false;selectedSale=null;dashboardDisplayReadCache.clear();await loadSales();
    }catch(e){if(auth?.currentUser?.uid===uid)duplicateError=(e instanceof Error?e.message:'Correction not confirmed.')+' Retry the same request or refresh the register to inspect the saved invoice.';}finally{duplicateBusy=false;}
   }
   type DateReview={version:string;saleDate:string;issueDate:string;earliestDate:string;latestDate:string;invoiceNo:string;periodAuditId:string;deliveryProofDigest?:string;deliveryState?:'delivered'|'read'};
@@ -906,7 +912,7 @@
       if(auth?.currentUser?.uid!==uid)return;
       pendingDateRequest=null;showDateCorrection=false;dateReview=null;
       dateCorrectionNotice='Actual sale date corrected on '+sale.invoiceNo+' to '+displayBusinessDay(payload.saleDate)+'. Issue timestamp and payment/stock evidence retained.'+(payload.deliveryProofDigest?' Original delivered PDF preserved; no message sent.':'');
-      await loadSales();
+      dashboardDisplayReadCache.clear();await loadSales();
     }catch(e){
       if(auth?.currentUser?.uid===uid){dateCorrectionError=(e instanceof Error?e.message:'Not confirmed.')+' If connection was interrupted, retry this exact request or refresh the invoice before taking any further action.';}
     }finally{dateCorrectionBusy=false;}
@@ -926,7 +932,7 @@
       if(!(result.data as {cancelled?:boolean})?.cancelled)throw new Error('Cancellation could not be confirmed. Refresh the Sales Register.');
       showDeleteConfirm=false;showDetails=false;selectedSale=null;deleteReason='';cancellationAttested=false;
       deleteNotice=`Invoice ${selected.invoiceNo} cancelled. Original number retained; verified stock reversal recorded.`;
-      await loadSales();
+      dashboardDisplayReadCache.clear();await loadSales();
     }catch(e){deleteError=e instanceof Error?e.message:'Unable to cancel this invoice. No duplicate operation will be attempted.';}finally{deletingInvoice=false;}
   }
   function clearFilters() { searchText = ''; channelFilter = 'all'; paymentFilter = 'all'; statusFilter = 'all'; fromDate = ''; toDate = ''; }

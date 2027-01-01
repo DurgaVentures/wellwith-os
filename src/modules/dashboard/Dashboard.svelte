@@ -1,5 +1,7 @@
 <script lang="ts">
  import { onMount } from 'svelte';
+ import {dashboardDisplayReadCache} from '../../services/firebase/displayReadCache';
+ import type {VerifiedStaffSession} from '../../services/firebase/verifiedStaffSession';
  import { collection, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
  import { db } from '../../services/firebase/client';
  import CashierShiftPanel from '../pos/CashierShiftPanel.svelte';
@@ -7,8 +9,8 @@
  import type {ModuleKey} from '../../permissions/rbac';
  import type {dailyActionsFor,workspaceGroupsFor} from '../../app/workspaceNavigation';
  type HomeAction='menu'|ModuleKey;
- let {canViewSales=false,canViewCrm=false,canViewInventory=false,canViewCustomerLedger=false,canViewReports=false,canViewDispatch=false,canViewDispatchWorkspace=false,canViewPurchases=false,canViewHr=false,canViewInventoryAudit=false,canViewBooks=false,canViewWhatsApp=false,canViewPos=false,canViewCustomers=false,canViewProducts=false,canViewSupplierLedger=false,canViewExpenses=false,canViewAppOrders=false,canViewSettings=false,currentName='',roleLabel='',dailyActions=[],workspaceGroups=[],onNavigate,showLegacyDashboard=true}:{
-  canViewSales?:boolean;canViewCrm?:boolean;canViewInventory?:boolean;canViewCustomerLedger?:boolean;canViewReports?:boolean;canViewDispatch?:boolean;canViewDispatchWorkspace?:boolean;canViewPurchases?:boolean;canViewHr?:boolean;canViewInventoryAudit?:boolean;canViewBooks?:boolean;canViewWhatsApp?:boolean;canViewPos?:boolean;canViewCustomers?:boolean;canViewProducts?:boolean;canViewSupplierLedger?:boolean;canViewExpenses?:boolean;canViewAppOrders?:boolean;canViewSettings?:boolean;currentName?:string;roleLabel?:string;dailyActions?:ReturnType<typeof dailyActionsFor>;workspaceGroups?:ReturnType<typeof workspaceGroupsFor>;onNavigate?:(key:HomeAction)=>void;showLegacyDashboard?:boolean
+ let {canViewSales=false,canViewCrm=false,canViewInventory=false,canViewCustomerLedger=false,canViewReports=false,canViewDispatch=false,canViewDispatchWorkspace=false,canViewPurchases=false,canViewHr=false,canViewInventoryAudit=false,canViewBooks=false,canViewWhatsApp=false,canViewPos=false,canViewCustomers=false,canViewProducts=false,canViewSupplierLedger=false,canViewExpenses=false,canViewAppOrders=false,canViewSettings=false,currentName='',roleLabel='',verifiedSession=undefined,dailyActions=[],workspaceGroups=[],onNavigate,showLegacyDashboard=true}:{
+  canViewSales?:boolean;canViewCrm?:boolean;canViewInventory?:boolean;canViewCustomerLedger?:boolean;canViewReports?:boolean;canViewDispatch?:boolean;canViewDispatchWorkspace?:boolean;canViewPurchases?:boolean;canViewHr?:boolean;canViewInventoryAudit?:boolean;canViewBooks?:boolean;canViewWhatsApp?:boolean;canViewPos?:boolean;canViewCustomers?:boolean;canViewProducts?:boolean;canViewSupplierLedger?:boolean;canViewExpenses?:boolean;canViewAppOrders?:boolean;canViewSettings?:boolean;currentName?:string;roleLabel?:string;verifiedSession?:VerifiedStaffSession|null;dailyActions?:ReturnType<typeof dailyActionsFor>;workspaceGroups?:ReturnType<typeof workspaceGroupsFor>;onNavigate?:(key:HomeAction)=>void;showLegacyDashboard?:boolean
  }=$props();
  type Card={label:string;value:string;note:string;action:HomeAction;icon:string;count?:number;partial?:boolean};
  type Quick={label:string;icon:string;action:HomeAction};
@@ -18,7 +20,7 @@
  const nonnegative=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)?Math.max(0,v):0;
  const go=(key:HomeAction)=>onNavigate?.(key);
  let online=$state(typeof navigator!=='undefined'?navigator.onLine:true);
- let refreshing=$state(false),loadedAt=$state(''),cards=$state<Card[]>([]),generation=0;
+ let refreshing=$state(false),loadedAt=$state(''),reusedSummary=$state(false),cards=$state<Card[]>([]),generation=0;
  let date=$state(dateLabel());
  const quick=$derived(dailyActions.map(item=>({label:item.label,icon:item.icon,action:item.key})));
  const groups=$derived(workspaceGroups.map(group=>({title:group.label,icon:group.icon,items:group.items.map(item=>({label:item.label,icon:group.icon,action:item.key}))})));
@@ -26,27 +28,37 @@
  function metricEligible(card:Card){return card.action==='sales'?canViewSales:card.action==='customerLedger'?canViewSales&&canViewCustomerLedger:card.action==='fulfilment'?canViewDispatch:card.action==='inventory'?canViewInventory&&canViewInventoryAudit:card.action==='whatsappInbox'?canViewWhatsApp:card.action==='books'?canViewBooks:false;}
  const visibleCards=$derived(cards.filter(metricEligible));
  const overview=$derived(visibleCards.filter(c=>c.action!=='whatsappInbox'&&c.action!=='books').slice(0,4));
- async function loadSummary(){
+ async function loadSummary(force=false){
   const version=++generation;if(!db)return;
-  refreshing=true;date=dateLabel();loadedAt='';cards=[];
+  // AppShell supplies null until server confirmation, or when access is lost.
+  if(!online||verifiedSession===null){cards=[];loadedAt='';refreshing=false;reusedSummary=false;return;}
+  const day=dateKey(),capabilities=[canViewSales,canViewDispatch,canViewCustomerLedger,canViewInventory,canViewInventoryAudit,canViewWhatsApp,canViewBooks];
+  const key=online?dashboardDisplayReadCache.key(verifiedSession??null,day,capabilities):null;
+  if(force)dashboardDisplayReadCache.clear();
+  const revision=dashboardDisplayReadCache.revision(),cached=force?null:dashboardDisplayReadCache.get(key);
+  date=dateLabel();reusedSummary=!!cached;
+  if(cached){cards=cached.cards as Card[];loadedAt=cached.loadedAt;refreshing=false;return;}
+  refreshing=true;loadedAt='';cards=[];
+  let confirmed=true;
+  const checked=<T extends {metadata?:{fromCache:boolean;hasPendingWrites:boolean}}>(snapshot:T)=>{if(snapshot.metadata?.fromCache!==false||snapshot.metadata?.hasPendingWrites!==false)confirmed=false;return snapshot;};
   const jobs:Promise<Card>[]=[];
   const firestore=db;
-  const safe=(label:string,action:HomeAction,icon:string,fn:()=>Promise<Card>)=>jobs.push(fn().catch(()=>({label,action,icon,value:'—',note:'Unavailable · open module'})));
+  const safe=(label:string,action:HomeAction,icon:string,fn:()=>Promise<Card>)=>jobs.push(fn().catch(()=>{confirmed=false;return {label,action,icon,value:'—',note:'Unavailable · open module'};}));
   if(canViewSales)safe('Sales today','sales','₹',async()=>{
-   const snapshot=await getDocs(query(collection(firestore,'sales'),where('saleDate','==',dateKey()),limit(201)));
+   const snapshot=checked(await getDocs(query(collection(firestore,'sales'),where('saleDate','==',dateKey()),limit(201))));
    const sales=snapshot.docs.filter(d=>String(d.data().status??'').toLowerCase()==='completed');
    const sum=sales.reduce((n,d)=>n+nonnegative(d.data().total??d.data().subtotal),0);
    const partial=snapshot.size>=201;
    return {label:'Sales today',action:'sales',icon:'₹',value:fmt(sum),note:partial?'Sample · first 201 records':sales.length+' completed invoices',partial};
   });
   if(canViewDispatch)safe('Open dispatch','fulfilment','⇢',async()=>{
-   const snapshot=await getDocs(query(collection(firestore,'dispatchOrders'),limit(201)));
+   const snapshot=checked(await getDocs(query(collection(firestore,'dispatchOrders'),limit(201))));
    const count=snapshot.docs.filter(d=>!['delivered','completed','cancelled','returned'].includes(String(d.data().status??'pending').toLowerCase())).length;
    const partial=snapshot.size>=201;
    return {label:'Open dispatch',action:'fulfilment',icon:'⇢',value:String(count)+(partial?'+':''),note:partial?'Sample · open queue':'Needs fulfilment',count,partial};
   });
   if(canViewSales&&canViewCustomerLedger)safe('Recorded dues','customerLedger','₹',async()=>{
-   const snapshot=await getDocs(query(collection(firestore,'sales'),where('balanceDue','>',0),limit(201)));
+   const snapshot=checked(await getDocs(query(collection(firestore,'sales'),where('balanceDue','>',0),limit(201))));
    const dues=snapshot.docs.filter(d=>String(d.data().status??'').toLowerCase()==='completed');
    const total=dues.reduce((n,d)=>n+nonnegative(d.data().balanceDue),0);
    const partial=snapshot.size>=201;
@@ -54,7 +66,7 @@
   });
   if(canViewInventory&&canViewInventoryAudit)safe('Low-stock products','inventory','◇',async()=>{
    const [products,batches]=await Promise.all([getDocs(query(collection(firestore,'products'),limit(501))),getDocs(query(collection(firestore,'inventoryBatches'),where('remainingQty','>',0),limit(501)))]);
-   const totals=new Map<string,number>();const today=dateKey();
+   checked(products);checked(batches);const totals=new Map<string,number>();const today=dateKey();
    for(const d of batches.docs){const b=d.data();if(b.status==='active'&&(!b.expiryDate||String(b.expiryDate)>=today)){const id=String(b.productId??'');totals.set(id,(totals.get(id)??0)+nonnegative(b.remainingQty));}}
    const count=products.docs.filter(d=>{const p=d.data(),reorder=nonnegative(p.reorderLevel);return p.status==='active'&&reorder>0&&(totals.get(d.id)??0)<=reorder;}).length;
    const partial=products.size>=501||batches.size>=501;
@@ -62,19 +74,20 @@
    return {label:'Low-stock products',action:'inventory',icon:'◇',value:partial?'—':String(count),note:partial?'Stock sample incomplete · review':'At or below reorder level',count:partial?undefined:count,partial};
   });
   if(canViewWhatsApp)safe('Unread conversations','whatsappInbox','◉',async()=>{
-   const snapshot=await getDocs(query(collection(firestore,'whatsappConversations'),orderBy('updatedAt','desc'),limit(75)));
+   const snapshot=checked(await getDocs(query(collection(firestore,'whatsappConversations'),orderBy('updatedAt','desc'),limit(75))));
    const count=snapshot.docs.filter(d=>nonnegative(d.data().unreadCount)>0&&d.data().archived!==true).length;
    return {label:'Unread conversations',action:'whatsappInbox',icon:'◉',value:String(count)+(snapshot.size>=75?'+':''),note:snapshot.size>=75?'Recent 75 conversations':'Open WhatsApp inbox',count,partial:snapshot.size>=75};
   });
   if(canViewBooks)safe('Cash shifts to review','books','▣',async()=>{
-   const snapshot=await getDocs(query(collection(firestore,'cashierShifts'),where('status','==','pending_review'),limit(101)));
+   const snapshot=checked(await getDocs(query(collection(firestore,'cashierShifts'),where('status','==','pending_review'),limit(101))));
    return {label:'Cash shifts to review',action:'books',icon:'▣',value:String(snapshot.size)+(snapshot.size>=101?'+':''),note:'Awaiting reconciliation',count:snapshot.size,partial:snapshot.size>=101};
   });
   const result=await Promise.all(jobs);
   if(version!==generation)return;
   cards=result;refreshing=false;loadedAt=new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'}).format(new Date());
+  if(confirmed&&online&&day===dateKey()&&key===dashboardDisplayReadCache.key(verifiedSession??null,day,capabilities))dashboardDisplayReadCache.put(key,{cards:result,loadedAt},revision);
  }
- $effect(()=>{void [canViewSales,canViewDispatch,canViewCustomerLedger,canViewInventory,canViewInventoryAudit,canViewWhatsApp,canViewBooks,currentName,roleLabel];void loadSummary();return()=>{generation++;};});
+ $effect(()=>{void [canViewSales,canViewDispatch,canViewCustomerLedger,canViewInventory,canViewInventoryAudit,canViewWhatsApp,canViewBooks,currentName,roleLabel,verifiedSession,online];void loadSummary();return()=>{generation++;};});
  onMount(()=>{const update=()=>online=navigator.onLine;window.addEventListener('online',update);window.addEventListener('offline',update);return()=>{window.removeEventListener('online',update);window.removeEventListener('offline',update);};});
 </script>
 <div class="command-centre">
@@ -82,7 +95,7 @@
   <div class="command-brand"><span class="brand-tile">W</span><div><strong>WELLWITH OS</strong><small>{date} · {roleLabel||'Workspace'}</small></div></div>
   <div class="header-actions"><span class="network-pill" class:offline={!online}><i></i>{online?'Online':'Offline'}</span><button class="profile-tile" aria-label="Account and all modules" onclick={()=>go('menu')}>{currentName?currentName.charAt(0).toUpperCase():'W'}</button></div>
  </header>
- <div class="welcome-line"><div><p>COMMAND CENTRE</p><h1>{currentName?'Hello, '+currentName.split(' ')[0]:'Your workspace'}</h1></div><button class="refresh-button" disabled={refreshing} onclick={loadSummary} aria-label="Refresh dashboard">↻</button></div>
+ <div class="welcome-line"><div><p>COMMAND CENTRE</p><h1>{currentName?'Hello, '+currentName.split(' ')[0]:'Your workspace'}</h1></div><button class="refresh-button" disabled={refreshing} onclick={()=>loadSummary(true)} aria-label="Refresh dashboard">↻</button></div>
  {#if canViewPos}<CounterHandoverExceptions {roleLabel}/><section class="cashier-compact" aria-label="Cashier shift management"><CashierShiftPanel /></section>{/if}
  <div class="command-section-head"><h2>Daily actions</h2><span>{quick.length} shortcuts</span></div>
  <section aria-label="Quick actions" class="action-strip">
@@ -93,7 +106,7 @@
  </section>
  {#if overview.length||refreshing}
  <section class="overview-section" aria-label="Today overview">
-  <div class="command-section-head"><h2>At a glance</h2><span>{refreshing?'Updating…':loadedAt?'Updated '+loadedAt:''}</span></div>
+  <div class="command-section-head"><h2>At a glance</h2><span>{refreshing?'Updating…':loadedAt?(reusedSummary?'Last checked ':'Updated ')+loadedAt:''}</span></div>
   {#if refreshing}<div class="metric-grid"><div class="metric-card skeleton" aria-label="Loading metrics"></div><div class="metric-card skeleton"></div></div>{:else}<div class="metric-grid">{#each overview as metric}<button class="metric-card" onclick={()=>go(metric.action)}><span class="metric-label">{metric.label}<i>{metric.icon}</i></span><strong>{metric.value}</strong><small>{metric.note}</small></button>{/each}</div>{/if}
  </section>{/if}
  {#if attention.length||visibleCards.some(c=>c.action==='whatsappInbox'||c.action==='books')}
