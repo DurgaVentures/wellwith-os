@@ -379,8 +379,8 @@
             <section class="mobile-nav-group">
               {#if !mobileMenuSearch.trim()}
                 <button class:expanded={expandedMobileGroup === group} class="mobile-group-toggle" aria-expanded={expandedMobileGroup === group} onclick={() => expandedMobileGroup = expandedMobileGroup === group ? '' : group}>
-                  <span class="mobile-nav-icon">{workspaceIcon(group)}</span>
-                  <span>{group}</span><span class="mobile-group-count">{groupItems.length}</span><span class="mobile-chevron">{expandedMobileGroup === group ? '⌃' : '⌄'}</span>
+                  <span class="mobile-nav-icon" aria-hidden="true">{workspaceIcon(group)}</span>
+                  <span>{group}</span><span class="mobile-group-count" aria-hidden="true">{groupItems.length}</span><span class="mobile-chevron" aria-hidden="true">{expandedMobileGroup === group ? '⌃' : '⌄'}</span>
                 </button>
               {/if}
               {#if mobileMenuSearch.trim() || expandedMobileGroup === group}
@@ -590,11 +590,11 @@
   </main>
   {#if sessionState==='ready'&&currentRole&&(active==='dashboard'||!dashboardReturn)}
     <nav class="mobile-bottom-nav" aria-label={active==='dashboard'?'Command centre navigation':'Primary mobile navigation'} style:grid-template-columns="repeat(4,minmax(0,1fr))">
-      <button class:active={active==='dashboard'} aria-current={active==='dashboard'?'page':undefined} onclick={openHome}><span class="bottom-nav-icon">⌂</span><span>Home</span></button>
+      <button class:active={active==='dashboard'} aria-current={active==='dashboard'?'page':undefined} onclick={openHome}><span class="bottom-nav-icon" aria-hidden="true">⌂</span><span>Home</span></button>
       {#each mobileActions as item}
-        <button class:active={active===item.key} aria-current={active===item.key?'page':undefined} onclick={()=>selectModule(item.key)}><span class="bottom-nav-icon">{item.icon}</span><span>{item.label}</span></button>
+        <button class:active={active===item.key} aria-current={active===item.key?'page':undefined} onclick={()=>selectModule(item.key)}><span class="bottom-nav-icon" aria-hidden="true">{item.icon}</span><span>{item.label}</span></button>
       {/each}
-      <button onclick={openMobileMenu}><span class="bottom-nav-icon">☰</span><span>More</span></button>
+      <button onclick={openMobileMenu}><span class="bottom-nav-icon" aria-hidden="true">☰</span><span>More</span></button>
     </nav>
   {/if}
 </div>

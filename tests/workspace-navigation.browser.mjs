@@ -25,7 +25,7 @@ const vite=await createServer({configFile:false,optimizeDeps:{exclude:['firebase
  if(id==='\0nav-message')return 'export const isSupported=async()=>false,getMessaging=()=>{},onMessage=()=>{};';
  },
  transform(source,id){
- if(id.endsWith('/src/main.ts'))return "import {mount} from 'svelte';import Shell from './app/AppShell.svelte';import {workspaceGroupsFor,dailyActionsFor,customerTabsFor} from './app/workspaceNavigation';import {getAllowedModules} from './permissions/rbac';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';const role=new URLSearchParams(location.search).get('role');window.__policy={groups:workspaceGroupsFor(role),daily:dailyActionsFor(role),tabs:customerTabsFor(role),allowed:getAllowedModules(role)};mount(Shell,{target:document.getElementById('app')});";
+ if(id.endsWith('/src/main.ts'))return "import {mount} from 'svelte';import Shell from './app/AppShell.svelte';import {workspaceGroupsFor,dailyActionsFor,mobileActionsFor,customerTabsFor} from './app/workspaceNavigation';import {getAllowedModules} from './permissions/rbac';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';const role=new URLSearchParams(location.search).get('role');window.__policy={groups:workspaceGroupsFor(role),daily:dailyActionsFor(role),mobile:mobileActionsFor(role),tabs:customerTabsFor(role),allowed:getAllowedModules(role)};mount(Shell,{target:document.getElementById('app')});";
  if(id.endsWith('/services/firebase/client.ts'))return "export const auth={currentUser:{uid:'fixture'}},db={},functions={},app=null,hasConfig=true;";
  if(id.endsWith('/customerStore/staffOrderPush.ts'))return 'export const clearStaffOrderPushBinding=async()=>{},disableStaffOrderPush=async()=>{},reconcileStaffOrderPush=async()=>{},staffOrderPushMatches=async()=>false;';
  if(['/hr/StaffPunchReminder.svelte','/hr/CounterHandoverExceptions.svelte','/pos/CashierShiftPanel.svelte'].some(x=>id.endsWith(x)))return '<script>let props=$props();</script>';
@@ -48,9 +48,9 @@ try{
   assert.equal(await p.locator('.workspace-grid details').count(),policy.groups.length);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),role+' dashboard overflow '+width);
   if(width<=650){
-   const bottom=p.getByRole('navigation',{name:'Command centre navigation'});assert.equal(await bottom.getByRole('button').count(),4);await bottom.getByRole('button',{name:'More',exact:true}).click();
+   const bottom=p.getByRole('navigation',{name:'Command centre navigation'});assert.equal(await bottom.getByRole('button').count(),4);for(const name of ['Home',...policy.mobile.map(x=>x.label),'More'])assert.equal(await bottom.getByRole('button',{name,exact:true}).count(),1,'accessible mobile button name '+name);await bottom.getByRole('button',{name:'More',exact:true}).click();
    const drawer=p.getByRole('complementary',{name:'Mobile navigation'});await drawer.waitFor();
-   assert.equal(await drawer.locator('.mobile-group-toggle').count(),policy.groups.length);
+   assert.equal(await drawer.locator('.mobile-group-toggle').count(),policy.groups.length);for(const group of policy.groups)assert.equal(await drawer.getByRole('button',{name:group.label,exact:true}).count(),1,'accessible workspace group '+group.label);
    await drawer.getByRole('searchbox',{name:'Search modules'}).fill('customer ledger');
    assert.equal(await drawer.getByRole('button',{name:'Customer workspace',exact:true}).count(),Number(policy.tabs.some(x=>x.key==='customerLedger')));
    await drawer.getByRole('button',{name:'Close menu',exact:true}).click();
