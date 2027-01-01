@@ -127,6 +127,54 @@ try {
   console.log('PASS telecaller '+channel+' '+method+' '+(newCustomer?'new customer quick save':'repeat selected customer')+' consent and retry '+width);
   await p.close();
  }
+ // Online billing must not silently require the optional locality field.
+ // The same real POS entry point is exercised with isolated Firestore retries,
+ // COD outstanding vs confirmed prepaid, and missing mandatory delivery fields.
+ for(const [width,method] of [[1280,'COD'],[390,'UPI']]){
+  const p=await browser.newPage({viewport:{width,height:950},serviceWorkers:'block'});p.setDefaultTimeout(60000);
+  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+  await p.goto('http://127.0.0.1:'+port+'/');
+  await p.getByRole('group',{name:'Sales channel'}).getByRole('button',{name:/Online/}).click();
+  await p.getByPlaceholder('Search name or mobile…').fill('First Fixture');
+  await p.getByRole('button',{name:/First Fixture 9000000001/}).click();
+  await p.getByRole('button',{name:'Add Synthetic retry bottle to current bill'}).click();
+  const address=p.getByLabel(/Full delivery address/),city=p.getByLabel(/City \/ town/),state=p.getByLabel(/^State/),pin=p.getByLabel(/PIN code/),locality=p.getByLabel(/Area \/ locality \(optional\)/);
+  await address.fill('Fixture house 12, Fixture Street');await city.fill('Mangaluru');await state.fill('Karnataka');await pin.fill('575001');
+  assert.equal(await locality.inputValue(),'');
+  if(width<768)await p.locator('.mobile-checkout-button').click();
+  const cart=width<768?p.locator('.mobile-cart-drawer'):p.locator('.cart-panel'),review=width<768?cart:p.locator('.checkout-sheet');
+  if(method==='COD')await cart.getByLabel('Other payment methods').selectOption('COD');else await cart.getByRole('button',{name:'UPI',exact:true}).click();
+  const confirm=review.getByRole('button',{name:/Confirm & complete sale/});
+  if(width>=768){
+   // Missing required fields still fail visibly and BEFORE any transaction.
+   for(const [control,value,message] of [[address,'Fixture house 12, Fixture Street','Complete the online delivery address, city and state.'],[city,'Mangaluru','Complete the online delivery address, city and state.'],[state,'Karnataka','Complete the online delivery address, city and state.'],[pin,'575001','Enter a valid 6-digit delivery PIN code.']]){
+    await control.fill('');await p.getByRole('button',{name:'Review bill & payment'}).click();
+    await confirm.click();const validation=review.getByRole('alert').filter({hasText:message});await validation.waitFor();assert.equal(await validation.innerText(),message);
+    assert.equal(await p.evaluate(()=>window.__retryFixture.commits.length),0,'Missing delivery detail must not write any invoice or stock records');
+    await review.getByRole('button',{name:'Back to bill',exact:true}).click();await control.fill(value);
+   }
+   await p.getByRole('button',{name:'Review bill & payment'}).click();
+  }
+  if(method==='COD'){
+   assert.equal(await review.locator('.payment-confirm-check input').count(),0);
+   await review.getByText('Collect on delivery',{exact:true}).waitFor();
+  }else{
+   assert.equal(await confirm.isEnabled(),false,'Prepaid still requires payment confirmation');
+   await review.locator('.payment-confirm-check input').check();
+  }
+  await confirm.click();
+  try{await p.waitForFunction(()=>window.__retryFixture.datasets.sales.length===1,{},{timeout:15000});}catch{throw Error('Online checkout did not commit: '+(await p.locator('body').innerText()).slice(-3000)+' '+await p.evaluate(()=>window.__retryFixture.error));}
+  await p.getByText(/Sale completed\. Invoice .* recorded and stock deducted/).waitFor({timeout:15000});
+  const {attempts,commits,datasets}=await p.evaluate(()=>window.__retryFixture),sale=datasets.sales[0];
+  assert.equal(attempts.length,2);assert.equal(sale.channel,'online');assert.equal(sale.paymentMode,method);assert.equal(sale.total,750);assert.equal(sale.shippingPostOffice,'');
+  assert.equal(sale.shippingAddress,'Fixture house 12, Fixture Street');assert.equal(sale.shippingCity,'Mangaluru');assert.equal(sale.shippingState,'Karnataka');assert.equal(sale.shippingPincode,'575001');
+  assert.equal(sale.paidAmount,method==='COD'?0:750);assert.equal(sale.balanceDue,method==='COD'?750:0);assert.equal(sale.paymentStatus,method==='COD'?'unpaid':'paid');
+  assert.equal(datasets.inventoryMovements.length,1);assert.equal(datasets.inventoryMovements[0].quantity,1);assert.equal(datasets.customers[0].totalOrders,4);
+  for(const table of ['inventoryBatches','posStockBatches']){assert.equal(datasets[table].find(b=>b.warehouseId==='online').remainingQty,9);assert.ok(datasets[table].filter(b=>b.warehouseId!=='online').every(b=>b.remainingQty===10));}
+  for(const table of ['sales','inventoryMovements','customers','inventoryBatches','posStockBatches'])assert.equal(commits.filter(w=>w.ref.table===table).length,1);
+  console.log('PASS Online '+method+' '+width+'px optional locality, exact payment balance, one committed invoice and stock deduction; required details still blocked');
+  await p.close();
+ }
  // A retired lead-preparation callable is no longer a blocking dependency.
  const blocked=await browser.newPage({viewport:{width:390,height:950},serviceWorkers:'block'});blocked.setDefaultTimeout(60000);
  await blocked.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
