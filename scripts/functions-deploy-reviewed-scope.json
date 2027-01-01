@@ -98,7 +98,7 @@
     "functions/src/whatsapp/reusableBroadcastModel.ts": "b8751a1dfd9dcc3304168fe5b016849afde8d632",
     "functions/src/whatsapp/reusableBroadcastReader.ts": "4fe6e33a7fce58e03efbfe312cd6dc052ea7461c",
     "functions/src/whatsapp/exhibitionBroadcastCallable.ts": "6d36cab5c8bd022cded06428022f7d804fcba754",
-    "src/modules/whatsapp/ReusableListCampaign.svelte": "0d953bcc6832dc1aa900a60c927dc83c7eeea332",
+    "src/modules/whatsapp/ReusableListCampaign.svelte": "db7fc142ba64c858b6e9ef4c931ef4e043106c9e",
     "functions/test/reusableBroadcast.emulator.mjs": "7dd75cb9e8f4d3b524ed51f1c6107bbbb56b7335",
     "tests/customer-crm-canonical-signed-sample-scope.test.mjs": "8a750c48802210c9baf51f1e999626802250a42c",
     "tests/customer-master-offer-scope.test.mjs": "fa74fa74cb94a73b72a40f70bb97c4b6540b1f97",
