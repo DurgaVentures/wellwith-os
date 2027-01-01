@@ -319,9 +319,9 @@
     "src/modules/customerStore/CheckoutOrderServiceChoice.svelte": "6410c3056cf4e7084c3137dd994a3f7b56d4e39f",
     "src/modules/customerStore/CustomerStore.svelte": "baca969a42cab2d13633dc4875dea9b2323726dc",
     "src/modules/customerStore/OrderServicePermission.svelte": "bfa4671eb9dfcca4e0aa94c02d473336640f822e",
-    "tests/customer-store-new-year.browser.mjs": "07bda0f3f607c71626479df4cfa5d2a5c5c7ec71",
+    "tests/customer-store-new-year.browser.mjs": "7ec4085e96c83e8601982d299235594c1970d911",
     "tests/customer-store-responsive.browser.mjs": "8bd49ab8f529f022126ede95a503b51ceab5e662",
-    "tests/functions-deploy-serial.test.mjs": "01aa1535d28ace0449541f96410ac45e6ac0d879",
+    "tests/functions-deploy-serial.test.mjs": "f64946d9f46361e02082d1fabe541c32039dccb2",
     "tests/order-service-permission.browser.mjs": "2efa6cf6678c170781b53d6f0767820f69adee3f",
     "tests/reviewed-release-context.mjs": "eaed7005f175f14161e6967047b9e313cb7d9e00"
   }
