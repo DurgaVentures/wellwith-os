@@ -6,6 +6,11 @@ on:
       - 'src/modules/books/Books.svelte'
       - 'src/modules/books/DailyClosingDashboard.svelte'
       - 'src/modules/books/dailyClosingView.ts'
+      - 'src/modules/books/monthlyAccountingClose.ts'
+      - 'src/modules/books/MonthlyAccountingClose.svelte'
+      - 'tests/monthly-accounting-close.test.mjs'
+      - 'tests/monthly-sold-goods.test.mjs'
+      - 'src/modules/books/monthlySoldGoods.ts'
       - 'functions/src/pos/cashierClosingSummary.ts'
       - 'functions/src/pos/closingPayments.ts'
       - 'tests/daily-closing-*.mjs'
@@ -30,6 +35,6 @@ jobs:
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
           test -x "$CHROMIUM_PATH"
-          node --experimental-strip-types --test tests/daily-closing-view.test.mjs
+          node --experimental-strip-types --test tests/daily-closing-view.test.mjs tests/monthly-accounting-close.test.mjs tests/monthly-sold-goods.test.mjs
           node tests/daily-closing-dashboard.browser.mjs
           node tests/daily-closing-books.browser.mjs

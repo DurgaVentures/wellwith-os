@@ -10,6 +10,8 @@
   import { httpsCallable } from 'firebase/functions';
   import { auth, db, functions } from '../../services/firebase/client';
   import DailyClosingDashboard from './DailyClosingDashboard.svelte';
+  import MonthlyAccountingClose from './MonthlyAccountingClose.svelte';
+  import {januaryGoodsInputs,emptyMonthlyGoods,type MonthlyGoodsData} from './monthlySoldGoods';
   import GodownCostReview from './GodownCostReview.svelte';
   import { reconcileGodownCosts } from './godownCostDiagnostic';
   import { currentDrawer, type ClosingData } from './dailyClosingView';
@@ -20,7 +22,7 @@
   type Journal = { id:string; entryNo:string; date:string; reference:string; description:string; source:string; lines:JournalLine[]; debitTotal:number; creditTotal:number; createdAt?:unknown; manual:boolean };
   type Raw = { id:string; data:Record<string, any> };
   type DraftLine = { accountCode:string; debit:string; credit:string; memo:string };
-  type Tab = 'godown'|'overview'|'reconcile'|'payments'|'daybook'|'outstanding'|'journal'|'cashbank'|'cashcontrol'|'shiftaudit'|'cashdaily'|'trial'|'pl'|'balance'|'accounts'|'ledger';
+  type Tab = 'monthlyclose'|'godown'|'overview'|'reconcile'|'payments'|'daybook'|'outstanding'|'journal'|'cashbank'|'cashcontrol'|'shiftaudit'|'cashdaily'|'trial'|'pl'|'balance'|'accounts'|'ledger';
   type ReconciliationIssue = { id:string; severity:'error'|'warning'|'info'; area:string; reference:string; detail:string };
   type PaymentIssue = { id:string; severity:'error'|'warning'|'info'; reference:string; customer:string; mode:string; detail:string; amount:number };
   type CashierShift = { id:string; cashierUid:string; cashierName:string; status:string; automaticCounterReview?:AutomaticCounterReview; closedBy?:string; openingCash:number; closingCash?:number; lastManagerEventId?:string; counterExpenseCorrectionVersion?:string; counterExpenseCorrectionIds?:string[]; counterExpenseCorrectionPaidPaise?:number; managerCorrectionReason?:string; managerCorrectionOldCash?:number; managerCorrectionNewCash?:number; managerCorrectionBy?:string; openedAt?:any; closedAt?:any; openedAtClient?:string; closedAtClient?:string; closingNote?:string; expectedCash?:number; cashIn?:number; cashOut?:number; variance?:number; unmatchedCashEntries?:number; reviewedAt?:any; reviewedBy?:string; closingReconciliation?:CounterClosingSummary & {observedCashPaise:number;observedUpiPaise:number;observedCardPaise:number;variances:{cashPaise:number;upiPaise:number;cardPaise:number}} };
@@ -381,6 +383,7 @@
   // a prior account or an overlapping load response for the new read-only view.
   let dailyClosingData=$state<ClosingData|null>(null);
   let godownDiagnostic=$state<ReturnType<typeof reconcileGodownCosts>|null>(null);
+  let monthlyGoods=$state.raw<MonthlyGoodsData>(emptyMonthlyGoods);
   let booksLoadGeneration=0;
   async function readDashboardSummary(uid:string,shiftId:string):Promise<unknown>{
     const snapshot=dailyClosingData, generation=booksLoadGeneration;
@@ -686,7 +689,7 @@
   }
   async function load(){
     const generation=++booksLoadGeneration;
-    dailyClosingData=null;godownDiagnostic=null;
+    dailyClosingData=null;godownDiagnostic=null;monthlyGoods=emptyMonthlyGoods;
     loading=true;error='';canManageCashShifts=false;managerControl=null;managerUid='';
     if(!db||!auth?.currentUser){authorized=false;loading=false;error='Sign in with an active WELLWITH OS account assigned to this module.';return;}
     try{
@@ -705,6 +708,7 @@
       const raw=(idx:number):Raw[]=>snaps[idx].docs.map(d=>({id:d.id,data:d.data()}));
       voidedCounterExpenseAudit=raw(6).filter(r=>!!counterExpenseDuplicateVoid(r.data));
       shiftAuditExpenses=raw(6).filter(r=>!counterExpenseDuplicateVoid(r.data)&&(r.data.recordedFrom==='cashier_shift'||Boolean(r.data.cashierShiftId)));
+      monthlyGoods=januaryGoodsInputs({sales:raw(0),receipts:raw(1),creditNotes:raw(2),purchases:raw(3),supplierPayments:raw(4)});
       const built=buildOperationalEntries({sales:raw(0),receipts:raw(1),creditNotes:raw(2),purchases:raw(3),supplierPayments:raw(4),debitNotes:raw(5),expenses:raw(6),movements:raw(7),batches:raw(8)});
       generatedEntries=built.entries;warnings=built.warnings;
       reconciliationIssues=buildReconciliationIssues({sales:raw(0),receipts:raw(1),creditNotes:raw(2),movements:raw(7)});
@@ -736,7 +740,7 @@
 <div class="source-note"><b>Live subledger compilation</b><span>Operational transactions are mapped into balanced journal lines for reporting. Manual journals are stored in Firestore. No operational invoices or source transactions are modified.</span></div>
 <div class="metric-grid metrics"><div class="metric-card"><span>Revenue after returns</span><strong>{money(netRevenue)}</strong><small>GST excluded</small></div><div class="metric-card"><span>Operating expenses + COGS</span><strong>{money(cogs+operatingExpenses)}</strong><small>Based on loaded transaction records</small></div><div class="metric-card"><span>Net profit / (loss)</span><strong class:negative={netProfit<0}>{money(netProfit)}</strong><small>Current filtered period</small></div><div class="metric-card"><span>Trial balance</span><strong>{money(tbDebit)}</strong><small>Debit total · Credit {money(tbCredit)}</small></div></div>
 <div class="filters panel"><label>From<input type="date" bind:value={fromDate}/></label><label>To<input type="date" bind:value={toDate}/></label><input class="search" bind:value={search} placeholder="Search journal, invoice, reference or narration…"/><button class="text-button" onclick={clearFilters}>Clear filters</button><span class="record-count">{filteredEntries.length} entries</span></div>
-<div class="tabs">{#each [['overview','Overview'],['reconcile','Reconciliation'],...(canManageCashShifts?[['godown','Batch-cost review']]:[]),['payments','Payments'],['daybook','Day Book'],['outstanding','Outstanding'],['journal','Journal'],['cashbank','Cash & Bank'],['cashcontrol','Cash Control'],['shiftaudit','Shift Audit'],['cashdaily','Daily Cash Report'],['trial','Trial Balance'],['pl','Profit & Loss'],['balance','Balance Sheet'],['ledger','General Ledger'],['accounts','Chart of Accounts']] as item}<button class:active={tab===item[0]} onclick={()=>tab=item[0] as Tab}>{item[1]}</button>{/each}</div>
+<div class="tabs">{#each [['overview','Overview'],['monthlyclose','Monthly Close'],['reconcile','Reconciliation'],...(canManageCashShifts?[['godown','Batch-cost review']]:[]),['payments','Payments'],['daybook','Day Book'],['outstanding','Outstanding'],['journal','Journal'],['cashbank','Cash & Bank'],['cashcontrol','Cash Control'],['shiftaudit','Shift Audit'],['cashdaily','Daily Cash Report'],['trial','Trial Balance'],['pl','Profit & Loss'],['balance','Balance Sheet'],['ledger','General Ledger'],['accounts','Chart of Accounts']] as item}<button class:active={tab===item[0]} onclick={()=>tab=item[0] as Tab}>{item[1]}</button>{/each}</div>
 {#if tab==='overview'}
   <div class="metric-grid party-metrics">
     <button class="metric-card clickable-metric" onclick={()=>tab='outstanding'}><span>You'll Get · Customer receivables</span><strong>{money(customerReceivables)}</strong><small>Open customer invoice balances · as of selected date</small></button>
@@ -751,6 +755,8 @@
   {#if warnings.length}<section class="panel warning-panel"><h2>Source records needing review</h2><p class="hint">These records were not included because their generated journal lines did not balance.</p>{#each warnings.slice(0,10) as w}<div class="warning-line">{w}</div>{/each}</section>{/if}
 {:else if tab==='godown'&&canManageCashShifts}
   <GodownCostReview diagnostic={godownDiagnostic}/>
+{:else if tab==='monthlyclose'}
+  <MonthlyAccountingClose entries={allEntries} goods={monthlyGoods} costRows={godownDiagnostic?.rows??[]}/>
 {:else if tab==='reconcile'}
   <section class="panel">
     <div class="panel-title"><div><h2>Transaction Reconciliation Centre</h2><p>Read-only cross-checks using the operational records already loaded by Books & Accounts.</p></div><button class="secondary" onclick={load} disabled={loading}>↻ Re-run checks</button></div>
