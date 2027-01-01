@@ -1,5 +1,6 @@
 <script lang="ts">
   import AutomationWorkflowStudio from './AutomationWorkflowStudio.svelte';
+  import AutomationManagedWorkflows from './AutomationManagedWorkflows.svelte';
   import CtwaOrderingControl from './CtwaOrderingControl.svelte';
   import OwnerPaymentVerification from './OwnerPaymentVerification.svelte';
   import OrderLifecycleReview from './OrderLifecycleReview.svelte';
@@ -13,6 +14,7 @@
 
   // The new board is the primary page. Legacy management is separately routed from Configuration.
   let {legacyMode=false}:{legacyMode?:boolean}=$props();
+  let managedLegacyOpen=$state(false);
   const triggers = [
     {value:'message_received',label:'Incoming message'},
     {value:'keyword',label:'Exact keyword'},
@@ -140,6 +142,17 @@
     } catch(e){if(editorCurrent(uid,generation)){drafts=[];error=describe(e);}}
     finally{if(editorCurrent(uid,generation)){loading=false;resumeSharedActive();}}
   }
+  function openManagedLegacy(target:'capture'|'legacy'){
+    if(legacyMode||!studioAccessReady||!verifiedOwner||!editorCurrent(runtimeActorUid,runtimeGeneration))return;
+    managedLegacyOpen=true;editor=false;advancedOpen=target==='legacy';resumeSharedActiveId=target==='capture'&&runtime?.enabled?runtime.draftId:'';
+    void load();
+  }
+  function closeManagedLegacy(){
+    if(!managedLegacyOpen||saving||pending||testing||activating||activationPending)return;
+    if(editor&&!activeDraft&&JSON.stringify(definition)!==confirmedDefinition&&!window.confirm('Discard unsaved changes to this legacy draft?'))return;
+    managedLegacyOpen=false;editor=false;advancedOpen=false;resumeSharedActiveId='';preview=null;notice='';error='';
+    void loadRuntime();
+  }
   onMount(()=>{
     runtimeMounted=true;
     const stop=auth?onAuthStateChanged(auth,user=>{
@@ -150,7 +163,7 @@
         // Never carry a previous actor's activation retry or editable values.
         resumeSharedActiveId=editor&&!pending&&runtime?.enabled===true&&runtime.draftId===id?id:'';
         if(runtimeActorUid&&editor&&!resumeSharedActiveId)editorSessions.set(runtimeActorUid,{id,revision,definition:cloned(definition),sample:cloned(sample),confirmedDefinition,pending:pending?cloned(pending):null});
-        editor=false;advancedOpen=false;definition=empty();sample={kind:'message_received',value:'',template:'',windowOpen:true,consent:false,existingLead:false};id='';revision=0;confirmedDefinition='';pending=null;preview=null;visualSelected='trigger';drafts=[];templates=[];templatesLoaded=false;templateLoading=false;templateError='';catalogueHasMore=false;saving=false;testing=false;ready=false;loading=!!next;hasMore=false;error='';notice='';review=null;reviewId='';inspecting='';reviewError='';
+        editor=false;advancedOpen=false;managedLegacyOpen=false;definition=empty();sample={kind:'message_received',value:'',template:'',windowOpen:true,consent:false,existingLead:false};id='';revision=0;confirmedDefinition='';pending=null;preview=null;visualSelected='trigger';drafts=[];templates=[];templatesLoaded=false;templateLoading=false;templateError='';catalogueHasMore=false;saving=false;testing=false;ready=false;loading=!!next;hasMore=false;error='';notice='';review=null;reviewId='';inspecting='';reviewError='';
         studioAuthorizedUid='';studioAccessReady=false;runtimeGeneration++;runtimeActorUid=next;runtime=null;runtimeCheckedAt='';runtimeError='';runtimeLoading=false;
         activationPending=null;pendingActivationUid='';activating=false;enableRoutingMode='legacy_default';
         if(next){if(legacyMode)void load();void loadRuntime();}
@@ -284,13 +297,14 @@
 </script>
 
 <section class="wa-wf-workflows" aria-label="WhatsApp workflows">
-  {#if !legacyMode}
+  {#if !legacyMode&&!managedLegacyOpen}
     <h3 class="wa-wf-main-heading">Workflows</h3>
-    {#if studioAuthorizedUid&&studioAuthorizedUid===runtimeActorUid}{#key runtimeActorUid}<AutomationWorkflowStudio actorUid={runtimeActorUid} accessReady={studioAccessReady} accessChecking={runtimeLoading} onRetryAccess={()=>void loadRuntime()}/>{/key}
+    {#if studioAuthorizedUid&&studioAuthorizedUid===runtimeActorUid}{#key runtimeActorUid}<AutomationManagedWorkflows actorUid={runtimeActorUid} accessReady={studioAccessReady} crmCaptureEnabled={runtime?.enabled??null} onOpenLegacy={openManagedLegacy}/><AutomationWorkflowStudio actorUid={runtimeActorUid} accessReady={studioAccessReady} accessChecking={runtimeLoading} onRetryAccess={()=>void loadRuntime()}/>{/key}
     {:else if runtimeLoading}<p role="status">Verifying workflow access…</p>
     {:else if runtimeError}<p class="wa-wf-message wa-wf-error" role="alert">Workflow access could not be verified.</p><button class="wa-wf-secondary" onclick={()=>void loadRuntime()}>Retry access check</button>
     {:else}<p class="wa-wf-message" role="status">Owner or super administrator access required.</p>{/if}
   {:else}
+  {#if managedLegacyOpen}<button type="button" class="wa-wf-secondary" disabled={saving||!!pending||testing||activating||!!activationPending} onclick={closeManagedLegacy}>← Back to Workflow Canvas</button>{/if}
   <div class="wa-wf-intro"><div class="wa-wf-title"><span aria-hidden="true" class="wa-wf-studio-mark">⌘</span><div><strong>Automation Studio</strong><small>Design, configure &amp; preview</small></div></div><div class="wa-wf-statuses"><span class="wa-wf-draft-chip" class:wa-wf-status-live={runtime?.enabled===true&&!runtimeLoading&&!runtimeError}>{runtimeLoading?'Checking CRM status':runtimeError?'CRM status unverified':runtime ? (runtime.enabled?'CRM capture active':'CRM capture disabled') : 'CRM status unverified'}</span><span class="wa-wf-draft-chip">Customer-wide replies off</span></div></div>
   <p class="wa-wf-safe-note">Text and template actions stay in test mode. Only an explicitly enabled CRM lead workflow can create internal leads.</p>
   {#if error}<p class="wa-wf-message wa-wf-error" role="alert">{error}</p>{/if}

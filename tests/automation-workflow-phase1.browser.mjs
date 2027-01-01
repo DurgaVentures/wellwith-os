@@ -51,6 +51,23 @@ export const httpsCallable=(_f,name)=>async payload=>{
   throw Error('Unexpected workflow action');
  }
  if(name==='manageWhatsAppCrmLeadWorkflow'&&payload.action==='status')return {data:{enabled:true,version:1,draftId:'synthetic-draft',draftRevision:1,routingMode:'legacy_default',canReviewIdentity:w.__owner,recent:[]}};
+ if(name==='manageWhatsAppInvoiceDelivery'){
+  if(!w.__owner)throw denied();
+  w.__managedInvoice??={enabled:true,version:4,intakeEnabled:true,template:{templateId:'123456',name:'wellwith_invoice_document',language:'en',body:'Synthetic invoice'}};
+  if(payload.action==='configuration'&&payload.input===null)return {data:w.__managedInvoice};
+  if(payload.action==='configure'&&payload.input?.enabled===false&&payload.input.expectedVersion===w.__managedInvoice.version&&payload.input.confirmed===true){w.__managedInvoice={...w.__managedInvoice,enabled:false,version:5};return {data:w.__managedInvoice};}
+  throw Error('Unexpected managed invoice action');
+ }
+ if(name==='manageWhatsAppOrderServiceMapping'){
+  if(!w.__owner||payload.action!=='status')throw denied();
+  return {data:{version:3,automationEnabled:false,mappingEnabled:false,configuredStages:[]}};
+ }
+ if(name==='manageCrmAutomation'){
+  if(!w.__owner)throw denied();
+  if(payload.action==='status')return {data:{version:2,ready:true,productReorderPolicy:'product_master',featureAvailability:{roundRobinWorkload:true,reorder:true,stale:false,overdue:false},schedulerHold:'Scheduler release unverified',roundRobinWorkloadEnabled:false,staleEnabled:false,overdueEnabled:false,reorderEnabled:true,staleSlaMinutes:30,reorderDays:28,eligibleProductIds:[],products:[]}};
+  if(payload.action==='callerRosterStatus')return {data:{featureReady:true,version:2,roster:{kind:'legacy'},candidates:[]}};
+  throw Error('Unexpected CRM automation action');
+ }
  if(name==='manageWhatsAppPulpCampaignOffer'){
   if(!w.__owner)throw denied();
   const preview={productId:'synthetic-product',productName:'Synthetic Pulp 300ml',productRevision:'b'.repeat(64),offerVersion:w.__offerVersion,reviewToken:'c'.repeat(64),mrpPaise:84900,discountPaise:10000,prepaidPaise:74900,floorPaise:70000,alreadyReviewed:w.__offerReviewed,collectionEnabled:false,codEnabled:false};
@@ -122,5 +139,40 @@ try{
   const record=await p.evaluate(()=>window.__phaseDraft);assert.equal(record.graph.nodes.length,2);assert.equal(record.graph.schemaVersion,1);assert.ok(record.graph.nodes.every(n=>Object.keys(n).sort().join(',')==='data,id,position,type'));assert.equal(record.expectedRevision,0);assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await dialog.getByRole('button',{name:'← Back',exact:true}).click();await launch.waitFor();await draftList.locator('.draft-row').filter({hasText:'Synthetic visual draft'}).click();await dialog.getByText('Saved draft loaded.',{exact:true}).waitFor();assert.equal(await dialog.getByLabel('Flow name').inputValue(),'Synthetic visual draft');assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.name==='manageWhatsAppWorkflowDrafts').length),0);await dialog.getByRole('button',{name:'← Back',exact:true}).click();await p.close();console.log('Phase1 isolated new-draft landing, blank board, saved draft reopen, and synthetic preview PASS '+width);
  }
- const deniedPage=await open(390,false,false);assert.equal(await deniedPage.getByRole('button',{name:'＋ New visual workflow',exact:true}).count(),0);assert.equal(await deniedPage.evaluate(()=>window.__calls.filter(c=>c.name==='manageAutomationWorkflowDrafts').length),0);await deniedPage.close();console.log('Non-owner authoring denied before any draft callable PASS');
+ // Existing system automation rows do not create graph drafts or invoke writes.
+ for(const width of [320,390,768,1280]){
+  const p=await open(width);const board=p.getByRole('region',{name:'Managed existing workflows'});
+  await board.getByRole('button',{name:/Automatic POS invoice PDF/}).waitFor();
+  const invoice=board.getByRole('button',{name:/Automatic POS invoice PDF/});
+  await invoice.getByText('Status not checked',{exact:true}).waitFor();assert.equal(await p.evaluate(()=>window.__calls.filter(c=>!['manageAutomationWorkflowDrafts','manageWhatsAppCrmLeadWorkflow'].includes(c.name)).length),0,'No unrelated requests on first draft landing');
+  await board.getByRole('button',{name:'Refresh existing status',exact:true}).click();
+  await invoice.getByText('Enabled',{exact:true}).waitFor();
+  await board.getByRole('button',{name:/Stale lead reassignment/}).getByText('Held · scheduler unverified',{exact:true}).waitFor();
+  await board.getByRole('button',{name:/Delivered order → reorder follow-up/}).getByText('Enabled',{exact:true}).waitFor();
+  await board.getByRole('button',{name:/WhatsApp order status updates/}).getByText('Paused or not configured',{exact:true}).waitFor();
+  assert.equal(await p.evaluate(()=>window.__calls.filter(c=>!['status','configuration','list'].includes(c.payload.action)).length),0,'Opening inventory performs read-only status checks');
+  await invoice.click();
+  const inspector=board.getByRole('region',{name:'Managed workflow inspector'});
+  const invoiceControls=inspector.getByRole('region',{name:'Automatic WhatsApp invoices'});
+  await invoiceControls.getByRole('button',{name:'Pause automatic delivery',exact:true}).waitFor();
+  assert.equal(await p.evaluate(()=>window.__calls.filter(c=>!['status','configuration','list'].includes(c.payload.action)).length),0,'Opening exact editor sends nothing');
+  if(width===390){
+    await invoiceControls.getByRole('button',{name:'Pause automatic delivery',exact:true}).click();
+    await invoiceControls.getByText('Paused',{exact:true}).waitFor();
+    const writes=await p.evaluate(()=>window.__calls.filter(c=>c.payload.action==='configure'));
+    assert.deepEqual(writes,[{name:'manageWhatsAppInvoiceDelivery',payload:{action:'configure',input:{enabled:false,confirmed:true,expectedVersion:4}}}]);
+    await inspector.getByRole('button',{name:'Close',exact:true}).click();await board.getByRole('button',{name:'Refresh existing status',exact:true}).click();await invoice.getByText('Paused or not configured',{exact:true}).waitFor();
+  }else await inspector.getByRole('button',{name:'Close',exact:true}).click();
+  await board.getByRole('button',{name:/WhatsApp order status updates/}).click();
+  const order=inspector.getByRole('region',{name:'Order update automation'});await order.getByRole('button',{name:'Check saved mapping',exact:true}).click();await order.getByText('Saved mapping · 0/5 stages',{exact:true}).waitFor();await inspector.getByRole('button',{name:'Close',exact:true}).click();
+  await board.getByRole('button',{name:/Delivered order → reorder follow-up/}).click();
+  await inspector.getByRole('region',{name:'CRM automation settings'}).getByRole('button',{name:'Save reviewed settings',exact:true}).waitFor();assert.equal(await inspector.getByText('Scheduler release unverified',{exact:true}).count(),1);await inspector.getByRole('button',{name:'Close',exact:true}).click();
+  await board.getByRole('button',{name:/System services/}).click();await board.getByRole('button',{name:/Dispatch status sync/}).click();await inspector.getByText('Read-only inventory. No safe runtime editing adapter is available for this protected service yet.',{exact:true}).waitFor();
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'Managed workflow page fits viewport');
+  await inspector.getByRole('button',{name:'Close',exact:true}).click();await board.getByRole('button',{name:/Incoming WhatsApp → CRM lead/}).click();
+  await inspector.getByRole('button',{name:'Open existing workflow editor',exact:true}).click();const back=p.getByRole('button',{name:'← Back to Workflow Canvas',exact:true});await back.waitFor();await back.click();await board.waitFor();
+  assert.equal(await p.evaluate(()=>window.__calls.filter(c=>c.name==='manageAutomationWorkflowDrafts'&&c.payload.action!=='list').length),0,'Managed workflow controls do not write or duplicate a visual graph');
+  await p.close();console.log('Canonical managed inventory and editors PASS '+width);
+ }
+ const deniedPage=await open(390,false,false);assert.equal(await deniedPage.getByRole('button',{name:'＋ New visual workflow',exact:true}).count(),0);assert.equal(await deniedPage.getByRole('region',{name:'Managed existing workflows'}).count(),0);assert.equal(await deniedPage.evaluate(()=>window.__calls.filter(c=>c.name==='manageAutomationWorkflowDrafts').length),0);await deniedPage.close();console.log('Non-owner authoring denied before any draft callable PASS');
 }finally{await browser?.close();await vite.close();}
