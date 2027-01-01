@@ -6,6 +6,8 @@ on:
       - 'functions/src/whatsapp/automation*'
       - 'functions/src/whatsapp/businessAutomation*'
       - 'functions/test/businessAutomationCanvas.test.mjs'
+      - 'functions/test/activeWorkflowGraphPreview.test.mjs'
+      - 'tests/automation-active-publication.browser.mjs'
       - 'functions/scripts/record-business-canvas-adapter-release.mjs'
       - 'functions/test/businessCanvasReleaseMarker.test.mjs'
       - 'src/modules/whatsapp/Automation*'
@@ -33,7 +35,7 @@ jobs:
       - run: npm run check
       - run: npm --prefix functions install --no-audit --no-fund
       - run: npm --prefix functions run build
-      - run: node --test functions/test/automationWorkflowModel.test.mjs functions/test/automationWorkflowPhase11.test.mjs functions/test/businessAutomationCanvas.test.mjs functions/test/businessCanvasReleaseMarker.test.mjs tests/automation-workflow-index-readiness.test.mjs
+      - run: node --test functions/test/automationWorkflowModel.test.mjs functions/test/automationWorkflowPhase11.test.mjs functions/test/businessAutomationCanvas.test.mjs functions/test/businessCanvasReleaseMarker.test.mjs functions/test/activeWorkflowGraphPreview.test.mjs tests/automation-workflow-index-readiness.test.mjs
       - run: npx firebase emulators:exec --project demo-automation-workflow-phase1 --only firestore "node --test functions/test/automationWorkflowDrafts.emulator.mjs tests/firestore/automation-workflow-phase1.rules.test.js"
       - run: npm install --no-save --no-package-lock playwright-core@1.51.1
       - run: |
@@ -41,4 +43,5 @@ jobs:
           node tests/automation-workflow-phase1.browser.mjs
           node tests/automation-workflow-phase11.browser.mjs
           node tests/automation-workflow-management.browser.mjs
+          node tests/automation-active-publication.browser.mjs
           node tests/workflow-editor-stability.browser.mjs

@@ -49,6 +49,16 @@ async function selected(db:Firestore,tx:Transaction,uid:string,role:string,s:Sco
  if(!consistent)throw held('Runtime state changed or needs review.');
  return {ref,headRef,root,head,pub,review,isSelected};
 }
+/** Owner read-only exact publication bound to the current active line head. Never evaluate or change runtime,
+ * access provider credentials, expose signed proofs, or load the mutable draftGraph. */
+export async function readActiveVisualWorkflowGraph(db:Firestore,uid:string,role:string,s:Scope,w:string){
+ check(uid,role,s,w);
+ return db.runTransaction(async tx=>{
+  const {root,head,pub,review,isSelected}=await selected(db,tx,uid,role,s,w);
+  if(!isSelected||head?.enabled!==true||root.activationState!=='active'||root.activeVersion!==pub.publicationVersion||!['single_verified_owner','crm_internal_only',CUSTOMER_CHECKOUT_EXECUTION_SCOPE].includes(head.executionScope))throw held('The active published workflow changed. Refresh the workflow list.');
+  return {workflowId:w,publicationVersion:pub.publicationVersion,sourceDraftRevision:pub.sourceDraftRevision,digest:pub.digest,capability:pub.capability,executionScope:head.executionScope,configuredActive:true as const,readOnly:true as const,graph:review.graph};
+ },{readOnly:true});
+}
 const releaseAvailable=()=>VISUAL_OWNER_PILOT_RELEASE_ENABLED;
 export async function readVisualRuntimeStatus(db:Firestore,uid:string,role:string,s:Scope,w:string,expectedVersion?:number,expectedDigest?:string,merchantKeyAccess?:()=>string){
  check(uid,role,s,w);if(expectedVersion!==undefined&&(!integer(expectedVersion)||expectedVersion<1||!hex(expectedDigest)))throw invalid();
@@ -62,7 +72,7 @@ export async function readVisualRuntimeStatus(db:Firestore,uid:string,role:strin
    const configured=isSelected&&head?.enabled===true&&head.executionScope==='crm_internal_only';
    const activeActor=configured&&(await tx.get(db.doc('users/'+head!.activatedBy))).data();
    const crmExecutionEnabled=VISUAL_CRM_INTERNAL_RUNTIME_ENABLED&&configured&&off&&!!activeActor&&activeActor.status==='active'&&activeActor.role==='super_admin';
-   return {workflowId:w,publicationVersion:root.publicationVersion,publishedDraftRevision:root.publishedDraftRevision,publishedDigest:pub.digest,lineEpoch:head?.epoch??0,storedState:isSelected&&head?.enabled?'configured_active':'off',lineOccupied:head?.enabled===true,activeVersion:isSelected&&head?.enabled?head.version:null,runtimeEnabled:false,activationAvailable:false,deactivationAvailable:false,crmExecutionEnabled,crmActivationAvailable:role==='super_admin'&&VISUAL_CRM_INTERNAL_RUNTIME_ENABLED&&off&&head?.enabled!==true&&root.draftRevision===root.publishedDraftRevision,crmDeactivationAvailable:role==='super_admin'&&configured,reasons:['Internal CRM only. No customer messages.',...(!off?['Legacy CRM or ordering is not confirmed OFF.']:[]),...(configured&&!crmExecutionEnabled?['Execution held; stop and review current configuration.']:[])]};
+   return {workflowId:w,publicationVersion:root.publicationVersion,publishedDraftRevision:root.publishedDraftRevision,publishedDigest:pub.digest,lineEpoch:head?.epoch??0,storedState:isSelected&&head?.enabled?'configured_active':'off',lineOccupied:head?.enabled===true,activeVersion:isSelected&&head?.enabled?head.version:null,runtimeEnabled:false,activationAvailable:false,deactivationAvailable:false,crmExecutionEnabled,crmActivationAvailable:role==='super_admin'&&VISUAL_CRM_INTERNAL_RUNTIME_ENABLED&&off&&head?.enabled!==true&&root.draftRevision===root.publishedDraftRevision,crmDeactivationAvailable:role==='super_admin'&&configured,reasons:['Internal CRM only. No customer messages.',...(!off?['Legacy CRM or ordering is not confirmed OFF.']:[]),...(head?.enabled===true&&!isSelected?[head.executionScope===CUSTOMER_CHECKOUT_EXECUTION_SCOPE?'An active customer ordering workflow owns this WhatsApp line and includes CRM intake. This standalone graph stays OFF; do not activate both.':'Another workflow owns this WhatsApp line. This standalone graph stays OFF.']:[]),...(configured&&!crmExecutionEnabled?['Execution held; stop and review current configuration.']:[])]};
   }
   reasons.push(pub.capability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY&&!visualCheckoutRuntimeAvailable(db)?'Checkout configuration published; order/payment runtime and owner checkout test are OFF.':'Customer-wide visual runtime is OFF. Only a verified owner-number test is available.');
   const customer=pub.capability===VISUAL_CHECKOUT_RUNTIME_CAPABILITY?await readCustomerCheckoutActivationReadiness(db,tx,s,{...root,id:w},pub,head,uid,role,role==='super_admin'&&visualCheckoutCustomerRuntimeAvailable(db)&&merchantKeyAccess?merchantKeyAccess():'',Date.now()):null;
