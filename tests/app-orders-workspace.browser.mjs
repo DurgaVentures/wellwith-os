@@ -32,11 +32,12 @@ await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().u
 await p.goto('http://127.0.0.1:5206/?role='+role+'&appOrders=1');
 const both=['super_admin','owner','manager','dispatch'].includes(role),dispatchOnly=['inventory_manager','telecaller'].includes(role),allowed=both||dispatchOnly;
 if(both)await p.getByRole('heading',{name:'App Orders',exact:true}).waitFor();
-else await p.waitForFunction(()=>document.querySelector('.sidebar')?.textContent.includes('Dashboard'));
-const nav=p.locator('.sidebar button[title="App Orders"]');
+else await p.waitForFunction(()=>document.querySelector('.sidebar')?.textContent.includes('Home'));
+const navLabel=both?'Online orders':role==='telecaller'?'Order tracking':'Dispatch & labels';
+const nav=p.locator('.sidebar button[title="'+navLabel+'"]');
 assert.equal(await nav.count(),Number(allowed),role+' navigation count');
 assert.equal(await p.locator('.sidebar button[title="Fulfilment & Dispatch"]').count(),0);
-if(width<=650){await p.getByRole('button',{name:both?'Toggle navigation':'Account and all modules',exact:true}).click();const menu=p.getByRole('complementary',{name:'Mobile navigation'});await menu.getByRole('searchbox',{name:'Search modules'}).fill('dispatch');assert.equal(await menu.getByRole('button',{name:'App Orders',exact:true}).count(),Number(allowed));await menu.getByRole('button',{name:'Close menu',exact:true}).click();}
+if(width<=650){await p.getByRole('button',{name:both?'Toggle navigation':'Account and all modules',exact:true}).click();const menu=p.getByRole('complementary',{name:'Mobile navigation'});await menu.getByRole('searchbox',{name:'Search modules'}).fill('dispatch');assert.equal(await menu.getByRole('button',{name:navLabel,exact:true}).count(),Number(allowed));await menu.getByRole('button',{name:'Close menu',exact:true}).click();}
 if(dispatchOnly)await p.evaluate(()=>window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'fulfilment'}})));
 if(both){const tabs=p.getByRole('navigation',{name:'App Orders workspace'});await tabs.getByRole('button',{name:'Dispatch & labels'}).click();}
 if(allowed){

@@ -2,7 +2,15 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 export function readReviewedReleaseContext(){
- const current=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
+ let current=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
+ if(current.reviewKind==="reviewed_workspace_navigation_ui_noop"){
+  assert.equal(current.before,"848d8c15e921703436f93a70c81af760265a6831");assert.deepEqual(current.reviewedExports,[]);
+  const archive=readFileSync(new URL('../scripts/functions-deploy-reviewed-checkout-pins-783.json',import.meta.url)),archiveSha=createHash('sha1').update('blob '+archive.length).update(Buffer.from([0])).update(archive).digest('hex');
+  assert.equal(archiveSha,"aef91bbdd2e05222b0edf3b6486eaf21391f5ca0");assert.equal(current.blobs["scripts/functions-deploy-reviewed-checkout-pins-783.json"],archiveSha);
+  const previous=JSON.parse(archive);assert.equal(previous.reviewKind,"reviewed_checkout_ui_pin_reconciliation_noop");assert.deepEqual(previous.reviewedExports,[]);
+  for(const [p,h] of Object.entries(previous.unchangedBlobs))if(p.startsWith('functions/')||['firebase.json','firestore.rules','firestore.indexes.json','storage.rules'].includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+  current=previous;
+ }
  if(current.reviewKind!=="reviewed_checkout_ui_pin_reconciliation_noop")return current;
  assert.equal(current.before,"ab0fc60e0c4a9647ee8f00f095799258969dad05");assert.deepEqual(current.reviewedExports,[]);
  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-legacy-retirement-782.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');

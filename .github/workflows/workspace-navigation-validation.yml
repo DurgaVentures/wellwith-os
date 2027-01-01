@@ -1,0 +1,35 @@
+name: Grouped workspace navigation validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/app/AppShell.svelte'
+      - 'src/app/workspaceNavigation.ts'
+      - 'src/modules/dashboard/Dashboard.svelte'
+      - 'src/permissions/rbac.ts'
+      - 'src/modules/hr/staffPortalNavigation.ts'
+      - 'src/modules/exhibition/exhibitionWorkspace.ts'
+      - 'tests/workspace-navigation*'
+      - '.github/workflows/workspace-navigation-validation.yml'
+permissions:
+  contents: read
+jobs:
+  grouped-navigation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: node --test tests/workspace-navigation.test.mjs
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Verify actual staff shell and Dashboard navigation at 320, 390, 768 and 1280 pixels
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node tests/workspace-navigation.browser.mjs

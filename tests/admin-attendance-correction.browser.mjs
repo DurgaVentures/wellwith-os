@@ -5,7 +5,7 @@ import {svelte} from '@sveltejs/vite-plugin-svelte';
 import {chromium} from 'playwright-core';
 const shell=readFileSync('src/app/AppShell.svelte','utf8');
 assert(shell.includes("lunchAdmin: () => import('../modules/hr/LunchAdministration.svelte')"));
-assert(shell.includes("key: 'lunchAdmin', label: 'Staff attendance & lunch'"));
+assert(readFileSync('src/app/workspaceNavigation.ts','utf8').includes("key:'lunchAdmin',label:'Attendance & lunch',group:'Home & team'"));
 const roleCode="new URLSearchParams(location.search).get('role')||'super_admin'";
 const source={
  'virtual:att-firestore':`export const doc=(_,...p)=>p;export const collection=(_,...p)=>p;export const query=(...p)=>p;export const where=(...p)=>p;export const getDocFromServer=async()=>({exists:()=>true,data:()=>({role:${roleCode},status:'active'})});export const getDocsFromServer=async()=>({docs:[{id:'emp-demo',data:()=>({name:'Synthetic Employee',employeeCode:'E001'})}]});`,

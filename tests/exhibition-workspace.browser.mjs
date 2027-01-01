@@ -61,7 +61,7 @@ export const httpsCallable=(_f,name)=>async data=>{
 }},svelte()]});
 const app=readFileSync(new URL('../src/app/AppShell.svelte',import.meta.url),'utf8');
 for(const route of ['exhibition','exhibitionAnalytics','exhibitionPriceGuide'])assert.ok(app.includes(route+": () => import('../modules/exhibition/ExhibitionWorkspace.svelte')"),route);
-assert.ok(app.includes('item.key===preferredExhibitionModule(currentRole)'));
+assert.ok(readFileSync(new URL('../src/app/workspaceNavigation.ts',import.meta.url),'utf8').includes('item.key===preferredExhibitionModule(role)'));
 assert.ok(app.includes('role={currentRole} initialModule={active}'));
 await vite.listen();
 const {summarizeEventToDate,rentThrough,remainingSalesForDay}=await vite.ssrLoadModule('/src/modules/exhibition/predictorEventToDate.ts');

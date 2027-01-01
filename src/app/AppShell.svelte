@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import StaffPortalNav from '../modules/hr/StaffPortalNav.svelte';
-  import {isStaffPortalModule,staffPortalSidebarVisible,staffPortalActive,staffPortalSearchAliases} from '../modules/hr/staffPortalNavigation';
+  import {isStaffPortalModule,staffPortalActive} from '../modules/hr/staffPortalNavigation';
   import StaffPunchReminder from '../modules/hr/StaffPunchReminder.svelte';
   import {clearStaffOrderPushBinding,disableStaffOrderPush,reconcileStaffOrderPush,staffOrderPushMatches} from '../modules/customerStore/staffOrderPush';
   import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
@@ -9,7 +9,7 @@
   import {verifiedStaffSession,type VerifiedStaffSession} from '../services/firebase/verifiedStaffSession';
   // Keep feature modules out of the initial application bundle. Each module is
   // downloaded only when an authorised user opens it.
-  import {isExhibitionModule,preferredExhibitionModule} from '../modules/exhibition/exhibitionWorkspace';
+  import {isExhibitionModule} from '../modules/exhibition/exhibitionWorkspace';
   const moduleLoaders: Partial<Record<ModuleKey, () => Promise<any>>> = {
     dashboard: () => import('../modules/dashboard/Dashboard.svelte'),
     partnersWorkspace: () => import('../modules/partners/PartnersWorkspace.svelte'),
@@ -66,7 +66,8 @@
   import { getMessaging, isSupported, onMessage } from 'firebase/messaging';
   import { canAccessModule, getRoleLabel, type AppRole, type ModuleKey } from '../permissions/rbac';
 
-  type HomeAction = 'menu' | 'dashboard' | 'whatsapp' | 'whatsappInbox' | 'pos' | 'sales' | 'customers' | 'crm' | 'inventory' | 'products' | 'customerLedger' | 'reports' | 'fulfilment' | 'purchases' | 'supplierLedger' | 'hr' | 'books' | 'expenses' | 'appOrders' | 'settings';
+  import {WORKSPACE_LINKS,WORKSPACES,workspaceLink,workspaceIcon,workspaceLinksFor,workspaceGroupsFor,dailyActionsFor,mobileActionsFor,customerTabsFor,isCustomerModule,matchesWorkspaceLink,type WorkspaceLink} from './workspaceNavigation';
+  type HomeAction = 'menu' | ModuleKey;
   type CrmBillPrefill = { leadId?: string; leadNo?: string; assignedToUid?: string; assignedToName?: string; campaignId?:string; campaignCode?:string; campaignName?:string; customerId: string; name: string; mobile: string; alternateMobile?:string; email?: string; customerType?: 'retail' | 'b2b' | 'online'; source: string; interest?: string; address?:string; city?:string; state?:string; pincode?:string; postOffice?:string; exhibitionId?:string; exhibitionName?:string };
   let active: ModuleKey = $state('dashboard');
   let posPrefill: CrmBillPrefill | null = $state(null);
@@ -84,6 +85,7 @@
   let mobileNavOpen = $state(false);
   let sidebarCollapsed = $state(false);
   let expandedMobileGroup = $state('');
+  let expandedDesktopGroup = $state('');
   let mobileMenuSearch = $state('');
   let showLegacyDashboard = $state(false);
   let dashboardReturn = $state(false);
@@ -121,66 +123,19 @@
     return () => { cancelled = true; };
   });
 
-  const nav: { key: ModuleKey; label: string; group: string }[] = [
-    { key: 'dashboard', label: 'Dashboard', group: 'Workspace' },
-    { key: 'partnersWorkspace', label: 'Partners Workspace', group: 'Workspace' },
-    { key: 'staffAttendance', label: 'Staff Portal', group: 'Workspace' },
-    { key: 'pos', label: 'Point of Sale', group: 'Sales & Customers' },
-    { key: 'sales', label: 'Sales Register', group: 'Sales & Customers' },
-    { key: 'salesReturns', label: 'Sales Returns & Credit Notes', group: 'Sales & Customers' },
-    { key: 'customers', label: 'Customer CRM', group: 'Sales & Customers' },
-    { key: 'lists', label: 'Lists', group: 'Sales & Customers' },
-    { key: 'customerReorders', label: 'Customer Reorder Queue', group: 'Online Store' },
-    { key: 'customerSupport', label: 'Customer Support Tickets', group: 'Online Store' },
-    { key: 'whatsapp', label: 'WhatsApp', group: 'Communication' },
-    // WhatsApp Inbox is a child destination within the WhatsApp module.
-    { key: 'appOrders', label: 'App Orders', group: 'Online Store' },
-    { key: 'customerStoreMembers', label: 'Online Store Members', group: 'Online Store' },
-    { key: 'salesRecommendations', label: 'Offers & Promotions', group: 'Online Store' },
-    { key: 'gstInvoice', label: 'GST Invoice & Printer', group: 'Sales & Customers' },
-    { key: 'posAnalytics', label: 'Sales Analytics', group: 'Sales & Customers' },
-    { key: 'exhibitionAnalytics', label: 'Exhibition Performance', group: 'Sales & Customers' },
-    { key: 'exhibitionPriceGuide', label: 'Exhibition Price Guide', group: 'Sales & Customers' },
-    { key: 'exhibition', label: 'Exhibition Management', group: 'Sales & Customers' },
-    { key: 'customerLedger', label: 'Customer Ledger', group: 'Sales & Customers' },
-    { key: 'supplierLedger', label: 'Supplier Ledger', group: 'Finance & People' },
-    { key: 'crm', label: 'CRM & Leads', group: 'Sales & Customers' },
-    { key: 'products', label: 'Product Master', group: 'Inventory & Supply' },
-    { key: 'productCategories', label: 'Product Category Master', group: 'Inventory & Supply' },
-    { key: 'inventory', label: 'Inventory', group: 'Inventory & Supply' },
-    { key: 'purchaseOrders', label: 'Purchase Orders', group: 'Inventory & Supply' },
-    { key: 'purchases', label: 'Purchases & Goods Receipt', group: 'Inventory & Supply' },
-    { key: 'supplierMaster', label: 'Supplier Master', group: 'Inventory & Supply' },
-    { key: 'returns', label: 'Purchase Returns', group: 'Inventory & Supply' },
-    { key: 'fulfilment', label: 'App Orders', group: 'Online Store' },
-    { key: 'books', label: 'Books & Accounts', group: 'Finance & People' },
-    { key: 'gstReports', label: 'GST Reports', group: 'Finance & People' },
-    { key: 'expenses', label: 'Expenses', group: 'Finance & People' },
-    { key: 'expensesMaster', label: 'Expenses', group: 'Finance & People' },
-    { key: 'hr', label: 'HR & Payroll', group: 'Finance & People' },
-    { key: 'wallet', label: 'My Staff Wallet', group: 'Finance & People' },
-    { key: 'payslips', label: 'My Payslips', group: 'Finance & People' },
-    { key: 'leaveRequests', label: 'Leave Management', group: 'Finance & People' },
-    { key: 'holidayCalendar', label: 'Holiday Calendar', group: 'Finance & People' },
-    { key: 'announcements', label: 'Announcements', group: 'Finance & People' },
-    { key: 'attendanceCorrections', label: 'Attendance Corrections', group: 'Finance & People' },
-    { key: 'attendancePeriodReview', label: 'Attendance Period Review', group: 'Finance & People' },
-    { key: 'shiftSchedules', label: 'Shift & Weekly-off Calendar', group: 'Finance & People' },
-    { key: 'shiftAttendanceReview', label: 'Shift-aware Attendance Review', group: 'Finance & People' },
-    { key: 'lunchAdmin', label: 'Staff attendance & lunch', group: 'Administration' },
-    { key: 'marketing', label: 'Marketing', group: 'Management' },
-    { key: 'reports', label: 'Reports & Analytics', group: 'Management' },
-    { key: 'settings', label: 'Settings', group: 'Administration' },
-    { key: 'admin', label: 'Super Admin', group: 'Administration' }
-  ];
-  const groups = ['Workspace', 'Communication', 'Sales & Customers', 'Online Store', 'Inventory & Supply', 'Finance & People', 'Management', 'Administration'];
-  const allowedNav = $derived(sessionState === 'ready' && currentRole ? nav.map(item => currentRole==='cashier'&&item.key==='whatsapp'?{...item,key:'whatsappInbox' as ModuleKey}:item).filter(item => canAccessModule(currentRole, item.key)&&currentRole!==null&&staffPortalSidebarVisible(currentRole,item.key)&&!(item.key==='expensesMaster'&&canAccessModule(currentRole,'expenses'))&&!(item.key==='productCategories'&&canAccessModule(currentRole,'products'))&&(!isExhibitionModule(item.key)||item.key===preferredExhibitionModule(currentRole))&&(item.key!=='fulfilment'||!canAccessModule(currentRole,'appOrders'))).map(item=>isExhibitionModule(item.key)?{...item,label:'Exhibition'}:item) : []);
+  const nav = WORKSPACE_LINKS;
+  const groups = WORKSPACES.map(group=>group.label);
+  const allowedNav = $derived(sessionState==='ready'&&currentRole?workspaceLinksFor(currentRole):[]);
+  const dailyActions = $derived(sessionState==='ready'&&currentRole?dailyActionsFor(currentRole):[]);
+  const workspaceGroups = $derived(sessionState==='ready'&&currentRole?workspaceGroupsFor(currentRole):[]);
+  const mobileActions = $derived(sessionState==='ready'&&currentRole?mobileActionsFor(currentRole):[]);
+  const customerTabs = $derived(sessionState==='ready'&&currentRole?customerTabsFor(currentRole):[]);
 
   const isExpensesModule=(key:ModuleKey)=>key==='expenses'||key==='expensesMaster';
   const isProductModule=(key:ModuleKey)=>key==='products'||key==='productCategories';
   const isOrdersModule=(key:ModuleKey)=>key==='appOrders'||key==='fulfilment';
-  const navMatches=(item:{key:ModuleKey;label:string;group:string})=>`${item.label} ${item.group}${isOrdersModule(item.key)?' dispatch fulfilment shipment labels':''}${isProductModule(item.key)?' product categories category master':''}${isExpensesModule(item.key)?' expense master categories settings':''} ${staffPortalSearchAliases(currentRole,item.key)}`.toLowerCase().includes(mobileMenuSearch.trim().toLowerCase());
-  const isSelectedModule=(key:ModuleKey)=>staffPortalActive(currentRole,active,key)||(isExhibitionModule(active)&&isExhibitionModule(key))||(isOrdersModule(active)&&isOrdersModule(key))||(isProductModule(active)&&isProductModule(key))||(isExpensesModule(active)&&isExpensesModule(key));
+  const navMatches=(item:WorkspaceLink)=>!!currentRole&&matchesWorkspaceLink(currentRole,item,mobileMenuSearch);
+  const isSelectedModule=(key:ModuleKey)=>staffPortalActive(currentRole,active,key)||(isExhibitionModule(active)&&isExhibitionModule(key))||(isOrdersModule(active)&&isOrdersModule(key))||(isProductModule(active)&&isProductModule(key))||(isExpensesModule(active)&&isExpensesModule(key))||(isCustomerModule(active)&&isCustomerModule(key));
   function selectModule(key: ModuleKey) {
     if (currentRole && canAccessModule(currentRole, key)) {
       active = key;
@@ -211,6 +166,7 @@
   }
 
   function openMobileMenu() {
+    if(typeof window!=='undefined'&&!window.matchMedia('(max-width: 650px)').matches){sidebarCollapsed=false;expandedDesktopGroup=active==='dashboard'?'':workspaceLink(active).group;return;}
     openMobileNav();
   }
 
@@ -223,8 +179,7 @@
   }
 
   function openMobileNav() {
-    const activeItem = nav.find(item => item.key === (currentRole&&canAccessModule(currentRole,'staffAttendance')&&isStaffPortalModule(active)?'staffAttendance':active));
-    expandedMobileGroup = activeItem && activeItem.group !== 'Workspace' && activeItem.group !== 'Sales & Customers' ? activeItem.group : (activeItem?.group === 'Sales & Customers' && active !== 'pos' ? 'Sales & Customers' : '');
+    expandedMobileGroup = active==='dashboard'?'':workspaceLink(active).group;
     mobileNavOpen = true;
   }
 
@@ -418,26 +373,14 @@
         {/if}
       </div>
       <div class="mobile-drawer-scroll">
-        {#if allowedNav.some(item => item.key === 'whatsappInbox') && (!mobileMenuSearch.trim() || 'whatsapp inbox online store'.includes(mobileMenuSearch.trim().toLowerCase()))}
-          <button class:active={active === 'whatsappInbox'} class="mobile-direct-link mobile-whatsapp-link" onclick={() => selectModule('whatsappInbox')}>
-            <span class="mobile-nav-icon" aria-hidden="true">◉</span><span>WhatsApp Inbox</span><span class="mobile-quick-tag">Messages</span>
-          </button>
-        {/if}
-        {#each allowedNav.filter(item => (item.key === 'dashboard' || item.key === 'partnersWorkspace' || item.key === 'staffAttendance' || item.key === 'pos') && (!mobileMenuSearch.trim() || navMatches(item))) as item}
-          <button class:active={isSelectedModule(item.key)} class="mobile-direct-link" onclick={() => selectModule(item.key)}>
-            <span class="mobile-nav-icon">{item.key === 'dashboard' ? '⌂' : item.key === 'partnersWorkspace' ? '▣' : item.key === 'staffAttendance' ? '◷' : '🛒'}</span>
-            <span>{item.label}</span>
-            {#if item.key === 'pos'}<span class="mobile-quick-tag">Quick Access</span>{/if}
-          </button>
-        {/each}
-        {#each groups.filter(group => group !== 'Workspace') as group}
-          {@const groupItems = allowedNav.filter(item => item.group === group && item.key !== 'pos' && (!mobileMenuSearch.trim() || navMatches(item)))}
+        {#each groups as group}
+          {@const groupItems = allowedNav.filter(item => item.group === group && (!mobileMenuSearch.trim() || navMatches(item)))}
           {#if groupItems.length}
             <section class="mobile-nav-group">
               {#if !mobileMenuSearch.trim()}
                 <button class:expanded={expandedMobileGroup === group} class="mobile-group-toggle" aria-expanded={expandedMobileGroup === group} onclick={() => expandedMobileGroup = expandedMobileGroup === group ? '' : group}>
-                  <span class="mobile-nav-icon">{group === 'Sales & Customers' ? '♙' : group === 'Online Store' ? '🛍' : group === 'Inventory & Supply' ? '◇' : group === 'Finance & People' ? '▣' : group === 'Management' ? '▥' : '⚙'}</span>
-                  <span>{group}</span><span class="mobile-group-count">{groupItems.length}</span><span class="mobile-chevron">{expandedMobileGroup === group ? '⌃' : '⌄'}</span>
+                  <span class="mobile-nav-icon" aria-hidden="true">{workspaceIcon(group)}</span>
+                  <span>{group}</span><span class="mobile-group-count" aria-hidden="true">{groupItems.length}</span><span class="mobile-chevron" aria-hidden="true">{expandedMobileGroup === group ? '⌃' : '⌄'}</span>
                 </button>
               {/if}
               {#if mobileMenuSearch.trim() || expandedMobileGroup === group}
@@ -473,13 +416,17 @@
         {#each groups as group}
           {@const groupItems = allowedNav.filter(item => item.group === group)}
           {#if groupItems.length}
-            <div class="nav-group">
-              <div class="nav-heading">{group}</div>
-              {#each groupItems as item}
-                <button class:active={isSelectedModule(item.key)} class="nav-item" title={item.label} data-short={item.label.slice(0, 1).toUpperCase()} onclick={() => selectModule(item.key)}>
-                  <span class="nav-dot"></span><span class="nav-label">{item.label}</span>
-                </button>
-              {/each}
+            <div class="nav-group workspace-nav-group">
+              <button class="nav-item workspace-group-toggle" class:active={group===workspaceLink(active).group} title={group} data-short={workspaceIcon(group)} aria-expanded={expandedDesktopGroup===group} onclick={()=>{if(sidebarCollapsed){sidebarCollapsed=false;expandedDesktopGroup=group;}else expandedDesktopGroup=expandedDesktopGroup===group?'':group;}}>
+                <span class="workspace-group-icon" aria-hidden="true">{workspaceIcon(group)}</span><span class="nav-label">{group}</span><span class="workspace-chevron" aria-hidden="true">{expandedDesktopGroup===group?'⌃':'⌄'}</span>
+              </button>
+              <div class="workspace-group-children" hidden={expandedDesktopGroup!==group||sidebarCollapsed}>
+                {#each groupItems as item}
+                  <button class:active={isSelectedModule(item.key)} class="nav-item workspace-sub-link" title={item.label} data-short={item.label.slice(0, 1).toUpperCase()} aria-current={isSelectedModule(item.key)?'page':undefined} onclick={() => selectModule(item.key)}>
+                    <span class="nav-dot"></span><span class="nav-label">{item.label}</span>
+                  </button>
+                {/each}
+              </div>
             </div>
           {/if}
         {/each}
@@ -502,7 +449,7 @@
         <button class="mobile-menu-button shell-nav-toggle" aria-label="Toggle navigation" aria-expanded={mobileNavOpen} onclick={toggleNavigation}><span></span><span></span><span></span></button>
       {/if}
       <div class="mobile-brand">WELLWITH OS</div>
-      <div class="breadcrumb">Workspace <span>/</span> {isExhibitionModule(active)?'Exhibition':isOrdersModule(active)?'App Orders':isProductModule(active)?'Product Master':isExpensesModule(active)?'Expenses':nav.find((item) => item.key === active)?.label}</div>
+      <div class="breadcrumb">Workspace <span>/</span> {isExhibitionModule(active)?'Exhibition':isOrdersModule(active)?'Online orders':isProductModule(active)?'Product Master':isExpensesModule(active)?'Expenses':nav.find((item) => item.key === active)?.label}</div>
       <div class="topbar-right">
         <span class="environment">DEVELOPMENT</span>
         {#if currentRole}<span class="environment">{String(getRoleLabel(currentRole) ?? 'Unassigned').toUpperCase()}</span>{/if}
@@ -517,6 +464,13 @@
       <div id="staff-release-update-slot" class="staff-release-slot"></div>
       {#if sessionState === 'ready' && currentRole && canAccessModule(currentRole,'staffAttendance')}
         <StaffPunchReminder hidden={active==='staffAttendance'} onOpen={()=>selectModule('staffAttendance')}/>
+      {/if}
+      {#if sessionState==='ready'&&currentRole&&isCustomerModule(active)&&canAccessModule(currentRole,active)&&customerTabs.length>0}
+        <nav class="orders-workspace-tabs customer-workspace-tabs" aria-label="Customer workspace">
+          {#each customerTabs as tab}
+            <button class:chosen={active===tab.key} aria-current={active===tab.key?'page':undefined} onclick={()=>{const back=dashboardReturn;selectModule(tab.key);dashboardReturn=back;}}>{tab.label}</button>
+          {/each}
+        </nav>
       {/if}
       {#if sessionState==='ready'&&currentRole&&isOrdersModule(active)&&canAccessModule(currentRole,'appOrders')&&canAccessModule(currentRole,'fulfilment')}
         <nav class="orders-workspace-tabs" aria-label="App Orders workspace">
@@ -580,6 +534,8 @@
         <ActiveComponent
           currentName={currentName}
           roleLabel={getRoleLabel(currentRole)}
+          {dailyActions}
+          {workspaceGroups}
           canViewPos={canAccessModule(currentRole, 'pos')}
           canViewCustomers={canAccessModule(currentRole, 'customers')}
           canViewProducts={canAccessModule(currentRole, 'products')}
@@ -604,7 +560,7 @@
             if (key === 'menu') openMobileMenu();
             else if (key === 'dashboard') { showLegacyDashboard = true; active = 'dashboard'; }
             else if (key === 'whatsappInbox') selectModule('whatsappInbox');
-            else if (key === 'pos' || key === 'sales' || key === 'customers' || key === 'crm' || key === 'inventory' || key === 'products' || key === 'customerLedger' || key === 'reports' || key === 'fulfilment' || key === 'purchases' || key === 'supplierLedger' || key === 'hr' || key === 'books' || key === 'expenses' || key === 'appOrders' || key === 'settings') { if (canAccessModule(currentRole, key)) { selectModule(key); dashboardReturn = true; } }
+            else if (canAccessModule(currentRole,key)) {selectModule(key);dashboardReturn=true;}
           }}
         />
       {:else if active === 'pos'}
@@ -632,34 +588,36 @@
       {/if}
     </section>
   </main>
-  {#if sessionState === 'ready' && currentRole && active === 'dashboard'}
-    <nav class="mobile-bottom-nav" aria-label="Command centre navigation" style:grid-template-columns={'repeat('+(2+Number(canAccessModule(currentRole,'sales'))+Number(canAccessModule(currentRole,'whatsappInbox'))+Number(canAccessModule(currentRole,'inventory')))+', minmax(0, 1fr))'}>
-      <button class="active" aria-current="page" onclick={openHome}><span class="bottom-nav-icon">⌂</span><span>Home</span></button>
-      {#if canAccessModule(currentRole,'sales')}<button onclick={()=>selectModule('sales')}><span class="bottom-nav-icon">▤</span><span>Sales</span></button>{/if}
-      {#if canAccessModule(currentRole,'whatsappInbox')}<button onclick={()=>selectModule('whatsappInbox')}><span class="bottom-nav-icon">◉</span><span>WhatsApp</span></button>{/if}
-      {#if canAccessModule(currentRole,'inventory')}<button onclick={()=>selectModule('inventory')}><span class="bottom-nav-icon">◇</span><span>Inventory</span></button>{/if}
-      <button onclick={openMobileMenu}><span class="bottom-nav-icon">☰</span><span>More</span></button>
-    </nav>
-  {:else if sessionState === 'ready' && currentRole && active !== 'dashboard' && !dashboardReturn}
-    <nav class="mobile-bottom-nav" aria-label="Primary mobile navigation">
-      <button onclick={openHome}>
-        <span class="bottom-nav-icon">⌂</span><span>Home</span>
-      </button>
-      <button onclick={() => selectModule('dashboard')}>
-        <span class="bottom-nav-icon">▥</span><span>Dashboard</span>
-      </button>
-      {#if canAccessModule(currentRole, 'products')}
-        <button class:active={active === 'products'} onclick={() => selectModule('products')} aria-current={active === 'products' ? 'page' : undefined}>
-          <span class="bottom-nav-icon">◇</span><span>Items</span>
-        </button>
-      {/if}
-      <button onclick={openMobileMenu}><span class="bottom-nav-icon">☰</span><span>Menu</span></button>
+  {#if sessionState==='ready'&&currentRole&&(active==='dashboard'||!dashboardReturn)}
+    <nav class="mobile-bottom-nav" aria-label={active==='dashboard'?'Command centre navigation':'Primary mobile navigation'} style:grid-template-columns="repeat(4,minmax(0,1fr))">
+      <button class:active={active==='dashboard'} aria-current={active==='dashboard'?'page':undefined} onclick={openHome}><span class="bottom-nav-icon" aria-hidden="true">⌂</span><span>Home</span></button>
+      {#each mobileActions as item}
+        <button class:active={active===item.key} aria-current={active===item.key?'page':undefined} onclick={()=>selectModule(item.key)}><span class="bottom-nav-icon" aria-hidden="true">{item.icon}</span><span>{item.label}</span></button>
+      {/each}
+      <button onclick={openMobileMenu}><span class="bottom-nav-icon" aria-hidden="true">☰</span><span>More</span></button>
     </nav>
   {/if}
 </div>
 
 
 <style>
+.sidebar .workspace-nav-group{margin:3px 0}
+.sidebar .workspace-group-toggle{font-weight:700;min-height:44px}
+.sidebar .workspace-group-icon{width:22px;flex:0 0 22px;font-size:20px;text-align:center}
+.sidebar .workspace-chevron{margin-left:auto;font-size:13px}
+.sidebar .workspace-group-children[hidden]{display:none}
+.sidebar .workspace-sub-link{padding:8px 9px 8px 20px;font-size:12px;min-height:40px}
+.sidebar{background:#292524;color:#fafaf9;border-right-color:#292524}
+.sidebar :global(.brand strong){color:#fff}
+.sidebar :global(.brand span),.sidebar :global(.sidebar-foot){color:#d6d3d1}
+.sidebar .nav-item{color:#e7e5e4}
+.sidebar .nav-item:hover,.sidebar .nav-item.active{background:#fff7ed;color:#9a3412}
+.sidebar .nav-item.active .nav-dot{background:#c2410c}
+.sidebar-collapsed .workspace-chevron{display:none}
+.sidebar-collapsed .workspace-group-toggle:after{display:none}
+.mobile-nav-drawer .mobile-group-toggle.expanded{background:#c2410c;border-color:#c2410c;color:white}
+.mobile-bottom-nav button.active{color:#c2410c}
+.orders-workspace-tabs.customer-workspace-tabs button.chosen{background:#c2410c}
 .orders-workspace-tabs{display:flex;gap:6px;margin:0 0 10px;padding:4px;border:1px solid #e2e9e3;border-radius:12px;background:#fff;width:fit-content;max-width:100%;box-sizing:border-box}.orders-workspace-tabs button{border:0;border-radius:8px;padding:8px 14px;min-height:40px;background:transparent;font-size:13px;font-weight:650;color:#476254;cursor:pointer}.orders-workspace-tabs button.chosen{background:#1b6545;color:white}.orders-workspace-tabs button:focus-visible{outline:2px solid #317a54;outline-offset:2px}@media(max-width:650px){.orders-workspace-tabs{width:100%}.orders-workspace-tabs button{flex:1;min-width:0;padding:6px 8px}}
 @media print{.orders-workspace-tabs{display:none!important}}
 </style>

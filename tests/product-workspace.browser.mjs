@@ -6,7 +6,7 @@ import {chromium} from 'playwright-core';
 const shell=readFileSync('src/app/AppShell.svelte','utf8');
 assert.match(shell,/products: \(\) => import\('\.\.\/modules\/products\/ProductWorkspace\.svelte'\)/);
 assert.match(shell,/productCategories: \(\) => import\('\.\.\/modules\/products\/ProductWorkspace\.svelte'\)/);
-assert.ok(shell.includes("item.key==='productCategories'&&canAccessModule(currentRole,'products')"));
+assert.ok(readFileSync(new URL('../src/app/workspaceNavigation.ts',import.meta.url),'utf8').includes("item.key==='productCategories'&&canAccessModule(role,'products')"));
 assert.ok(shell.includes('isProductModule(active)&&moduleLoaders[active]'));
 const fixture=`
 const categories=[{id:'c1',name:'Juice'}];
