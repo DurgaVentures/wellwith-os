@@ -1,6 +1,7 @@
 /** Private typed reusable marketing review. No provider or database access. */
 import {createHash} from 'node:crypto';
 import {validOwnerFutureOfferGrant,OWNER_FUTURE_OFFERS_SOURCE,type OwnerFutureGrant,type OwnerFutureGrantReceipt} from './ownerFutureOffersAttestationModel.js';
+import {OWNER_MANUAL_LIST_SOURCE,validManualListGrant,type ManualListGrant,type ManualListReceipt} from './ownerManualListAttestationModel.js';
 export const REUSABLE_MARKETING_SCOPE='wellwith_reorder_offers_whatsapp_v1' as const;
 // Reviewed release capability only. No scheduled sender, global enrollment or implicit grant.
 // Every new campaign is review-only until the current Owner approves its exact scope.
@@ -18,8 +19,8 @@ export type ExhibitionBinding={id:string;revision:string;label:string;sourceDige
 export type PaperScope={sourceLocation:string;batchReference:string;captureStartDate:string;captureEndDate:string;exactScopeText:string;scope:typeof REUSABLE_MARKETING_SCOPE};
 export type PaperGrant={source:'owner-attested-reusable-paper';scope:typeof REUSABLE_MARKETING_SCOPE;customerId:string;mobileHash:string;line:string;receiptId:string;scopeDigest:string;reviewedBy:string;grantDigest:string};
 export type PaperGrantReceipt={source:'owner-attested-reusable-paper';scope:typeof REUSABLE_MARKETING_SCOPE;scopeDigest:string;paper:PaperScope;reviewedBy:string;receiptId:string;rosterDigest:string;reviewedCount:number;explicitFutureOffers:true;everyRowMatched:true;knownOfflineWithdrawalsReviewed:true;grantDigests:string[]};
-export type Grant=PaperGrant|OwnerFutureGrant;
-export type GrantReceipt=PaperGrantReceipt|OwnerFutureGrantReceipt;
+export type Grant=PaperGrant|OwnerFutureGrant|ManualListGrant;
+export type GrantReceipt=PaperGrantReceipt|OwnerFutureGrantReceipt|ManualListReceipt;
 export type Suppression={customerId:string;mobile:string;knownStop:boolean;currentOfferDecline:boolean;knownWithdrawal:boolean;storedHistoryComplete:boolean;currentProfileEvidenceDigest:string};
 export type Template={id:string;name:string;language:string;body:string;button:{label:string;url:string}|null;mapping:'none'|'exhibition_name';digest:string};
 export const grantKey=(line:string,customerId:string,mobile:string)=>hash(['reusable-marketing-grant-v1',line,customerId,mobile,REUSABLE_MARKETING_SCOPE]);
@@ -40,6 +41,7 @@ export function planReusablePaperScope(uid:string,line:string,requestId:string,p
  return {receipt,grants:grants.sort((a,b)=>a.customerId.localeCompare(b.customerId)),held,reviewDigest:hash(['reusable-paper-review-v1',receipt]),sendEnabled:false};
 }
 export function reusableGrantValid(grant:Grant|undefined,receipt:GrantReceipt|undefined,r:ListIdentity,line:string){
+ if(grant?.source===OWNER_MANUAL_LIST_SOURCE)return receipt?.source===OWNER_MANUAL_LIST_SOURCE&&validManualListGrant(grant,receipt,r,line);
  if(grant?.source===OWNER_FUTURE_OFFERS_SOURCE)return receipt?.source===OWNER_FUTURE_OFFERS_SOURCE&&validOwnerFutureOfferGrant(grant,receipt,r,line);
  if(!grant||!receipt||receipt.source!=='owner-attested-reusable-paper'||!validIdentity(r)||!metaId(line)||grant.source!=='owner-attested-reusable-paper'||grant.scope!==REUSABLE_MARKETING_SCOPE||grant.customerId!==r.customerId||grant.mobileHash!==mobileHash(r.mobile)||grant.line!==line||!id(grant.reviewedBy)||!hex(grant.receiptId)||!hex(grant.grantDigest))return false;
  return digestGrant(grant)===grant.grantDigest&&receipt.source===grant.source&&receipt.scope===grant.scope&&receipt.receiptId===grant.receiptId&&receipt.reviewedBy===grant.reviewedBy&&validPaper(receipt.paper)&&scopeDigest(receipt.paper)===receipt.scopeDigest&&receipt.scopeDigest===grant.scopeDigest&&receipt.explicitFutureOffers===true&&receipt.everyRowMatched===true&&receipt.knownOfflineWithdrawalsReviewed===true&&hex(receipt.rosterDigest)&&Array.isArray(receipt.grantDigests)&&receipt.reviewedCount===receipt.grantDigests.length&&new Set(receipt.grantDigests).size===receipt.grantDigests.length&&receipt.grantDigests.includes(grant.grantDigest);
