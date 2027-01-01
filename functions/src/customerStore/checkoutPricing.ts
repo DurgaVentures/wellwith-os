@@ -90,7 +90,7 @@ export async function priceCustomerCart(db:Firestore,customerId:string,customer:
       if (!snap.exists || p?.status !== 'active' || !Number.isFinite(unitPrice) || unitPrice <= 0) {
         throw new HttpsError('failed-precondition', 'A product is unavailable for online purchase.');
       }
-      return { productId: snap.id, sku: String(p?.sku ?? ''), name: String(p?.name ?? ''), hsn: String(p?.hsn ?? ''), gstRate: Math.max(0, Number(p?.gstRate ?? 0)), quantity, unitPrice, lineTotal: Math.round(unitPrice * 100) * quantity / 100, pricingBasis: promotion?'quantity_offer':isComboProduct ? 'combo_minimum_selling_price' : hasPurchasePrice ? 'latest_customer_purchase_price' : 'product_master_online_price', minimumOnlinePrice, ...(promotion?{quantityPromotion:promotion}:{}), ...(isComboProduct && comboRule ? { comboCampaignId: comboRule.campaignId } : {}) };
+      return { productId: snap.id, sku: String(p?.sku ?? ''), name: String(p?.name ?? ''), hsn: String(p?.hsnCode ?? p?.hsn ?? ''), gstRate: Math.max(0, Number(p?.gstRate ?? 0)), quantity, unitPrice, lineTotal: Math.round(unitPrice * 100) * quantity / 100, pricingBasis: promotion?'quantity_offer':isComboProduct ? 'combo_minimum_selling_price' : hasPurchasePrice ? 'latest_customer_purchase_price' : 'product_master_online_price', minimumOnlinePrice, ...(promotion?{quantityPromotion:promotion}:{}), ...(isComboProduct && comboRule ? { comboCampaignId: comboRule.campaignId } : {}) };
     });
     return items;
 }
