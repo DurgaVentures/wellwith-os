@@ -54,6 +54,7 @@
   }
   let customers = $state<Customer[]>([]);
   let crmLeads = $state<CrmLeadOption[]>([]);
+  let crmSearchReady=$state(false),crmSearchLoading=$state(false),crmSearchError=$state(''),crmSearchEpoch=0;
   let cart = $state<CartLine[]>([]);
   type HeldBill = { id: string; eventId?:string; createdAtMs?:number; channel: Channel; customerName: string; customerMobile: string; createdBy: string; createdByName: string; createdAt?: any; cart: Array<{ productId: string; qty: number; masterPrice: number; unitPrice: number; isFree?: boolean; saleUnit: 'pack' | 'piece' }> };
   let heldBills = $state<HeldBill[]>([]);
@@ -1580,6 +1581,7 @@
 
   async function loadData() {
     const epoch=++loadEpoch,actor=actorEpoch;
+    crmSearchEpoch++;crmSearchReady=false;crmSearchLoading=false;crmSearchError='';crmLeads=[];
     loading = true; error = '';
     if (!db || !auth?.currentUser) {
       authorized = false; loading = false;
@@ -1602,17 +1604,14 @@ authorized = true;
       startConnectivityMonitor();
       void refreshHeldBills();
 
-      const canLoadCrmLeads = canAccessModule(profile.data().role, 'crm');
-      const leadQuery = !canLoadCrmLeads ? null : isTelecaller
-        ? query(collection(db, 'leads'), where('assignedToUid', '==', currentUid))
-        : query(collection(db, 'leads'));
+      // CRM lead suggestions are not billing prerequisites. Read that collection
+      // only when staff searches, with the same role scope and filtering.
       const exhibitionSnapPromise = getDocs(collection(db, 'exhibitionEvents'));
-      const [productSnap, batchSnap, customerSnap, settingsSnap, leadSnap, exhibitionSnap, warehouseSnap] = await Promise.all([
+      const [productSnap, batchSnap, customerSnap, settingsSnap, exhibitionSnap, warehouseSnap] = await Promise.all([
         getDocs(collection(db, 'products')),
         getDocs(collection(db, 'posStockBatches')),
         getDocs(collection(db, 'customers')),
         getDoc(doc(db, 'businessSettings', 'invoice')),
-        leadQuery ? getDocs(leadQuery) : Promise.resolve(null),
         exhibitionSnapPromise,
         getDoc(doc(db,'businessSettings','warehouseLocations'))
       ]);
@@ -1681,20 +1680,36 @@ authorized = true;
           gstin:String(v.gstin ?? ''), billingAddress:String(v.billingAddress ?? ''), shippingAddress:String(v.shippingAddress ?? ''),
           city:String(v.city ?? ''), state:String(v.state ?? ''), stateCode:String(v.stateCode ?? ''), status:String(v.status ?? 'active') };
       }).filter(c => c.status === 'active').sort((a,b) => a.name.localeCompare(b.name));
-      crmLeads = (leadSnap?.docs ?? []).map(d => {
-        const v = d.data();
-        return { id:d.id, leadNo:String(v.leadNo ?? d.id), assignedToUid:String(v.assignedToUid ?? ''), assignedToName:String(v.assignedTo ?? ''),
-          campaignId:String(v.campaignId ?? ''), campaignCode:String(v.campaignCode ?? ''), campaignName:String(v.campaignName ?? ''),
-          customerId:String(v.customerId ?? ''), name:String(v.name ?? ''), mobile:String(v.mobile ?? ''), alternateMobile:String(v.alternateMobile ?? ''),
-          email:String(v.email ?? ''), customerType:String(v.customerType ?? 'online'), source:String(v.source ?? ''), interest:String(v.interest ?? ''),
-          address:String(v.address ?? ''), city:String(v.city ?? ''), state:String(v.state ?? ''), pincode:String(v.pincode ?? ''), postOffice:String(v.postOffice ?? ''), stage:String(v.stage ?? 'new') };
-      }).filter(l => isOpenCrmStage(l.stage) && (!isTelecaller || l.assignedToUid === currentUid));
+
       if(hasScopedEvents&&!expoAttempt){restoreWorkingExpo(currentUid);void recoverExhibitionAttempt();try{const claim=JSON.parse(sessionStorage.getItem('wellwith-exhibition-held-claim-v1:'+currentUid)??'null');if(claim?.heldBillId&&claim.eventId&&!cart.length&&!localStorage.getItem('wellwith-exhibition-payment-attempt-v1:'+currentUid))void resumeHeldBill({id:claim.heldBillId,eventId:claim.eventId,channel:'exhibition'} as HeldBill);}catch{error='Previous exhibition held bill requires recovery.';}}
 
     } catch (e) {
       if(current())error=e instanceof Error?e.message:'Unable to load POS data.';
     } finally {if(current())loading=false;}
   }
+
+  async function loadCrmSuggestions(){
+    if(!db||!authorized||loading||crmSearchReady||crmSearchLoading||!canAccessModule(currentRole,'crm'))return;
+    const uid=auth?.currentUser?.uid,actor=actorEpoch,epoch=loadEpoch,attempt=++crmSearchEpoch,role=currentRole;
+    if(!uid)return;
+    const current=()=>sameActor(uid,actor)&&epoch===loadEpoch&&attempt===crmSearchEpoch&&currentRole===role&&authorized;
+    crmSearchLoading=true;crmSearchError='';
+    try{
+      const scope=role==='telecaller'?query(collection(db,'leads'),where('assignedToUid','==',uid)):query(collection(db,'leads'));
+      const leadSnap=await getDocs(scope);if(!current())return;
+      crmLeads = leadSnap.docs.map(d => {
+        const v = d.data();
+        return { id:d.id, leadNo:String(v.leadNo ?? d.id), assignedToUid:String(v.assignedToUid ?? ''), assignedToName:String(v.assignedTo ?? ''),
+          campaignId:String(v.campaignId ?? ''), campaignCode:String(v.campaignCode ?? ''), campaignName:String(v.campaignName ?? ''),
+          customerId:String(v.customerId ?? ''), name:String(v.name ?? ''), mobile:String(v.mobile ?? ''), alternateMobile:String(v.alternateMobile ?? ''),
+          email:String(v.email ?? ''), customerType:String(v.customerType ?? 'online'), source:String(v.source ?? ''), interest:String(v.interest ?? ''),
+          address:String(v.address ?? ''), city:String(v.city ?? ''), state:String(v.state ?? ''), pincode:String(v.pincode ?? ''), postOffice:String(v.postOffice ?? ''), stage:String(v.stage ?? 'new') };
+      }).filter(l => isOpenCrmStage(l.stage) && (!isTelecaller || l.assignedToUid === uid));
+      crmSearchReady=true;
+    }catch(e){if(current())crmSearchError=e instanceof Error?e.message:'CRM suggestions unavailable.';}
+    finally{if(current())crmSearchLoading=false;}
+  }
+  $effect(()=>{if(channelChosen&&customerSearch.trim()&&authorized&&!loading&&!editingExistingInvoice&&!walkInSale&&!selectedCustomerId&&!selectedCrmLeadId&&!crmSearchReady&&!crmSearchLoading&&!crmSearchError&&canAccessModule(currentRole,'crm'))untrack(()=>void loadCrmSuggestions());});
 
   async function refreshHeldBills() {
     if (!db || !authorized) return;
@@ -2090,6 +2105,7 @@ authorized = true;
   }
 
   onDestroy(() => {
+    crmSearchEpoch++;
     heldDiscardEpoch++;
     quickCustomerDestroyed=true;
     window.removeEventListener('storage',handleStoreCashStorage);
@@ -2880,7 +2896,7 @@ authorized = true;
 
   void refreshOfflineOrderQueue();
   let billActorUid:string|undefined,actorInitialized=false;
-  if (auth) observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(!actorInitialized||billActorUid!==uid){if(actorInitialized){blockedPrefill=prefill;blockedInvoiceEdit=invoiceEdit;}actorInitialized=true;++actorEpoch;++loadEpoch;billActorUid=uid;authorized=false;currentRole='';isTelecaller=false;resetBillChoices();cart=[];clearCustomer();checkoutOpen=false;mobileCartOpen=false;editingExistingInvoice=false;invoiceEditSale=null;invoiceEditExhibition=null;invoiceEditReason='';invoiceEditError='';invoiceEditCustomerAddress='';invoiceEditCustomerState='';invoiceEditCustomerStateCode='';invoiceEditCustomerGstin='';showCustomerDetails=false;queryText='';customers=[];crmLeads=[];heldBills=[];products=[];batches=[];activeExhibition=null;eventOptions=[];hasScopedEvents=false;resumedExhibitionHeldId='';expoAttempt=null;expoMarkerEventId='';expoWorkingUid='';expoRecoveryError='';eventDrawerId='';eventDrawerReady=false;lastInvoice='';notice='';}if(uid)restoreHeld(uid);else{pendingHeld=null;heldRecoveryBlocked=false;}restoreHeldDiscard(uid);refreshInvoicePermissionRecovery();void loadData().then(() => { void syncQueuedOfflineOrders(); }); void refreshOfflineOrderQueue(); });
+  if (auth) observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(!actorInitialized||billActorUid!==uid){if(actorInitialized){blockedPrefill=prefill;blockedInvoiceEdit=invoiceEdit;}actorInitialized=true;++actorEpoch;++loadEpoch;crmSearchEpoch++;crmSearchReady=false;crmSearchLoading=false;crmSearchError='';billActorUid=uid;authorized=false;currentRole='';isTelecaller=false;resetBillChoices();cart=[];clearCustomer();checkoutOpen=false;mobileCartOpen=false;editingExistingInvoice=false;invoiceEditSale=null;invoiceEditExhibition=null;invoiceEditReason='';invoiceEditError='';invoiceEditCustomerAddress='';invoiceEditCustomerState='';invoiceEditCustomerStateCode='';invoiceEditCustomerGstin='';showCustomerDetails=false;queryText='';customers=[];crmLeads=[];heldBills=[];products=[];batches=[];activeExhibition=null;eventOptions=[];hasScopedEvents=false;resumedExhibitionHeldId='';expoAttempt=null;expoMarkerEventId='';expoWorkingUid='';expoRecoveryError='';eventDrawerId='';eventDrawerReady=false;lastInvoice='';notice='';}if(uid)restoreHeld(uid);else{pendingHeld=null;heldRecoveryBlocked=false;}restoreHeldDiscard(uid);refreshInvoicePermissionRecovery();void loadData().then(() => { void syncQueuedOfflineOrders(); }); void refreshOfflineOrderQueue(); });
   else { loading = false; error = 'Firebase Authentication is not configured.'; }
   const handleOfflineResume = () => { if (document.visibilityState === 'visible') { hasPendingStoreCash(); void syncQueuedOfflineOrders(); } };
   const handleStoreCashStorage = () => { hasPendingStoreCash(); };
@@ -3041,7 +3057,7 @@ authorized = true;
       {#each matchingCrmLeads as lead (lead.id)}
         <button type="button" class="crm-lead-result" onclick={() => chooseCrmLead(lead)}><strong>{lead.name}</strong><span>{lead.mobile} · CRM {lead.leadNo} · {lead.stage.toUpperCase()}</span></button>
       {/each}
-      {#if matchingCustomers.length===0 && matchingCrmLeads.length===0}<p>No matching customer or CRM lead found. Check the name/mobile, or save a customer profile. WhatsApp enquiries enter CRM from incoming messages.</p>{/if}
+      {#if crmSearchLoading}<p role="status">Loading CRM suggestions…</p>{:else if crmSearchError}<p role="alert">CRM suggestions unavailable. <button type="button" onclick={()=>void loadCrmSuggestions()}>Retry</button></p>{:else if matchingCustomers.length===0 && matchingCrmLeads.length===0 && (!canAccessModule(currentRole,'crm')||crmSearchReady)}<p>No matching customer or CRM lead found. Check the name/mobile, or save a customer profile. WhatsApp enquiries enter CRM from incoming messages.</p>{/if}
     </div>
   {/if}
   {/if}

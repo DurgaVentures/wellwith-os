@@ -3,6 +3,14 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 export function readReviewedReleaseContext(){
  let current=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
+ if(current.reviewKind==="reviewed_frontend_read_efficiency_noop"){
+  assert.equal(current.before,"87492f79d4c68fa9f03775a46fcff0a11e2b8ce2");assert.deepEqual(current.reviewedExports,[]);
+  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-bi-publisher-792.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+  assert.equal(sha,"e6b61915f2bec79cd4b731d0e7b8541080e4c784");assert.equal(current.blobs["scripts/functions-deploy-reviewed-bi-publisher-792.json"],sha);
+  const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_bi_projection_publisher_v1');assert.deepEqual(previous.reviewedExports,['publishBusinessIntelligenceProjection']);
+  for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(!current.paths.includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+  current=previous;
+ }
  if(current.reviewKind==="reviewed_bi_projection_publisher_v1"){
   assert.equal(current.before,"21f54bd86285df69554c5eb9b0103093138d75a0");assert.deepEqual(current.reviewedExports,["publishBusinessIntelligenceProjection"]);
   const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-dormant-bi-791.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
@@ -68,4 +76,16 @@ export function readReviewedReleaseContext(){
  const old=JSON.parse(bytes);assert.equal(old.reviewKind,'reviewed_legacy_business_retirement_v1');
  for(const p of ['functions/src/whatsapp/newYearMarketingProvider.ts','functions/src/whatsapp/customerMasterOfferQueue.ts','functions/src/whatsapp/exhibitionBroadcastCallable.ts','functions/src/whatsapp/businessAutomationRoute.ts','functions/src/whatsapp/businessAutomationGraph.ts','functions/src/whatsapp/automationWorkflowModel.ts','functions/src/whatsapp/orderServiceDelivery.ts','functions/src/whatsapp/orderServiceActivation.ts','functions/src/whatsapp/orderServiceMapping.ts'])assert.equal(current.unchangedBlobs[p],old.unchangedBlobs[p],p);
  return old;
+}
+
+// Exact reviewed publisher is a read-only dependency of historical MM scope
+// closures. Require its archived manifest and every registered source byte.
+export function readExactPublisherReview(){
+ const current=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
+ assert.equal(current.reviewKind,'reviewed_frontend_read_efficiency_noop');assert.equal(current.before,'87492f79d4c68fa9f03775a46fcff0a11e2b8ce2');assert.deepEqual(current.reviewedExports,[]);
+ const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-bi-publisher-792.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+ assert.equal(sha,'e6b61915f2bec79cd4b731d0e7b8541080e4c784');assert.equal(current.blobs['scripts/functions-deploy-reviewed-bi-publisher-792.json'],sha);
+ const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_bi_projection_publisher_v1');assert.equal(previous.before,'21f54bd86285df69554c5eb9b0103093138d75a0');assert.deepEqual(previous.reviewedExports,['publishBusinessIntelligenceProjection']);
+ for(const [p,h] of Object.entries({...previous.blobs,...previous.unchangedBlobs}))if(p.startsWith('functions/src/')){const actual=readFileSync(new URL('../'+p,import.meta.url));assert.equal(current.unchangedBlobs[p],h,p);assert.equal(createHash('sha1').update('blob '+actual.length).update(Buffer.from([0])).update(actual).digest('hex'),h,p);}
+ return previous;
 }

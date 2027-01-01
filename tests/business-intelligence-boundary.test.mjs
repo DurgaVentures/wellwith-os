@@ -1,3 +1,4 @@
+import {readExactPublisherReview} from './reviewed-release-context.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync,readdirSync} from 'node:fs';
@@ -40,5 +41,5 @@ test('Publisher permits no primary writes and two daily create-only isolated slo
  assert.match(p,/PILOT_DAILY_GENERATIONS=2/);assert.match(p,/destinationApp.options.projectId!==SPARK_PROJECT/);assert.match(p,/biGenerationSlots/);
  assert.match(transport,/timeoutSeconds:90,memory:'512MiB',cpu:1,minInstances:0,maxInstances:1,concurrency:1/);
  assert.match(transport,/getAuth\(isolated\).verifyIdToken/);assert.match(transport,/checkGrant:checkGrantProof/);assert.doesNotMatch(transport,/getFirestore\(\).*(?:set|update|delete|create)\(/);
- assert.deepEqual(JSON.parse(read('scripts/functions-deploy-reviewed-scope.json')).reviewedExports,['publishBusinessIntelligenceProjection']);
+ assert.deepEqual(readExactPublisherReview().reviewedExports,['publishBusinessIntelligenceProjection']);assert.deepEqual(JSON.parse(read('scripts/functions-deploy-reviewed-scope.json')).reviewedExports,[]);
 });

@@ -6,6 +6,7 @@
   import {clearStaffOrderPushBinding,disableStaffOrderPush,reconcileStaffOrderPush,staffOrderPushMatches} from '../modules/customerStore/staffOrderPush';
   import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
   import { doc, onSnapshot, getDocFromServer } from 'firebase/firestore';
+  import {dashboardDisplayReadCache} from '../services/firebase/displayReadCache';
   import {verifiedStaffSession,type VerifiedStaffSession} from '../services/firebase/verifiedStaffSession';
   // Keep feature modules out of the initial application bundle. Each module is
   // downloaded only when an authorised user opens it.
@@ -75,6 +76,7 @@
   let sessionState = $state<'loading' | 'ready' | 'signed_out' | 'inactive' | 'error' | 'unconfigured'>('loading');
   let currentRole = $state<AppRole | null>(null);
   let verifiedSession = $state.raw<VerifiedStaffSession|null>(null);
+  $effect(()=>{dashboardDisplayReadCache.setSession(verifiedSession);});
   const readVerifiedStaffSession=()=>verifiedSession?.uid===auth?.currentUser?.uid&&navigator.onLine?verifiedSession:null;
   let currentName = $state('');
   let sessionError = $state('');
@@ -138,6 +140,7 @@
   const isSelectedModule=(key:ModuleKey)=>staffPortalActive(currentRole,active,key)||(isExhibitionModule(active)&&isExhibitionModule(key))||(isOrdersModule(active)&&isOrdersModule(key))||(isProductModule(active)&&isProductModule(key))||(isExpensesModule(active)&&isExpensesModule(key))||(isCustomerModule(active)&&isCustomerModule(key));
   function selectModule(key: ModuleKey) {
     if (currentRole && canAccessModule(currentRole, key)) {
+      if(['pos','inventory','purchases','purchaseOrders','returns','salesReturns','books','expenses','hr','appOrders','fulfilment','products','settings','admin','crm','supplierLedger','customerLedger','customers','customerStoreMembers','exhibition','staffAttendance','whatsapp','whatsappInbox'].includes(key))dashboardDisplayReadCache.clear();
       active = key;
       dashboardReturn = false;
       if (key === 'dashboard') { showLegacyDashboard = true; }
@@ -275,7 +278,7 @@
     let alive = true;
 
     let authGeneration=0,profileRevision=0;
-    const clearVerified=()=>{verifiedSession=null;};
+    const clearVerified=()=>{dashboardDisplayReadCache.setSession(null);verifiedSession=null;};
     const reconnect=()=>{const uid=auth?.currentUser?.uid, generation=authGeneration,revision=profileRevision;if(!uid||sessionState!=='ready')return;void getDocFromServer(doc(firestore,'users',uid)).then(snapshot=>{if(!alive||generation!==authGeneration||revision!==profileRevision||auth?.currentUser?.uid!==uid||sessionState!=='ready')return;const candidate=verifiedStaffSession(verifiedSession,uid,snapshot.exists()?snapshot.data():null,snapshot.metadata,navigator.onLine);verifiedSession=candidate?.role===currentRole?candidate:null;},()=>{if(alive&&generation===authGeneration&&revision===profileRevision)clearVerified();});};
     window.addEventListener('offline',clearVerified);
     window.addEventListener('online',reconnect);
@@ -533,6 +536,7 @@
       {:else if active === 'dashboard'}
         <ActiveComponent
           currentName={currentName}
+          {verifiedSession}
           roleLabel={getRoleLabel(currentRole)}
           {dailyActions}
           {workspaceGroups}

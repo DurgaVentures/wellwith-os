@@ -4,6 +4,10 @@ on:
     branches: [main]
     paths:
       - 'src/modules/dashboard/**'
+      - 'src/services/firebase/displayReadCache.ts'
+      - 'tests/display-read-cache.test.mjs'
+      - 'tests/pos-lazy-crm-read.test.mjs'
+      - 'src/modules/pos/PosHome.svelte'
       - 'src/modules/pos/PosHome.css'
       - 'src/modules/books/**'
       - 'src/modules/administration/Settings.css'
@@ -29,4 +33,4 @@ jobs:
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
           node tests/core-workspaces-responsive.browser.mjs
-          node --test tests/books-adjusted-stock.test.mjs tests/books-receivables.test.mjs tests/pos-atomic-checkout-attempt.test.mjs tests/cashier-closing-payments.test.mjs
+          node --test tests/display-read-cache.test.mjs tests/pos-lazy-crm-read.test.mjs tests/books-adjusted-stock.test.mjs tests/books-receivables.test.mjs tests/pos-atomic-checkout-attempt.test.mjs tests/cashier-closing-payments.test.mjs

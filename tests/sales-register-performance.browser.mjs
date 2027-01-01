@@ -26,7 +26,15 @@ for(let start=0;start<502;start+=250){const batch=db.batch();for(let i=start;i<M
 const day=[['store',100,'Cash',100,0],['exhibition',200,'UPI',200,0],['online',300,'Split',300,0],['exhibition',500,'COD',0,500],['b2b',50,'Bank transfer',50,0]];
 for(const [i,[channel,total,paymentMode,paidAmount,balanceDue]] of day.entries()){await db.doc('sales/today'+i).set({...base,invoiceNo:i===0?'INV-2026-27/000999':'CURRENT/'+i,saleDate:w.today,createdAt:new Date(Date.now()-i*1000),channel,total,subtotal:total,paymentMode,paidAmount,balanceDue,paymentStatus:paidAmount===0?'unpaid':'paid',...(paymentMode==='Split'?{paymentBreakdown:[{method:'Cash',amount:100},{method:'Card',amount:200}]}:{})});}
 await db.doc('sales/cancelled').set({...base,invoiceNo:'CANCELLED',saleDate:w.today,createdAt:new Date(),status:'cancelled',total:888});
-const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5175,strictPort:true},plugins:[{name:'sales-metrics-emulator',enforce:'pre',transform(source,id){if(id.endsWith('/AppShell.svelte'))return source.replace("$state('dashboard')","$state('sales')");if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Shell from './app/AppShell.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';mount(Shell,{target:document.getElementById('app')});`;if(id.endsWith('/modules/sales/SalesRegister.svelte'))return source.replace('getDocsFromServer, onSnapshot,','getDocsFromServer as realRegisterGetDocs, onSnapshot,').replace('  type SaleItem = {',`  async function getDocsFromServer(q:any){
+const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:5175,strictPort:true},plugins:[{name:'sales-metrics-emulator',enforce:'pre',transform(source,id){if(id.endsWith('/AppShell.svelte'))return source.replace("$state('dashboard')","$state('sales')");if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Shell from './app/AppShell.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';mount(Shell,{target:document.getElementById('app')});`;if(id.endsWith('/modules/sales/SalesRegister.svelte'))return source.replace('getDocsFromServer, onSnapshot,','getDocsFromServer as realRegisterGetDocs, onSnapshot as realRegisterOnSnapshot,').replace('  type SaleItem = {',`  function onSnapshot(q:any,options:any,next:any,error:any){
+    return realRegisterOnSnapshot(q,options,snapshot=>{
+      if(!snapshot.metadata.fromCache&&!snapshot.metadata.hasPendingWrites){
+        (window as any).__repeatMetadataHead=()=>next(new Proxy(snapshot,{get(target,prop){return prop==='docChanges'?()=>[]:Reflect.get(target,prop,target)}}));
+      }
+      next(snapshot);
+    },error);
+  }
+  async function getDocsFromServer(q:any){
     const sequence=(window as any).__registerReadSequence??0;(window as any).__registerReadSequence=sequence+1;const result=await realRegisterGetDocs(q);const calls=((window as any).__registerReads??=[]);calls.push(result.size);
     if(location.search.includes('holdMonth')&&sequence===1)await new Promise<void>(resolve=>{(window as any).__releaseMonth=resolve;});
     if(result.size===100&&(window as any).__holdHistory){(window as any).__holdHistory=false;await new Promise<void>(resolve=>{(window as any).__releaseHistory=resolve;});}
@@ -129,6 +137,14 @@ try{
  await live.evaluate(()=>window.__releaseMonth());}
  await liveKpi.getByText(formatRegisterMoney(165200),{exact:true}).last().waitFor();
  assert.equal((await live.evaluate(()=>window.__registerReads)).includes(450),false);
+ // Same already-verified head, metadata-only notifications must not restart
+ // either financial query. This fixture has 508 invoice documents.
+ const readsBeforeMetadata=await live.evaluate(()=>window.__registerReads.reduce((n,x)=>n+x,0));
+ await live.evaluate(()=>{for(let i=0;i<10;i++)window.__repeatMetadataHead();});
+ await live.waitForTimeout(850);
+ assert.equal(await live.evaluate(()=>window.__registerReads.reduce((n,x)=>n+x,0)),readsBeforeMetadata,'identical verified metadata must not reread today');
+ assert.equal(await live.locator('.sr-totals-status .sr-read-fresh').count(),2,'identical head must keep both verified summary badges');
+ console.log('Synthetic metadata burst: unchanged 10 server head callbacks, zero additional document query results.');
  await live.evaluate(()=>window.__holdOlder=true);
  await live.getByRole('textbox',{name:'Search sales'}).fill('OLD/100');
  await live.waitForFunction(()=>typeof window.__releaseOlder==='function');
