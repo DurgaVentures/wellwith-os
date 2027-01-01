@@ -1,0 +1,26 @@
+name: January GST workpaper validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/reports/GstReports.svelte'
+      - 'src/modules/reports/JanuaryGstr1SalesWorkpaper.svelte'
+      - 'src/modules/reports/januaryGstr1SalesWorkpaper.ts'
+      - 'tests/january-gstr1-sales-workpaper.test.mjs'
+      - '.github/workflows/january-gst-workpaper-validation.yml'
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --experimental-strip-types --test tests/january-gstr1-sales-workpaper.test.mjs
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
