@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
+const CRM_WA_RUNTIME_REVERSE=[["functions/src/index.ts","4f36da129fa6ac521edfb5ee9b39760cbea050fc","7389fda2ab5ebe778566e04f6a29507c1595508f",[["\nexport {resolveCrmWhatsAppHandoff} from \"./whatsapp/crmWhatsAppHandoff.js\";\n",""]]],["functions/src/whatsapp/inbox.ts","d1918d0520a38be727bf7d9a88b690a4c4b954c2","4a079a0a0cd6682e8dbbe59abac682560e0ce6a2",[["import {crmStaticTemplate,verifyCrmActiveText} from './crmWhatsAppHandoff.js';\nimport {sendCrmWhatsAppTemplate} from './crmWhatsAppTemplateSend.js';\n",""],["      url.searchParams.set('fields', 'id,name,status,category,language,components,rejected_reason,parameter_format');\n","      url.searchParams.set('fields', 'id,name,status,category,language,components,rejected_reason');\n"],["        crmHandoffEligible: !!crmStaticTemplate(result,String(item.id??'')),\n        crmHandoffDigest: crmStaticTemplate(result,String(item.id??''))?.digest??null,\n",""],["    if(request.data?.action==='crmHandoff')return sendCrmWhatsAppTemplate(getFirestore(),staff.uid,String(request.auth?.token?.role??''),PHONE_NUMBER_ID.value().trim(),ACCESS_TOKEN.value(),request.data);\n",""],["    if(request.data?.crmHandoff!==undefined)await verifyCrmActiveText(db,staff.uid,String(request.auth?.token?.role??''),phoneNumberId,to,request.data.crmHandoff);\n",""]]]];
 function exactPreAccessRuntimeBytes(path,actual){
+ const patch=CRM_WA_RUNTIME_REVERSE.find(row=>row[0]===path);if(patch){const gitBlob=bytes=>createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');assert.equal(gitBlob(actual),patch[1],path);let text=actual.toString('utf8');for(const [reviewed,prior] of patch[3]){assert.equal(text.split(reviewed).length,2,path);text=text.replace(reviewed,prior);}actual=Buffer.from(text);assert.equal(gitBlob(actual),patch[2],path);}
  const gitBlob=bytes=>createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
  if(path==='functions/src/inventory/bulkWarehouseTransfer.ts'){
   assert.equal(gitBlob(actual),'c42ea9ba152a01bb5003f282b4832940246e70aa');
@@ -29,7 +31,18 @@ function exactPreAccessRuntimeBytes(path,actual){
  return actual;
 }
 const BI_DATE_HOTFIX_SOURCE={"c214cd207dcb6b78a4f1e33632c71e78fac5f2c6":"2449007fa50b4da0fa1d6aa43f73352c0fe51c40"};
+function unwrapCrmWaHandoff(current){
+ if(current.reviewKind!=='reviewed_crm_whatsapp_handoff_v1')return current;
+ assert.equal(current.before,'1ac7ec331538a5b4c83ae9bb2d8f1b9364207b7d');assert.deepEqual(current.reviewedExports,["resolveCrmWhatsAppHandoff","manageWhatsAppTemplates","sendApprovedWhatsAppTemplate","sendWhatsAppMessage"]);
+ const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-books-reports-read-optimization-820.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+ assert.equal(sha,'7e9255eff090df5111e96e8b72f2f6d9747b7de8');assert.equal(current.blobs['scripts/functions-deploy-reviewed-books-reports-read-optimization-820.json'],sha);
+ const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_books_reports_read_optimization_ui_noop');assert.deepEqual(previous.reviewedExports,[]);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(!current.paths.includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ assert.deepEqual(current.paths.filter(p=>p.startsWith('functions/')||p.startsWith('firestore.')||p==='storage.rules').sort(),["functions/src/index.ts","functions/src/whatsapp/crmWhatsAppHandoff.ts","functions/src/whatsapp/crmWhatsAppTemplateSend.ts","functions/src/whatsapp/inbox.ts","functions/test/crmWhatsAppHandoff.emulator.mjs"]);
+ return previous;
+}
 function unwrapBooksReportsReadOptimization(current){
+ current=unwrapCrmWaHandoff(current);
  if(current.reviewKind!=='reviewed_books_reports_read_optimization_ui_noop')return current;
  assert.equal(current.before,'b6c8424f862a8b9fac9ea53683148d04f64bd8a5');assert.deepEqual(current.reviewedExports,[]);
  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-inventory-slim-header-821.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
