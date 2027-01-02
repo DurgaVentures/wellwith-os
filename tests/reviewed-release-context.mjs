@@ -1,7 +1,23 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
+const BI_DATE_HOTFIX_SOURCE={"c214cd207dcb6b78a4f1e33632c71e78fac5f2c6":"2449007fa50b4da0fa1d6aa43f73352c0fe51c40"};
+function unwrapBiDateHotfix(current){
+ if(current.reviewKind!=='reviewed_bi_date_bucket_hotfix_v1')return current;
+ assert.equal(current.before,'2c61bb01f3819e8debe13b9d1c1fd3f43b9be1f8');assert.deepEqual(current.reviewedExports,['publishBusinessIntelligenceProjection']);
+ const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-report-profitability-795.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+ assert.equal(sha,'5d5f0beaa367c852f31d272a925ec811e3c3c3a5');assert.equal(current.blobs['scripts/functions-deploy-reviewed-report-profitability-795.json'],sha);
+ const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_reports_profitability_reads_noop');assert.deepEqual(previous.reviewedExports,[]);
+ const changed={"functions/src/bi/biReports.ts":{"c214cd207dcb6b78a4f1e33632c71e78fac5f2c6":"2449007fa50b4da0fa1d6aa43f73352c0fe51c40"},"functions/test/businessIntelligence.emulator.mjs":{"329f81c1218d62e3e455dfa2b0ffd6776e4bd214":"5501baed642e8fabb8a2b75d01a20e79236c9c09"},"tests/business-intelligence-boundary.test.mjs":{"95fcf3591346a9919ab8b3bf45f6bbe490c65937":"491cd4d9b8ba4efcdca70c844dd7a7cdc72cb891"}};
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(!current.paths.includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ for(const [p,h] of Object.entries(previous.unchangedBlobs))if(p.startsWith('functions/')||['firebase.json','firestore.rules','firestore.indexes.json','storage.rules'].includes(p)){
+   if(changed[p]){assert.equal(current.blobs[p],changed[p][h],p);const actual=readFileSync(new URL('../'+p,import.meta.url));assert.equal(createHash('sha1').update('blob '+actual.length).update(Buffer.from([0])).update(actual).digest('hex'),changed[p][h],p);}
+   else assert.equal(current.unchangedBlobs[p],h,p);
+ }
+ return previous;
+}
 function unwrapReportsProfitReview(current){
+ current=unwrapBiDateHotfix(current);
  if(current.reviewKind!=='reviewed_reports_profitability_reads_noop')return current;
  assert.equal(current.before,'3de7a8c23c087052c70dbd12f3ece7aef91e8cee');assert.deepEqual(current.reviewedExports,[]);
  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-purchase-display-794.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
@@ -103,11 +119,12 @@ export function readReviewedReleaseContext(){
 // Exact reviewed publisher is a read-only dependency of historical MM scope
 // closures. Require its archived manifest and every registered source byte.
 export function readExactPublisherReview(){
- const current=unwrapPurchaseDisplayReview(JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8')));
+ const head=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
+ const current=unwrapPurchaseDisplayReview(head);
  assert.equal(current.reviewKind,'reviewed_frontend_read_efficiency_noop');assert.equal(current.before,'87492f79d4c68fa9f03775a46fcff0a11e2b8ce2');assert.deepEqual(current.reviewedExports,[]);
  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-bi-publisher-792.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
  assert.equal(sha,'e6b61915f2bec79cd4b731d0e7b8541080e4c784');assert.equal(current.blobs['scripts/functions-deploy-reviewed-bi-publisher-792.json'],sha);
  const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_bi_projection_publisher_v1');assert.equal(previous.before,'21f54bd86285df69554c5eb9b0103093138d75a0');assert.deepEqual(previous.reviewedExports,['publishBusinessIntelligenceProjection']);
- for(const [p,h] of Object.entries({...previous.blobs,...previous.unchangedBlobs}))if(p.startsWith('functions/src/')){const actual=readFileSync(new URL('../'+p,import.meta.url));assert.equal(current.unchangedBlobs[p],h,p);assert.equal(createHash('sha1').update('blob '+actual.length).update(Buffer.from([0])).update(actual).digest('hex'),h,p);}
+ for(const [p,h] of Object.entries({...previous.blobs,...previous.unchangedBlobs}))if(p.startsWith('functions/src/')){const actual=readFileSync(new URL('../'+p,import.meta.url));assert.equal(current.unchangedBlobs[p],h,p);const expected=head.reviewKind==='reviewed_bi_date_bucket_hotfix_v1'&&p==='functions/src/bi/biReports.ts'?BI_DATE_HOTFIX_SOURCE[h]:h;assert.equal(createHash('sha1').update('blob '+actual.length).update(Buffer.from([0])).update(actual).digest('hex'),expected,p);}
  return previous;
 }

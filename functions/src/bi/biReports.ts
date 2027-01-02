@@ -32,9 +32,14 @@ const saleWarnings=(raw:BiRecord[])=>{
 function salesView(raw:BiRecord[],i:BiInput){
  const report=buildReport(raw.map(x=>normalizeSale(x.id,x.data)),{},{...i,channel:"all"});
  const money=(v:{amount:number;known:number})=>({knownSubsetPaise:Math.round(v.amount*100),amountPaise:v.known===report.count?Math.round(v.amount*100):null,records:report.count,known:v.known});
+ // buildReport converts moneyStat/channels/products to rupees, but days remain
+ // integer paise for trendRows. Never multiply day bucket amounts again.
+ const dayTotal=report.days.reduce((n,r)=>safeAdd(n,r.amount),0);
+ if(dayTotal!==Math.round(report.gross.amount*100)||report.days.reduce((n,r)=>n+r.count,0)!==report.count||report.days.reduce((n,r)=>n+r.unknown,0)!==report.count-report.gross.known)throw Error('Daily sales totals do not reconcile to the report gross.');
+
  return view({completedRecordCount:report.count,cancelledRecordCount:report.cancelled,otherStatusCount:report.otherStatus,grossBilled:money(report.gross),creditsOnInvoices:money(report.credit),billedAfterRecordedCredits:money(report.afterCredit),recordedPaid:money(report.paid),recordedDue:money(report.due),taxExclusiveWithoutCredits:money(report.taxExclusive),gstWithoutCredits:money(report.tax),averageGrossPaise:report.gross.known===report.count&&report.average!==null?Math.round(report.average*100):null,
   channels:report.channels.map(r=>({channel:['store','exhibition','b2b','online'].includes(r.label)?r.label:'other',grossPaise:r.unknown?null:Math.round(r.amount*100),knownSubsetPaise:Math.round(r.amount*100),records:r.count,unknownAmounts:r.unknown})),
-  byDate:report.days.map(r=>({date:r.key,grossPaise:r.unknown?null:Math.round(r.amount*100),records:r.count,unknownAmounts:r.unknown})),
+  byDate:report.days.map(r=>({date:r.key,grossPaise:r.unknown?null:r.amount,records:r.count,unknownAmounts:r.unknown})),
   products:report.products.slice(0,100).map(r=>({product:publicLabel(r.label),saleUnit:r.unit,quantity:r.units,grossPaise:r.unknown?null:Math.round(r.amount*100),unknownAmounts:r.unknown})),productsTruncated:report.products.length>100,
   historicalProductMasterCostCoverage:{savedCostRecords:report.savedCostCount,missingCostRecords:report.unknownCostCount,currentEstimateRecords:report.currentEstimateCount},basis:'completed sales by invoice saleDate; invoice credits may be posted later; recorded paid is not bank settlement'},[...saleWarnings(raw),...(report.unknownUnits||report.unknownLineAmounts||report.unknownCostCount?['Some product quantities, values or frozen product-master cost snapshots are incomplete. Product-master cost is not actual COGS.']:[]),...(report.gross.known!==report.count||report.credit.known!==report.count||report.paid.known!==report.count||report.due.known!==report.count?['One or more invoice totals, credits or payment balances are not verified.']:[])]);
 }

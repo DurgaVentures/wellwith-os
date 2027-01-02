@@ -73,6 +73,17 @@ test('owner/Super Admin explicit scope only; malformed input, future and Decembe
 test('sales/accounting/overview exact recorded GST and batch costs, split and cancelled handling',async()=>{
  const s=await call('sales');assert.equal(s.data.grossBilled.amountPaise,40500);assert.equal(s.data.cancelledRecordCount,1);
  assert.deepEqual(s.data.channels.map(x=>x.channel).sort(),['exhibition','online','store']);assert.equal(s.data.recordedPaid.amountPaise,35500);assertPrivate(s);
+ assert.equal(s.data.recordedDue.amountPaise,5000);
+ assert.deepEqual(s.data.byDate,[{date:'2027-01-01',grossPaise:40500,records:3,unknownAmounts:0}]);
+ assert.equal(s.data.channels.reduce((n,x)=>n+x.grossPaise,0),s.data.grossBilled.amountPaise);
+ assert.equal(s.data.recordedPaid.amountPaise+s.data.recordedDue.amountPaise,s.data.billedAfterRecordedCredits.amountPaise);
+ const multi=await call('sales',{to:'2027-01-02'});assert.equal(multi.data.grossBilled.amountPaise,140400);
+ assert.deepEqual(multi.data.byDate,[{date:'2027-01-01',grossPaise:40500,records:3,unknownAmounts:0},{date:'2027-01-02',grossPaise:99900,records:1,unknownAmounts:0}]);
+ assert.equal(multi.data.byDate.reduce((n,x)=>n+x.grossPaise,0),multi.data.grossBilled.amountPaise);
+ assert.equal(multi.data.channels.reduce((n,x)=>n+x.grossPaise,0),multi.data.grossBilled.amountPaise);
+ assert.equal(multi.data.recordedPaid.amountPaise,135400);assert.equal(multi.data.recordedDue.amountPaise,5000);
+ assert.equal(multi.data.recordedPaid.amountPaise+multi.data.recordedDue.amountPaise,multi.data.billedAfterRecordedCredits.amountPaise);
+
  const a=await call('accounting');assert.equal(a.state,'provisional');assert.equal(a.data.netRevenuePaise,40000);assert.equal(a.data.bookedCogsPaise,14500);assert.equal(a.data.bookedGrossProfitPaise,25500);assert.equal(a.data.provisionalRecordedProfitPaise,24500);assert.equal(a.data.verifiedNetProfitPaise,null);assert.equal(a.data.goods.supplierPaidCostAllocation,null);assertPrivate(a);
  const o=await call('overview');assert.equal(o.data.sales.grossBilled.amountPaise,40500);assert.equal(o.data.expenses.recordedCost.amountPaise,1000);assertPrivate(o);
 });
