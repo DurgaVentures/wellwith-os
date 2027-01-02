@@ -21,14 +21,15 @@ const scenario=()=>new URLSearchParams(location.search).get('pos');
 const activation=()=>new URLSearchParams(location.search).has('activation');
 const activationEvents=()=>[row('canonical',{...event,...(new URLSearchParams(location.search).has('indiaBoundary')?{startDate:today,endDate:today}:{}),eventName:'Current planned',status:window.__activated?'active':'planned'}),row('unversioned',{...event,eventName:'Current unversioned',status:'planned',updatedAt:undefined}),row('completed',{...event,eventName:'Current completed',status:'closed',stockReconciliation:{status:'completed'}}),row('malformed',{...event,eventName:'Current malformed',venue:'',status:'planned'}),row('future',upcoming)];
 const managedLegacy={...event,eventName:'  LEGACY FIXTURE  ',startDate:date(-2),endDate:date(1),status:'closed'};
-export const getDocs=async ref=>({docs:ref.kind==='expenseCategories'?[row('cat',{businessUnit:'exhibition',category:'Travel',subcategories:[]})]:ref.kind==='products'?[row('p',{name:'Synthetic bottle',sku:'SKU-01',category:'Fixture',unit:'pcs',mrp:199.95,retailPrice:150,purchaseCost:80,status:'active'})]:ref.kind==='exhibitionEvents'?(activation()?activationEvents():scenario()==='closed'?[row('imported',managedLegacy),row('future',upcoming)]:scenario()==='unmatched'?[row('unrelated',{...managedLegacy,endDate:date(2)})]:[row('e',{...event,...(window.__assignedStaff?{staffUids:window.__assignedStaff,stockScopeVersion:1}: {})}),row('future',upcoming),...(new URLSearchParams(location.search).has('managerOverview')?[row('closed',{...event,eventName:'Closed today',status:'closed',stockScopeVersion:1,startDate:today,endDate:today,staffUids:[]})]:[]),...(new URLSearchParams(location.search).has('longPredictor')?[row('duplicate',{...event,startDate:date(-60),endDate:date(-55),status:'closed'})]:[])]):[]});
+export const getDocs=async ref=>({docs:ref.kind==='expenseCategories'?[row('cat',{businessUnit:'exhibition',category:'Travel',subcategories:[]})]:ref.kind==='products'?[row('p',{name:'Synthetic bottle',sku:'SKU-01',category:'Fixture',unit:'pcs',mrp:199.95,retailPrice:150,purchaseCost:80,status:'active'})]:ref.kind==='exhibitionEvents'?(activation()?activationEvents():scenario()==='closed'?[row('imported',managedLegacy),row('future',upcoming)]:scenario()==='unmatched'?[row('unrelated',{...managedLegacy,endDate:date(2)})]:[row('e',{...event,...(window.__assignedStaff?{staffUids:window.__assignedStaff,stockScopeVersion:1}: {})}),row('future',upcoming),...(new URLSearchParams(location.search).has('managerOverview')?[row('closed',{...event,eventName:new URLSearchParams(location.search).has('pnlException')?'Closed historical':'Closed today',status:'closed',stockScopeVersion:1,startDate:new URLSearchParams(location.search).has('pnlException')?date(-5):today,endDate:new URLSearchParams(location.search).has('pnlException')?date(-2):today,staffUids:[]})]:[]),...(new URLSearchParams(location.search).has('longPredictor')?[row('duplicate',{...event,startDate:date(-60),endDate:date(-55),status:'closed'})]:[])]):[]});
 export const onSnapshot=(ref,cb)=>{Promise.resolve(ref.doc?getDoc(ref):getDocs(ref)).then(cb);return ()=>{};};
 const managerOverview=()=>new URLSearchParams(location.search).has('managerOverview');
 export const getDocsFromServer=async ref=>{
  const live=(await getDocs(ref)).docs;
- const sale=(id,exhibitionId,total,invoiceNo,channel='exhibition')=>row(id,{exhibitionId,total,invoiceNo,channel,status:'completed',saleDate:today,paidAmount:total,paymentStatus:'paid',gstSnapshot:{totalTax:0,taxableValue:total,grossValue:total,calculation:'inclusive',cgst:0,sgst:0,igst:0},items:[{productId:'p',stockQuantity:1,lineTotal:total,costSnapshot:{source:'product_master_at_sale',lineCost:5}}]});
+ const historical=new URLSearchParams(location.search).has('pnlException');
+ const sale=(id,exhibitionId,total,invoiceNo,channel='exhibition',when=today)=>row(id,{exhibitionId,total,invoiceNo,channel,status:'completed',saleDate:when,paidAmount:total,paymentStatus:'paid',gstSnapshot:{totalTax:0,taxableValue:total,grossValue:total,calculation:'inclusive',cgst:0,sgst:0,igst:0},items:[{productId:'p',stockQuantity:1,lineTotal:total,costSnapshot:{source:'product_master_at_sale',lineCost:5}}]});
  const stock=(id,exhibitionId,remainingQty)=>row(id,{exhibitionId,remainingQty,warehouseId:'exhibition',warehouseType:'exhibition',status:'active',productName:'Synthetic bottle',batchNo:id});
- let docs=managerOverview()?ref.kind==='sales'?[sale('a','e',700,'EX-1'),sale('b','closed',300,'EX-2'),...(new URLSearchParams(location.search).has('pnlExact')?[]:[sale('unlinked','',90,'EX-3')]),sale('store','e',999,'INV-1','store')]:ref.kind==='expenses'?[row('expense',{businessUnit:'exhibition',exhibitionId:'e',expenseDate:today,totalAmount:50,description:'Synthetic expense',reviewStatus:'approved'}),...(window.__newExpense?[row('new-expense',window.__newExpense)]:[])]:ref.kind==='inventoryMovements'?[row('ma',{sourceId:'a',sourceType:'pos_sale',type:'sales_out',channel:'exhibition',exhibitionId:'e',productId:'p',batchId:'lot-a',batchNo:'lot-a',referenceNo:'EX-1',movementDate:today,quantity:1}),row('mb',{sourceId:'b',sourceType:'pos_sale',type:'sales_out',channel:'exhibition',exhibitionId:'closed',productId:'p',batchId:'lot-b',batchNo:'lot-b',referenceNo:'EX-2',movementDate:today,quantity:1})]:ref.kind==='inventoryBatches'?[stock('lot-a','e',8),stock('lot-b','closed',2)]:live:live;
+ let docs=managerOverview()?ref.kind==='sales'?[sale('a','e',700,'EX-1'),sale('b','closed',300,'EX-2','exhibition',historical?date(-4):today),...(historical?[sale('b-exception','closed',60,'EX-FIXTURE-OUTSIDE','exhibition',date(-7))]:[]),...(new URLSearchParams(location.search).has('pnlExact')?[]:[sale('unlinked','',90,'EX-3')]),sale('store','e',999,'INV-1','store')]:ref.kind==='expenses'?[row('expense',{businessUnit:'exhibition',exhibitionId:'e',expenseDate:today,totalAmount:50,description:'Synthetic expense',reviewStatus:'approved'}),...(historical?[row('old-expense',{businessUnit:'exhibition',exhibitionId:'closed',expenseDate:date(-6),totalAmount:25,description:'Historic fuel',reviewStatus:'pending_review'})]:[]),...(window.__newExpense?[row('new-expense',window.__newExpense)]:[])]:ref.kind==='inventoryMovements'?[row('ma',{sourceId:'a',sourceType:'pos_sale',type:'sales_out',channel:'exhibition',exhibitionId:'e',productId:'p',batchId:'lot-a',batchNo:'lot-a',referenceNo:'EX-1',movementDate:today,quantity:1}),row('mb',{sourceId:'b',sourceType:'pos_sale',type:'sales_out',channel:'exhibition',exhibitionId:'closed',productId:'p',batchId:'lot-b',batchNo:'lot-b',referenceNo:'EX-2',movementDate:historical?date(-4):today,quantity:1})]:ref.kind==='inventoryBatches'?[stock('lot-a','e',8),stock('lot-b','closed',2)]:live:live;
  for(const clause of ref.clauses||[]){if(!Array.isArray(clause)||clause.length!==3)continue;const [key,op,val]=clause;docs=docs.filter(d=>{const x=d.data()[key];return op==='=='?x===val:op==='in'?val.includes(x):op==='>='?x>=val:op==='<='?x<=val:true;});}
  return {docs,size:docs.length};
 };
@@ -172,6 +173,33 @@ try{
   const attempts=await p.evaluate(()=>window.__pnlExpenseRequests);assert.equal(attempts.length,2);assert.deepEqual(attempts[0],attempts[1]);assert.equal(attempts[0].form.exhibitionId,'closed');assert.equal(attempts[0].form.date,past);assert.equal(attempts[0].form.unit,'exhibition');assert.equal(attempts[0].form.amount,25);
   assert.ok(await pnl.getByText('Historical travel',{exact:false}).isVisible());assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'P&L overflow '+width);
   await p.close();console.log(width+'px exact P&L comparison, recorded batch cost, closed original-date expense + exact same-request retry, daily breakdown, no overflow');
+ }
+ for(const width of [320,1280]){
+  const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(60000);
+  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+  await p.goto('http://127.0.0.1:5183/?managerOverview&pnlExact&pnlException',{waitUntil:'domcontentloaded'});
+  const manager=p.getByRole('region',{name:'Exhibition manager overview'});
+  await manager.getByRole('button',{name:'Completed',exact:true}).click();
+  await manager.getByRole('button',{name:/Closed historical/}).click();
+  await manager.getByText('Exhibition dates',{exact:true}).waitFor();
+  assert.equal(await manager.getByLabel('Sales period',{exact:true}).count(),0);
+  await manager.locator('.metrics article').filter({hasText:'Period billed'}).getByText('₹300.00',{exact:true}).waitFor();
+  await manager.locator('.metrics article').filter({hasText:'Recorded expenses'}).getByText('₹25.00',{exact:true}).waitFor();
+  await manager.getByText(/1 linked invoice date exception.*₹60.00/).click();
+  assert.ok(await manager.getByText('EX-FIXTURE-OUTSIDE',{exact:true}).isVisible());
+  await manager.getByRole('button',{name:'Billing History',exact:true}).click();
+  await manager.getByRole('heading',{name:'Completed bills · 1',exact:true}).waitFor();
+  await manager.getByRole('button',{name:'Finance & Profit',exact:true}).click();
+  const pnl=manager.getByRole('region',{name:'Exhibition profit and loss'});
+  await pnl.getByText(/1 exact linked invoice exception.*₹60.00 billed/).waitFor();
+  await pnl.getByText('Review invoice exceptions',{exact:true}).click();
+  assert.ok(await pnl.getByText('EX-FIXTURE-OUTSIDE',{exact:true}).isVisible());
+  assert.ok(await pnl.getByText(/Record ID: b-exception/).isVisible());
+  await pnl.getByText(/1 recorded expense.*₹25.00 operating amount/).waitFor();
+  await pnl.getByText(/In-date gross invoices ₹300.00/).waitFor();
+  assert.ok(await pnl.locator('.metrics article.net').getByText('Unavailable',{exact:true}).isVisible());
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'Historical P&L overflow '+width);
+  await p.close();console.log(width+'px historic event dates, exact in-date billing, separate ₹60 test invoice, independent pending expense, full net held');
  }
  for(const width of [320,390,768,1280]){
   const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(60000);

@@ -61,3 +61,24 @@ test('expenses paid/unpaid and unreviewed count, capital excluded, rejected rema
  let r=calc({...fixture(),expenses:[exp,p,c],rangeExpenses:[p,c]});assert.equal(r.expenses,2200);assert.equal(r.netProfit,3800);assert.equal(r.pendingExpenses,1);assert.equal(r.capitalExpenses,1);
  const rejected=raw('y',{...p.data,reviewStatus:'rejected'});r=calc({...fixture(),expenses:[exp,rejected,c],rangeExpenses:[rejected,c]});assert.equal(r.rejectedExpenses,1);assert.equal(r.netProfit,null);
 });
+
+test('known historical date cohort preserves in-date evidence and independent pending expenses when exact linked historical invoice is outside event dates',()=>{
+ const late=raw('historical-source',{...inv.data,invoiceNo:'EX-FIXTURE-OUTSIDE',saleDate:'2026-12-13',total:60});
+ const pending=raw('proof-pending',{...exp.data,totalAmount:25,reviewStatus:'pending_review'});
+ const r=calc({...fixture(),sales:[inv,late],expenses:[pending]});
+ assert.equal(r.valid,true);assert.equal(r.bills,1);assert.equal(r.gross,10500);assert.equal(r.revenue,10000);assert.equal(r.cogs,4000);
+ assert.equal(r.expenseComplete,true);assert.equal(r.expenses,2500);assert.equal(r.pendingExpenseTotal,2500);assert.equal(r.pendingExpenses,1);assert.equal(r.netProfit,null);
+ assert.deepEqual(r.exceptionRows,[{id:'historical-source',invoiceNo:'EX-FIXTURE-OUTSIDE',date:'2026-12-13',gross:6000,reason:'Sale date is outside the exhibition dates'}]);
+ assert.equal(r.exceptionGross,6000);assert.equal(r.days[1].netProfit,null);
+});
+test('invoice snapshot disagreement does not erase verified expense subtotal and expense errors do not erase invoice totals',()=>{
+ let r=calc({...fixture(),rangeSales:[raw('1',{...inv.data,total:110})]});assert.equal(r.gross,null);assert.equal(r.expenses,1200);assert.equal(r.expenseComplete,true);
+ const bad=raw('bad',{...exp.data,totalAmount:'unknown'});r=calc({...fixture(),expenses:[bad]});assert.equal(r.gross,10500);assert.equal(r.expenses,null);assert.equal(r.expenseComplete,false);assert.equal(r.netProfit,null);
+});
+test('selected event date cohort excludes same-event out-of-date invoice; expenses keep original pre-event date',()=>{
+ const e={id:'a',eventName:'Old event',status:'closed',startDate:'2026-12-16',endDate:'2026-12-20'};
+ const closed='2027-01-02',sales=[{id:'ok',channel:'exhibition',status:'completed',saleDate:'2026-12-16',exhibitionId:'a',total:300},{id:'outside',channel:'exhibition',status:'completed',saleDate:'2026-12-13',exhibitionId:'a',total:60}];
+ const expenses=[{id:'old',businessUnit:'exhibition',exhibitionId:'a',expenseDate:'2026-12-12',totalAmount:25}];
+ const r=exhibitionManagerSummary([e],sales,expenses,[],closed,e.startDate,e.endDate,{sales:true,expenses:true,stocks:true},'a').rows[0];
+ assert.equal(r.periodBills,1);assert.equal(r.periodSales,300);assert.equal(r.recordedExpenses,25);assert.equal(r.todayBills,0);
+});

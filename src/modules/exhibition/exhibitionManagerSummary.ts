@@ -16,11 +16,11 @@ export function eventPhase(event:ManagerEvent,today:string){
  if(event.status==='active'&&event.startDate<=today&&event.endDate>=today)return 'Live';
  return 'Upcoming';
 }
-export function exhibitionManagerSummary(events:ManagerEvent[],sales:ManagerSale[],expenses:ManagerExpense[],stocks:ManagerStock[],today:string,start:string,end:string,complete:{sales:boolean;expenses:boolean;stocks:boolean}){
+export function exhibitionManagerSummary(events:ManagerEvent[],sales:ManagerSale[],expenses:ManagerExpense[],stocks:ManagerStock[],today:string,start:string,end:string,complete:{sales:boolean;expenses:boolean;stocks:boolean},expenseEventId=''){
  const canonical=events.filter(e=>!e.isPosConfig), ids=new Set(canonical.map(e=>e.id));
  const inRange=(v?:string)=>!!v&&v>=start&&v<=end;
  const bills=sales.filter(s=>s.channel==='exhibition'&&s.status==='completed'&&inRange(s.saleDate));
- const costs=expenses.filter(e=>!counterExpenseDuplicateVoid(e)&&e.businessUnit==='exhibition'&&inRange(e.expenseDate));
+ const costs=expenses.filter(e=>!counterExpenseDuplicateVoid(e)&&e.businessUnit==='exhibition'&&(expenseEventId?e.exhibitionId===expenseEventId&&!!e.expenseDate&&e.expenseDate<=today:inRange(e.expenseDate)));
  const lots=stocks.filter(s=>s.warehouseId==='exhibition'&&s.warehouseType==='exhibition'&&s.status==='active'&&!s.openingStockClosed&&!Object.hasOwn(s,'openingStockClosedId')&&typeof s.remainingQty==='number'&&s.remainingQty>0&&(!s.expiryDate||s.expiryDate>=today));
  function summary(key:string|null,event?:ManagerEvent){
   const match=(id?:string)=>key===null?!id||!ids.has(id):id===key;
