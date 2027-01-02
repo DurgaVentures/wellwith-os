@@ -156,6 +156,10 @@
     if(mode==='scan'&&(displayStatus(order)!=='packed'||!order.invoiceNo)){error='Only a packed order can be dispatched.';return;}
     fulfilmentView={saleId:id,uid,mode,expectedInvoiceNo:order.invoiceNo,orderSource:appRow(order)&&order.sale?.id===id&&!order.linkReviewRequired?'app':order.source==='pos'?'pos':undefined};
   }
+  // Reuse the existing stage action from inside the shipment sheet. It is
+  // available only when that exact order is currently allowed to scan.
+  const canScanFromShipment=$derived(!!selected&&!!fulfilmentView&&fulfilmentView.mode==='details'&&fulfilmentView.uid===auth?.currentUser?.uid&&fulfilmentAllowed&&!saving&&!loading&&!selected.linkReviewRequired&&!dispatchSyncPending(selected)&&!codHeld(selected)&&displayStatus(selected)==='packed'&&!!selected.invoiceNo&&selected.invoiceNo===fulfilmentView.expectedInvoiceNo&&((appRow(selected)?selected.saleId:selected.labelSaleId)===fulfilmentView.saleId));
+  function scanFromShipment(){if(canScanFromShipment&&selected)openFulfilment(selected,'scan');}
   function openBulkLabels(){const uid=auth?.currentUser?.uid;if(!uid||!fulfilmentAllowed||saving||loading)return;fulfilmentView={saleId:'',uid,mode:'bulk'};}
   function closeFulfilment(){fulfilmentView=null;}
   async function fulfilmentChanged(receipt?:ScanReceipt){
@@ -286,7 +290,7 @@
   {#if fulfilmentView}
     <div class="embedded-shipment" role="region" aria-label="Order shipment tools">
       {#key fulfilmentView.saleId+':'+fulfilmentView.mode}
-        <Fulfilment embedded={true} saleId={fulfilmentView.saleId} mode={fulfilmentView.mode} expectedInvoiceNo={fulfilmentView.expectedInvoiceNo} orderSource={fulfilmentView.orderSource} onClose={closeFulfilment} onChanged={fulfilmentChanged}/>
+        <Fulfilment embedded={true} saleId={fulfilmentView.saleId} mode={fulfilmentView.mode} expectedInvoiceNo={fulfilmentView.expectedInvoiceNo} orderSource={fulfilmentView.orderSource} onClose={closeFulfilment} onChanged={fulfilmentChanged} onScanRequested={canScanFromShipment?scanFromShipment:undefined}/>
       {/key}
     </div>
   {/if}

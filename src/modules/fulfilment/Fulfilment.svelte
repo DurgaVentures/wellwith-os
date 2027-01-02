@@ -10,7 +10,7 @@
   import { httpsCallable } from 'firebase/functions';
   import { canAccessModule, type AppRole } from '../../permissions/rbac';
 
-  let {embedded=false,saleId='',mode='details',expectedInvoiceNo='',orderSource,onClose,onChanged}: {embedded?:boolean;saleId?:string;mode?:'details'|'scan'|'bulk';expectedInvoiceNo?:string;orderSource?:'pos'|'app';onClose?:()=>void;onChanged?:(receipt?:{saleId:string;trackingNumber:string;status:'dispatched'})=>void|Promise<void>}=$props();
+  let {embedded=false,saleId='',mode='details',expectedInvoiceNo='',orderSource,onClose,onChanged,onScanRequested}: {embedded?:boolean;saleId?:string;mode?:'details'|'scan'|'bulk';expectedInvoiceNo?:string;orderSource?:'pos'|'app';onClose?:()=>void;onScanRequested?:()=>void;onChanged?:(receipt?:{saleId:string;trackingNumber:string;status:'dispatched'})=>void|Promise<void>}=$props();
   let standaloneScan=$state(false);
   const scanMode=$derived((embedded&&mode==='scan')||standaloneScan);
   let scanReceipt=$state(false),scanLabelReady=$state(false);
@@ -46,6 +46,14 @@
   let page=$state(1);const pageSize=12;
   let error = $state(''); let notice = $state(''); let search = $state(''); let filter = $state('all');
   let selected = $state<Sale | null>(null); let draft = $state<DispatchRecord | null>(null);
+  // Only sheet presentation state; the existing saved shipment remains authoritative.
+  let addressEditing=$state(false),openedDraftFingerprint=$state('');
+  const hasUnsavedEdits=$derived(!!draft&&JSON.stringify(draft)!==openedDraftFingerprint);
+  const shipmentSteps=[{key:'pending',label:'To pack'},{key:'packed',label:'Packed'},{key:'dispatched',label:'Dispatched'},{key:'delivered',label:'Delivered'}];
+  const stepIndex=(status:string)=>shipmentSteps.findIndex(step=>step.key===(status==='in_transit'?'dispatched':status));
+  const savedShipmentStage=$derived(selected?records[selected.id]?.status??'pending':'pending');
+  const canOpenScan=$derived(savedShipmentStage==='packed'&&(!embedded||!!onScanRequested));
+  function openSheetScan(){if(!canOpenScan||saving||hasUnsavedEdits)return;if(embedded)onScanRequested?.();else startStandaloneDispatch();}
   let cameraOpen = $state(false); let cameraError = $state(''); let videoElement = $state<HTMLVideoElement>(); let cameraStream: MediaStream | null = null; let scanEpoch=0; let scannerControls: {stop:()=>void}|null=null; let confirmedTracking=$state(''); let scanOpening=$state(false);
   let labelLayout=$state<'full'|'boxed'>('boxed');let labelPlacement=$state<'left'|'right'|'two'|'a5'>('left');let secondSaleId=$state('');let secondConfirmed=$state('');
   let bulkLayout=$state<'full'|'boxed'>('boxed');let bulkOpen=$state(false),bulkSearch=$state(''),bulkSelected=$state<Record<string,string>>({}),oddSide=$state<'left'|'right'>('left'),bulkError=$state(''),bulkReview=$state(false),bulkBusy=$state(false),bulkReviewAt=0,previewPage=$state(0);
@@ -316,7 +324,7 @@
       if(!isCurrentList(generation,uid))return;
       sales=nextSales;records=next;currentUid=uid;currentRole=nextRole;authorized=true;
       if(embedded&&mode==='bulk'){openBulk();}
-      else if(labelTarget&&!telecaller){const target=sales.find(row=>row.id===labelTarget);if(target){if(exactEmbedded&&expectedInvoiceNo&&target.invoiceNo!==expectedInvoiceNo)throw Error('The selected invoice no longer matches the online order. Refresh and review.');openOrder(target);if(!scanMode)notice='Saved labels can be printed here. Scan & dispatch is available after packing.';}else error='This online invoice is not available in the authorised dispatch queue.';}
+      else if(labelTarget&&!telecaller){const target=sales.find(row=>row.id===labelTarget);if(target){if(exactEmbedded&&expectedInvoiceNo&&target.invoiceNo!==expectedInvoiceNo)throw Error('The selected invoice no longer matches the online order. Refresh and review.');openOrder(target);if(!scanMode)notice='';}else error='This online invoice is not available in the authorised dispatch queue.';}
     } catch (e) {
       if(isCurrentList(generation,uid)){authorized=false;currentUid='';currentRole=null;sales=[];records={};stopCameraScan();selected=null;draft=null;confirmedTracking='';bulkOpen=false;bulkSelected={};bulkReview=false;error=e instanceof Error ? e.message : 'Unable to load dispatch orders.';}
     }
@@ -325,7 +333,7 @@
 
   function openOrder(sale: Sale) {
     if(!authorized||isTelecaller||auth?.currentUser?.uid!==currentUid||!sales.some(row=>row.id===sale.id))return;
-    resetShipmentHistory();stopCameraScan(); standaloneScan=false;scanReceipt=false;scanLabelReady=false;confirmedTracking=''; secondSaleId='';secondConfirmed='';cameraError='';
+    resetShipmentHistory();stopCameraScan(); standaloneScan=false;scanReceipt=false;scanLabelReady=false;confirmedTracking=''; secondSaleId='';secondConfirmed='';cameraError='';addressEditing=false;
     selected = sale;
     const existing = records[sale.id];
     draft = existing ? { ...existing } : {
@@ -338,6 +346,7 @@
       courier:'', trackingNumber:'', status:'pending', codAmount:sale.paymentMode.toLowerCase()==='cod'?sale.total:0,
       shippingCharge:0, notes:'', rtoReason:'', rtoStatus:'not_started', rtoTrackingNumber:'', rtoReceivedCondition:'', rtoStockDisposition:'', rtoRemarks:''
     };
+    openedDraftFingerprint=JSON.stringify(draft);
   }
   function handleDispatchPinInput(event: Event) {
     if (!draft) return;
@@ -704,41 +713,74 @@
   </div>
 {:else if authorized && !isTelecaller && selected && draft}
   <div class="overlay" role="presentation" onclick={(e)=>{if(e.target===e.currentTarget)closeOrder();}}>
-    <dialog open class="drawer" aria-label="Dispatch order details">
-      <div class="drawer-head"><div><p class="eyebrow">SHIPMENT WORKSPACE</p><h2>{selected.invoiceNo}</h2><p class="muted">{selected.customerName} · {money(selected.total)}</p></div><button class="close" onclick={closeOrder}>Close</button></div>
-      {#if embedded&&error}<p role="alert" class="message error">{error}</p>{/if}{#if embedded&&notice}<p role="status" class="message success">{notice}</p>{/if}
-      <details bind:open={shipmentHistoryOpen} ontoggle={(e)=>{if(e.currentTarget.open)void loadShipmentHistory();}}>
-        <summary>Shipment history</summary>
-        {#if shipmentHistoryOpen}
-          {#if shipmentHistoryBusy}<p role="status" class="muted">Loading shipment history…</p>
-          {:else if shipmentHistoryError}<p class="message error" role="alert">{shipmentHistoryError}</p><button type="button" class="secondary" onclick={loadShipmentHistory}>Retry shipment history</button>
-          {:else if shipmentHistoryReady&&!shipmentHistory.length}<p class="muted">No recorded shipment history.</p>
-          {:else if shipmentHistoryReady}<p class="field-help">Latest recorded shipment events (up to 50).</p>{#each shipmentHistory as event (event.id)}<div class="activity-event"><span>{event.message??(event.previousStatus?event.previousStatus.replaceAll('_',' ')+' → ':'')+(event.status??'updated').replaceAll('_',' ')}</span><small>{eventDate(event.createdAt)} · {event.actorName||'Team'}{event.trackingNumber?' · '+event.trackingNumber:''}</small></div>{/each}{/if}
-        {/if}
-      </details>
-      <fieldset class="form-grid" disabled={saving} style="border:0;padding:0;margin:0;min-width:0">
-        <label>Recipient name *<input bind:value={draft.recipientName}/></label>
-        <label>Mobile number *<input bind:value={draft.recipientMobile}/></label>
-        <label class="wide">Full address *<textarea rows="2" bind:value={draft.addressLine}></textarea></label>
-        <label>City *<input bind:value={draft.city}/></label><label>State *<input bind:value={draft.state}/></label>
-        <label>PIN code *<input maxlength="6" inputmode="numeric" value={draft.pincode} oninput={handleDispatchPinInput}/></label>
-        <label>Area / locality (optional)<input value={draft.postOffice} oninput={handleDispatchLocalityInput} placeholder="Neighbourhood or delivery locality"/></label>
-        <label>Dispatch status<select bind:value={draft.status}>{#each statuses as s}<option value={s.value} disabled={!permittedStatus(records[selected.id]?.status??'pending',s.value,directPos(selected,records[selected.id]))}>{s.label}</option>{/each}</select></label>
-        <label>Courier / service<input bind:value={draft.courier} readonly placeholder="Enter courier / service name"/></label>
-        <label class="wide">Tracking / Consignment number<input value={draft.trackingNumber} oninput={onTrackingInput} placeholder="Scan or enter courier tracking number" disabled={saving} readonly/><span class="field-help">Use Scan &amp; dispatch on a packed order to assign tracking. Existing saved numbers can be confirmed for printing.</span></label>
-        <div class="scan-actions wide">{#if !embedded&&records[selected.id]?.status==='packed'}<button type="button" class="primary" onclick={startStandaloneDispatch} disabled={saving}>Scan &amp; dispatch</button>{/if}<button type="button" class="secondary" onclick={confirmArticleNumber} disabled={saving||!draft.trackingNumber.trim()}>Confirm article number</button><button type="button" class="secondary" onclick={downloadParcelLabel} disabled={!readyForOutput||saving}>Download label PDF</button><button type="button" class="secondary" onclick={printParcelLabel} disabled={!readyForOutput||saving}>Print label</button></div>
+    <dialog open class="drawer shipment-sheet" aria-label="Dispatch order details">
+      <header class="drawer-head shipment-head">
+        <div class="shipment-heading"><p class="eyebrow">SHIPMENT</p><h2>{selected.invoiceNo}</h2><p class="muted">{selected.customerName} · {money(selected.total)}</p></div>
+        <button type="button" class="close" onclick={closeOrder} disabled={saving}>Close</button>
+      </header>
+      {#if error}<p role="alert" class="message error">{error}</p>{/if}
+      <div class="shipment-body">
+        {#if notice}<p role="status" class="message success">{notice}</p>{/if}
+        <section class="shipment-stage-card" aria-label="Shipment progress">
+          <div class="shipment-stage-top">
+            <div><span>Shipment status</span><strong class="shipment-stage-badge">{savedShipmentStage==='pending'?'To pack':statuses.find(s=>s.value===savedShipmentStage)?.label??savedShipmentStage}</strong></div>
+            <div class="shipment-cod"><span>COD amount</span><strong>{money(draft.codAmount)}</strong></div>
+          </div>
+          {#if stepIndex(savedShipmentStage)>=0}
+            <ol class="shipment-steps" aria-label="Shipment stages">
+              {#each shipmentSteps as stage,i}<li class:step-complete={i<stepIndex(savedShipmentStage)} class:step-current={i===stepIndex(savedShipmentStage)} aria-current={i===stepIndex(savedShipmentStage)?'step':undefined}><span aria-hidden="true">{i<stepIndex(savedShipmentStage)?'✓':i+1}</span>{stage.label}</li>{/each}
+            </ol>
+          {/if}
+        </section>
+        <section class="shipment-card" aria-label="Delivery address">
+          <div class="shipment-card-head"><h3>Delivery address</h3><button type="button" class="secondary" aria-expanded={addressEditing} onclick={()=>addressEditing=!addressEditing} disabled={saving}>{addressEditing?'Hide form':'Edit'}</button></div>
+          {#if !addressEditing}
+            <div class="shipment-address"><strong>{draft.recipientName||'Recipient required'}</strong><span>{draft.recipientMobile||'Mobile number required'}</span><p>{[draft.addressLine,draft.postOffice].filter(Boolean).join(', ')||'Address required'}</p><p>{[draft.city,draft.state,draft.pincode].filter(Boolean).join(', ')}</p></div>
+          {:else}
+            <fieldset class="form-grid shipment-form" disabled={saving}>
+              <label>Recipient name *<input bind:value={draft.recipientName}/></label>
+              <label>Mobile number *<input bind:value={draft.recipientMobile}/></label>
+              <label class="wide">Full address *<textarea rows="2" bind:value={draft.addressLine}></textarea></label>
+              <label>City *<input bind:value={draft.city}/></label><label>State *<input bind:value={draft.state}/></label>
+              <label>PIN code *<input maxlength="6" inputmode="numeric" value={draft.pincode} oninput={handleDispatchPinInput}/></label>
+              <label>Area / locality (optional)<input value={draft.postOffice} oninput={handleDispatchLocalityInput} placeholder="Neighbourhood or delivery locality"/></label>
+            </fieldset>
+          {/if}
+        </section>
+        <section class="shipment-card shipment-label-card" aria-label="Shipment label">
+          <div class="shipment-card-head"><h3>Courier &amp; label</h3><span class="shipment-label-chip">{draft.courier||'Not assigned'}</span></div>
+          <fieldset class="form-grid shipment-form" disabled={saving}>
+            <label class="wide">Tracking / Consignment number<input value={draft.trackingNumber} oninput={onTrackingInput} placeholder="No saved article" disabled={saving} readonly/></label>
+            <div class="scan-actions wide shipment-label-actions"><button type="button" class="secondary" onclick={confirmArticleNumber} disabled={saving||!draft.trackingNumber.trim()}>Confirm article number</button><button type="button" class="primary" onclick={printParcelLabel} disabled={!readyForOutput||saving}>Print label</button><button type="button" class="secondary" onclick={downloadParcelLabel} disabled={!readyForOutput||saving}>Download label PDF</button></div>
+            <p class="field-help wide shipment-readiness" role="status">{readyForOutput?'Confirmed and saved. Ready for label.':readyForLabel&&labelPlacement==='two'?'Confirm the second saved sticker to enable the two-order sheet.':confirmedTracking?'Confirmed. Save dispatch details to enable the label.':draft.trackingNumber?'Confirm the saved article before printing.':'Scan & dispatch after packing to assign tracking.'}</p>
+            <details class="wide shipment-label-options"><summary>Label layout &amp; sticker placement</summary><div class="form-grid shipment-form">
         <label class="wide">Label layout<select bind:value={labelLayout} onchange={()=>{if(cameraError.includes('Choose Full A5'))cameraError='';}}><option value="boxed">Large-text parcel box · 100 × 140 mm</option><option value="full">Full A5</option></select><span class="field-help">Choose compact only if the parcel has a flat face at least 100 × 140 mm. Trim away unused margins; never fold the barcode over an edge.</span></label>
         <label class="wide">Sticker sheet / placement<select bind:value={labelPlacement} onchange={()=>{secondSaleId='';secondConfirmed='';}}><option value="left">A4 landscape - left A5 sticker</option><option value="right">A4 landscape - right A5 sticker</option><option value="two">A4 landscape - two orders (left + right)</option><option value="a5">A5 - one portrait label</option></select><span class="field-help">A4 landscape · two portrait A5 stickers. Print at Actual size / 100%. Re-feed a partial sheet only if its label stock and laser printer allow it.</span></label>
         {#if labelPlacement==='two'}
           <label class="wide">Second saved order (right sticker)<select bind:value={secondSaleId} onchange={()=>secondConfirmed=''}><option value="">Choose another order with saved tracking</option>{#each secondCandidates as row}<option value={row.id}>{row.invoiceNo} · {records[row.id].trackingNumber}</option>{/each}</select></label>
           <button type="button" class="secondary wide" disabled={!secondRecord||saving} onclick={confirmSecondSticker}>{secondConfirmed?'Second sticker confirmed':'Confirm second physical sticker'}</button>
         {/if}
-        <p class="field-help wide" role="status">{readyForOutput?'Confirmed and saved. Ready for label.':readyForLabel&&labelPlacement==='two'?'Confirm the second saved sticker to enable the two-order sheet.':confirmedTracking?'Confirmed. Save dispatch details to enable the label.':'Label requires a confirmed, saved India Post article number.'}</p>
+
+            </div></details>
         {#if cameraError}<p class="camera-error wide">{cameraError}</p>{/if}
         {#if cameraOpen}<div class="camera-panel wide"><video bind:this={videoElement} playsinline muted></video><div><span>Align the consignment barcode or QR code inside the camera view.</span><button type="button" class="close" onclick={stopCameraScan}>Stop camera</button></div></div>{/if}
-        <label>COD amount (₹)<input type="number" min="0" step="0.01" bind:value={draft.codAmount}/></label>
-        <label>Shipping charge (₹)<input type="number" min="0" step="0.01" bind:value={draft.shippingCharge}/></label>
-        <label class="wide">Dispatch notes<textarea rows="2" bind:value={draft.notes} placeholder="Packing instructions, delivery remarks…"></textarea></label>
+
+          </fieldset>
+      {#if readyForLabel}
+        <div class="postal-label-preview"><p>India Post · Customer ID {INDIA_POST_LABEL_CONFIG.customerId}</p><p>Confirmed article: {confirmedTracking}</p><small>Use the original India Post sticker on the parcel. The label contains the same number and its Code128 representation.</small></div>
+      {/if}
+
+        </section>
+        <section class="shipment-card" aria-label="Dispatch details">
+          <div class="shipment-card-head"><h3>Dispatch details</h3></div>
+          <fieldset class="form-grid shipment-form" disabled={saving}>
+            <label>Dispatch status<select bind:value={draft.status}>{#each statuses as s}<option value={s.value} disabled={!permittedStatus(records[selected.id]?.status??'pending',s.value,directPos(selected,records[selected.id]))}>{s.label}</option>{/each}</select></label>
+            <label>Courier / service<input bind:value={draft.courier} readonly placeholder="Not assigned"/></label>
+            <details class="wide shipment-label-options"><summary>Charges &amp; notes</summary><div class="form-grid shipment-form">
+              <label>COD amount (₹)<input type="number" min="0" step="0.01" bind:value={draft.codAmount}/></label>
+              <label>Shipping charge (₹)<input type="number" min="0" step="0.01" bind:value={draft.shippingCharge}/></label>
+              <label class="wide">Dispatch notes<textarea rows="2" bind:value={draft.notes} placeholder="Packing instructions, delivery remarks…"></textarea></label>
+            </div></details>
         {#if draft.status === 'returned' || draft.rtoStatus !== 'not_started'}
           <div class="wide rto-panel">
             <div class="rto-heading"><strong>Return to Origin (RTO) management</strong><span>Record return progress and stock inspection. This does not automatically change inventory.</span></div>
@@ -753,11 +795,29 @@
             <p class="rto-warning">Important: RTO receipt and stock disposition are recorded here only. Inventory quantities are not adjusted automatically; complete a separate verified stock receipt / adjustment.</p>
           </div>
         {/if}
-      </fieldset>
-      {#if readyForLabel}
-        <div class="postal-label-preview"><p>India Post · Customer ID {INDIA_POST_LABEL_CONFIG.customerId}</p><p>Confirmed article: {confirmedTracking}</p><small>Use the original India Post sticker on the parcel. The label contains the same number and its Code128 representation.</small></div>
-      {/if}
-      <div class="drawer-foot"><span class="hint">This updates the separate dispatch record; the original sales invoice and stock movements remain unchanged.</span><button class="primary" onclick={()=>void saveDispatch()} disabled={saving}>{saving?'Saving…':'Save dispatch details'}</button></div>
+
+          </fieldset>
+        </section>
+        <div class="shipment-card shipment-history">
+      <details bind:open={shipmentHistoryOpen} ontoggle={(e)=>{if(e.currentTarget.open)void loadShipmentHistory();}}>
+        <summary>Shipment history</summary>
+        {#if shipmentHistoryOpen}
+          {#if shipmentHistoryBusy}<p role="status" class="muted">Loading shipment history…</p>
+          {:else if shipmentHistoryError}<p class="message error" role="alert">{shipmentHistoryError}</p><button type="button" class="secondary" onclick={loadShipmentHistory}>Retry shipment history</button>
+          {:else if shipmentHistoryReady&&!shipmentHistory.length}<p class="muted">No recorded shipment history.</p>
+          {:else if shipmentHistoryReady}<p class="field-help">Latest recorded shipment events (up to 50).</p>{#each shipmentHistory as event (event.id)}<div class="activity-event"><span>{event.message??(event.previousStatus?event.previousStatus.replaceAll('_',' ')+' → ':'')+(event.status??'updated').replaceAll('_',' ')}</span><small>{eventDate(event.createdAt)} · {event.actorName||'Team'}{event.trackingNumber?' · '+event.trackingNumber:''}</small></div>{/each}{/if}
+        {/if}
+      </details>
+
+        </div>
+      </div>
+      <footer class="drawer-foot shipment-foot">
+        {#if hasUnsavedEdits}<span class="hint" role="status">Unsaved changes · save before scanning.</span>{:else}<span class="hint">Invoice and stock remain unchanged.</span>{/if}
+        <div class="shipment-foot-actions">
+          <button type="button" class={canOpenScan?'secondary':'primary'} onclick={()=>void saveDispatch()} disabled={saving}>{saving?'Saving…':'Save dispatch details'}</button>
+          {#if canOpenScan}<button type="button" class="primary" onclick={openSheetScan} disabled={saving||hasUnsavedEdits}>Scan &amp; dispatch</button>{/if}
+        </div>
+      </footer>
     </dialog>
   </div>
 {/if}

@@ -178,3 +178,74 @@
   .fulfilment-module .dispatch-register-panel .dispatch-register-toolbar{margin-bottom:2px}
   .fulfilment-module .dispatch-register-panel>.pager{padding:2px 0}
 }
+
+/* Shipment sheet: scoped screen-only presentation, no impact on physical labels. */
+@media screen {
+  .fulfilment-module .drawer.shipment-sheet{display:flex;flex-direction:column;width:min(600px,94vw);height:100%;max-height:100dvh;padding:0;overflow:hidden;color:#26372d;background:#f6f8f5}
+  .fulfilment-module .shipment-sheet .shipment-head{position:static;flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0;padding:14px 18px;background:#fff;border-bottom:1px solid #e1e8e2;z-index:auto}
+  .fulfilment-module .shipment-heading{min-width:0}
+  .fulfilment-module .shipment-heading .eyebrow{font-size:10px;line-height:1.15;letter-spacing:.12em;margin:0 0 3px}
+  .fulfilment-module .shipment-heading h2{font:800 clamp(15px,4vw,20px)/1.2 Manrope,sans-serif;letter-spacing:-.025em;overflow-wrap:anywhere;margin:0 0 3px}
+  .fulfilment-module .shipment-heading .muted{font-size:12px;line-height:1.3;overflow-wrap:anywhere}
+  .fulfilment-module .shipment-sheet .close{padding:7px 12px;min-height:44px;flex:none}
+  .fulfilment-module .shipment-body{flex:1;min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;display:flex;flex-direction:column;gap:9px;padding:12px 16px 16px}
+  .fulfilment-module .shipment-body>section,.fulfilment-module .shipment-body>.shipment-history{flex:none}
+  .fulfilment-module .shipment-sheet .message{flex:none;margin:0;padding:9px 12px;font-size:12px;overflow-wrap:anywhere}
+  .fulfilment-module .shipment-sheet>.message{border-radius:0;max-height:22dvh;overflow-y:auto}
+  .fulfilment-module .shipment-card,.fulfilment-module .shipment-stage-card{min-width:0;background:white;border:1px solid #dfe7e0;border-radius:14px;padding:12px}
+  .fulfilment-module .shipment-stage-card{background:#f1f6f0;border-color:#d9e6dc}
+  .fulfilment-module .shipment-stage-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+  .fulfilment-module .shipment-stage-top>div{display:grid;gap:4px;min-width:0}
+  .fulfilment-module .shipment-stage-top span{font-size:11px;font-weight:650;color:#526459}
+  .fulfilment-module .shipment-stage-top strong{font-size:16px;color:#234432;overflow-wrap:anywhere}
+  .fulfilment-module .shipment-cod{text-align:right}
+  .fulfilment-module .shipment-stage-badge{width:fit-content;background:#fff;border:1px solid #cfdfd2;border-radius:20px;padding:4px 9px;font-size:12px!important}
+  .fulfilment-module .shipment-steps{list-style:none;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:12px 0 0;padding:0;gap:0}
+  .fulfilment-module .shipment-steps li{position:relative;min-width:0;display:grid;justify-items:center;gap:4px;text-align:center;font-size:11px;line-height:1.25;color:#526459;overflow-wrap:anywhere}
+  .fulfilment-module .shipment-steps li:not(:last-child):after{content:'';position:absolute;top:12px;left:calc(50% + 13px);width:calc(100% - 26px);height:2px;background:#d5dfd6}
+  .fulfilment-module .shipment-steps li.step-complete:after{background:#6eab82}
+  .fulfilment-module .shipment-steps li>span{display:grid;place-items:center;border-radius:50%;background:#fff;border:1px solid #ccd8ce;color:#64766a;width:25px;height:25px;font-size:11px;font-weight:800}
+  .fulfilment-module .shipment-steps li.step-complete>span,.fulfilment-module .shipment-steps li.step-current>span{background:#315e46;border-color:#315e46;color:#fff}
+  .fulfilment-module .shipment-steps li.step-current{color:#234432;font-weight:800}
+  .fulfilment-module .shipment-card-head{display:flex;justify-content:space-between;gap:8px;align-items:center;margin:0 0 8px;min-width:0}
+  .fulfilment-module .shipment-card-head h3{font-size:14px;line-height:1.25;color:#26392e;margin:0;min-width:0;overflow-wrap:anywhere}
+  .fulfilment-module .shipment-card-head .secondary{min-height:40px;padding:6px 12px;font-size:12px}
+  .fulfilment-module .shipment-address{display:grid;gap:3px;min-width:0;font-size:13px;line-height:1.4}
+  .fulfilment-module .shipment-address strong{font-size:14px;color:#26392e}
+  .fulfilment-module .shipment-address span,.fulfilment-module .shipment-address p{margin:0;color:#526459;overflow-wrap:anywhere}
+  .fulfilment-module .shipment-label-chip{font-size:11px;line-height:1.25;color:#476651;background:#f0f5ef;padding:4px 8px;border-radius:20px;text-align:right;overflow-wrap:anywhere}
+  .fulfilment-module .shipment-sheet .shipment-form{border:0;padding:0;margin:0;min-width:0;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+  .fulfilment-module .shipment-sheet .shipment-form .wide{grid-column:1/-1}
+  .fulfilment-module .shipment-sheet .shipment-form label{min-width:0;line-height:1.3;font-size:12px;overflow-wrap:anywhere}
+  .fulfilment-module .shipment-sheet .shipment-form input,.fulfilment-module .shipment-sheet .shipment-form select,.fulfilment-module .shipment-sheet .shipment-form textarea{min-width:0;max-width:100%;margin-top:4px;padding:8px 9px;min-height:42px;border-radius:9px}
+  .fulfilment-module .shipment-label-card input[readonly]{font-variant-numeric:tabular-nums;background:#f7faf7}
+  .fulfilment-module .shipment-sheet .shipment-label-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+  .fulfilment-module .shipment-label-actions button:first-child{grid-column:1/-1}
+  .fulfilment-module .shipment-sheet .shipment-label-actions button{min-width:0;font-size:12px;min-height:44px;padding:7px 8px;overflow-wrap:anywhere}
+  .fulfilment-module .shipment-sheet .secondary:disabled{opacity:.55;cursor:not-allowed}
+  .fulfilment-module .shipment-sheet .shipment-readiness{font-size:11px;line-height:1.35;margin:0;color:#526459}
+  .fulfilment-module .shipment-label-options{border-top:1px solid #e9eee9;padding-top:8px}
+  .fulfilment-module .shipment-label-options summary,.fulfilment-module .shipment-history summary{font-size:12px;color:#315e46;font-weight:750;cursor:pointer;min-height:32px;line-height:32px;overflow-wrap:anywhere}
+  .fulfilment-module .shipment-label-options[open]>div{margin-top:7px}
+  .fulfilment-module .shipment-history{padding-top:5px;padding-bottom:5px}
+  .fulfilment-module .shipment-sheet .shipment-foot{position:static;display:flex;flex-direction:column;align-items:stretch;flex:none;gap:5px;background:#fff;margin:0;padding:9px 16px max(10px,env(safe-area-inset-bottom,0px));border-top:1px solid #dfe7e0;z-index:auto}
+  .fulfilment-module .shipment-foot .hint{font-size:10px;line-height:1.3;color:#526459;max-width:none}
+  .fulfilment-module .shipment-foot-actions{display:flex;gap:7px}
+  .fulfilment-module .shipment-foot-actions>button{flex:1;min-width:0;min-height:44px;font-size:12px;padding:8px;line-height:1.2;overflow-wrap:anywhere}
+  .fulfilment-module .shipment-sheet button:focus-visible,.fulfilment-module .shipment-sheet summary:focus-visible{outline:2px solid #315e46;outline-offset:2px}
+}
+@media screen and (max-width:760px){
+  .fulfilment-module .drawer.shipment-sheet{width:100%;height:auto;max-height:96dvh;border-radius:18px 18px 0 0}
+  .fulfilment-module .shipment-sheet .shipment-head{padding:10px 12px}
+  .fulfilment-module .shipment-body{padding:9px 10px 12px;gap:7px}
+  .fulfilment-module .shipment-card,.fulfilment-module .shipment-stage-card{padding:10px}
+  .fulfilment-module .shipment-card-head .secondary{min-height:44px}
+  .fulfilment-module .shipment-sheet .shipment-form input,.fulfilment-module .shipment-sheet .shipment-form select,.fulfilment-module .shipment-sheet .shipment-form textarea{font-size:16px;min-height:44px}
+  .fulfilment-module .shipment-sheet .shipment-foot{padding-left:10px;padding-right:10px}
+}
+@media screen and (max-width:360px){
+  .fulfilment-module .shipment-sheet .shipment-form{grid-template-columns:minmax(0,1fr)}
+  .fulfilment-module .shipment-foot-actions>button{font-size:11px}
+  .fulfilment-module .shipment-steps li{font-size:10px}
+}
+@media print{.fulfilment-module .shipment-sheet .shipment-body{display:none!important}}
