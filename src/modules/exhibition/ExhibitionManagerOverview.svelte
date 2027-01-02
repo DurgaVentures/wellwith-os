@@ -2,10 +2,8 @@
  import {onDestroy} from 'svelte';
  import BulkWarehouseTransfer from '../inventory/BulkWarehouseTransfer.svelte';
  import {collection,getDocsFromServer,query,where,limit} from 'firebase/firestore';
- import {httpsCallable} from 'firebase/functions';
- import {summarizeEventToDate} from './predictorEventToDate';
- import type {EventPeriod,Evidence} from '../../../functions/src/exhibition/exhibitionPredictorMath';
- import {auth,db,functions} from '../../services/firebase/client';
+ import ExhibitionActualProfit from './ExhibitionActualProfit.svelte';
+ import {auth,db} from '../../services/firebase/client';
  import {observeComponentAuth} from '../../services/firebase/componentAuth';
  import {exhibitionManagerSummary,eventPhase,reviewedManagerShift,type ManagerEvent,type ManagerSale,type ManagerExpense,type ManagerStock,type ManagerShift} from './exhibitionManagerSummary';
  type Section='overview'|'staff'|'stock'|'billing'|'finance'|'closing';
@@ -52,22 +50,9 @@
   finally{if(g===cashEpoch)settlementLoading=false;}
  }
  $effect(()=>{const actor=uid,id=selectedEventId,s=section;if(actor&&id&&(s==='finance'||s==='closing'))void loadSettlement(actor,id);else {cashEpoch++;settlement=null;settlementLoading=false;}});
- function refresh(){today=day(new Date());void load(uid,start,today,true);if(selectedEventId&&(section==='finance'||section==='closing'))void loadSettlement(uid,selectedEventId);if(selectedEventId&&section==='finance')void loadProfit(uid,selectedEventId,today);}
- let verifiedGross=$state<number|null>(null),profitLoading=$state(false),profitError=$state('');let profitEpoch=0;
- async function loadProfit(actor:string,id:string,date:string){
-  const g=++profitEpoch;verifiedGross=null;profitError='';profitLoading=true;
-  if(!functions||!actor||!id){profitLoading=false;return;}
-  try{
-   const {data:r}=await httpsCallable<{action:'load';eventId:string;asOf:string},{event:EventPeriod;evidence:Evidence}>(functions,'manageExhibitionPredictor')({action:'load',eventId:id,asOf:date});
-   if(g!==profitEpoch||auth?.currentUser?.uid!==actor)return;
-   if(r.event.id!==id||r.evidence.asOf!==date)throw Error('Evidence mismatch');
-   const actual=summarizeEventToDate(r.event,r.evidence,null,date);
-   if(actual.elapsed>0&&actual.complete&&actual.net!==null&&actual.recordedCost!==null)verifiedGross=(actual.net-actual.recordedCost)/100;
-   else profitError='Complete recorded GST, credits and sold-cost evidence unavailable. Open Predictor for the detailed evidence.';
-  }catch{if(g===profitEpoch)profitError='Profit evidence unavailable. Open the existing Predictor for review.';}
-  finally{if(g===profitEpoch)profitLoading=false;}
- }
- $effect(()=>{const actor=uid,id=selectedEventId,s=section,date=today;if(actor&&id&&s==='finance')void loadProfit(actor,id,date);else{profitEpoch++;verifiedGross=null;profitLoading=false;}});
+ function refresh(){today=day(new Date());void load(uid,start,today,true);if(selectedEventId&&(section==='finance'||section==='closing'))void loadSettlement(uid,selectedEventId);}
+ const financeAllowed=$derived(['owner','super_admin','manager'].includes(String(role??'')));
+ let showComparison=$state(false);
  const tabs:Section[]=['overview','staff','stock','billing','finance','closing'];
  const labels:Record<Section,string>={overview:'Overview',staff:'Staff & Attendance',stock:'Stock',billing:'Billing History',finance:'Finance & Profit',closing:'Closing & Reconciliation'};
  const phases=['Live','Closing','Upcoming','Completed'];
@@ -103,7 +88,7 @@
  }
  $effect(()=>{const actor=uid,id=selectedEventId,s=section,date=today,allowed=attendanceAllowed;if(actor&&id&&s==='staff'&&allowed)void loadAttendance(actor,id,date);else{attendanceEpoch++;attendance=null;attendanceLoading=false;}});
 
- onDestroy(()=>{epoch++;cashEpoch++;profitEpoch++;attendanceEpoch++;transferEpoch++;cache.clear();});
+ onDestroy(()=>{epoch++;cashEpoch++;attendanceEpoch++;transferEpoch++;cache.clear();});
 </script>
 
 <section class="manager-overview" aria-label="Exhibition manager overview">
@@ -115,7 +100,8 @@
  {#if !selected||section==='overview'}
   <div class="metrics"><article><small>Today billed</small><strong>{cash(selected?selected.todaySales:result.combined.todaySales)}</strong><span>{count(selected?selected.todayBills:result.combined.todayBills)} bills</span></article><article><small>Period billed</small><strong>{cash(selected?selected.periodSales:result.combined.periodSales)}</strong><span>{count(selected?selected.periodBills:result.combined.periodBills)} bills</span></article></div>
   {#if !selected}
-   <div class="actions" aria-label="Exhibition status">{#each ['All',...phases] as phase}<button aria-pressed={filter===phase} onclick={()=>filter=phase}>{phase}</button>{/each}</div><div class="cards">{#each filtered as row (row.event!.id)}<button class="event" onclick={()=>onSelectEvent(row.event!.id)}><span class="event-title"><strong>{row.event!.eventName}</strong><span>{eventPhase(row.event!,today)}</span></span><small>{row.event!.venue} · {row.event!.city} · {row.event!.startDate} – {row.event!.endDate}</small><div class="mini"><span>Today <b>{cash(row.todaySales)}</b></span><span>Period <b>{cash(row.periodSales)}</b></span><span>Stock <b>{count(row.stockUnits)}</b></span><span>Staff <b>{count(row.staffCount)}</b></span><span>Expenses <b>{cash(row.recordedExpenses)}</b></span><span>Settlement <b>Open finance</b></span></div>{#if row.targetPct!==null}<small>{row.targetPct}% of daily target</small><progress max="100" value={Math.min(100,row.targetPct)}></progress>{/if}</button>{/each}</div>
+   {#if financeAllowed}<button onclick={()=>showComparison=!showComparison}>{showComparison?'Hide profit comparison':'Compare exhibition P&L'}</button>{#if showComparison}<ExhibitionActualProfit {events} {role} onClose={()=>showComparison=false} onSelect={id=>{showComparison=false;onSelectEvent(id);onOpenSection('finance');}}/>{/if}{/if}
+   <div class="actions"  aria-label="Exhibition status">{#each ['All',...phases] as phase}<button aria-pressed={filter===phase} onclick={()=>filter=phase}>{phase}</button>{/each}</div><div class="cards">{#each filtered as row (row.event!.id)}<button class="event" onclick={()=>onSelectEvent(row.event!.id)}><span class="event-title"><strong>{row.event!.eventName}</strong><span>{eventPhase(row.event!,today)}</span></span><small>{row.event!.venue} · {row.event!.city} · {row.event!.startDate} – {row.event!.endDate}</small><div class="mini"><span>Today <b>{cash(row.todaySales)}</b></span><span>Period <b>{cash(row.periodSales)}</b></span><span>Stock <b>{count(row.stockUnits)}</b></span><span>Staff <b>{count(row.staffCount)}</b></span><span>Expenses <b>{cash(row.recordedExpenses)}</b></span><span>Settlement <b>Open finance</b></span></div>{#if row.targetPct!==null}<small>{row.targetPct}% of daily target</small><progress max="100" value={Math.min(100,row.targetPct)}></progress>{/if}</button>{/each}</div>
    <p class="history">Unassigned / historical only: {cash(result.historical.periodSales)} · {count(result.historical.periodBills)} bills. Excluded from exact event totals.</p>
   {:else}<div class="metrics"><article><small>Saleable stock units</small><strong>{count(selected.stockUnits)}</strong></article><article><small>Assigned staff</small><strong>{count(selected.staffCount)}</strong></article><article><small>Recorded expenses</small><strong>{cash(selected.recordedExpenses)}</strong></article><article><small>Daily target</small><strong>{selected.targetPct===null?'Not available':selected.targetPct+'%'}</strong></article></div>{/if}
  {:else if section==='staff'}
@@ -129,8 +115,11 @@
  {:else if section==='billing'}
   <h3>Completed bills · {count(selected.periodBills)}</h3>{#if !complete.sales}<p>Partial list only.</p>{/if}<ul>{#each selected.saleRows as row (row.id)}<li><span>{row.invoiceNo||row.id} <small>{row.saleDate} · {row.paymentStatus||'Payment state unavailable'}</small></span><b>{cash(row.total)}</b></li>{/each}</ul>
  {:else if section==='finance'||section==='closing'}
-  <div class="metrics"><article><small>Period billed</small><strong>{cash(selected.periodSales)}</strong></article><article><small>Recorded paid amount</small><strong>{cash(selected.paid)}</strong></article><article><small>Recorded expense amount</small><strong>{cash(selected.recordedExpenses)}</strong></article>{#if section==='finance'}<article><small>Event-to-date gross profit</small><strong>{profitLoading?'Checking…':cash(verifiedGross)}</strong><span>Net sales after GST/credits − saved product cost</span></article>{/if}<article><small>Net profit</small><strong>Not verified</strong></article></div>
-  {#if profitError&&section==='finance'}<p>{profitError}</p>{/if}{#if !complete.expenses}<p>Partial expense list only.</p>{/if}<ul>{#each selected.expenseRows as row (row.id)}<li><span>{row.description||'Recorded expense'}<small>{row.expenseDate}</small></span><b>{cash(row.totalAmount)}</b></li>{/each}</ul>
+  {#if section==='finance'}
+    {#if financeAllowed}{#key selectedEventId}<ExhibitionActualProfit {events} eventId={selectedEventId} {role}/>{/key}{:else}<p>Finance &amp; Profit requires existing exhibition finance access.</p>{/if}
+  {:else}
+    <div class="metrics"><article><small>Period billed</small><strong>{cash(selected.periodSales)}</strong></article><article><small>Recorded paid amount</small><strong>{cash(selected.paid)}</strong></article><article><small>Recorded expense amount</small><strong>{cash(selected.recordedExpenses)}</strong></article></div>
+  {/if}
   <h3>Cash settlement records</h3>{#if settlementLoading}<p>Loading exact event shifts…</p>{:else if settlementError}<p class="warning">{settlementError}</p>{:else if settlement}<ul>{#each settlement as shift (shift.id)}<li><span>{shift.status||'Unknown'}<small>{reviewedManagerShift(shift)?'Recorded reviewed drawer':'Not confirmed as reviewed'}</small></span>{#if reviewedManagerShift(shift)}<span>Closing {cash(shift.closingCash)}<small>Expected {cash(shift.expectedCash)} · variance {cash(shift.variance)}</small></span>{:else}<span>Review pending</span>{/if}</li>{/each}</ul>{#if settlement.length===0}<p>No exact linked shift records.</p>{/if}{/if}
   <p>Recorded drawer values are not bank settlement or net profit. Closing eligibility is validated by the existing closure action.</p>
  {/if}

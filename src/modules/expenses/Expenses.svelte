@@ -8,6 +8,7 @@ import { canAccessModule } from '../../permissions/rbac';
 import { observeComponentAuth } from '../../services/firebase/componentAuth';
 import { collection, deleteDoc, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { auth, db, functions } from '../../services/firebase/client';
+let {exhibitionEntry,onEntrySaved,onEntryPending}:{exhibitionEntry?:{id:string;eventName:string;endDate:string};onEntrySaved?:()=>void;onEntryPending?:(pending:boolean)=>void}=$props();
 type Unit='store'|'online'|'exhibition'|'administration'|'general';
 type Cat={id:string;businessUnit:Unit;category:string;subcategories:string[]};
 type EventOption={id:string;eventName:string;venue:string;city:string;startDate:string;endDate:string;status:string};
@@ -64,6 +65,9 @@ function restoreExpense(uid:string){if(viewUid!==uid){canCorrectDuplicates=false
   if(p.kind==='create'&&p.payload.mode==='create'&&p.payload.form&&typeof p.payload.form.amount==='number'||p.kind==='review'&&typeof p.payload.expenseId==='string'&&['approved','rejected'].includes(p.payload.action)&&(!!versionOf(p.payload.expectedVersion)||isLegacyExpenseReviewDigest(p.payload.expectedVersion))||p.kind==='metadata'&&typeof p.payload.expenseId==='string'&&!!versionOf(p.payload.expectedVersion)&&p.payload.form&&typeof p.payload.form.amount==='number')pendingExpense=p;else if(p.kind==='proof'&&p.payload.action==='addProof'&&typeof p.payload.expenseId==='string'&&typeof p.payload.supplierInvoiceNo==='string'&&typeof p.payload.paymentReference==='string')pendingExpense=p;else throw new Error('Invalid recovery payload');
  }catch{expenseRecoveryBlocked=true;}
 }
+const entryRetryAllowed=$derived(!exhibitionEntry||pendingExpense?.kind==='create'&&pendingExpense.payload.form.unit==='exhibition'&&pendingExpense.payload.form.exhibitionId===exhibitionEntry.id);
+$effect(()=>{onEntryPending?.(saving||reviewing||!!pendingExpense&&entryRetryAllowed);});
+function openEntryForm(){if(!exhibitionEntry||mutationBlocked())return;form={date:exhibitionEntry.endDate<today()?exhibitionEntry.endDate:today(),unit:'exhibition',categoryId:'',subcategory:'',exhibitionId:exhibitionEntry.id,description:'',amount:'',supplierInvoiceNo:'',paymentReference:''};paymentMode='';showForm=true;}
 const mutationBlocked=()=>!!pendingExpense||expenseRecoveryBlocked||saving||reviewing||correctionBusy;
 async function beginExpense(p:ExpenseRecovery){
  try{sessionStorage.setItem(expenseKey(p.uid),JSON.stringify(p));}
@@ -71,14 +75,14 @@ async function beginExpense(p:ExpenseRecovery){
  pendingExpense=p;selectedEntry=null;showForm=false;await submitExpense();
 }
 async function submitExpense(){
- if(!functions||!authorized||!pendingExpense||auth?.currentUser?.uid!==pendingExpense.uid||saving||reviewing||loading)return;
+ if(!functions||!authorized||!pendingExpense||!entryRetryAllowed||auth?.currentUser?.uid!==pendingExpense.uid||saving||reviewing||loading)return;
  const p=$state.snapshot(pendingExpense);saving=p.kind!=='review';reviewing=p.kind==='review';error='';notice='';
  try{
   if(p.kind==='create'){const r=await httpsCallable<ExpenseCreateRequest,{id:string;expenseNo:string}>(functions,'saveExpenseEntry')(p.payload);if(!r.data.id||!r.data.expenseNo)throw new Error('Expense creation not confirmed.');notice='Expense '+r.data.expenseNo+' recorded.';}
   else if(p.kind==='metadata'){const r=await httpsCallable<ExpenseMetadataRequest,{id:string;expenseNo:string;saved:boolean}>(functions,'saveExpenseMetadata')(p.payload);if(!r.data.saved||r.data.id!==p.payload.expenseId)throw new Error('Expense metadata save not confirmed.');notice='Expense '+r.data.expenseNo+' updated.';}
   else if(p.kind==='proof'){const r=await httpsCallable<CounterProofRequest,{saved:boolean;id:string}>(functions,'manageStaffCounterExpenses')(p.payload);if(!r.data.saved||r.data.id!==p.payload.expenseId)throw new Error('Proof not confirmed.');notice='Supporting proof saved. Reopen the expense to review.';}
   else{const r=await httpsCallable<ExpenseReviewRequest,{reviewed:boolean;status:string}>(functions,'reviewExpense')(p.payload);if(!r.data.reviewed||r.data.status!==p.payload.action)throw new Error('Expense review not confirmed.');notice='Expense '+p.payload.action+'.';}
-  sessionStorage.removeItem(expenseKey(p.uid));if(auth?.currentUser?.uid!==p.uid)return;pendingExpense=null;reset();selectedEntry=null;await load();
+  sessionStorage.removeItem(expenseKey(p.uid));if(auth?.currentUser?.uid!==p.uid)return;pendingExpense=null;reset();selectedEntry=null;if(exhibitionEntry&&p.kind==='create'){onEntryPending?.(false);onEntrySaved?.();}else await load();
  }catch(e){if(auth?.currentUser?.uid!==p.uid)return;const c=(e as {code?:string})?.code;
   if(['functions/invalid-argument','functions/failed-precondition','functions/already-exists','functions/not-found'].includes(c??'')){try{sessionStorage.removeItem(expenseKey(p.uid));pendingExpense=null;await load();error=e instanceof Error?e.message:'Expense action not applied.';}catch{error='Unable to clear saved expense request. Retry unchanged.';}}
   else error='Expense action outcome not confirmed. Retry the same saved request.';
@@ -128,10 +132,10 @@ async function load(){
   if(auth?.currentUser?.uid!==uid)return;
   if(!profile.exists()||profile.data().status!=='active'||!canAccessModule(profile.data().role,'expenses'))throw new Error('Your role does not have Expenses access.');
   authorized=true;canCorrectDuplicates=['owner','super_admin'].includes(String(profile.data().role));canManage=canAccessModule(profile.data().role,'expensesMaster');canReview=['accounts','manager','owner','super_admin'].includes(String(profile.data().role));
-  const [cs,es,ev,settings]=await Promise.all([getDocs(collection(db,'expenseCategories')),getDocs(query(collection(db,'expenses'),orderBy('expenseDate','desc'),limit(1000))),getDocs(collection(db,'exhibitionEvents')),getDoc(doc(db,'businessSettings','invoice'))]);
+  const [cs,es,ev,settings]=await Promise.all([exhibitionEntry?getDocs(query(collection(db,'expenseCategories'),where('businessUnit','==','exhibition'))):getDocs(collection(db,'expenseCategories')),exhibitionEntry?Promise.resolve({docs:[]}):getDocs(query(collection(db,'expenses'),orderBy('expenseDate','desc'),limit(1000))),exhibitionEntry?Promise.resolve({docs:[]}):getDocs(collection(db,'exhibitionEvents')),exhibitionEntry?Promise.resolve(null):getDoc(doc(db,'businessSettings','invoice'))]);
   if(auth?.currentUser?.uid!==uid)return;
-  events=ev.docs.map(d=>({id:d.id,...d.data()} as EventOption));
-  const active= settings.exists()?settings.data().activeExhibition as Record<string,any>|undefined:undefined;
+  events=exhibitionEntry?[{...exhibitionEntry,venue:'',city:'',startDate:exhibitionEntry.endDate,status:''}]:ev.docs.map(d=>({id:d.id,...d.data()} as EventOption));
+  const active= settings?.exists()?settings.data().activeExhibition as Record<string,any>|undefined:undefined;
   if(active?.enabled===true&&String(active.name??'').trim()&&String(active.startDate??'')&&String(active.endDate??'')){
    const posEvent:EventOption={id:'__pos_active_exhibition__',eventName:String(active.name).trim(),venue:String(active.venue??''),city:String(active.city??''),startDate:String(active.startDate),endDate:String(active.endDate),status:'active'};
    if(!events.some(v=>v.eventName.trim().toLowerCase()===posEvent.eventName.toLowerCase()&&v.startDate===posEvent.startDate&&v.endDate===posEvent.endDate))events.push(posEvent);
@@ -139,13 +143,14 @@ async function load(){
   events=events.sort((a,b)=>b.startDate.localeCompare(a.startDate));
   cats=cs.docs.map(d=>({id:d.id,businessUnit:String(d.data().businessUnit??'general') as Unit,category:String(d.data().category??''),subcategories:Array.isArray(d.data().subcategories)?d.data().subcategories.map(String):[]})).filter(c=>c.category);
   entries=es.docs.map(d=>{const v=d.data();return{directCorrectionCandidate:isEligibleDirectCounterExpense(v)&&v.counterExpenseDuplicateVoid==null,duplicateVoid:counterExpenseDuplicateVoid(v),id:d.id,expenseNo:String(v.expenseNo??d.id),expenseDate:String(v.expenseDate??''),businessUnit:String(v.businessUnit??'general'),category:String(v.category??'Legacy'),subcategory:String(v.subcategory??''),description:String(v.description??''),totalAmount:Number(v.totalAmount??0),exhibitionId:String(v.exhibitionId??''),exhibitionName:String(v.exhibitionName??''),reviewStatus:String(v.reviewStatus??'legacy_unreviewed'),reviewNote:String(v.reviewNote??''),supplierInvoiceNo:String(v.supplierInvoiceNo??''),paymentReference:String(v.paymentReference??''),attachmentUrl:String(v.attachmentUrl??''),vendorName:String(v.vendorName??''),createdByName:String(v.createdByName??''),reviewVersion:versionOf(v.updatedAt??v.createdAt),reviewLegacySnapshot:legacyExpenseReviewSnapshot(v),cashierShiftId:String(v.cashierShiftId??''),paymentMode:String(v.paymentMode??''),paymentStatus:String(v.paymentStatus??(v.status==='paid'?'paid':'unknown')),paidAmount:Number(v.paidAmount??(v.status==='paid'?v.totalAmount:0)),outstandingAmount:Number(v.outstandingAmount??0),requesterName:String(v.requesterName??''),recordedFrom:String(v.recordedFrom??'')};});
- }catch(e){if(auth?.currentUser?.uid===uid){authorized=false;error=e instanceof Error?e.message:'Unable to load expenses.';}}finally{if(auth?.currentUser?.uid===uid)loading=false;}
+ }catch(e){if(auth?.currentUser?.uid===uid){authorized=false;error=e instanceof Error?e.message:'Unable to load expenses.';}}finally{if(auth?.currentUser?.uid===uid){loading=false;if(authorized&&exhibitionEntry)openEntryForm();}}
 }
 async function save(){
  error='';notice='';
  if(!db||!auth?.currentUser||!authorized||mutationBlocked())return;
  const amount=Number(form.amount);
  if(!form.date){error='Select the expense date.';return;}
+ if(exhibitionEntry&&(form.unit!=='exhibition'||form.exhibitionId!==exhibitionEntry.id||editingId||form.date>today())){error='Select the original expense date (not future) for this exhibition.';return;}
  if(!chosen){error='Select a category. Add categories in Expense Master first.';return;}
  const selectedExhibition=events.find(v=>v.id===form.exhibitionId);
  if(form.unit==='exhibition'&&!selectedExhibition){error='Select the exhibition this expense belongs to.';return;}
@@ -185,28 +190,30 @@ async function addCounterProof(){
 }
 if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)restoreExpense(uid);else{viewUid='';canCorrectDuplicates=false;correctionBusy=false;correctionCandidate=null;entries=[];cats=[];events=[];reset();selectedEntry=null;proofInvoice='';proofPayment='';pendingExpense=null;expenseRecoveryBlocked=false;}void load();});else{loading=false;error='Firebase Authentication is not configured.';}
 </script>
-<svelte:head><title>Expenses · WELLWITH OS</title></svelte:head>
-<div class="page-heading"><div><p class="eyebrow">FINANCE</p><h1>Expenses</h1><p class="muted">Payments, approvals and Store counter expenses.</p></div><button class="primary" onclick={()=>{if(mutationBlocked())return;error='';notice='';showForm=true;}} disabled={!!pendingExpense||expenseRecoveryBlocked||saving||reviewing||!authorized}>＋ Expense</button></div>
-{#if pendingExpense}<div class="message error">Expense action awaiting confirmation. <button class="primary" onclick={submitExpense} disabled={saving||reviewing||loading||!authorized}>Retry same expense action</button></div>{/if}
+<svelte:head>{#if !exhibitionEntry}<title>Expenses · WELLWITH OS</title>{/if}</svelte:head>
+{#if !exhibitionEntry}<div class="page-heading"><div><p class="eyebrow">FINANCE</p><h1>Expenses</h1><p class="muted">Payments, approvals and Store counter expenses.</p></div><button class="primary" onclick={()=>{if(mutationBlocked())return;error='';notice='';showForm=true;}} disabled={!!pendingExpense||expenseRecoveryBlocked||saving||reviewing||!authorized}>＋ Expense</button></div>{/if}
+{#if pendingExpense}<div class="message error">Expense action awaiting confirmation. {#if entryRetryAllowed}<button class="primary" onclick={submitExpense} disabled={saving||reviewing||loading||!authorized}>Retry same expense action</button>{:else}Open Expenses to resolve your previous expense action first.{/if}</div>{/if}
 {#if expenseRecoveryBlocked}<div class="message error">Expense recovery storage unavailable. No changes can be sent from this tab.</div>{/if}
 {#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
-{#if authorized&&canCorrectDuplicates&&viewUid}{#key viewUid}<CounterDuplicateCorrection uid={viewUid} candidate={correctionCandidate} onClose={()=>correctionCandidate=null} onDone={load} onBusy={value=>correctionBusy=value}/>{/key}{/if}
+{#if !exhibitionEntry&&authorized&&canCorrectDuplicates&&viewUid}{#key viewUid}<CounterDuplicateCorrection uid={viewUid} candidate={correctionCandidate} onClose={()=>correctionCandidate=null} onDone={load} onBusy={value=>correctionBusy=value}/>{/key}{/if}
 {#if loading}<div class="panel empty">Loading expenses…</div>{:else if !authorized}<div class="panel empty">Expense access unavailable.</div>{:else}
-<div class="stats"><div class="stat"><span>Today · recorded</span><strong>{money(dailyTotal)}</strong></div><div class="stat"><span>Month · recorded</span><strong>{money(monthTotal)}</strong></div><div class="stat"><span>Counter today · paid</span><strong>{money(counterToday)}</strong></div><div class="stat"><span>Pending review · {pendingReviews.length}</span><strong>{money(pendingReviewTotal)}</strong></div></div>
-<StaffCounterExpenses />
+{#if !exhibitionEntry}<div class="stats"><div class="stat"><span>Today · recorded</span><strong>{money(dailyTotal)}</strong></div><div class="stat"><span>Month · recorded</span><strong>{money(monthTotal)}</strong></div><div class="stat"><span>Counter today · paid</span><strong>{money(counterToday)}</strong></div><div class="stat"><span>Pending review · {pendingReviews.length}</span><strong>{money(pendingReviewTotal)}</strong></div></div>
+<StaffCounterExpenses />{/if}
+{#if exhibitionEntry&&!showForm&&!mutationBlocked()}<button class="primary" onclick={openEntryForm}>New event expense</button>{/if}
 {#if showForm}
 <section class="panel form-panel" aria-label={editingId?'Edit expense':'Record expense'}>
   <div class="expense-form-header">
     <div class="expense-form-icon" aria-hidden="true">₹</div>
     <div class="expense-form-heading"><p class="expense-step">EXPENSE ENTRY</p><h2>{editingId?'Edit expense':'Record an expense'}</h2><p>{editingId?'Review and update the existing record.':'Add the expense details to your finance register.'}</p></div>
-    <button type="button" class="expense-close" onclick={reset} aria-label="Close expense form">×</button>
+    {#if !exhibitionEntry}<button type="button" class="expense-close" onclick={reset} aria-label="Close expense form">×</button>{/if}
   </div>
   <div class="expense-form-body">
     <div class="expense-section-title"><span class="expense-section-number">01</span><div><h3>Expense details</h3><p>When and where the cost was incurred</p></div></div>
     <div class="form-grid">
-      <label>Date <span class="required">*</span><input type="date" bind:value={form.date}/></label>
+      <label>Date <span class="required">*</span><input type="date" max={exhibitionEntry?today():undefined} bind:value={form.date}/></label>
+      {#if exhibitionEntry}<label>Exhibition<input value={exhibitionEntry.eventName} readonly/></label>{:else}
       <label>Business activity <span class="required">*</span><select value={form.unit} onchange={e=>{form.unit=e.currentTarget.value as Unit;form.categoryId='';form.subcategory='';}}>{#each units as u}<option value={u.value}>{u.label}</option>{/each}</select></label>
-      {#if form.unit==='exhibition'}<label class="wide">Exhibition <span class="required">*</span><select bind:value={form.exhibitionId}><option value="">Select exhibition</option>{#each events as event (event.id)}<option value={event.id}>{event.eventName} · {event.city} ({event.startDate} – {event.endDate})</option>{/each}</select>{#if !events.length}<small>No exhibitions configured. Create one in Exhibition Desk or activate one in POS Billing Settings.</small>{/if}</label>{/if}
+      {#if form.unit==='exhibition'}<label class="wide">Exhibition <span class="required">*</span><select bind:value={form.exhibitionId}><option value="">Select exhibition</option>{#each events as event (event.id)}<option value={event.id}>{event.eventName} · {event.city} ({event.startDate} – {event.endDate})</option>{/each}</select>{#if !events.length}<small>No exhibitions configured. Create one in Exhibition Desk or activate one in POS Billing Settings.</small>{/if}</label>{/if}{/if}
       <label>Category <span class="required">*</span><select value={form.categoryId} onchange={e=>{form.categoryId=e.currentTarget.value;form.subcategory='';}}><option value="">Select category</option>{#each options as c}<option value={c.id}>{c.category}</option>{/each}</select>{#if !options.length}<small>No categories. Add them in Expense Master.</small>{/if}</label>
       <label>Subcategory <span class="optional">Optional</span><select bind:value={form.subcategory} disabled={!chosen?.subcategories.length}><option value="">Select subcategory</option>{#each (chosen?.subcategories ?? []) as sub}<option value={sub}>{sub}</option>{/each}</select></label>
     </div>
@@ -221,10 +228,10 @@ if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)r
     </div>
     <p class="expense-form-hint">Required fields are marked *. The expense will be saved using the existing accounting workflow.</p>
   </div>
-  <div class="expense-form-footer"><button type="button" class="secondary" onclick={reset}>Cancel</button><button type="button" class="primary" onclick={save} disabled={saving||!!pendingExpense||expenseRecoveryBlocked||reviewing}>{saving?'Saving…':editingId?'Update expense':'Save expense'}</button></div>
+  <div class="expense-form-footer">{#if !exhibitionEntry}<button type="button" class="secondary" onclick={reset}>Cancel</button>{/if}<button type="button" class="primary" onclick={save} disabled={saving||!!pendingExpense||expenseRecoveryBlocked||reviewing}>{saving?'Saving…':editingId?'Update expense':'Save expense'}</button></div>
 </section>
 {/if}
-<section class="panel register">
+{#if !exhibitionEntry}<section class="panel register">
  <div class="panel-title"><div><h2>Expense register</h2><p>Showing {filtered.length} of {entries.length} loaded{entries.length===1000?' · capped at 1000 records':''}</p></div><button type="button" class="secondary" onclick={load} disabled={mutationBlocked()}>↻ Refresh</button></div>
  <div class="register-tabs" aria-label="Expense view">
   <button class:active={registerTab==='all'} onclick={()=>{registerTab='all';visibleCount=50;}}>All · {entries.length}</button>
@@ -236,10 +243,10 @@ if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;if(uid)r
  <div class="table-wrap"><table><thead><tr><th>Expense · purpose</th><th>Date / activity</th><th>Category</th><th>Payment source</th><th>Review</th><th class="right">Amount</th><th>Actions</th></tr></thead><tbody>{#each visible as e (e.id)}<tr><td><b>{e.description}</b><small>{e.expenseNo}{e.requesterName?' · '+e.requesterName:''}</small></td><td>{e.expenseDate}<small>{units.find(u=>u.value===e.businessUnit)?.label??e.businessUnit}{e.exhibitionName?' · '+e.exhibitionName:''}</small></td><td>{e.category}<small>{e.subcategory||'—'}</small></td><td>{e.cashierShiftId?'Store counter':e.paymentMode||'Unpaid / unknown'}<small>{e.duplicateVoid?'Voided duplicate · no cash paid':e.paymentStatus}</small></td><td><strong class="review-status status-{e.reviewStatus}">{e.duplicateVoid?'Voided duplicate':e.reviewStatus.replaceAll('_',' ')}</strong></td><td class="right amount">{money(e.totalAmount)}</td><td class="row-actions"><button class="view-button" onclick={()=>void openExpenseDetail(e)}>View</button>{#if canManage&&!e.cashierShiftId&&e.recordedFrom!=='cashier_shift'}<button class="edit-button" onclick={()=>editEntry(e)}>Edit</button>{/if}</td></tr>{:else}<tr><td colspan={7} class="empty">No expense records found.</td></tr>{/each}</tbody></table></div>
  <div class="expense-mobile-list">{#each visible as e (e.id)}<article class="expense-card"><button class="expense-card-main" onclick={()=>void openExpenseDetail(e)}><span><b>{e.description}</b><small>{e.expenseDate} · {e.category}</small><small>{e.expenseNo} · {e.cashierShiftId?'Store counter':e.paymentMode||'Unpaid / unknown'}</small></span><span class="expense-card-amount"><b>{money(e.totalAmount)}</b><small class="review-status status-{e.reviewStatus}">{e.duplicateVoid?'Voided duplicate':e.reviewStatus.replaceAll('_',' ')}</small><small>View ›</small></span></button></article>{:else}<p class="empty">No expense records found.</p>{/each}</div>
  <footer class="register-bottom"><span>{Math.min(visibleCount,filtered.length)} displayed · {money(filtered.reduce((sum,e)=>sum+(e.duplicateVoid?0:e.totalAmount),0))} effective total</span>{#if visibleCount<filtered.length}<button class="secondary" onclick={()=>visibleCount+=50}>Show 50 more</button>{/if}</footer>
-</section>
+</section>{/if}
 {/if}
 
-{#if selectedEntry}
+{#if !exhibitionEntry&&selectedEntry}
  {@const detail = selectedEntry}
 <div class="expense-detail-backdrop" role="presentation" onclick={(event)=>{if(event.target===event.currentTarget)selectedEntry=null;}}>
  <section class="expense-detail-dialog" role="dialog" aria-modal="true" aria-labelledby="expense-detail-title">
