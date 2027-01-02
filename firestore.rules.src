@@ -1069,6 +1069,21 @@ service cloud.firestore {
           && sequence.lastInvoiceNo == sale.invoiceNo && sequence.updatedBy == request.auth.uid
           && sequence.updatedAt == request.time;
       }
+      function noExhibitionStockOverride(sale) {
+        return !sale.keys().hasAny(['stockOverride','stockFulfilmentStatus','stockShortageLines']);
+      }
+      // Older prepared attempts with verified payment can complete precisely
+      // their original invoice. New attempts are stamped by the server.
+      function legacyPaidExhibitionStockRecovery(sale, attempt) {
+        return attempt.get('stockAllocationRequiredVersion',0) == 0
+          && attempt.get('createdAt',null) is timestamp
+          && attempt.intent.get('paymentConfirmed',false) == true
+          && !(attempt.intent.paymentMode in ['Credit','COD','credit','cod'])
+          && sale.get('stockOverride',{}).get('type','') == 'exhibition_overstock'
+          && sale.stockOverride.get('date','') == attempt.intent.requestedSaleDate
+          && sale.get('stockFulfilmentStatus','') in ['shortage_pending','stock_fulfilled']
+          && sale.get('stockShortageLines',null) is list;
+      }
       function validExhibitionScope() {
         let sale = request.resource.data;
         let eid = sale.get('exhibitionId','');
@@ -1079,7 +1094,7 @@ service cloud.firestore {
         let control = scoped ? get(/databases/$(database)/documents/exhibitionCashierControls/$(eid)).data : {};
         let shift = scoped && sid is string && sid.size() > 0 ? get(/databases/$(database)/documents/cashierShifts/$(sid)).data : {};
         let attempt = scoped ? get(/databases/$(database)/documents/exhibitionPosAttempts/$(saleId)).data : {};
-        return sale.get('channel','') != 'exhibition' || (!scoped && sale.get('exhibitionScopeVersion',0) != 1
+        return sale.get('channel','') != 'exhibition' || (!scoped && sale.get('exhibitionScopeVersion',0) != 1 && noExhibitionStockOverride(sale)
           || (scoped && sale.get('exhibitionScopeVersion',0) == 1 && sale.get('createdBy','') == request.auth.uid
             && event.get('status','') == 'active' && event.get('executionStartAt',null) is timestamp && event.get('executionEndAt',null) is timestamp
             && request.time >= event.executionStartAt && request.time < event.executionEndAt
@@ -1092,6 +1107,8 @@ service cloud.firestore {
             && shift.get('cashierUid','') is string && shift.get('cashierUid','').size() > 0
             && sale.get('exhibitionAttemptId','') == saleId && attempt.get('status','') == 'prepared' && attempt.get('uid','') == request.auth.uid
             && attempt.get('eventId','') == eid && attempt.get('drawerId','') == sid && sale.get('exhibitionAttemptFingerprint','') == attempt.get('fingerprint','')
+            && attempt.get('stockReviewRequired',false) == false
+            && (noExhibitionStockOverride(sale) || legacyPaidExhibitionStockRecovery(sale, attempt))
             && sale.get('paymentMode','') == attempt.intent.paymentMode && sale.get('saleDate','') == attempt.intent.requestedSaleDate
             && sale.get('exhibitionHeldBillId','') == attempt.intent.heldBillId && sale.total * 100 >= attempt.intent.amountPaise - 0.5 && sale.total * 100 <= attempt.intent.amountPaise + 0.5));
       }

@@ -128,7 +128,7 @@ test('second line shortage and projection drift leave every collection unchanged
   assert.deepEqual(await snapshot(), drift);
   await db.doc('posStockBatches/a').update({ remainingQty: 7.5 });
 });
-test('only a current exhibition can record pending zero-stock fulfilment', async () => {
+test('even a current exhibition rejects zero stock atomically and records only actual available stock', async () => {
   const data = {
     ...order(),
     channel: 'exhibition',
@@ -146,11 +146,14 @@ test('only a current exhibition can record pending zero-stock fulfilment', async
     venue: 'Test',
     pincode: '000000',
   });
-  const result = await run(data);
-  const sale = await read('sales/' + result.saleId);
-  assert.equal(sale.stockFulfilmentStatus, 'shortage_pending');
-  assert.deepEqual(sale.stockShortageLines, [{ productId: 'empty', quantity: 1 }]);
-  assert.equal(await count('inventoryMovements'), 4);
+  const before=await Promise.all(['sales','invoiceSequences','inventoryMovements','posCheckoutReceipts'].map(count));
+  await assert.rejects(run(data), {code:'failed-precondition'});
+  assert.deepEqual(await Promise.all(['sales','invoiceSequences','inventoryMovements','posCheckoutReceipts'].map(count)),before);
+  for(const c of ['inventoryBatches','posStockBatches'])await set(c+'/expo-stock',{productId:'empty',status:'active',remainingQty:1});
+  const result=await run(data),sale=await read('sales/'+result.saleId);
+  assert.equal(sale.stockOverride,undefined);assert.equal(sale.stockFulfilmentStatus,undefined);
+  assert.equal(await count('inventoryMovements'),5);
+  assert.equal((await read('inventoryBatches/expo-stock')).remainingQty,0);
 });
 test('lagging counter blocks further sales', async () => {
   const counter = (await db.collection('invoiceSequences').where('series', '==', 'store').get()).docs[0];
@@ -175,7 +178,7 @@ test('abort after staging the sale, movements, receipt and counter rolls everyth
   assert.equal(await read('sales/pos_' + data.requestId), undefined);
   assert.equal(await read('posCheckoutReceipts/' + data.requestId), undefined);
   assert.equal((await counter.ref.get()).get('lastNumber'), 3);
-  assert.equal(await count('inventoryMovements'), 4);
+  assert.equal(await count('inventoryMovements'), 5);
   for (const c of ['inventoryBatches', 'posStockBatches'])
     assert.equal((await read(c + '/a')).remainingQty, 7.5);
 });
@@ -371,10 +374,11 @@ test('assigned telecaller converts open lead atomically, competing request canno
 test('exhibition checkout and repeat purchase retain invoice care but create no leads', async () => {
   const data = exhibition();
   await assert.rejects(run({ ...data, saleDate: yesterday }), { code: 'failed-precondition' });
+  for(const c of ['inventoryBatches','posStockBatches'])await set(c+'/repeat-expo-stock',{productId:'empty',status:'active',remainingQty:2});
   const result = await run(data);
   assert.equal(result.warning, undefined);
   const sale = await read('sales/' + result.saleId);
-  assert.equal(sale.stockFulfilmentStatus, 'shortage_pending');
+  assert.equal(sale.stockFulfilmentStatus,undefined);assert.equal(sale.stockOverride,undefined);
   assert.equal(sale.crmFollowUp.assignedToUid, 'phone');
   const total = await count('sales');
   await run(data);assert.equal(await count('sales'), total);
@@ -530,14 +534,13 @@ test('warehouse disagreement aborts and an event allocation cannot supply a diff
     exhibitionId: 'another',
   });
   const data = { ...exhibition(), lines: [{ ...line, productId }] };
-  const sale = await invoice(data);
-  assert.equal(sale.stockShortageLines[0].quantity, 1);
+  await assert.rejects(run(data),{code:'failed-precondition'});
   assert.equal((await read('inventoryBatches/isolated')).remainingQty, 2);
   await db.doc('posStockBatches/isolated').update({ warehouseType: 'store' });
   await assert.rejects(run({ ...data, requestId: randomUUID() }), { code: 'failed-precondition' });
 });
 
-test('legacy exhibition fallback is disabled by a current event and supports next day shortages', async () => {
+test('legacy exhibition fallback is disabled by a current event and retains next-day date policy with actual stock only', async () => {
   const customer = newBuyer('9000000008');
   const activeExhibition = {
     enabled: true,
@@ -565,12 +568,14 @@ test('legacy exhibition fallback is disabled by a current event and supports nex
   // An unrelated canonical event (same name/start date but different end date)
   // must not retire a genuine unmatched legacy event.
   await db.doc('exhibitionEvents/importedLegacy').update({status:'closed', endDate:tomorrow});
+  await assert.rejects(run(data),{code:'failed-precondition'});assert.deepEqual(await snapshot(),before);
+  for(const c of ['inventoryBatches','posStockBatches'])await set(c+'/legacy-expo-stock',{productId:'empty',status:'active',remainingQty:1});
   const result = await run(data);
   assert.equal(result.warning, undefined);
   const sale = await read('sales/' + result.saleId);
   assert.equal(sale.exhibitionName, 'Legacy');
-  assert.equal(sale.stockOverride.date, tomorrow);
-  assert.equal(sale.stockFulfilmentStatus, 'shortage_pending');
+  assert.equal(sale.saleDate,tomorrow);assert.equal(sale.stockOverride,undefined);
+  assert.equal(sale.stockFulfilmentStatus,undefined);
   assert.equal(sale.gstSnapshot.igst, 18);
   assert.equal(await read('leads/exh_legacy_' + today + '_' + customer.id), undefined);
   await db.doc('businessSettings/invoice').update({ 'activeExhibition.enabled': false });

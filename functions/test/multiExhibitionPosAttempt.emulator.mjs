@@ -9,11 +9,14 @@ const {saveHeldPosBill}=await import('../lib/pos/saveHeldPosBill.js');
 initializeApp({projectId:'demo-multi-pos-attempt-'+randomUUID().slice(0,8)});const db=getFirestore();after(()=>db.terminate());
 const now=Date.now(),day=new Date(now+19800000).toISOString().slice(0,10);
 for(const [uid,role] of [['owner','owner'],['A','cashier'],['B','cashier']])await db.doc('users/'+uid).set({status:'active',role});
-await db.doc('products/p').set({status:'active',piecesPerPack:1});
+await db.doc('products/p').set({status:'active',piecesPerPack:15});
+await db.doc('businessSettings/warehouseLocations').set({channelIsolation:{version:1,status:'active'},locations:{exhibition:{id:'exhibition',type:'exhibition',status:'active'}}});
+const seedLot=async(eid,qty=10,id='lot-'+eid,expiryDate='2099-01-01')=>{for(const path of ['inventoryBatches','posStockBatches'])await db.doc(path+'/'+id).set({productId:'p',status:'active',warehouseId:'exhibition',warehouseType:'exhibition',exhibitionId:eid,remainingQty:qty,expiryDate});};
 for(const [uid,eid] of [['A','a'],['B','b']]){
  await db.doc('exhibitionEvents/'+eid).set({eventName:eid,venue:eid,city:eid,state:'Karnataka',status:'active',stockScopeVersion:1,staffUids:[uid],startDate:day,endDate:day,executionStartAt:Timestamp.fromMillis(now-3600000),executionEndAt:Timestamp.fromMillis(now+3600000)});
  await db.doc('exhibitionCashierControls/'+eid).set({eventId:eid,status:'open',activeShiftId:'drawer-'+eid});
  await db.doc('cashierShifts/drawer-'+eid).set({eventId:eid,status:'open',cashierUid:uid});
+ await seedLot(eid);
 }
 const line={productId:'p',qty:1,masterPrice:700,unitPrice:700,isFree:false,saleUnit:'pack'};
 const makeIntent=(eid,heldBillId='')=>({eventId:eid,drawerId:'drawer-'+eid,heldBillId,requestedSaleDate:day,amountPaise:70000,paymentMode:'Cash',paymentConfirmed:true,bill:{customerName:'',customerMobile:'',alternateMobile:'',customerId:'',walkInSale:true,saleDateReason:'',creditDueDate:day,cart:[line],card:{provider:'Paytm EDC',transaction:'',rrn:'',approval:'',last4:''},splitTenders:[{method:'Cash',amount:0,reference:''},{method:'UPI',amount:0,reference:''}]}});
@@ -22,7 +25,7 @@ const hold=(uid,data)=>saveHeldPosBill.run({auth:{uid},data});
 let a,b;
 test('one payment attempt per staff; different events independent; exact response-loss replay only',async()=>{
  const aReq={action:'prepare',requestId:randomUUID(),intent:makeIntent('a')},bReq={action:'prepare',requestId:randomUUID(),intent:makeIntent('b')};
- [a,b]=await Promise.all([run('A',aReq),run('B',bReq)]);assert.notEqual(a.attemptId,b.attemptId);
+ [a,b]=await Promise.all([run('A',aReq),run('B',bReq)]);assert.notEqual(a.attemptId,b.attemptId);assert.equal(a.stockAllocationRequiredVersion,1);assert.equal(b.stockAllocationRequiredVersion,1);
  assert.equal((await run('A',aReq)).attemptId,a.attemptId);assert.equal((await run('A',{action:'status'})).fingerprint,a.fingerprint);
  await assert.rejects(run('A',{...aReq,intent:{...aReq.intent,amountPaise:70001}}),{code:'invalid-argument'});
  await assert.rejects(run('A',{...aReq,requestId:randomUUID()}),{code:'failed-precondition'});
@@ -61,6 +64,7 @@ test('one physical event float supports independently attributed simultaneous ow
  const fn=(f,uid,data)=>f.run({auth:{uid},data});
  for(const [uid,role,status] of [[ajith,'cashier','active'],[sam,'owner','active'],[staff,'cashier','active'],[outsider,'cashier','active'],[inactive,'cashier','inactive']])await db.doc('users/'+uid).set({role,status});
  await db.doc('exhibitionEvents/'+eid).set({eventName:eid,venue:eid,city:eid,state:'Karnataka',status:'active',stockScopeVersion:1,staffUids:[ajith,staff,inactive],startDate:day,endDate:day,executionStartAt:Timestamp.fromMillis(now-3600000),executionEndAt:Timestamp.fromMillis(now+3600000)});
+ await seedLot(eid);
  const openReq={eventId:eid,openingCash:100,requestId:randomUUID(),handoverVersion:1,expectedPreviousShiftId:null,mismatchReason:''};
  const opened=await fn(openCashierShift,ajith,openReq),drawerId=opened.shiftId;
  assert.equal((await fn(openCashierShift,ajith,openReq)).shiftId,drawerId);
@@ -95,4 +99,27 @@ test('one physical event float supports independently attributed simultaneous ow
  assert.equal((await fn(closeCashierShift,ajith,finalClose)).status,'auto_closed');
  await assert.rejects(run(sam,request()),{code:'failed-precondition'});
  assert.equal((await db.doc('exhibitionCashierControls/'+eid).get()).get('status'),'closed');
+});
+
+test('new stock check rejects depleted, wrong event/shared, expired and drift; legacy paid receipt stays immutable; exact piece available succeeds',async()=>{
+ await seedLot('a',0);await seedLot('',99,'shared');await seedLot('a',99,'expired','2000-01-01');
+ const request={action:'prepare',requestId:randomUUID(),intent:{...makeIntent('a'),paymentConfirmed:false,paymentMode:'Credit'}};
+ const before=(await db.collection('exhibitionPosAttempts').get()).size;
+ await assert.rejects(run('A',request),{code:'failed-precondition'});
+ assert.equal((await db.collection('exhibitionPosAttempts').get()).size,before);
+ await seedLot('a',1);await db.doc('posStockBatches/lot-a').update({remainingQty:0.5});await assert.rejects(run('A',request),{code:'failed-precondition'});
+ const paid={...request,requestId:randomUUID(),intent:makeIntent('a')};const pending=await run('A',paid);assert.equal(pending.stockReviewRequired,true);assert.equal((await run('A',{action:'status'})).attemptId,pending.attemptId);assert.equal((await run('A',paid)).stockReviewRequired,true);
+ await seedLot('a',1);assert.equal((await run('A',paid)).stockReviewRequired,false);
+ await run('owner',{action:'cancelPrepared',attemptId:pending.attemptId,paymentResolutionConfirmed:true,reason:'Synthetic original payment review resolved.'});
+ await seedLot('a',0.93333333);const pieceIntent=makeIntent('a');pieceIntent.bill={...pieceIntent.bill,cart:[{...line,saleUnit:'piece',qty:14,unitPrice:50,masterPrice:50}]};
+ const pieceReq={...request,requestId:randomUUID(),intent:pieceIntent};const p=await run('A',pieceReq);assert.equal(p.stockAllocationRequiredVersion,1);
+ await seedLot('a',0);assert.equal((await run('A',pieceReq)).attemptId,p.attemptId,'existing exact payment remains recoverable after stock changed');
+ assert.equal((await run('A',{action:'status'})).status,'prepared');
+ await run('owner',{action:'cancelPrepared',attemptId:p.attemptId,paymentResolutionConfirmed:true,reason:'Synthetic payment reconciliation complete.'});
+ // Existing trusted attempt is replayed as-is; no new version or stock rewrite.
+ const legacy={uid:'A',eventId:'a',drawerId:'drawer-a',requestId:randomUUID(),status:'prepared',intent:makeIntent('a')};
+ const {createHash}=await import('node:crypto');const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;const hash=v=>createHash('sha256').update(JSON.stringify(canonical(v))).digest('hex');
+ const aid='expo_'+hash(['A',legacy.requestId.toLowerCase()]);legacy.fingerprint=hash(legacy.intent);
+ await db.doc('exhibitionPosAttempts/'+aid).set({...legacy,createdAt:Timestamp.now()});await db.doc('exhibitionPosAttemptControls/A').set({attemptId:aid});
+ const original=await run('A',{action:'prepare',requestId:legacy.requestId,intent:legacy.intent});assert.equal(original.attemptId,aid);assert.equal(original.stockAllocationRequiredVersion,undefined);
 });
