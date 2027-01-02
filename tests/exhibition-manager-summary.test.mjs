@@ -82,3 +82,36 @@ test('selected event date cohort excludes same-event out-of-date invoice; expens
  const r=exhibitionManagerSummary([e],sales,expenses,[],closed,e.startDate,e.endDate,{sales:true,expenses:true,stocks:true},'a').rows[0];
  assert.equal(r.periodBills,1);assert.equal(r.periodSales,300);assert.equal(r.recordedExpenses,25);assert.equal(r.todayBills,0);
 });
+
+const masterModule=code('../src/modules/exhibition/historicalMasterEstimate.ts').replace("'../../../functions/src/exhibition/exhibitionPredictorMath'","'"+asModule(code('../functions/src/exhibition/exhibitionPredictorMath.ts'))+"'");
+const {historicalMasterEligible,estimateHistoricalMaster,masterRequests}=await import(asModule(masterModule));
+const masterProduct=raw('p',{sku:'SKU-P',unit:'pcs',retailPrice:100,purchaseCost:40,piecesPerPack:0});
+const masterSale=raw('1',{...inv.data,items:[{productId:'p',sku:'SKU-P',quantity:2,stockQuantity:2,saleUnit:'pack',unit:'pcs',lineTotal:105}]});
+const masterActual=(s=masterSale,overrides={})=>calc({...fixture(),sales:[s],rangeSales:[s],movements:[],batches:[],...overrides});
+test('historical master estimate uses explicit current retail minus cost, not historical invoice price, and subtracts recorded expenses',()=>{
+ const a=masterActual(),m=estimateHistoricalMaster(event,'2027-01-02',[masterSale],a,[masterProduct],[],[],[]);
+ assert.equal(a.cogs,null);assert.equal(m.coveredBills,1);assert.equal(m.coveredMasterSellingPaise,20000);assert.equal(m.coveredMasterCostPaise,8000);assert.equal(m.coveredSpreadPaise,12000);assert.equal(m.recordedExpensesPaise,1200);assert.equal(m.inDateEstimatePaise,10800);assert.equal(m.complete,true);assert.equal(m.productRows.length,1);assert.equal(m.productRows[0].packs,2);assert.equal(m.productRows[0].spreadPaise,12000);
+ assert.equal(historicalMasterEligible({id:'karavali',startDate:'2026-12-19',endDate:'2027-01-01'},'2027-01-02'),false);
+ assert.equal(historicalMasterEligible({id:'live',startDate:'2026-12-01',endDate:'2027-01-03'},'2027-01-02'),false);
+});
+test('explicit loose piece conversion and free product cost; never infer changed packs or selling value for freebies',()=>{
+ const p=raw('loose',{sku:'LOOSE',unit:'pack',retailPrice:120,purchaseCost:60,piecesPerPack:30,piecePrice:5});
+ const sale=raw('1',{...inv.data,items:[{productId:'loose',sku:'LOOSE',quantity:3,stockQuantity:.1,saleUnit:'piece',piecesPerPack:30,unit:'piece',lineTotal:105},{productId:'p',sku:'SKU-P',quantity:1,stockQuantity:1,saleUnit:'pack',unit:'pcs',lineTotal:0,isFree:true,lineType:'free_item'}]});
+ const a=masterActual(sale);let m=estimateHistoricalMaster(event,'2027-01-02',[sale],a,[p,masterProduct],[],[],[]);
+ assert.equal(m.coveredMasterSellingPaise,1500);assert.equal(m.coveredMasterCostPaise,4600);assert.equal(m.coveredSpreadPaise,-3100);assert.equal(m.freeLines,1);assert.equal(m.inDateEstimatePaise,-4300);assert.equal(m.productRows.find(r=>r.id==='loose').pieces,3);assert.equal(m.productRows.find(r=>r.id==='p').freeLines,1);
+ m=estimateHistoricalMaster(event,'2027-01-02',[sale],a,[raw('loose',{...p.data,piecesPerPack:60}),masterProduct],[],[],[]);assert.equal(m.inDateEstimatePaise,null);assert.equal(m.heldBills,1);
+});
+test('unique exact SKU fallback only; missing, reused, or conflicting master identity never yields a full estimate',()=>{
+ const sale=raw('1',{...masterSale.data,items:[{...masterSale.data.items[0],productId:undefined,sku:'SKU-P'}]});
+ const a=masterActual(sale);assert.deepEqual(masterRequests([sale]),{ids:[],skus:['SKU-P']});
+ let m=estimateHistoricalMaster(event,'2027-01-02',[sale],a,[masterProduct],[],[],[]);assert.equal(m.inDateEstimatePaise,10800);
+ for(const products of [[],[masterProduct,raw('duplicate',{...masterProduct.data})],[raw('p',{...masterProduct.data,purchaseCost:0})]]){m=estimateHistoricalMaster(event,'2027-01-02',[sale],a,products,[],[],[]);assert.equal(m.inDateEstimatePaise,null);assert.equal(m.heldBills,1);}
+});
+test('returns, refunded amounts, incomplete quantity held; known out-of-date invoice does not contaminate in-date illustrative estimate',()=>{
+ const late=raw('outside',{...masterSale.data,invoiceNo:'EX-FIXTURE-OUTSIDE',saleDate:'2026-12-13'});
+ const a=masterActual(masterSale,{sales:[masterSale,late]});assert.equal(a.netProfit,null);assert.equal(a.exceptionRows.length,1);
+ let m=estimateHistoricalMaster(event,'2027-01-02',[masterSale,late],a,[masterProduct],[],[],[]);assert.equal(m.inDateEstimatePaise,10800);assert.equal(m.eligibleBills,1);
+ for(const [credits,returns,progress] of [[[raw('credit',{saleId:'1'})],[],[]],[[],[raw('return',{saleId:'1'})],[]],[[],[],[raw('progress',{saleId:'1'})]]]){m=estimateHistoricalMaster(event,'2027-01-02',[masterSale],masterActual(),[masterProduct],credits,returns,progress);assert.equal(m.inDateEstimatePaise,null);assert.equal(m.heldBills,1);}
+ const incomplete=raw('1',{...masterSale.data,items:[{...masterSale.data.items[0],stockQuantity:1}]});
+ m=estimateHistoricalMaster(event,'2027-01-02',[incomplete],masterActual(incomplete),[masterProduct],[],[],[]);assert.equal(m.inDateEstimatePaise,null);
+});
