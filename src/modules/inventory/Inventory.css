@@ -361,3 +361,54 @@
  .inventory-module .warehouse-comparison-cells{grid-template-columns:repeat(2,minmax(0,1fr))}
  .inventory-module .warehouse-comparison-cells>div:last-child{grid-column:1/-1}
 }
+
+/* The stock workspace header is a single navigation line and one compact
+   summary surface. Product data and all operational paths remain unchanged. */
+.inventory-module .inventory-heading{gap:5px;margin-bottom:7px}
+.inventory-module .inventory-nav{display:flex;align-items:stretch;flex-wrap:nowrap;gap:2px;padding:2px;border-bottom:1px solid #dfe8de;border-radius:0;background:transparent}
+.inventory-module .inventory-nav button{font-family:inherit;font-size:12px;font-weight:600;line-height:1.2;background:transparent;color:#45634e;border:0;border-radius:5px;padding:7px 10px;min-height:40px;min-width:0;white-space:nowrap;flex:0 1 auto}
+.inventory-module .inventory-nav button.active{background:#eaf2e9;color:#254d36;border-bottom:2px solid #518267}
+.inventory-module .inventory-nav .inventory-more-button{margin-left:auto}
+.inventory-module .inventory-metrics,.inventory-module .warehouse-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:0;border:1px solid #dfe8de;border-radius:8px;margin:0 0 7px;background:#fff;overflow:hidden}
+.inventory-module .inventory-metrics>div,.inventory-module .inventory-metrics>button,.inventory-module .warehouse-kpis>div{min-width:0;display:flex;flex-direction:column;justify-content:center;gap:3px;align-items:flex-start;text-align:left;background:transparent;border:0;border-radius:0;border-right:1px solid #e9eee7;padding:7px 9px;margin:0}
+.inventory-module .inventory-metrics>:last-child,.inventory-module .warehouse-kpis>:last-child{border-right:0}
+.inventory-module .inventory-metrics span,.inventory-module .warehouse-kpis span{font-family:inherit;font-size:10px;font-weight:500;line-height:1.25;color:#576d5e;display:block}
+.inventory-module .inventory-metrics strong,.inventory-module .warehouse-kpis strong{font-family:inherit;font-size:16px;font-weight:700;line-height:1.15;color:#294738;margin:0;overflow-wrap:normal;font-variant-numeric:tabular-nums}
+.inventory-module .inventory-metrics .inventory-alert-metric{min-height:44px;cursor:pointer;color:#795b1d}
+.inventory-module .inventory-metrics .inventory-alert-metric strong{color:#795b1d}
+.inventory-module .inventory-metrics .inventory-alert-metric strong span{display:inline;color:#795b1d;font-size:12px}
+.inventory-module .inventory-alert-metric:hover{background:#f6f8f3}
+.inventory-module .inventory-alert-metric:focus-visible,.inventory-module .inventory-nav button:focus-visible{outline:2px solid #34664c;outline-offset:-2px}
+.inventory-module .inventory-batches,.inventory-module .warehouse-stock-panel{padding:9px;margin-top:6px}
+.inventory-module .inventory-batches .panel-title,.inventory-module .warehouse-stock-panel>.warehouse-compact-heading{display:flex;justify-content:space-between;align-items:center;gap:5px;margin:0 0 5px;flex-wrap:wrap}
+.inventory-module .inventory-batches .panel-title h2,.inventory-module .warehouse-compact-heading h2{font-size:14px;line-height:1.2;margin:0}
+.inventory-module .inventory-batches .product-toolbar{display:grid;grid-template-columns:minmax(0,1fr) minmax(95px,.45fr) auto;gap:5px;margin:0 0 5px}
+.inventory-module .inventory-batches .product-toolbar input,.inventory-module .inventory-batches .product-toolbar select,.inventory-module .inventory-batches .product-toolbar button{min-height:40px;min-width:0;padding:7px 8px;font-size:12px;grid-column:auto}
+.inventory-module .inventory-product-list{margin:5px 0}
+.inventory-module .warehouse-compact-actions{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.inventory-module .warehouse-compact-actions button{min-height:40px;padding:6px 9px;font-size:11px}
+.inventory-module .warehouse-tabs{display:flex;gap:3px;flex-wrap:nowrap;margin:4px 0 6px;align-items:stretch}
+.inventory-module .warehouse-tabs button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;flex:1 1 0;min-width:0;min-height:44px;padding:5px 3px;font-size:11px;border-radius:6px;line-height:1.2;overflow-wrap:normal}
+.inventory-module .warehouse-tabs button strong{font-size:11px;margin:2px 0 0}
+.inventory-module .warehouse-stock-panel .product-toolbar{margin:4px 0 5px;gap:5px;grid-template-columns:minmax(0,1fr)}
+.inventory-module .warehouse-stock-panel .product-toolbar input,.inventory-module .warehouse-stock-panel .product-toolbar select{min-height:40px;padding:7px 8px}
+@media(max-width:650px){
+ .inventory-module .inventory-title h1{font-size:19px}
+ .inventory-module .inventory-nav button{flex:1 1 auto;font-size:11px;padding:5px 3px;min-height:40px;white-space:normal}
+ .inventory-module .inventory-nav .inventory-more-button{margin:0}
+ .inventory-module .inventory-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .inventory-module .inventory-metrics>div,.inventory-module .inventory-metrics>button,.inventory-module .warehouse-kpis>div{padding:5px 6px;gap:2px}
+ .inventory-module .inventory-metrics>:nth-child(n+4){border-top:1px solid #e9eee7}
+ .inventory-module .inventory-metrics>:nth-child(3){border-right:0}
+ .inventory-module .inventory-metrics span,.inventory-module .warehouse-kpis span{font-size:10px}
+ .inventory-module .inventory-metrics strong,.inventory-module .warehouse-kpis strong{font-size:14px}
+ .inventory-module .warehouse-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .inventory-module .warehouse-kpis>:nth-child(n+3){border-top:1px solid #e9eee7}
+ .inventory-module .warehouse-kpis>:nth-child(2){border-right:0}
+ .inventory-module .inventory-batches .product-toolbar{grid-template-columns:minmax(0,1fr) auto;gap:4px}
+ .inventory-module .inventory-batches .product-toolbar input{grid-column:1/-1}
+ .inventory-module .inventory-batches .product-toolbar select{grid-column:1}
+ .inventory-module .inventory-batches .product-toolbar button{grid-column:2}
+ .inventory-module .inventory-product-summary{min-height:60px;padding:7px 9px}
+ .inventory-module .warehouse-tabs button{font-size:10px;padding:4px 2px}
+}

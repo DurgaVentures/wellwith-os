@@ -23,6 +23,15 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: _inventory_baseline
+          sparse-checkout: |
+            src/modules/inventory/Inventory.svelte
+            src/modules/inventory/Inventory.css
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -34,5 +43,14 @@ jobs:
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
           test -x "$CHROMIUM_PATH"
+          INVENTORY_GEOMETRY_ONLY=1 INVENTORY_LAYOUT_BASELINE=_inventory_baseline/src/modules/inventory node tests/inventory-workspace.browser.mjs
+          INVENTORY_GEOMETRY_ONLY=1 node tests/inventory-workspace.browser.mjs
           node tests/inventory-workspace.browser.mjs
           node tests/legacy-exhibition-assignment.browser.mjs
+      - name: Save before and after mobile layout evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: inventory-mobile-layout-comparison
+          path: inventory-layout-artifacts/
+          if-no-files-found: warn
