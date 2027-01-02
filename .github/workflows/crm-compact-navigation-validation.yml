@@ -5,6 +5,10 @@ on:
     paths:
       - 'src/modules/crm/components/CrmWorkspaceNav.svelte'
       - 'src/modules/crm/CrmLeads.svelte'
+      - 'src/modules/crm/CrmLeads.css'
+      - 'src/modules/crm/crmCallingQueueCache.ts'
+      - 'src/modules/crm/crmCallingQueueMemo.ts'
+      - 'tests/crm-callnow-display-cache.test.mjs'
       - 'tests/crm-compact-navigation.browser.mjs'
       - 'tests/crm-verified-report.browser.mjs'
       - 'src/modules/crm/components/CrmVerifiedReports.svelte'
@@ -25,9 +29,10 @@ jobs:
           node-version: '22'
       - run: npm ci --no-audit --no-fund
       - run: npm install --no-save --no-package-lock playwright-core@1.51.1
-      - name: Validate actual CRM workspace navigation at four widths
+      - name: Validate shared CRM cache, existing calling and six-width navigation
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
           test -x "$CHROMIUM_PATH"
+          node --test tests/crm-callnow-display-cache.test.mjs tests/crm-call-panel-model.test.mjs
           node tests/crm-compact-navigation.browser.mjs
           node tests/crm-verified-report.browser.mjs

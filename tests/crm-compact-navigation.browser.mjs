@@ -22,7 +22,7 @@ sales[0].invoiceIssueDate='2026-12-27';sales[0].saleDate='2026-12-26';for(const 
 const datasets={customers,products,sales,leads,marketingCampaigns,purchaseInvoices,supplierDebitNotes,expenses,users,auditLogs,expenseCategories,salesReturns};
 export const collection=(_db,...parts)=>parts.join('/');export const doc=(_db,...parts)=>parts.join('/');
 export const where=(field,op,value)=>({type:'where',field,op,value});export const limit=(n)=>({type:'limit',n});export const orderBy=(...v)=>({type:'sort',v});export const query=(ref,...filters)=>({ref,filters});export const startAfter=()=>({type:'cursor'});
-export const getDoc=async(ref)=>{if(ref==='users/fixture')return {exists:()=>true,data:()=>({role:new URLSearchParams(location.search).get('role')||'owner',status:'active',displayName:'Fixture'})};const [name,id]=ref.split('/');const v=(datasets[name]??[]).find(d=>d.id===id);return {id,exists:()=>!!v,data:()=>v??{}};};export const getDocsFromServer=(...args)=>getDocs(...args);
+export const getDoc=async(ref)=>{if(ref==='users/fixture')return {exists:()=>true,data:()=>({role:window.__fixtureRoleOverride||new URLSearchParams(location.search).get('role')||'owner',status:'active',displayName:'Fixture'})};const [name,id]=ref.split('/');const original=(datasets[name]??[]).find(d=>d.id===id);const v=original&&name==='leads'&&window.__changeLeadNumber?{...original,mobile:'9999000001'}:original;return {id,exists:()=>!!v,metadata:{fromCache:false,hasPendingWrites:false},data:()=>v??{}};};export const getDocsFromServer=(...args)=>getDocs(...args);
 export const getDocFromServer=getDoc;
 export const getDocs=async(ref)=>{const key=typeof ref==='string'?ref:ref.ref;let data=[...(datasets[key]??[])];for(const f of ref.filters??[]){if(f.type==='where'&&f.op==='==')data=data.filter(d=>d[f.field]===f.value);if(f.type==='limit')data=data.slice(0,f.n);}return{metadata:{fromCache:false},docs:data.map(x=>({id:x.id,data:()=>x}))};};
 export const onAuthStateChanged=(auth,cb)=>{queueMicrotask(()=>cb(auth.currentUser));return ()=>{};};
@@ -44,14 +44,53 @@ async function pageFor(width,module,suffix=''){const p=await browser.newPage({vi
 async function photo(p,name){if(screens)await p.screenshot({path:`${screens}/${name}.png`,fullPage:false});}
 async function overflow(p,label){assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),`${label}: document overflow`);const actions=await p.evaluate(()=>window.__calls??[]);assert.ok(actions.every(c=>['list'].includes(c.payload.action)),`${label}: attempted mutation`);}
 try{
- const widths=(process.env.CRM_NAV_WIDTHS||'320,390,768,1280').split(',').map(Number);
+ const cached=await pageFor(390,'crm','&role=owner');
+ const cachedNav=cached.getByRole('navigation',{name:'CRM workspace'}),cachedQueue=cached.getByRole('region',{name:'Call Now queue'});
+ await cachedQueue.locator('article.smart-call-row').first().waitFor();
+ const reads=()=>cached.evaluate(()=>(window.__reads??[]).filter(x=>x.name==='readCrmCallingQueuePage').length);
+ assert.equal(await reads(),3);
+ await cachedNav.getByRole('button',{name:/^All Leads/}).click();
+ await cached.getByRole('heading',{name:'All Leads',exact:true}).waitFor();
+ await cached.locator('button:visible').filter({hasText:'Open lead'}).first().waitFor();
+ await cachedNav.getByRole('button',{name:/^Call Now/}).click();
+ await cachedQueue.getByText(/verify to call/).waitFor();
+ assert.equal(await reads(),3,'Passive Call Now reopen must reuse display-only cache');
+ await cached.evaluate(()=>window.__changeLeadNumber=true);
+ await cachedQueue.locator('article.smart-call-row').first().getByRole('button',{name:'Call Now',exact:true}).click();
+ await cached.getByText(/Lead assignment or primary number changed/).first().waitFor();
+ assert.equal(await reads(),6,'Cached action must obtain three fresh tier pages before exact lead verification');
+ assert.equal(await cached.getByRole('dialog').count(),0,'Changed contact must never open dial panel');
+ assert.equal(await cached.evaluate(()=>window.__directWrites??0),0);
+ await cached.evaluate(()=>window.dispatchEvent(new Event('offline')));
+ await cachedQueue.getByText(/Queue not verified/).waitFor();assert.equal(await cachedQueue.locator('article.smart-call-row').count(),0);
+ assert.equal(await reads(),6,'Offline invalidation must never poll');
+ await cachedNav.getByRole('button',{name:/^All Leads/}).click();await cached.getByRole('heading',{name:'All Leads',exact:true}).waitFor();
+ await cached.evaluate(()=>window.__fixtureRoleOverride='hr');await cachedNav.getByRole('button',{name:/^Call Now/}).click();
+ await cached.getByText(/CRM access is unavailable/).waitFor();assert.equal(await cachedQueue.locator('article.smart-call-row').count(),0);
+ assert.equal(await reads(),6,'Role denial cannot expose cached queue or fetch tiers');
+ console.log('PASS actual browser passive reopen: 3 instead of 6 tier requests, fresh action +3, changed contact no dial, offline/role denial clear rows');
+ await cached.close();
+ const widths=(process.env.CRM_NAV_WIDTHS||'320,375,390,430,768,1280').split(',').map(Number);
  for(const width of widths){
-  for(const role of ['owner','manager','marketing','telecaller','cashier']){
+  for(const role of ['super_admin','owner','manager','marketing','telecaller','cashier']){
    const p=await pageFor(width,'crm','&role='+role);const nav=p.getByRole('navigation',{name:'CRM workspace'});
    await nav.waitFor();const find=(n)=>nav.getByRole('button',{name:n,exact:true});const group=(name)=>nav.getByRole('group',{name});
-   const management=['owner','manager','marketing'].includes(role),personal=role==='telecaller';
+   const management=['super_admin','owner','manager','marketing'].includes(role),personal=role==='telecaller';
    const work=group('Workspace views'), tools=find('Tools');
    await p.getByRole('heading',{name:'Call Now',exact:true}).first().waitFor();assert.equal(await work.getByRole('button',{name:/^Call Now/}).getAttribute('aria-pressed'),'true');
+   // New Call Now is a compact single-row tab strip, with real accessible controls.
+   const primary=work.getByRole('button');assert.equal(await primary.count(),4);
+   assert.deepEqual(await work.locator('.tab-label').allTextContents(),['Call Now','All Leads','Converted','Tools']);
+   const geometry=await work.evaluate(el=>{const b=[...el.querySelectorAll('button')].map(x=>x.getBoundingClientRect());const labels=[...el.querySelectorAll('.tab-label')];return {sizes:b.map(r=>[r.width,r.height]),allOneRow:b.every(r=>Math.abs(r.top-b[0].top)<1),tap:b.every(r=>r.height>=44&&r.width>=44),labelsFit:labels.every(l=>l.scrollWidth<=l.clientWidth+1)};});
+   assert.ok(geometry.allOneRow&&geometry.tap&&geometry.labelsFit,role+' compact tabs must fit at '+width+': '+JSON.stringify(geometry));
+   const calling=p.getByRole('region',{name:'Call Now queue'});const first=calling.locator('article.smart-call-row').first();await first.waitFor();
+   assert.ok(await calling.getByRole('textbox',{name:'Search calling queue'}).isVisible());assert.ok(await calling.getByRole('button',{name:'Start calling session'}).isVisible());assert.ok(await calling.getByRole('checkbox',{name:/Auto-dial/}).isVisible());
+   const rowBox=await first.boundingBox();assert.ok(rowBox&&rowBox.y<=430&&rowBox.height<=120,role+' '+width+' first lead too far down/oversized: '+JSON.stringify(rowBox));
+   const call=first.getByRole('button',{name:'Call Now',exact:true});const wa=first.getByRole('button',{name:/Find WhatsApp chat/});for(const action of [call,wa]){const size=await action.boundingBox();assert.ok(size&&size.width>=44&&size.height>=44,'Lead controls must retain 44px targets');}
+   assert.ok(await first.locator('.smart-lead-link small').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Mobile number must not break/clamp');
+   assert.ok(await first.locator('.smart-row-context').isVisible()&&await first.locator('.smart-row-priority').isVisible(),'Outcome and priority visible');
+   await overflow(p,role+' compact calling '+width);console.log('CALL NOW DENSITY',role,width,Math.round(rowBox.y),Math.round(rowBox.height));
+
    await tools.click();const menu=group('CRM tools');assert.equal(await menu.getByRole('button',{name:/^Team & Assignment/}).count(),management?1:0);assert.equal(await menu.getByRole('button',{name:'Reports & Quality',exact:true}).count(),management?1:0);assert.equal(await menu.getByRole('button',{name:'My Workbench',exact:true}).count(),personal?1:0);await tools.click();
    for(const [name,heading,tool] of [[/^All Leads/,'All Leads',false],[/^Follow-ups/,'Follow-ups',true],[/^Converted \/ Post-sale/,'Post-Sale Follow-ups',false],...(personal?[[/^My Workbench$/,'My Workbench',true]]:[])]){
      if(tool){await tools.click();await menu.getByRole('button',{name}).click();assert.equal(await tools.getAttribute('aria-expanded'),'false');}else{await work.getByRole('button',{name}).click();assert.equal(await work.getByRole('button',{name}).getAttribute('aria-pressed'),'true');}

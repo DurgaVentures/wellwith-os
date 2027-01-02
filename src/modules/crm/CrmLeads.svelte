@@ -3,6 +3,8 @@
   import RecordPager from '../shared/RecordPager.svelte';
   import {dialNumber,beginManualTimer,elapsedManualSeconds,pauseManualTimer,resumeManualTimer,endManualTimer,durationLabel,indiaDay,timestampMs,callQueueRank,prioritizedCallQueue,type ManualTimer} from './callPanelModel';
   import { onMount,untrack } from 'svelte';
+  import {crmCallingQueueMemo} from './crmCallingQueueMemo';
+  import type {QueueLease} from './crmCallingQueueCache';
   import CrmStatusPill from './components/CrmStatusPill.svelte';
   import {isCrmStatus,type CrmStatus} from './crmStatusLabels';
   import { onAuthStateChanged } from 'firebase/auth';
@@ -118,6 +120,7 @@
     deletingLead = true;
     error = '';
     try {
+      invalidateCallingQueueCache();
       await deleteDoc(doc(db, 'leads', lead.id));
       leads = leads.filter(item => item.id !== lead.id);
       selectedLeadIds = selectedLeadIds.filter(id => id !== lead.id);
@@ -131,6 +134,38 @@
     }
   }
   let customers = $state<CustomerOption[]>([]);
+  let customerOptionsLoading=$state(false),customerOptionsReady=$state(false),customerOptionsError=$state(''),exportingLeads=$state(false);
+  let customerOptionsScope='',customerOptionsGeneration=0,customerOptionsFlight:Promise<CustomerOption[]>|null=null;
+  function resetCustomerOptions(){
+    customerOptionsGeneration++;customerOptionsScope='';customerOptionsFlight=null;customers=[];customerOptionsLoading=false;customerOptionsReady=false;customerOptionsError='';
+  }
+  async function loadCustomerOptions():Promise<CustomerOption[]>{
+    if(!db||!authorized||!uid||auth?.currentUser?.uid!==uid||!navigator.onLine)throw Error('Connect and verify your account before loading customer links.');
+    if(userRole==='telecaller')return [];
+    const actor=uid,role=userRole,scope=actor+'|'+role;
+    if(customerOptionsScope!==scope)resetCustomerOptions();
+    if(customerOptionsReady&&customerOptionsScope===scope)return customers;
+    if(customerOptionsFlight&&customerOptionsScope===scope)return customerOptionsFlight;
+    customerOptionsScope=scope;customerOptionsLoading=true;customerOptionsError='';
+    const generation=customerOptionsGeneration;
+    const current=()=>customerOptionsGeneration===generation&&authorized&&uid===actor&&auth?.currentUser?.uid===actor&&userRole===role&&navigator.onLine;
+    const task=(async()=>{
+      const raw=await getDocsFromServer(collection(db!,'customers'));
+      if(!current()||raw.metadata?.fromCache||raw.metadata?.hasPendingWrites)throw Error('Current customer links could not be verified.');
+      const result=raw.docs.filter(d=>String(d.data().status??'active')==='active').map(d=>({id:d.id,name:String(d.data().name??''),mobile:String(d.data().mobile??'')}));
+      if(role!=='cashier')result.sort((a,b)=>a.name.localeCompare(b.name));
+      customers=result;customerOptionsReady=true;return result;
+    })();
+    customerOptionsFlight=task;
+    try{return await task;}
+    catch(e){if(current()){customerOptionsError='Could not verify customer links. Retry to load them.';customers=[];customerOptionsReady=false;}throw e;}
+    finally{if(customerOptionsGeneration===generation&&customerOptionsFlight===task){customerOptionsFlight=null;customerOptionsLoading=false;}}
+  }
+  function requestFormCustomerOptions(){
+    if(userRole==='telecaller'||userRole==='cashier')return;
+    void loadCustomerOptions().catch(()=>{});
+  }
+
   let form = $state<LeadForm>(blank());
   let editingId = $state('');
   let formOpen = $state(false);
@@ -171,6 +206,7 @@
     const pending=metadataPending;
     if(!pending||pending.uid!==uid||auth?.currentUser?.uid!==pending.uid||!functions)return;
     try {
+      invalidateCallingQueueCache();
       await httpsCallable(functions,'saveCrmLeadMetadata')(pending.payload);
       if(metadataPending?.payload.requestId!==pending.payload.requestId||uid!==pending.uid||auth?.currentUser?.uid!==pending.uid)return;
       metadataPending=null;success='Lead details updated.';closeForm();await load();
@@ -244,9 +280,14 @@
   type QueueTier='overdue'|'today'|'new';
   type IndexedQueuePage={rows:DocumentData[];nextCursor:unknown;complete:boolean;totalLeadRecords:number;convertedLeadStatusRecords:number};
   let indexedRows=$state<Lead[]>([]),indexedCursors=$state<Record<QueueTier,unknown>>({overdue:null,today:null,new:null}),indexedComplete=$state<Record<QueueTier,boolean>>({overdue:false,today:false,new:false}),indexedVerified=$state(false),indexedCompatibility=$state(false),indexedLoading=$state(false),indexedTotal=$state(0),indexedConverted=$state(0),allLeadsLoaded=$state(false);let indexedStamp=0;
+  let indexedCachedAt=$state(0),indexedCacheExpiresAt=0,queueActionBusy=$state(false);
+  let queueProfileEpoch=0;
+  function clearIndexedDisplay(){indexedRows=[];indexedCursors={overdue:null,today:null,new:null};indexedComplete={overdue:false,today:false,new:false};indexedVerified=false;indexedCompatibility=false;indexedLoading=false;indexedTotal=0;indexedConverted=0;indexedCachedAt=0;indexedCacheExpiresAt=0;}
+  function invalidateCallingQueueCache(){crmCallingQueueMemo.invalidate();indexedStamp++;clearIndexedDisplay();}
+  function revokeCallingQueue(){crmCallingQueueMemo.revoke();indexedStamp++;clearIndexedDisplay();}
   const queueTiers:QueueTier[]=['overdue','today','new'];
   let callQueueNow=$state(Date.now()),callQueueSearch=$state(''),callQueuePage=$state(1),callingSession=$state(false),autoDial=$state(false),sessionSeen=$state<string[]>([]),sessionSize=$state(0),callTimer=$state<ManualTimer|null>(null),timerTick=$state(Date.now()),durationEdit=$state<number|null>(null),nextCallTime=$state(''),connectedReported=$state(false),callMiniHistory=$state<{id:string;outcome:string;notes:string;createdAt:unknown;talkDurationSeconds:number|null;actor:string}[]>([]),callHistoryStamp=0;
-  onMount(()=>{const interval=setInterval(()=>{timerTick=Date.now();if(Math.floor(timerTick/60000)!==Math.floor(callQueueNow/60000))callQueueNow=timerTick;},1000);return()=>clearInterval(interval);});
+  onMount(()=>{const interval=setInterval(()=>{timerTick=Date.now();if(indexedCachedAt&&timerTick>=indexedCacheExpiresAt){indexedStamp++;clearIndexedDisplay();}if(Math.floor(timerTick/60000)!==Math.floor(callQueueNow/60000))callQueueNow=timerTick;},1000);return()=>clearInterval(interval);});
   let managerQuickFilter = $state<'all'|'open_pipeline'|'new_today'|'converted_today'|'unassigned'>('all');
   let calendarMonth = $state(today().slice(0,7));
   let calendarSelectedDate = $state(today());
@@ -645,7 +686,7 @@
   $effect(()=>{
    const page=crmWorkspaceTab==='call_now'?smartCallingQueue.slice((currentCallQueuePage-1)*25,currentCallQueuePage*25).map(x=>x.lead):['leads','telecaller','followups'].includes(crmWorkspaceTab)?visibleLeadPage:[];
    const targets=[...(callLead?[callLead]:[]),...page].filter((l,i,a)=>l.source==='WhatsApp'&&!l.leadNo.startsWith('PS-')&&a.findIndex(x=>x.id===l.id)===i).slice(0,25);
-   const actor=uid,role=userRole,allowed=statusAllowed&&authorized&&actor===auth?.currentUser?.uid;
+   const actor=uid,role=userRole,allowed=statusAllowed&&authorized&&!loading&&actor===auth?.currentUser?.uid&&(crmWorkspaceTab!=='call_now'||indexedVerified);
    const key=JSON.stringify([actor,role,allowed,statusRefresh,targets.map(l=>[l.id,l.stage,l.callCount,l.lastCallOutcome,l.assignedToUid])]);
    if(key===statusKey)return;statusKey=key;const stamp=++statusEpoch;
    untrack(()=>{verifiedStatuses={};statusChecking=allowed&&targets.length>0;if(statusChecking)void fetchVisibleStatuses(targets.map(l=>l.id),actor,role,stamp);});
@@ -698,27 +739,38 @@
     };
   }
 
-  async function load() {
-    if (!db || !auth?.currentUser) { authorized = false; loading = false; error = 'Sign in with an active WELLWITH OS account to access CRM.'; return; }
+  async function load(forceQueue=true) {
+    if (!db || !auth?.currentUser) { revokeCallingQueue(); authorized = false; loading = false; error = 'Sign in with an active WELLWITH OS account to access CRM.'; return; }
+    const actor=auth.currentUser.uid,profileStamp=++queueProfileEpoch;
+    const currentProfile=()=>linkedCrmMounted&&profileStamp===queueProfileEpoch&&auth?.currentUser?.uid===actor;
     loading = true; error = '';
     try {
-      const profile = await getDocFromServer(doc(db,'users',auth.currentUser.uid));
-      if (!profile.exists() || profile.data().status !== 'active' || !canAccessModule(profile.data().role,'crm')) throw new Error('Your assigned role does not have access to CRM & Leads.');
+      const profile = await getDocFromServer(doc(db,'users',actor));
+      if(!currentProfile())return;
+      if (!profile.exists() || profile.metadata?.fromCache || profile.metadata?.hasPendingWrites || profile.data().status !== 'active' || !canAccessModule(profile.data().role,'crm')) throw new Error('Your assigned role does not have access to CRM & Leads.');
       const role = String(profile.data().role ?? '');
-      authorized = true; uid = auth.currentUser.uid; userRole = role; userName = String(profile.data().displayName ?? auth.currentUser.email ?? (role === 'telecaller' ? 'Team member' : uid));
+      if(customerOptionsScope&&customerOptionsScope!==actor+'|'+role)resetCustomerOptions();
+      if(uid!==actor||userRole!==role){indexedStamp++;clearIndexedDisplay();}
+      crmCallingQueueMemo.observeIdentity(actor);
+      const lease=crmCallingQueueMemo.authorize({uid:actor,role,day:indiaDay(Date.now())});
+      if(!lease)throw Error('Your CRM profile could not be verified.');
+      authorized = true; uid = actor; userRole = role; userName = String(profile.data().displayName ?? auth.currentUser.email ?? (role === 'telecaller' ? 'Team member' : uid));
       const isTelecaller = role === 'telecaller';
-      if(crmWorkspaceTab==='call_now'){await refreshIndexedQueue();return;}
+      if(crmWorkspaceTab==='call_now'){loading=false;await refreshIndexedQueue(lease,!forceQueue);return;}
       if (isTelecaller || role==='cashier') {
         const targetDoc = await getDoc(doc(db,'crmDailyTargets',uid));
+        if(!currentProfile())return;
         dailyTargets = targetDoc.exists() ? {[uid]: { calls:Number(targetDoc.data().calls ?? 40), positive:Number(targetDoc.data().positive ?? 10), followUps:Number(targetDoc.data().followUps ?? 5), onlineOrders:Number(targetDoc.data().onlineOrders ?? 2) }} : {};
       } else {
         const targetSnap = await getDocs(collection(db,'crmDailyTargets'));
+        if(!currentProfile())return;
         dailyTargets = Object.fromEntries(targetSnap.docs.map(d=>[d.id,{calls:Number(d.data().calls ?? 40),positive:Number(d.data().positive ?? 10),followUps:Number(d.data().followUps ?? 5),onlineOrders:Number(d.data().onlineOrders ?? 2)}]));
       }
       const leadQuery = isTelecaller
         ? query(collection(db,'leads'), where('assignedToUid','==',uid))
         : query(collection(db,'leads'));
       const leadSnap = await getDocs(leadQuery);
+        if(!currentProfile())return;
       legacyMetadataVersions.clear();
       // Capture the server snapshot before opening the form, keeping only
       // digest promises in memory. Cashier versionless edits remain disabled.
@@ -734,27 +786,22 @@
       leads = leadSnap.docs.filter(d => !String(d.data().leadNo ?? '').startsWith('PS-')).map(d => mapLead(d.id,d.data())).sort((a,b) => timestampValue(b.createdAt) - timestampValue(a.createdAt) || b.leadNo.localeCompare(a.leadNo));
       if (role==='cashier') {
         const assignmentSnap=await getDoc(doc(db,'businessSettings','crmAssignment'));
+        if(!currentProfile())return;
         readDefaultAssignment(assignmentSnap);assignableStaff=[];campaignOptions=[];
-        const customerSnap=await getDocs(collection(db,'customers'));
-        customers=customerSnap.docs.filter(d=>String(d.data().status??'active')==='active').map(d=>({id:d.id,name:String(d.data().name??''),mobile:String(d.data().mobile??'')}));
+        // Customer links are fetched only for an explicit edit or export.
       } else if (!isTelecaller) {
         const [assignmentSnap, staffSnap] = await Promise.all([
           getDoc(doc(db, 'businessSettings', 'crmAssignment')),
           getDocs(query(collection(db, 'users'), where('role', '==', 'telecaller'), where('status', '==', 'active'), limit(250)))
         ]);
+        if(!currentProfile())return;
         readDefaultAssignment(assignmentSnap);
         if(defaultAssignmentPending&&(defaultAssignmentPending.uid!==uid||defaultAssignmentPending.expectedVersion!==defaultAssignmentVersion))defaultAssignmentPending=null;
         assignableStaff = staffSnap.docs.map(d => ({uid:d.id,name:String(d.data().displayName || d.data().name || d.data().email || 'Telecaller'),email:String(d.data().email || '')})).sort((a,b)=>a.name.localeCompare(b.name));
         const campaignSnap = await getDocs(collection(db,'marketingCampaigns'));
+        if(!currentProfile())return;
         campaignOptions = campaignSnap.docs.map(d=>({id:d.id,campaignCode:String(d.data().campaignCode ?? d.id.slice(0,8).toUpperCase()),name:String(d.data().name ?? ''),platform:String(d.data().platform ?? 'Other'),status:String(d.data().status ?? 'draft')})).sort((a,b)=>a.name.localeCompare(b.name));
-        // Customer options are loaded once for lead-to-customer linking. The
-        // customer directory itself lives only in Customer CRM, avoiding a
-        // second copy of the same directory in this workspace.
-        const customerSnap = await getDocs(collection(db,'customers'));
-        customers = customerSnap.docs
-          .filter(d => String(d.data().status ?? 'active') === 'active')
-          .map(d => ({ id:d.id, name:String(d.data().name ?? ''), mobile:String(d.data().mobile ?? '') }))
-          .sort((a,b) => a.name.localeCompare(b.name));
+        // Customer linking/export uses the existing directory only on demand.
       } else { customers = []; campaignOptions = []; defaultLeadAssignmentEnabled = false; defaultLeadAssignmentUid = ''; defaultLeadAssignmentName = ''; }
       // CRM workspace loading intentionally stops at core lead data. Attributed
       // sales, dispatch lookups and activity history are expensive N+1 reads and
@@ -764,25 +811,66 @@
       dailyCalls = [];
       crmPerformanceLoaded = false;
       crmPerformanceError = '';
-    } catch (e) { authorized = false; error = e instanceof Error ? e.message : 'Unable to load CRM leads.'; }
-    finally { loading = false; }
+    } catch (e) { if(currentProfile()){resetCustomerOptions();revokeCallingQueue();authorized = false; error = e instanceof Error ? e.message : 'Unable to load CRM leads.';} }
+    finally { if(currentProfile())loading = false; }
   }
 
   async function requestIndexed(tier:QueueTier,cursor?:unknown){if(!functions)throw Error('CRM queue unavailable');const r=await httpsCallable<{tier:QueueTier;cursor?:unknown},IndexedQueuePage>(functions,'readCrmCallingQueuePage')({tier,...(cursor?{cursor}:{})});if(!r.data||!Array.isArray(r.data.rows)||typeof r.data.complete!=='boolean')throw Error('Queue verification unavailable');return r.data;}
   function mergeIndexed(data:IndexedQueuePage){const by=new Map(indexedRows.map(l=>[l.id,l]));for(const raw of data.rows){if(typeof raw.id==='string')by.set(raw.id,mapLead(raw.id,raw));}indexedRows=[...by.values()];indexedTotal=data.totalLeadRecords;indexedConverted=data.convertedLeadStatusRecords;}
-  async function refreshIndexedQueue(){allLeadsLoaded=false;const actor=uid,stamp=++indexedStamp;indexedLoading=true;indexedVerified=false;indexedCompatibility=false;indexedRows=[];indexedCursors={overdue:null,today:null,new:null};indexedComplete={overdue:false,today:false,new:false};callQueuePage=1;try{const pages=await Promise.all(queueTiers.map(tier=>requestIndexed(tier)));if(uid!==actor||auth?.currentUser?.uid!==actor||stamp!==indexedStamp||crmWorkspaceTab!=='call_now')return;for(const [i,p] of pages.entries()){mergeIndexed(p);indexedCursors={...indexedCursors,[queueTiers[i]]:p.nextCursor};indexedComplete={...indexedComplete,[queueTiers[i]]:p.complete};}indexedVerified=true;}catch(e){if(stamp===indexedStamp){
+  /** Initial tier pages are fresh server responses. Only the allowlisted
+   * display projection is memoized; cursors never survive a passive reopen. */
+  async function refreshIndexedQueue(lease:QueueLease,allowDisplayCache:boolean){
+    allLeadsLoaded=false;const actor=uid,role=userRole,stamp=++indexedStamp;
+    clearIndexedDisplay();callQueuePage=1;
+    const current=()=>linkedCrmMounted&&authorized&&uid===actor&&userRole===role&&auth?.currentUser?.uid===actor&&stamp===indexedStamp&&crmWorkspaceTab==='call_now'&&crmCallingQueueMemo.current(lease);
+    if(allowDisplayCache){const cached=crmCallingQueueMemo.get(lease);if(cached&&current()){indexedRows=cached.rows.map(row=>mapLead(row.id,row));indexedTotal=cached.total;indexedConverted=cached.converted;indexedCachedAt=cached.verifiedAt;indexedCacheExpiresAt=cached.expiresAt;return;}}
+    indexedLoading=true;
+    try{
+      const pages=await crmCallingQueueMemo.shared(lease,()=>Promise.all(queueTiers.map(tier=>requestIndexed(tier))));
+      if(!current())return;
+      for(const [i,page] of pages.entries()){mergeIndexed(page);indexedCursors={...indexedCursors,[queueTiers[i]]:page.nextCursor};indexedComplete={...indexedComplete,[queueTiers[i]]:page.complete};}
+      indexedVerified=true;
+      // Persist neither response/cursor nor full mapped lead. The pure memo
+      // copies only allowlisted display fields; first pages max 3×25.
+      const by=new Map<string,DocumentData>();for(const page of pages)for(const raw of page.rows)if(typeof raw.id==='string')by.set(raw.id,raw);
+      crmCallingQueueMemo.put(lease,[...by.values()],indexedTotal,indexedConverted);
+    }catch(e){if(current()){
       const code=String((e as {code?:string})?.code??'');
-      if(/(?:not-found|unimplemented)$/.test(code)&&db&&auth?.currentUser?.uid===actor){try{
-        const collectionRef=collection(db,'leads'),fallback=userRole==='telecaller'?query(collectionRef,where('assignedToUid','==',actor),limit(200)):query(collectionRef,limit(200));
-        const raw=await getDocsFromServer(fallback);if(uid!==actor||auth?.currentUser?.uid!==actor||stamp!==indexedStamp||crmWorkspaceTab!=='call_now')return;
-        if(raw.metadata.fromCache)throw Error('Server read unavailable');indexedRows=raw.docs.filter(d=>!String(d.data().leadNo??'').startsWith('PS-')).map(d=>mapLead(d.id,d.data()));
+      if(/(?:not-found|unimplemented)$/.test(code)&&db){try{
+        const collectionRef=collection(db,'leads'),fallback=role==='telecaller'?query(collectionRef,where('assignedToUid','==',actor),limit(200)):query(collectionRef,limit(200));
+        const raw=await getDocsFromServer(fallback);if(!current())return;
+        if(raw.metadata?.fromCache||raw.metadata?.hasPendingWrites)throw Error('Server read unavailable');indexedRows=raw.docs.filter(d=>!String(d.data().leadNo??'').startsWith('PS-')).map(d=>mapLead(d.id,d.data()));
         indexedTotal=indexedRows.length;indexedConverted=indexedRows.filter(l=>l.stage==='converted').length;indexedComplete={overdue:true,today:true,new:true};indexedCompatibility=true;indexedVerified=true;error='';
-      }catch{indexedRows=[];indexedVerified=false;error='Calling queue could not be verified. Use All Leads.';}}
-      else{error='Calling queue could not be verified. Refresh; All Leads remains available.';indexedRows=[];indexedVerified=false;}
-    }}finally{if(stamp===indexedStamp)indexedLoading=false;}}
-  async function loadMoreCallingQueue(tier?:QueueTier){const target=tier??queueTiers.find(k=>!indexedComplete[k]);if(!target||!indexedVerified||indexedLoading||!indexedCursors[target])return false;const actor=uid,stamp=indexedStamp;indexedLoading=true;try{const response=await requestIndexed(target,indexedCursors[target]);if(uid!==actor||auth?.currentUser?.uid!==actor||stamp!==indexedStamp||crmWorkspaceTab!=='call_now')return false;mergeIndexed(response);indexedCursors={...indexedCursors,[target]:response.nextCursor};indexedComplete={...indexedComplete,[target]:response.complete};return true;}catch{if(stamp===indexedStamp){error='Calling queue changed or its cursor expired. Refresh before continuing.';indexedVerified=false;}return false;}finally{if(stamp===indexedStamp)indexedLoading=false;}}
-  async function chooseCrmTab(tab:typeof crmWorkspaceTab){if(tab===crmWorkspaceTab)return;crmWorkspaceTab=tab;if(tab==='call_now')await load();else{indexedStamp++;if(!allLeadsLoaded)await load();}}
-  async function openQueueLead(l:Lead,edit=false){if(!db)return;const actor=uid;try{const d=await getDocFromServer(doc(db,'leads',l.id));if(!d.exists()||uid!==actor||auth?.currentUser?.uid!==actor||userRole==='telecaller'&&d.data().assignedToUid!==actor)return;const fresh=mapLead(d.id,d.data());if(edit){crmWorkspaceTab='leads';await load();if(uid!==actor||auth?.currentUser?.uid!==actor)return;const snap=legacyLeadMetadataSnapshot(d.data());if(snap!==null&&userRole!=='cashier')legacyMetadataVersions.set(d.id,legacyMetadataDigest(snap));openEdit(fresh);}else openLeadDetail(fresh);}catch{error='Could not confirm current lead details.';}}
+        // Compatibility queue is never cached: preserve the bounded legacy
+        // fallback semantics without retaining raw Firestore document fields.
+      }catch{if(current()){revokeCallingQueue();error='Calling queue could not be verified. Use All Leads.';}}}
+      else{revokeCallingQueue();error='Calling queue could not be verified. Refresh; All Leads remains available.';}
+    }}finally{if(stamp===indexedStamp)indexedLoading=false;}
+  }
+  async function loadMoreCallingQueue(tier?:QueueTier){const target=tier??queueTiers.find(k=>!indexedComplete[k]);if(!target||!indexedVerified||indexedLoading||!indexedCursors[target])return false;const actor=uid,role=userRole,stamp=indexedStamp;indexedLoading=true;try{const response=await requestIndexed(target,indexedCursors[target]);if(uid!==actor||userRole!==role||auth?.currentUser?.uid!==actor||stamp!==indexedStamp||crmWorkspaceTab!=='call_now')return false;mergeIndexed(response);indexedCursors={...indexedCursors,[target]:response.nextCursor};indexedComplete={...indexedComplete,[target]:response.complete};return true;}catch{if(stamp===indexedStamp){revokeCallingQueue();error='Calling queue changed or its cursor expired. Refresh before continuing.';}return false;}finally{if(stamp===indexedStamp)indexedLoading=false;}}
+  async function chooseCrmTab(tab:typeof crmWorkspaceTab){if(tab===crmWorkspaceTab)return;crmWorkspaceTab=tab;if(tab==='call_now')await load(false);else{indexedStamp++;clearIndexedDisplay();if(!allLeadsLoaded)await load(false);}}
+  async function ensureFreshCallingQueue(){
+    if(crmWorkspaceTab!=='call_now'){if(!callingSession)return false;crmWorkspaceTab='call_now';}
+    if(!authorized||!uid||auth?.currentUser?.uid!==uid||typeof navigator!=='undefined'&&!navigator.onLine)return false;
+    if(indexedVerified&&!indexedLoading)return true;
+    const actor=uid,role=userRole;
+    await load(true);
+    return linkedCrmMounted&&authorized&&uid===actor&&userRole===role&&auth?.currentUser?.uid===actor&&crmWorkspaceTab==='call_now'&&indexedVerified&&!indexedLoading;
+  }
+  function currentQueueRow(l:Lead){return indexedVerified?indexedRows.find(row=>row.id===l.id&&row.assignedToUid===l.assignedToUid&&normalizeIndianMobile(row.mobile)===normalizeIndianMobile(l.mobile)):undefined;}
+  async function openQueueLead(l:Lead,edit=false){if(!db||queueActionBusy)return;queueActionBusy=true;const actor=uid,role=userRole;try{
+    if(!edit&&(!await ensureFreshCallingQueue()||!currentQueueRow(l))){error='Lead changed. Refresh before opening its details.';return;}
+    const stamp=indexedStamp,d=await getDocFromServer(doc(db,'leads',l.id));if(!d.exists()||d.metadata?.fromCache||d.metadata?.hasPendingWrites||uid!==actor||userRole!==role||auth?.currentUser?.uid!==actor||stamp!==indexedStamp||!authorized||userRole==='telecaller'&&d.data().assignedToUid!==actor)return;
+    const fresh=mapLead(d.id,d.data());if(!edit&&(fresh.assignedToUid!==l.assignedToUid||normalizeIndianMobile(fresh.mobile)!==normalizeIndianMobile(l.mobile))){error='Lead assignment or number changed. Refresh before opening.';return;}
+    if(edit){crmWorkspaceTab='leads';indexedStamp++;clearIndexedDisplay();await load(false);if(!authorized||uid!==actor||userRole!==role||auth?.currentUser?.uid!==actor)return;const snap=legacyLeadMetadataSnapshot(d.data());if(snap!==null&&userRole!=='cashier')legacyMetadataVersions.set(d.id,legacyMetadataDigest(snap));openEdit(fresh);}else openLeadDetail(fresh);
+  }catch{error='Could not confirm current lead details.';}finally{queueActionBusy=false;}}
+  async function openQueueWhatsApp(l:Lead){if(!db||queueActionBusy)return;queueActionBusy=true;const actor=uid,role=userRole;try{
+    if(!await ensureFreshCallingQueue()||!currentQueueRow(l))throw Error('Lead changed');
+    const stamp=indexedStamp,d=await getDocFromServer(doc(db,'leads',l.id));
+    if(!d.exists()||d.metadata?.fromCache||d.metadata?.hasPendingWrites||!authorized||!indexedVerified||uid!==actor||userRole!==role||auth?.currentUser?.uid!==actor||stamp!==indexedStamp||crmWorkspaceTab!=='call_now')throw Error('Lead unavailable');
+    const raw=d.data();if(!['new','contacted','follow_up'].includes(String(raw.stage))||String(raw.assignedToUid??'')!==l.assignedToUid||userRole==='telecaller'&&raw.assignedToUid!==actor||normalizeIndianMobile(String(raw.mobile??''))!==normalizeIndianMobile(l.mobile))throw Error('Lead changed');
+    findWhatsAppChat(actor,String(raw.mobile??''));
+  }catch{error='Could not verify the current WhatsApp contact. Refresh before opening.';}finally{queueActionBusy=false;}}
   async function saveDefaultLeadAssignment() {
     if (!db || !uid || !['super_admin','owner','manager'].includes(userRole) || savingDefaultLeadAssignment) return;
     if(!functions||!defaultAssignmentVersion){error='Refresh the default assignment before saving.';return;}
@@ -794,6 +882,7 @@
     if(!pending||pending.uid!==actorUid||pending.expectedVersion!==defaultAssignmentVersion){pending={uid:actorUid,assigneeUid:selected,expectedVersion:defaultAssignmentVersion,requestId:crypto.randomUUID()};defaultAssignmentPending=pending;}
     savingDefaultLeadAssignment=true;error='';success='';
     try {
+      invalidateCallingQueueCache();
       await httpsCallable<{assigneeUid:string;expectedVersion:string;requestId:string},{saved:boolean;replayed:boolean}>(functions,'saveDefaultCrmAssignment')({assigneeUid:pending.assigneeUid,expectedVersion:pending.expectedVersion,requestId:pending.requestId});
       if(auth?.currentUser?.uid!==actorUid)return;
       const current=await getDocFromServer(doc(db,'businessSettings','crmAssignment'));
@@ -853,8 +942,10 @@
   onMount(() => {
     linkedCrmMounted=true;
     if (!auth) { loading = false; error = 'Firebase Authentication is not configured.'; return; }
-    const stop = onAuthStateChanged(auth, user => { linkedCrmGeneration++;indexedStamp++;indexedRows=[];indexedVerified=false;indexedCompatibility=false;indexedLoading=false;lastSavedCallHandoff=null;allLeadsLoaded=false;crmWorkspaceTab='call_now';selectedLead=null;callLead=null;callTimer=null;callMiniHistory=[];callHistoryStamp++;callingSession=false;autoDial=false;sessionSeen=[];durationEdit=null;loggingCall=false;callRetryPending=false;restorePendingCall(user?.uid??''); if(formCorrectionReview){formCorrectionReview=null;bulkCorrectionOpen=false;bulkCorrectionPreviewed=false;correctionPlan=null;selectedLeadIds=[];}formReviewBaseline=null;metadataPending=null;legacyMetadataVersions.clear();editingLegacyMetadataVersion=null;formOpen=false;editingId='';form=blank();pendingAutoAssignment=null;autoAssignmentBlocked=false;showAutoAssignPreview=false;if (!user) { leads=[]; customers=[]; billedByLead={}; dailySales=[]; dailyCalls=[]; crmPerformanceLoaded=false; crmPerformanceError=''; uid=''; authorized=false; loading=false; pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;error='Sign in to access CRM.'; } else {pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;reassignLeadTarget=null;bulkAssignOpen=false;void load().then(()=>{if(auth?.currentUser?.uid===user.uid){restoreSingleAssignment(user.uid);restoreBulkAssignment(user.uid);restoreAutoAssignment(user.uid);void openLinkedCrmLead(user.uid);}});} });
-    return ()=>{linkedCrmMounted=false;linkedCrmGeneration++;stop();};
+    const stop = onAuthStateChanged(auth, user => {resetCustomerOptions();exportingLeads=false; linkedCrmGeneration++;queueProfileEpoch++;crmCallingQueueMemo.observeIdentity(user?.uid??null);indexedStamp++;clearIndexedDisplay();queueActionBusy=false;lastSavedCallHandoff=null;allLeadsLoaded=false;crmWorkspaceTab='call_now';selectedLead=null;callLead=null;callTimer=null;callMiniHistory=[];callHistoryStamp++;callingSession=false;autoDial=false;sessionSeen=[];durationEdit=null;loggingCall=false;callRetryPending=false;restorePendingCall(user?.uid??''); if(formCorrectionReview){formCorrectionReview=null;bulkCorrectionOpen=false;bulkCorrectionPreviewed=false;correctionPlan=null;selectedLeadIds=[];}formReviewBaseline=null;metadataPending=null;legacyMetadataVersions.clear();editingLegacyMetadataVersion=null;formOpen=false;editingId='';form=blank();pendingAutoAssignment=null;autoAssignmentBlocked=false;showAutoAssignPreview=false;if (!user) { leads=[]; customers=[]; billedByLead={}; dailySales=[]; dailyCalls=[]; crmPerformanceLoaded=false; crmPerformanceError=''; uid=''; authorized=false; loading=false; pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;error='Sign in to access CRM.'; } else {pendingSingleAssignment=null;singleAssignmentBlocked=false;pendingBulkAssignment=null;bulkAssignmentBlocked=false;reassignLeadTarget=null;bulkAssignOpen=false;void load(false).then(()=>{if(auth?.currentUser?.uid===user.uid){restoreSingleAssignment(user.uid);restoreBulkAssignment(user.uid);restoreAutoAssignment(user.uid);void openLinkedCrmLead(user.uid);}});} });
+    const offline=()=>{queueProfileEpoch++;resetCustomerOptions();revokeCallingQueue();loading=false;};
+    window.addEventListener('offline',offline);
+    return ()=>{resetCustomerOptions();linkedCrmMounted=false;linkedCrmGeneration++;queueProfileEpoch++;indexedStamp++;clearIndexedDisplay();window.removeEventListener('offline',offline);stop();};
   });
 
   function openEdit(l: Lead) {
@@ -862,14 +953,14 @@
     editingLegacyMetadataVersion=legacyMetadataVersions.get(l.id)??null;
     const { id, leadNo, createdAt, updatedAt, ...data } = l;
     void id; void leadNo; void createdAt; void updatedAt;
-    form={...data};formReviewBaseline=$state.snapshot(form); formOpen=true; error=''; success='';
+    form={...data};formReviewBaseline=$state.snapshot(form); formOpen=true; error=''; success=''; requestFormCustomerOptions();
   }
   function handleLeadPinInput(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     form.pincode = input.value.replace(/\\D/g, '').slice(0, 6);
     form.postOffice = '';
   }
-  function closeForm() { if(metadataPending||formCorrectionReview)return;formReviewBaseline=null;editingLegacyMetadataVersion=null;formOpen=false; editingId=''; form=blank(); }
+  function closeForm() { if(metadataPending||formCorrectionReview)return;formReviewBaseline=null;editingLegacyMetadataVersion=null;formOpen=false; editingId=''; form=blank();resetCustomerOptions(); }
 
   async function saveLead() {
     if (!db || !uid || !authorized || saving) return;
@@ -934,6 +1025,9 @@
     if (form.followUpDate && form.followUpDate < today() && form.stage !== 'converted' && form.stage !== 'lost') { error='Follow-up date cannot be in the past. Update the date or close the lead.'; return; }
     saving=true; error=''; success='';
     try {
+      // Freshly load the existing active link choices only if this edit needs them.
+      if(userRole!=='telecaller'&&userRole!=='cashier')await loadCustomerOptions();
+      if(auth?.currentUser?.uid!==saveAccount||uid!==saveAccount||editingId!==saveLeadId)throw Error('Account or lead changed. Review the details again.');
       // Check all primary/alternate combinations in the currently loaded, role-visible
       // lead set. This catches formatted legacy numbers after normalization without
       // widening telecaller access to another employee's records.
@@ -970,7 +1064,11 @@
       // Link a lead to an existing customer as soon as the mobile matches.
       // Do not create a permanent customer until the lead is actually converted.
       const matchedCustomerId = await findCustomerIdByMobile(mobile);
-      const manuallySelectedCustomer = customers.find(c => c.id === form.customerId && normalizeIndianMobile(c.mobile) === mobile);
+      let manuallySelectedCustomer = customers.find(c => c.id === form.customerId && normalizeIndianMobile(c.mobile) === mobile);
+      if(!matchedCustomerId&&manuallySelectedCustomer){
+        const live=await getDocFromServer(doc(db,'customers',manuallySelectedCustomer.id));
+        if(!live.exists()||String(live.data().status??'active')!=='active'||normalizeIndianMobile(String(live.data().mobile??''))!==mobile)manuallySelectedCustomer=undefined;
+      }
       if (matchedCustomerId) payload.customerId = matchedCustomerId;
       else if (manuallySelectedCustomer) payload.customerId = manuallySelectedCustomer.id;
       else payload.customerId = '';
@@ -1006,7 +1104,8 @@
             return;
           }
         }
-        await updateDoc(doc(db,'leads',editingId),payload);
+        invalidateCallingQueueCache();
+      await updateDoc(doc(db,'leads',editingId),payload);
         success = existingLead?.stage === 'converted' ? 'Converted lead details updated.' : 'Lead updated.';
       }
       closeForm(); await load();
@@ -1043,6 +1142,7 @@
     pendingExhibitionFollowUp[l.id]={uid,requestId};
     error='';success='';updatingLeadStage=true;
     try{
+      invalidateCallingQueueCache();
       const response=await httpsCallable<{leadId:string;requestId:string},{saved:boolean;replayed:boolean}>(functions,'prepareCrmExhibitionFollowUp')({leadId:l.id,requestId});
       if(response.data?.saved!==true)throw new Error('Follow-up confirmation unavailable.');
       delete pendingExhibitionFollowUp[l.id];
@@ -1105,10 +1205,14 @@
     void loadCallMiniHistory(l);
   }
   async function loadCallMiniHistory(l:Lead){if(!db)return;const stamp=++callHistoryStamp,actor=uid;try{const rows=await getDocs(query(collection(db,'leads',l.id,'activities'),orderBy('createdAt','desc'),limit(5)));if(stamp!==callHistoryStamp||uid!==actor||auth?.currentUser?.uid!==actor||callLead?.id!==l.id)return;callMiniHistory=rows.docs.filter(d=>d.data().type==='call').map(d=>({id:d.id,outcome:String(d.data().outcome??''),notes:String(d.data().notes??''),createdAt:d.data().createdAt,actor:String(d.data().createdByName??''),talkDurationSeconds:Number.isSafeInteger(d.data().talkDurationSeconds)?Number(d.data().talkDurationSeconds):null}));}catch{if(stamp===callHistoryStamp)callMiniHistory=[];}}
-  function startCallingSession(){if(callLead||callingSession||!smartCallingQueue.length)return;callingSession=true;sessionSeen=[];sessionSize=smartCallingQueue.length;void openFreshNext();}
+  async function startCallingSession(){if(callLead||callingSession||queueActionBusy)return;queueActionBusy=true;try{if(!await ensureFreshCallingQueue()||!smartCallingQueue.length||callLead||callingSession)return;callingSession=true;sessionSeen=[];sessionSize=smartCallingQueue.length;}finally{queueActionBusy=false;}if(callingSession)void openFreshNext();}
   function stopCallingSession(){callingSession=false;autoDial=false;}
-  async function openFreshCall(l:Lead){if(!db||callLead)return;const actor=uid;try{const d=await getDocFromServer(doc(db,'leads',l.id));if(uid!==actor||auth?.currentUser?.uid!==actor||!d.exists())return;const raw=d.data();if(!['new','contacted','follow_up'].includes(String(raw.stage))||String(raw.assignedToUid??'')!==l.assignedToUid||userRole==='telecaller'&&raw.assignedToUid!==actor||normalizeIndianMobile(String(raw.mobile??''))!==normalizeIndianMobile(l.mobile)){error='Lead assignment or primary number changed. Refresh before calling.';return;}openCallLog(mapLead(d.id,raw),true);}catch{error='Could not confirm current lead assignment and number. Refresh before calling.';}}
-  async function openFreshNext(){const actor=uid;if(!db||auth?.currentUser?.uid!==actor||!indexedVerified)return;for(let round=0;round<4;round++){const candidates=smartCallingQueue.filter(x=>!sessionSeen.includes(x.lead.id));const first=candidates[0],older=queueTiers.find((k,i)=>!indexedComplete[k]&&(!first||i<first.tier));if(older){if(!await loadMoreCallingQueue(older))return;continue;}for(const c of candidates){try{const d=await getDocFromServer(doc(db,'leads',c.lead.id));if(uid!==actor||auth?.currentUser?.uid!==actor)return;if(!d.exists()||!['new','contacted','follow_up'].includes(String(d.data().stage))||String(d.data().assignedToUid??'')!==c.lead.assignedToUid||normalizeIndianMobile(String(d.data().mobile??''))!==normalizeIndianMobile(c.lead.mobile)||userRole==='telecaller'&&d.data().assignedToUid!==actor)continue;const fresh=mapLead(d.id,d.data()),rank=callQueueRank(fresh,Date.now());if(!rank)continue;if(queueTiers.some((k,i)=>i<rank.tier&&!indexedComplete[k]))break;openCallLog(fresh,callingSession&&autoDial&&rank.autoEligible);return;}catch{error='Could not verify the next lead. Refresh before calling.';return;}}const more=queueTiers.find(k=>!indexedComplete[k]);if(!more){callLead=null;callTimer=null;success='No other verified eligible customer is currently in your queue.';return;}if(!await loadMoreCallingQueue(more))return;}callLead=null;callTimer=null;success='More calling leads are available. Load more before continuing.';}
+  async function openFreshCall(l:Lead){if(!db||callLead||queueActionBusy)return;queueActionBusy=true;const actor=uid,role=userRole;try{
+    if(!await ensureFreshCallingQueue()||!currentQueueRow(l)||callLead){error='Lead assignment or primary number changed. Refresh before calling.';return;}
+    const stamp=indexedStamp,d=await getDocFromServer(doc(db,'leads',l.id));if(uid!==actor||userRole!==role||auth?.currentUser?.uid!==actor||!d.exists()||d.metadata?.fromCache||d.metadata?.hasPendingWrites||!indexedVerified||stamp!==indexedStamp||crmWorkspaceTab!=='call_now'||callLead)return;
+    const raw=d.data();if(!['new','contacted','follow_up'].includes(String(raw.stage))||String(raw.assignedToUid??'')!==l.assignedToUid||userRole==='telecaller'&&raw.assignedToUid!==actor||normalizeIndianMobile(String(raw.mobile??''))!==normalizeIndianMobile(l.mobile)){error='Lead assignment or primary number changed. Refresh before calling.';return;}openCallLog(mapLead(d.id,raw),true);
+  }catch{error='Could not confirm current lead assignment and number. Refresh before calling.';}finally{queueActionBusy=false;}}
+  async function openFreshNext(){if(!db||queueActionBusy)return;queueActionBusy=true;try{if(!await ensureFreshCallingQueue())return;const actor=uid,role=userRole,stamp=indexedStamp;for(let round=0;round<4;round++){const candidates=smartCallingQueue.filter(x=>!sessionSeen.includes(x.lead.id));const first=candidates[0],older=queueTiers.find((k,i)=>!indexedComplete[k]&&(!first||i<first.tier));if(older){if(!await loadMoreCallingQueue(older))return;continue;}for(const c of candidates){try{const d=await getDocFromServer(doc(db,'leads',c.lead.id));if(uid!==actor||userRole!==role||auth?.currentUser?.uid!==actor||stamp!==indexedStamp||!indexedVerified||crmWorkspaceTab!=='call_now')return;if(!d.exists()||d.metadata?.fromCache||d.metadata?.hasPendingWrites||!['new','contacted','follow_up'].includes(String(d.data().stage))||String(d.data().assignedToUid??'')!==c.lead.assignedToUid||normalizeIndianMobile(String(d.data().mobile??''))!==normalizeIndianMobile(c.lead.mobile)||userRole==='telecaller'&&d.data().assignedToUid!==actor)continue;const fresh=mapLead(d.id,d.data()),rank=callQueueRank(fresh,Date.now());if(!rank)continue;if(queueTiers.some((k,i)=>i<rank.tier&&!indexedComplete[k]))break;openCallLog(fresh,callingSession&&autoDial&&rank.autoEligible);return;}catch{error='Could not verify the next lead. Refresh before calling.';return;}}const more=queueTiers.find(k=>!indexedComplete[k]);if(!more){callLead=null;callTimer=null;success='No other verified eligible customer is currently in your queue.';return;}if(!await loadMoreCallingQueue(more))return;}callLead=null;callTimer=null;success='More calling leads are available. Load more before continuing.';}finally{queueActionBusy=false;}}
   function setQuickFollowUp(days:number) {
     if(callRetryPending||loggingCall)return;
     const d=new Date();
@@ -1146,6 +1250,7 @@
     const payload:LeadCallPayload=prior?.payload??{leadId:lead.id,requestId:crypto.randomUUID(),expectedStage:lead.stage,expectedFollowUpDate:lead.followUpDate||'',nextFollowUpDate:nextCallDate,outcome:callOutcome,notes:callNotes.trim(),expectedAssignedToUid:lead.assignedToUid,expectedFollowUpAtMs:lead.nextFollowUpAtMs??null,expectedFollowUpPrecision:lead.followUpPrecision??null,nextFollowUpTime:nextCallTime,timing:timing??null};
     pendingLeadCalls.set(lead.id,{uid:operator,payload});persistPendingCall();callRetryPending=true;loggingCall=true;error='';callSaveNotice='';
     try{
+      invalidateCallingQueueCache();
       const result=await httpsCallable<LeadCallPayload,{id:string;saved:boolean;replayed:boolean}>(functions,'recordCrmLeadCall')(payload);
       if(!result.data.saved||!result.data.id)throw new Error('Call activity not confirmed.');
       if(uid!==operator||auth?.currentUser?.uid!==operator)return;pendingLeadCalls.delete(lead.id);persistPendingCall();callRetryPending=false;
@@ -1198,6 +1303,7 @@
     const payload=prior?.payload??{kind:'communication' as const,leadId,requestId:crypto.randomUUID(),text,eventType};
     pendingLeadRecords.set(key,{uid:operator,payload});communicationRetryType=eventType;whatsappSaving=true;error='';
     try {
+      invalidateCallingQueueCache();
       const result=await httpsCallable<LeadRecordPayload,{id:string;createdByName:string}>(functions,'appendCrmLeadRecord')(payload);
       if(!result.data.id)throw new Error('Communication record not confirmed.');
       pendingLeadRecords.delete(key);if(uid!==operator||whatsappLead?.id!==leadId)return;
@@ -1317,6 +1423,7 @@
     if(!functions||!uid||uid!==pendingDuplicateReview.uid||!isManagerView){error='Sign in with the account that started this review.';return;}
     savingDuplicateDecision=true;error='';
     try{
+      invalidateCallingQueueCache();
       const submit=httpsCallable<DuplicateReviewPayload,{saved:boolean;count:number}>(functions,'recordCrmDuplicateReview');
       const r=(await submit($state.snapshot(pendingDuplicateReview.payload))).data;
       if(!r?.saved)throw new Error('Duplicate review confirmation unavailable.');
@@ -1339,6 +1446,7 @@
     const payload=prior?.payload??{kind:'note' as const,leadId,requestId:crypto.randomUUID(),text};
     pendingLeadRecords.set(key,{uid:operator,payload});noteRetryPending=true;savingInternalNote=true;error='';
     try {
+      invalidateCallingQueueCache();
       const result=await httpsCallable<LeadRecordPayload,{id:string;createdByName:string}>(functions,'appendCrmLeadRecord')(payload);
       if(!result.data.id)throw new Error('Note save not confirmed.');
       pendingLeadRecords.delete(key);if(uid!==operator||notesLead?.id!==leadId)return;
@@ -1443,6 +1551,7 @@
     savingDailyTarget=true; error='';
     try {
       const staffUid=targetEditUid, targets={...targetDraft};
+      invalidateCallingQueueCache();
       const result=await httpsCallable<typeof targets & {staffUid:string},{saved:boolean}>(functions,'saveCrmDailyTarget')({staffUid,...targets});
       if (!result.data.saved) throw new Error('Unable to confirm saved daily targets.');
       dailyTargets={...dailyTargets,[staffUid]:targets};
@@ -1591,6 +1700,7 @@
     const payload=$state.snapshot(marker.payload);
     savingReassignment=true;error='';success='';
     try{
+      invalidateCallingQueueCache();
       const result=await httpsCallable<SingleAssignmentRequest,{count:number;replayed:boolean}>(functions,'reassignSingleCrmLead')(payload);
       if(result.data.count!==1)throw new Error('Transfer not confirmed.');
       if(auth?.currentUser?.uid!==marker.uid)return;
@@ -1644,7 +1754,8 @@
     const saved=pendingAutoAssignment;
     if(!saved||autoAssignmentBlocked||autoDistributing||pendingSingleAssignment||singleAssignmentBlocked||pendingBulkAssignment||bulkAssignmentBlocked||savingBulkAssignment||savingReassignment||!functions||!uid||auth?.currentUser?.uid!==uid||saved.uid!==uid||!isManagerView)return;
     const task=$state.snapshot(saved);
-    const callable=httpsCallable<{leadId:string;assigneeUid:string;requestId:string},{assigned:boolean;replayed:boolean}>(functions,'assignUnassignedCrmLead');
+    invalidateCallingQueueCache();
+      const callable=httpsCallable<{leadId:string;assigneeUid:string;requestId:string},{assigned:boolean;replayed:boolean}>(functions,'assignUnassignedCrmLead');
     autoDistributing=true;error='';success='';
     try{
       while(task.next<task.targets.length){
@@ -1712,7 +1823,8 @@
     const saved=pendingBulkAssignment;
     if(!saved||pendingAutoAssignment||autoAssignmentBlocked||autoDistributing||bulkAssignmentBlocked||savingBulkAssignment||savingReassignment||pendingSingleAssignment||singleAssignmentBlocked||!functions||!uid||auth?.currentUser?.uid!==uid||uid!==saved.uid||!isManagerView)return;
     const task=$state.snapshot(saved);
-    const caller=httpsCallable<SingleAssignmentRequest,{count:number;replayed:boolean}>(functions,'reassignSingleCrmLead');
+    invalidateCallingQueueCache();
+      const caller=httpsCallable<SingleAssignmentRequest,{count:number;replayed:boolean}>(functions,'reassignSingleCrmLead');
     savingBulkAssignment=true;error='';success='';
     try{
       while(task.next<task.targets.length){
@@ -1807,7 +1919,8 @@
     if(correctionPlan.uid!==uid){error='Sign in with the account that reviewed these corrections.';return;}
     const plan=correctionPlan;
     savingBulkCorrection=true;error='';success='';
-    const submit=httpsCallable<CorrectionPayload,{processed:number;changed:number;replayed:boolean}>(functions,'correctCrmLeadRecords');
+    invalidateCallingQueueCache();
+      const submit=httpsCallable<CorrectionPayload,{processed:number;changed:number;replayed:boolean}>(functions,'correctCrmLeadRecords');
     try{
       while(plan.next<plan.tasks.length){
         const task=plan.tasks[plan.next];
@@ -1880,29 +1993,37 @@
   function createImmediateBill(l: Lead) {
     if (l.stage === 'converted') { error=`${l.leadNo} is already converted${l.latestInvoiceNo ? ` (${l.latestInvoiceNo})` : ''}. Duplicate billing is blocked.`; return; }
     if (l.stage === 'lost') { error='A Lost lead cannot be billed. New enquiries must arrive through WhatsApp.'; return; }
-    window.dispatchEvent(new CustomEvent('wellwith:crm-immediate-bill', { detail: {
+    invalidateCallingQueueCache();
+      window.dispatchEvent(new CustomEvent('wellwith:crm-immediate-bill', { detail: {
       leadId: l.id, leadNo: l.leadNo, assignedToUid: l.assignedToUid, assignedToName: l.assignedTo, campaignId:l.campaignId ?? '', campaignCode:l.campaignCode ?? '', campaignName:l.campaignName ?? '', customerId: l.customerId, name: l.name, mobile: l.mobile, alternateMobile:l.alternateMobile,
       email: l.email, customerType: l.customerType, source: l.source, interest: l.interest,
       address:l.address, city:l.city, state:l.state, pincode:l.pincode, postOffice:l.postOffice
     } }));
   }
 
-  function exportCsv() {
+  async function exportCsv() {
+    if(exportingLeads||!authorized||!uid)return;
+    const actor=uid,role=userRole;exportingLeads=true;error='';
+    try{
+    await loadCustomerOptions();
+    if(uid!==actor||auth?.currentUser?.uid!==actor||userRole!==role||!authorized)return;
     const headers=['Lead No','Name','Mobile','Email','Customer Type','Interest','Source','Stage','Priority','Assigned To','Follow-up Date','Estimated Value','Linked Customer','Lost Reason','Notes'];
     const rows=filtered.map(l=>[l.leadNo,l.name,l.mobile,l.email,l.customerType,l.interest,l.source,stageName(l.stage),l.priority,l.assignedTo,l.followUpDate,l.estimatedValue,customers.find(c=>c.id===l.customerId)?.name ?? '',l.lostReason ?? '',l.notes]);
     const csv=[headers,...rows].map(row=>row.map(v=>`"${String(v??'').replace(/"/g,'""')}"`).join(',')).join('\r\n');
     const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8;'})); const a=document.createElement('a'); a.href=url; a.download=`wellwith-crm-leads-${today()}.csv`; a.click(); URL.revokeObjectURL(url);
+    }catch(e){if(uid===actor&&auth?.currentUser?.uid===actor)error=e instanceof Error?e.message:'Could not verify linked customers for export.';}
+    finally{if(uid===actor&&auth?.currentUser?.uid===actor){exportingLeads=false;if(!formOpen)resetCustomerOptions();}}
   }
   import './CrmLeads.css';
 </script>
 <svelte:head><title>{selectedLead ? `${selectedLead.name} · CRM` : 'CRM & Leads · WELLWITH OS'}</title></svelte:head>
 <div class="crm-leads-module">
 {#if !selectedLead}
-  <div class="page-heading crm-page-heading crm-compact-heading">
+  <div class="page-heading crm-page-heading crm-compact-heading" class:crm-callnow-heading={crmWorkspaceTab === 'call_now'}>
     <div class="crm-heading-content">
       <p class="eyebrow">SALES & CUSTOMER RELATIONSHIPS</p>
       {#if crmWorkspaceTab === 'call_now'}
-        <h1>Call Now</h1><p class="muted">Overdue follow-ups, due today, then new leads.</p>
+        <h1>Call Now</h1><p class="muted">Overdue · due today · new leads</p>
       {:else if crmWorkspaceTab === 'leads'}
         <h1>All Leads</h1><p class="muted">Incoming WhatsApp enquiries only. Manage follow-ups and conversions.</p>
       {:else if crmWorkspaceTab === 'followups'}
@@ -1925,7 +2046,7 @@
           <details class="crm-heading-tools">
             <summary>Tools <span aria-hidden="true">⌄</span></summary>
             <div class="crm-heading-tool-list">
-              <button type="button" class="secondary" onclick={exportCsv} disabled={!filtered.length}>Export CSV</button>
+              <button type="button" class="secondary" onclick={exportCsv} disabled={!filtered.length||exportingLeads}>{exportingLeads?'Preparing CSV…':'Export CSV'}</button>
             </div>
           </details>
         {/if}
@@ -1982,13 +2103,37 @@
 {#if pendingSingleAssignment && isManagerView}<div class="message">A lead transfer is awaiting confirmation. <button class="secondary compact" onclick={submitSingleAssignment} disabled={savingReassignment}>Retry saved transfer</button></div>{:else if singleAssignmentBlocked}<div class="message error">A saved transfer could not be read. Review the lead history before retrying.</div>{/if}
 {#if loading}<div class="panel empty">Loading CRM records…</div>{:else if !authorized}<div class="panel empty">CRM access is unavailable. Check your active profile and Firestore permissions.</div>{:else}
   {#if crmWorkspaceTab==='call_now'}
-  {#if ['owner','super_admin','telecaller'].includes(userRole)}<CrmStaffAlerts {uid} role={userRole} onOpen={id=>void openAlertLead(id)}/>{/if}
+  {#if ['owner','super_admin','telecaller'].includes(userRole)}<div class="crm-callnow-reminder"><CrmStaffAlerts {uid} role={userRole} onOpen={id=>void openAlertLead(id)}/></div>{/if}
   <section class="smart-call-workspace" aria-label="Call Now queue">
-   {#if !indexedVerified}<p role="status" class="muted">{indexedLoading?'Verifying calling queue…':'Queue not verified. Refresh before calling.'}</p>{:else if indexedCompatibility}<small>Temporary compatibility queue: up to 200 server-verified visible records, not a full count. Refresh after the indexed service is available.</small>{:else if queueTiers.some(k=>!indexedComplete[k])}<small>Loaded {indexedRows.length} verified queue entries; more are available. Counts below cover loaded entries, not the entire queue.</small><button class="secondary" disabled={indexedLoading} onclick={()=>void loadMoreCallingQueue()}>Load more calling leads</button>{:else}<small>Verified current calling queue. CRM record totals may include old post-sale records until All Leads is opened.</small>{/if}
-   <div class="smart-stat-pills"><span>Overdue <b>{smartCallingQueue.filter(x=>x.tier===0).length}</b></span><span>Due today <b>{smartCallingQueue.filter(x=>x.tier===1).length}</b></span><span>New <b>{smartCallingQueue.filter(x=>x.tier===2).length}</b></span><span>{indexedCompatibility?'Loaded CRM records':'CRM records'} <b>{allLeadsLoaded?leads.length:indexedTotal}</b></span></div>
-   <div class="smart-call-controls"><input aria-label="Search calling queue" placeholder="Search name, number or interest" bind:value={callQueueSearch} oninput={()=>callQueuePage=1}/><button class="secondary" onclick={()=>{statusRefresh++;void load();}} disabled={loading}>Refresh</button></div>
-   <div class="smart-session"><label><input type="checkbox" bind:checked={autoDial} disabled={!!callLead||callingSession}/> Auto-dial next eligible lead</label>{#if callingSession}<span>Session {Math.min(sessionSeen.length,sessionSize)} / {sessionSize}</span><button class="secondary" disabled={!!callLead} onclick={()=>void openFreshNext()}>Next lead</button><button class="secondary" onclick={stopCallingSession}>Pause / exit session</button>{:else}<button class="primary" disabled={!indexedVerified||!smartCallingQueue.length||!!callLead} onclick={startCallingSession}>Start calling session</button>{/if}</div>
-   <div class="smart-call-rows"><div class="smart-call-row smart-call-header"><span>Lead / contact</span><span>Interest / source</span><span>Priority / next call</span><span>Action</span></div>{#each smartCallingQueue.slice((currentCallQueuePage-1)*25,currentCallQueuePage*25) as entry(entry.lead.id)}{@const l=entry.lead}<article class="smart-call-row"><div><button class="text-button" onclick={()=>void openQueueLead(l)}>{l.name}</button><small>{l.mobile} · {l.source}</small>{#if statusAllowed&&l.source==='WhatsApp'&&!l.leadNo.startsWith('PS-')}<CrmStatusPill status={verifiedStatuses[l.id]??null} checking={statusChecking}/>{/if}</div><div><strong>{l.interest||'Interest not recorded'}</strong><small>{l.lastCallOutcome?.replaceAll('_',' ')||l.source}</small></div><div><span class:smart-overdue={entry.tier===0} class:smart-due={entry.tier===1} class:smart-new={entry.tier===2} class="smart-badge">{entry.label}</span><small>{l.priority} priority</small></div><div class="smart-row-actions"><button class="primary" disabled={!!callLead||!indexedVerified} onclick={()=>void openFreshCall(l)}>Call Now</button><button class="secondary" aria-label={'Find WhatsApp chat for '+l.name} onclick={()=>findWhatsAppChat(uid,l.mobile)}>WA</button></div></article>{:else}<p class="muted">No eligible leads in this queue.</p>{/each}</div>
+   <div class="smart-queue-status">
+     {#if !indexedVerified&&indexedCachedAt}<small role="status">{'Updated '+new Date(indexedCachedAt).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Kolkata'})+' IST · verify to call'}</small>{:else if !indexedVerified}<p role="status" class="muted">{indexedLoading?'Verifying calling queue…':'Queue not verified. Refresh before calling.'}</p>
+     {:else if indexedCompatibility}<small>Temporary compatibility queue: up to 200 verified visible records (partial count).</small>
+     {:else if queueTiers.some(k=>!indexedComplete[k])}<small>Loaded {indexedRows.length} verified leads · partial counts.</small><button class="secondary" disabled={indexedLoading} onclick={()=>void loadMoreCallingQueue()}>Load more calling leads</button>
+     {:else}<small title="CRM record totals may include old post-sale records until All Leads is opened.">✓ Verified current calling queue</small>{/if}
+   </div>
+   <div class="smart-stat-pills" aria-label={!indexedVerified&&indexedCachedAt?'Cached calling queue counts; verify before calling':'Calling queue counts'}>
+     <span><small>Overdue</small><b>{smartCallingQueue.filter(x=>x.tier===0).length}</b></span>
+     <span><small>Due today</small><b>{smartCallingQueue.filter(x=>x.tier===1).length}</b></span>
+     <span><small>New</small><b>{smartCallingQueue.filter(x=>x.tier===2).length}</b></span>
+     <span title={(!indexedVerified&&indexedCachedAt)||indexedCompatibility?'Loaded CRM records, partial or cached count':'CRM records may include legacy post-sale entries'}><small>{(!indexedVerified&&indexedCachedAt)||indexedCompatibility?'Loaded CRM':'CRM records'}</small><b>{allLeadsLoaded?leads.length:indexedTotal}</b></span>
+   </div>
+   <div class="smart-call-controls"><input aria-label="Search calling queue" placeholder="Search name or number" title="Search name, mobile, lead number or interest" bind:value={callQueueSearch} oninput={()=>callQueuePage=1}/><button class="secondary" aria-label="Refresh calling queue" title="Refresh calling queue" onclick={()=>{statusRefresh++;void load();}} disabled={loading}>↻ Refresh</button></div>
+   <div class="smart-session" class:smart-session-active={callingSession}>
+     <label><input type="checkbox" bind:checked={autoDial} disabled={!!callLead||callingSession||!!queueActionBusy||indexedLoading}/> <span>Auto-dial <small>next eligible lead</small></span></label>
+     {#if callingSession}<span class="smart-session-progress">Session {Math.min(sessionSeen.length,sessionSize)} / {sessionSize}</span><button class="secondary" disabled={!!callLead||!!queueActionBusy||indexedLoading} onclick={()=>void openFreshNext()}>Next lead</button><button class="secondary" onclick={stopCallingSession}>Pause / exit session</button>
+     {:else}<button class="primary" aria-label="Start calling session" disabled={(!indexedVerified&&!indexedCachedAt)||!smartCallingQueue.length||!!callLead||!!queueActionBusy||indexedLoading} onclick={startCallingSession}>Start calling <span aria-hidden="true">→</span></button>{/if}
+   </div>
+   <div class="smart-call-rows">
+     <div class="smart-call-row smart-call-header" aria-hidden="true"><span>Lead / contact</span><span>Last outcome</span><span>Priority / next call</span><span>Action</span></div>
+     {#each smartCallingQueue.slice((currentCallQueuePage-1)*25,currentCallQueuePage*25) as entry(entry.lead.id)}{@const l=entry.lead}
+       <article class="smart-call-row">
+         <div class="smart-row-contact"><button class="text-button smart-lead-link" aria-label={l.name} disabled={(!indexedVerified&&!indexedCachedAt)||!!queueActionBusy||indexedLoading} onclick={()=>void openQueueLead(l)}><strong>{l.name}</strong><small>{l.mobile}</small></button>{#if statusAllowed&&l.source==='WhatsApp'&&!l.leadNo.startsWith('PS-')}<CrmStatusPill status={verifiedStatuses[l.id]??null} checking={statusChecking}/>{/if}</div>
+         <div class="smart-row-context"><strong>{l.lastCallOutcome?.replaceAll('_',' ')||'No result recorded'}</strong><small>{l.interest||'Interest not recorded'} · {l.source}</small></div>
+         <div class="smart-row-priority"><span class:smart-overdue={entry.tier===0} class:smart-due={entry.tier===1} class:smart-new={entry.tier===2} class="smart-badge">{entry.label}</span><small>{l.priority} priority</small></div>
+         <div class="smart-row-actions"><button class="primary" aria-label="Call Now" title="Call Now" disabled={!!callLead||(!indexedVerified&&!indexedCachedAt)||!!queueActionBusy||indexedLoading} onclick={()=>void openFreshCall(l)}>Call</button><button class="secondary" aria-label={'Find WhatsApp chat for '+l.name} disabled={(!indexedVerified&&!indexedCachedAt)||!!queueActionBusy||indexedLoading} onclick={()=>void openQueueWhatsApp(l)}>WA</button></div>
+       </article>
+     {:else}<p class="muted smart-empty-queue">No eligible leads in this queue.</p>{/each}
+   </div>
    <RecordPager page={currentCallQueuePage} pageSize={25} total={smartCallingQueue.length} onPage={(next)=>callQueuePage=next} label="calling leads"/>
    <small class="muted">Calls are staff-operated mobile calls; browser timing is a manual estimate, not verified telephony.</small>
   </section>
@@ -2004,7 +2149,7 @@
   <section class="panel crm-queue-controls" aria-label="Lead search and filters">
     <div class="crm-queue-primary"><input aria-label="Search leads" bind:value={search} placeholder="Search name, mobile, lead number, email or interest…"/>
     <select aria-label="Filter stage" bind:value={stageFilter}><option value="all">All stages</option><option value="new">New</option><option value="contacted">Contacted</option><option value="follow_up">Follow-up</option><option value="converted">Converted</option><option value="lost">Lost</option></select>
-    <select aria-label="Filter last call result" title="Counts match search, stage, source and age filters before date queue selection" bind:value={lastOutcomeFilter}>{#each queueOutcomeOptions as result}<option value={result.value}>{result.label} ({queueOutcomeCounts[result.value] ?? 0})</option>{/each}</select><button class="secondary crm-queue-refresh" onclick={load} disabled={loading} aria-label="Refresh leads">↻</button></div>
+    <select aria-label="Filter last call result" title="Counts match search, stage, source and age filters before date queue selection" bind:value={lastOutcomeFilter}>{#each queueOutcomeOptions as result}<option value={result.value}>{result.label} ({queueOutcomeCounts[result.value] ?? 0})</option>{/each}</select><button class="secondary crm-queue-refresh" onclick={()=>void load()} disabled={loading} aria-label="Refresh leads">↻</button></div>
     <details class="crm-queue-advanced" open={sourceFilter!=='all'||ageFilter!=='all'||leadSort!=='priority'}><summary>More filters {sourceFilter!=='all'||ageFilter!=='all'||leadSort!=='priority'?'· Active':''}</summary><div class="crm-queue-extra"><select aria-label="Filter source" bind:value={sourceFilter}><option value="all">All sources</option>{#each sources as s}<option value={s}>{s}</option>{/each}</select><select aria-label="Filter lead age" bind:value={ageFilter}><option value="all">All lead ages</option><option value="0-2">0–2 days</option><option value="3-7">3–7 days</option><option value="8-14">8–14 days</option><option value="15+">15+ days</option></select><select aria-label="Sort leads" bind:value={leadSort}><option value="priority">Priority & urgency</option><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="name">Customer name A–Z</option><option value="value">Highest estimated value</option><option value="followup">Next follow-up date</option></select></div></details>
   </section>
   {#if managerQuickFilter !== 'all'}<div class="panel crm-quick-filter-notice"><span>Manager view: <strong>{managerQuickFilter === 'open_pipeline' ? 'Open pipeline leads' : managerQuickFilter === 'new_today' ? 'New leads created today' : managerQuickFilter === 'converted_today' ? 'Leads converted today' : 'Unassigned open leads'}</strong></span><button class="text-button" onclick={()=>managerQuickFilter='all'}>Clear dashboard filter ×</button></div>{/if}
@@ -2499,7 +2644,7 @@
           <label>Alternate mobile <small>Optional</small><input bind:value={form.alternateMobile} disabled={userRole==='cashier'&&!!editingId} inputmode="numeric" maxlength="15" placeholder="Backup contact number"/></label>
           <label>Email address <small>Optional</small><input type="email" bind:value={form.email} maxlength="120" placeholder="name@example.com" autocomplete="email"/></label>
           <label>Customer type<select bind:value={form.customerType} disabled={userRole==='cashier'&&!!editingId}><option value="retail">Retail customer</option><option value="online">Online / D2C</option><option value="b2b">B2B / Retailer</option></select></label>
-          <label>Link existing customer<select bind:value={form.customerId} disabled={userRole==='cashier'&&!!editingId}><option value="">Not linked yet</option>{#each customers as c}<option value={c.id}>{c.name} · {c.mobile}</option>{/each}</select></label>
+          <label>Link existing customer<select bind:value={form.customerId} disabled={userRole==='cashier'&&!!editingId||customerOptionsLoading||!!customerOptionsError}><option value="">Not linked yet</option>{#if form.customerId&&!customers.some(c=>c.id===form.customerId)}<option value={form.customerId}>Existing linked customer</option>{/if}{#each customers as c}<option value={c.id}>{c.name} · {c.mobile}</option>{/each}</select>{#if customerOptionsLoading}<small>Loading customer links…</small>{:else if customerOptionsError}<small>{customerOptionsError}</small><button type="button" class="text-button" onclick={requestFormCustomerOptions}>Retry customer links</button>{/if}</label>
         </div></section>
         <section class="form-section"><div class="section-title"><span class="section-icon">02</span><div><h3>Delivery address</h3><p>Complete this before creating an online bill for dispatch.</p></div></div><div class="form-grid">
           <label class="wide">Full delivery address<textarea bind:value={form.address} rows="2" maxlength="500" placeholder="House / flat, street, area and landmark" autocomplete="street-address"></textarea></label>

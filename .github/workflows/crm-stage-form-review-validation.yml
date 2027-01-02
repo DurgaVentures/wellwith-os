@@ -18,6 +18,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -27,4 +28,6 @@ jobs:
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
           test -x "$CHROMIUM_PATH"
+          git show ${{ github.event.pull_request.base.sha }}:src/modules/crm/CrmLeads.svelte > "$RUNNER_TEMP/crm-baseline.svelte"
+          CRM_CUSTOMER_BASELINE_SOURCE="$RUNNER_TEMP/crm-baseline.svelte" node tests/crm-stage-form-review.browser.mjs
           node tests/crm-stage-form-review.browser.mjs
