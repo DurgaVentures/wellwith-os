@@ -27,8 +27,8 @@
     "src/modules/exhibition/exhibitionPnl.ts": "c8fa9bb17a2c3e749e5cb43cbebcde987b5c7c84",
     "tests/business-intelligence-boundary.test.mjs": "758d17ed759c17783527d1a8c1c4ddc42279ffc0",
     "tests/exhibition-manager-summary.test.mjs": "1205cd22a4a19b0c110d3f9337e31a624959db14",
-    "tests/exhibition-workspace.browser.mjs": "1510450538b086ce8cf741ddba692da69865fcbb",
-    "tests/functions-deploy-serial.test.mjs": "6e1f097e749375e182d767d983b74da3c826998a",
+    "tests/exhibition-workspace.browser.mjs": "2eb2f1b67f4b6785c590b36b50252ee235f61f1f",
+    "tests/functions-deploy-serial.test.mjs": "2896196af5ea796ae502f3777ea7a5d3cf759a1e",
     "tests/reviewed-release-context.mjs": "c2d5aa03cedf1d44844bfefd88483685ed26de62"
   },
   "unchangedBlobs": {

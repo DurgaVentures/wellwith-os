@@ -186,14 +186,14 @@ try{
   await manager.locator('.metrics article').filter({hasText:'Period billed'}).getByText('₹300.00',{exact:true}).waitFor();
   await manager.locator('.metrics article').filter({hasText:'Recorded expenses'}).getByText('₹25.00',{exact:true}).waitFor();
   await manager.getByText(/1 linked invoice date exception.*₹60.00/).click();
-  assert.ok(await manager.getByText('EX-FIXTURE-OUTSIDE',{exact:true}).isVisible());
+  await manager.locator('.date-exceptions li').filter({hasText:'EX-FIXTURE-OUTSIDE'}).waitFor({state:'visible'});
   await manager.getByRole('button',{name:'Billing History',exact:true}).click();
   await manager.getByRole('heading',{name:'Completed bills · 1',exact:true}).waitFor();
   await manager.getByRole('button',{name:'Finance & Profit',exact:true}).click();
   const pnl=manager.getByRole('region',{name:'Exhibition profit and loss'});
   await pnl.getByText(/1 exact linked invoice exception.*₹60.00 billed/).waitFor();
   await pnl.getByText('Review invoice exceptions',{exact:true}).click();
-  assert.ok(await pnl.getByText('EX-FIXTURE-OUTSIDE',{exact:true}).isVisible());
+  await pnl.locator('details li').filter({hasText:'EX-FIXTURE-OUTSIDE'}).waitFor({state:'visible'});
   assert.ok(await pnl.getByText(/Record ID: b-exception/).isVisible());
   await pnl.getByText(/1 recorded expense.*₹25.00 operating amount/).waitFor();
   await pnl.getByText(/In-date gross invoices ₹300.00/).waitFor();
