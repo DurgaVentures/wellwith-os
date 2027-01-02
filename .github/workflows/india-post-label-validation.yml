@@ -6,6 +6,8 @@ on:
       - 'src/modules/fulfilment/Fulfilment.svelte'
       - 'src/modules/fulfilment/indiaPostLabel.*'
       - 'src/modules/fulfilment/dispatchLabelNavigation.*'
+      - 'src/modules/fulfilment/dispatchSaveContract.*'
+      - 'tests/firestore/dispatch-pos-schema.rules.test.js'
       - 'src/modules/customerStore/AppOrders.svelte'
       - 'tests/india-post-*.mjs'
       - '.github/workflows/india-post-label-validation.yml'
@@ -30,6 +32,8 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y poppler-utils
       - name: Vector PDF and barcode extraction
         run: node tests/india-post-label.test.mjs
+      - name: Exact POS dispatch create and replay with deployed Firestore rules
+        run: node_modules/.bin/firebase emulators:exec --config firebase.json --project demo-dispatch-pos-schema --only firestore "node --test tests/firestore/dispatch-pos-schema.rules.test.js"
       - name: Synthetic camera and dispatch workflow
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"

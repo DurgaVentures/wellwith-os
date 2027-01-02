@@ -2,6 +2,7 @@
   import { tick, onDestroy, untrack } from 'svelte';
   import { INDIA_POST_LABEL_CONFIG, normalizeArticle, isIndiaPostCourier, findDuplicateArticle, labelReady, createLabelModel, combineA4Labels, buildLabelPdf, labelPrintDocument, buildBulkLabelModels, buildBulkLabelPdf, bulkLabelPrintDocument, labelSvg } from './indiaPostLabel.mjs';
   import { takeLabelTarget } from './dispatchLabelNavigation.mjs';
+  import { dispatchSaveFields, dispatchSaveDisposition, rtoComparable } from './dispatchSaveContract.mjs';
   import RecordPager from '../shared/RecordPager.svelte';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import { collection, doc, getDoc, getDocFromServer, getDocs, getDocsFromServer, limit, query, where, serverTimestamp, Timestamp, runTransaction } from 'firebase/firestore';
@@ -325,6 +326,11 @@
   }
 
 
+  function handleDispatchLocalityInput(event:Event){
+    if(!draft)return;const value=(event.currentTarget as HTMLInputElement).value;if(value===draft.postOffice)return;
+    draft.postOffice=value;draft.postOfficeType='';draft.postOfficeDeliveryStatus='';draft.postOfficeCircle='';draft.postOfficeRegion='';draft.postOfficeDivision='';
+  }
+
   function acceptScannedArticle(raw: string, epoch: number) {
     if(epoch!==scanEpoch||!draft||!selected||isTelecaller||auth?.currentUser?.uid!==currentUid)return;
     const result=normalizeArticle(raw);
@@ -373,7 +379,7 @@
     if(findDuplicateArticle(records,selected.id,result.value)){cameraError='This article number is already assigned to another dispatch order.';return;}
     if(result.warning&&!window.confirm(result.warning+' Is this exactly what is printed on the sticker?'))return;
     draft.trackingNumber=result.value;if(!draft.courier.trim())draft.courier='India Post';
-    confirmedTracking=result.value;
+    confirmedTracking=result.value;error='';
     notice='Article number confirmed. Save dispatch details before downloading or printing.';
   }
   function onTrackingInput(event:Event) {
@@ -441,76 +447,75 @@
     if (draft.codAmount < 0 || draft.shippingCharge < 0) { error='COD amount and shipping charge cannot be negative.'; return; }
     if (draft.status === 'returned' && !draft.rtoReason.trim()) { error='Enter the RTO reason before saving a returned shipment.'; return; }
     if (['received','inspected','closed'].includes(draft.rtoStatus) && (!draft.rtoReceivedCondition || !draft.rtoStockDisposition)) { error='Record the returned parcel condition and stock disposition before marking this RTO stage complete.'; return; }
+    const firestore=db,selectedSale=$state.snapshot(selected),savedDraft=$state.snapshot(draft),
+      expectedDispatch=records[reopenSaleId]?$state.snapshot(records[reopenSaleId]):null,
+      article=isPostal?normalizeArticle(savedDraft.trackingNumber).value:savedDraft.trackingNumber.trim(),
+      desired=dispatchSaveFields(selectedSale,savedDraft,article),nextStatus=savedDraft.status,
+      actorName=auth?.currentUser?.displayName||auth?.currentUser?.email||'Dispatch team';
     stopCameraScan();saving=true;
     try {
-      if(isPostal){const duplicates=await getDocs(query(collection(db,'dispatchOrders'),where('trackingNumber','==',normalizeArticle(draft.trackingNumber).value),limit(2)));if(duplicates.docs.some(row=>row.id!==selected!.id))throw new Error('This article number is already assigned to another dispatch order.');}
-      if(auth?.currentUser?.uid!==saveUid||!draft||selected?.id!==reopenSaleId)throw new Error('Order or account changed before saving. Reopen and review.');
-      const ref=doc(db,'dispatchOrders',selected.id); const previousStatus = records[selected.id]?.status ?? '';
-      const existingRecord = records[selected.id];
-      const exists=Boolean(existingRecord);
-      const rtoChanged = Boolean(existingRecord) && (existingRecord.rtoReason !== draft.rtoReason || existingRecord.rtoStatus !== draft.rtoStatus || existingRecord.rtoTrackingNumber !== draft.rtoTrackingNumber || existingRecord.rtoReceivedCondition !== draft.rtoReceivedCondition || existingRecord.rtoStockDisposition !== draft.rtoStockDisposition || existingRecord.rtoRemarks !== draft.rtoRemarks);
-      const nextStatus = draft.status;
-      const statusChanged = !exists || previousStatus !== nextStatus || rtoChanged;
-      const historyRef = statusChanged ? doc(collection(db,'dispatchOrders',selected.id,'statusHistory')) : null;
-      const walletRef = nextStatus === 'dispatched' && previousStatus !== 'dispatched'
-        ? doc(db,'staffWalletTransactions',`dispatch_${selected.id}`) : null;
-      const dispatchPayload = {
-        saleId:selected.id, invoiceNo:selected.invoiceNo, recipientName:draft.recipientName.trim(), recipientMobile:draft.recipientMobile.trim(),
-        addressLine:draft.addressLine.trim(), city:draft.city.trim(), state:draft.state.trim(), pincode:draft.pincode.trim(),
-        postOffice:draft.postOffice.trim(),
-        courier:draft.courier.trim(), trackingNumber:isPostal?normalizeArticle(draft.trackingNumber).value:draft.trackingNumber.trim(), status:draft.status,
-        codAmount:Number(draft.codAmount||0), shippingCharge:Number(draft.shippingCharge||0), notes:draft.notes.trim(),
-        rtoReason:draft.rtoReason.trim(), rtoStatus:draft.status === 'returned' ? draft.rtoStatus : (draft.rtoStatus || 'not_started'),
-        rtoTrackingNumber:draft.rtoTrackingNumber.trim(), rtoReceivedCondition:draft.rtoReceivedCondition,
-        rtoStockDisposition:draft.rtoStockDisposition, rtoRemarks:draft.rtoRemarks.trim(),
-        ...(draft.status === 'returned' ? { rtoUpdatedAt:serverTimestamp() } : {}),
-        ...(exists ? {} : { createdAt:serverTimestamp(), createdBy:currentUid }), updatedAt:serverTimestamp(), updatedBy:currentUid
-      };
-      await runTransaction(db, async (transaction) => {
-        const walletSnapshot = walletRef ? await transaction.get(walletRef) : null;
-        const saleSnapshot = nextStatus === 'delivered' ? await transaction.get(doc(db!,'sales',selected!.id)) : null;
-        const assignmentSnapshot = nextStatus === 'delivered' ? await transaction.get(doc(db!,'businessSettings','crmAssignment')) : null;
-        transaction.set(ref, dispatchPayload, { merge:true });
-        if (historyRef) transaction.set(historyRef, {
-          eventType:'status', status:nextStatus, previousStatus:previousStatus || null,
-          ...(rtoChanged ? { message:`RTO update · ${draft!.rtoStatus} · ${draft!.rtoReason}` } : {}),
-          ...(draft!.status === 'returned' ? { rtoStatus:draft!.rtoStatus, rtoReason:draft!.rtoReason.trim() } : {}),
-          actorUid:currentUid, actorName:auth?.currentUser?.displayName || auth?.currentUser?.email || 'Dispatch team',
-          createdAt:serverTimestamp(), invoiceNo:selected!.invoiceNo,
-          courier:draft!.courier.trim(), trackingNumber:draft!.trackingNumber.trim()
+      if(isPostal){
+        const duplicates=await getDocsFromServer(query(collection(firestore,'dispatchOrders'),where('trackingNumber','==',article),limit(2)));
+        if(duplicates.metadata.fromCache||duplicates.metadata.hasPendingWrites)throw new Error('Unable to confirm article uniqueness from the server. Reconnect and retry.');
+        if(duplicates.docs.some(row=>row.id!==reopenSaleId))throw new Error('This article number is already assigned to another dispatch order.');
+      }
+      if(auth?.currentUser?.uid!==saveUid||!authorized||selected?.id!==reopenSaleId)throw new Error('Order or account changed before saving. Reopen and review.');
+      const ref=doc(firestore,'dispatchOrders',reopenSaleId),saleRef=doc(firestore,'sales',reopenSaleId),
+        historyRef=doc(collection(firestore,'dispatchOrders',reopenSaleId,'statusHistory'));
+      const result=await runTransaction(firestore, async (transaction) => {
+        const saleSnapshot=await transaction.get(saleRef),dispatchSnapshot=await transaction.get(ref);
+        if(auth?.currentUser?.uid!==saveUid||!authorized||selected?.id!==reopenSaleId)throw new Error('Order or account changed before saving. Reopen and review.');
+        const sale=saleSnapshot.data();
+        if(!saleSnapshot.exists()||!sale||sale.channel!=='online'||sale.status!=='completed'||String(sale.invoiceNo??reopenSaleId)!==selectedSale.invoiceNo||Number(sale.total??0)!==selectedSale.total||String(sale.paymentMode??'')!==selectedSale.paymentMode)throw new Error('The linked online invoice changed. Reopen and review before saving.');
+        const current=dispatchSnapshot.exists()?dispatchSnapshot.data():null;
+        if(current&&(current.saleId!==reopenSaleId||current.invoiceNo!==selectedSale.invoiceNo))throw new Error('Linked dispatch identity changed. Reopen and review.');
+        const disposition=dispatchSaveDisposition(expectedDispatch,current,desired);
+        if(disposition==='stale')throw new Error('Dispatch details changed. Reopen and review before saving.');
+        // A lost response or simultaneous same-order retry cannot create a
+        // second status event or incentive. Preserve the existing Delivered
+        // path which may still need its initial CRM follow-up.
+        if(disposition==='already'&&!(nextStatus==='delivered'&&!sale.crmFollowUp))return {walletCredited:false,replayed:true};
+        const previousStatus=current?String(current.status??'pending'):'';
+        const rtoChanged=Boolean(current)&&rtoComparable(current!)!==rtoComparable(desired);
+        const statusChanged=!current||previousStatus!==nextStatus||rtoChanged;
+        const walletRef=nextStatus==='dispatched'&&previousStatus!=='dispatched'?doc(firestore,'staffWalletTransactions',`dispatch_${reopenSaleId}`):null;
+        const walletSnapshot=walletRef?await transaction.get(walletRef):null;
+        const assignmentSnapshot=nextStatus==='delivered'?await transaction.get(doc(firestore,'businessSettings','crmAssignment')):null;
+        if(auth?.currentUser?.uid!==saveUid||!authorized||selected?.id!==reopenSaleId)throw new Error('Order or account changed before saving. Reopen and review.');
+        transaction.set(ref,{
+          ...desired,...(nextStatus==='returned'?{rtoUpdatedAt:serverTimestamp()}:{}),
+          ...(!current?{createdAt:serverTimestamp(),createdBy:saveUid}:{}),updatedAt:serverTimestamp(),updatedBy:saveUid
+        },{merge:true});
+        if(statusChanged)transaction.set(historyRef,{
+          eventType:'status',status:nextStatus,previousStatus:previousStatus||null,
+          ...(rtoChanged?{message:`RTO update · ${savedDraft.rtoStatus} · ${savedDraft.rtoReason}`}:{}),
+          ...(nextStatus==='returned'?{rtoStatus:savedDraft.rtoStatus,rtoReason:savedDraft.rtoReason.trim()}:{}),
+          actorUid:saveUid,actorName,createdAt:serverTimestamp(),invoiceNo:selectedSale.invoiceNo,
+          courier:savedDraft.courier.trim(),trackingNumber:article
         });
-        if (nextStatus === 'delivered' && saleSnapshot?.exists() && !saleSnapshot.data().crmFollowUp) {
-          const sale = saleSnapshot.data();
-          if (String(sale.channel ?? '') === 'online' && String(sale.status ?? '') === 'completed') {
-            const assignment = assignmentSnapshot?.exists() ? assignmentSnapshot.data() : {};
-            const useDefault = assignment.enabled === true && typeof assignment.defaultAssigneeUid === 'string' && assignment.defaultAssigneeUid.trim();
-            transaction.update(doc(db!,'sales',selected!.id), {
-              crmFollowUp: {
-                sourceChannel:'online', dueAt:Timestamp.fromMillis(Date.now() + 48 * 60 * 60 * 1000),
-                deliveredAt:serverTimestamp(), deliveredBy:currentUid, status:'pending',
-                assignedToUid:useDefault ? String(assignment.defaultAssigneeUid) : currentUid,
-                assignedToName:useDefault ? String(assignment.defaultAssigneeName ?? 'Telecaller') : (auth?.currentUser?.displayName || 'Dispatch Team'),
-                productSummary:Array.isArray(sale.items) ? sale.items.map((item:any)=>String(item.productName ?? '')).filter(Boolean).join(', ').slice(0,500) : '',
-                saleTotal:Number(sale.total ?? 0), createdAt:serverTimestamp(), createdBy:currentUid, callHistory:[]
-              },
-              updatedAt:serverTimestamp(), updatedBy:currentUid
-            });
-          }
-        }
-        if (walletRef && walletSnapshot && !walletSnapshot.exists() && historyRef) {
-          transaction.set(walletRef, {
-            staffUid:currentUid,
-            staffName:auth?.currentUser?.displayName || auth?.currentUser?.email || 'Dispatch team',
-            type:'credit', amount:35, source:'dispatch', sourceId:selected!.id,
-            invoiceNo:selected!.invoiceNo, historyEventId:historyRef.id,
-            description:`Dispatch incentive · ${selected!.invoiceNo}`,
-            createdBy:currentUid, createdAt:serverTimestamp()
+        if(nextStatus==='delivered'&&!sale.crmFollowUp){
+          const assignment=assignmentSnapshot?.exists()?assignmentSnapshot.data():{};
+          const useDefault=assignment.enabled===true&&typeof assignment.defaultAssigneeUid==='string'&&assignment.defaultAssigneeUid.trim();
+          transaction.update(saleRef,{
+            crmFollowUp:{
+              sourceChannel:'online',dueAt:Timestamp.fromMillis(Date.now()+48*60*60*1000),
+              deliveredAt:serverTimestamp(),deliveredBy:saveUid,status:'pending',
+              assignedToUid:useDefault?String(assignment.defaultAssigneeUid):saveUid,
+              assignedToName:useDefault?String(assignment.defaultAssigneeName??'Telecaller'):(auth?.currentUser?.displayName||'Dispatch Team'),
+              productSummary:Array.isArray(sale.items)?sale.items.map((item:any)=>String(item.productName??'')).filter(Boolean).join(', ').slice(0,500):'',
+              saleTotal:Number(sale.total??0),createdAt:serverTimestamp(),createdBy:saveUid,callHistory:[]
+            },updatedAt:serverTimestamp(),updatedBy:saveUid
           });
         }
+        const walletCredited=Boolean(walletRef&&walletSnapshot&&!walletSnapshot.exists()&&statusChanged);
+        if(walletCredited&&walletRef)transaction.set(walletRef,{
+          staffUid:saveUid,staffName:actorName,type:'credit',amount:35,source:'dispatch',sourceId:reopenSaleId,
+          invoiceNo:selectedSale.invoiceNo,historyEventId:historyRef.id,description:`Dispatch incentive · ${selectedSale.invoiceNo}`,
+          createdBy:saveUid,createdAt:serverTimestamp()
+        });
+        return {walletCredited,replayed:false};
       });
-      notice = walletRef && nextStatus === 'dispatched' && previousStatus !== 'dispatched'
-        ? `Dispatch details saved. ₹35 incentive credited to your staff wallet for ${selected.invoiceNo}.`
-        : `Dispatch details saved for ${selected.invoiceNo}.`;
+      notice=result.walletCredited?`Dispatch details saved. ₹35 incentive credited to your staff wallet for ${selectedSale.invoiceNo}.`:`Dispatch details saved for ${selectedSale.invoiceNo}.`;
       const completedNotice=notice;
       saving=false;closeOrder();await load();
       if(reopenArticle&&auth?.currentUser?.uid===saveUid&&records[reopenSaleId]?.trackingNumber===reopenArticle){const sale=sales.find(row=>row.id===reopenSaleId);if(sale){openOrder(sale);confirmedTracking=reopenArticle;}}
@@ -624,7 +629,7 @@
         <label class="wide">Full address *<textarea rows="2" bind:value={draft.addressLine}></textarea></label>
         <label>City *<input bind:value={draft.city}/></label><label>State *<input bind:value={draft.state}/></label>
         <label>PIN code *<input maxlength="6" inputmode="numeric" value={draft.pincode} oninput={handleDispatchPinInput}/></label>
-        <label>Area / locality (optional)<input bind:value={draft.postOffice} placeholder="Neighbourhood or delivery locality"/></label>
+        <label>Area / locality (optional)<input value={draft.postOffice} oninput={handleDispatchLocalityInput} placeholder="Neighbourhood or delivery locality"/></label>
         <label>Dispatch status<select bind:value={draft.status}>{#each statuses as s}<option value={s.value}>{s.label}</option>{/each}</select></label>
         <label>Courier / service<input bind:value={draft.courier} placeholder="Enter courier / service name"/></label>
         <label class="wide">Tracking / Consignment number<input value={draft.trackingNumber} oninput={onTrackingInput} placeholder="Scan or enter courier tracking number" disabled={saving}/><span class="field-help">Scan the physical India Post sticker, or enter its 13-character number manually. Confirm, then save dispatch details.</span></label>

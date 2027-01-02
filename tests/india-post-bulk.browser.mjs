@@ -15,9 +15,9 @@ export const doc=(_db,...p)=>p.join('/');export const collection=doc;export cons
 const snap=v=>({id:v?.id,data:()=>v??{},exists:()=>!!v});
 export const getDoc=async ref=>ref.startsWith('users/')?snap({role:'owner',status:'active'}):snap((datasets[ref.split('/')[0]]??[]).find(d=>d.id===ref.split('/')[1]));
 export const getDocFromServer=async ref=>{window.__serverReads.push(ref);return getDoc(ref);};
-export const getDocs=async q=>{const name=typeof q==='string'?q:q.ref;let list=datasets[name]??[];for(const f of q.filters??[])if(f.field)list=list.filter(r=>r[f.field]===f.value);return {docs:list.map(snap)};};
+export const getDocs=async q=>{const name=typeof q==='string'?q:q.ref;let list=datasets[name]??[];for(const f of q.filters??[])if(f.field)list=list.filter(r=>r[f.field]===f.value);return {docs:list.map(snap),metadata:{fromCache:false,hasPendingWrites:false}};};
 export const getDocsFromServer=async q=>{window.__serverReads.push(q);return getDocs(q);};
-export const runTransaction=async(_db,fn)=>{const writes=[];await fn({get:getDoc,set:(ref,payload)=>{writes.push({ref,payload});const [name,id]=ref.split('/');if(name!=='dispatchOrders'||ref.split('/').length!==2)throw Error('Unexpected synthetic status/incentive write');const i=dispatch.findIndex(r=>r.id===id);dispatch[i]={...dispatch[i],...payload,id};},update:()=>{throw Error('Unexpected update');}});window.__writes.push(...writes);};
+export const runTransaction=async(_db,fn)=>{const writes=[];const result=await fn({get:getDoc,set:(ref,payload)=>{writes.push({ref,payload});const [name,id]=ref.split('/');if(name!=='dispatchOrders'||ref.split('/').length!==2)throw Error('Unexpected synthetic status/incentive write');const i=dispatch.findIndex(r=>r.id===id);dispatch[i]={...dispatch[i],...payload,id};},update:()=>{throw Error('Unexpected update');}});window.__writes.push(...writes);return result;};
 export const httpsCallable=()=>async()=>{throw Error('Unexpected callable');};
 `;
 const vite=await createServer({configFile:false,optimizeDeps:{exclude:['firebase/firestore','firebase/functions','@zxing/browser']},server:{host:'127.0.0.1',port,strictPort:true},plugins:[{
