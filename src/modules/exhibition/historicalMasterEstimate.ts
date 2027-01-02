@@ -11,6 +11,24 @@ const amount=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)&&v
 const same=(a:number,b:number)=>Math.abs(a-b)<=1e-7;
 const validId=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=150&&!v.includes('/')&&v!=='.'&&v!=='..'&&!/^__.*__$/.test(v);
 const safeSku=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=150&&v.trim()===v;
+// Verified legacy display aliases only, scoped to completed pre-Karavali reports.
+// The original immutable document IDs match the current Master rows exactly.
+// Never use these aliases for a new sale, a different product ID or a changed pack.
+const HISTORICAL_MASTER_ALIASES=[
+ {id:'GuaXILDu4T1NOFgwLQE9',oldSku:'Dry BerrY Powder',oldNames:['Dry Berry Powder 100gms'],sku:'powder',name:'Sea Buckthorn Dry Berry Powder 100gm',pieces:0},
+ {id:'YazyWiFCli382aU073YG',oldSku:'Gummies',oldNames:['Gummies 60','SEA BUCKTHORN GUMMIES WITH NATURAL SUGAR (FOS)'],sku:'Gummies 60',name:'SEA BUCKTHORN GUMMIES WITH NATURAL SUGAR (FOS) 60 GUMMIES',pieces:60},
+ {id:'io9TuFLjlrmxG0EDVSth',oldSku:'Omega',oldNames:['Omega Foot Cream'],sku:'foot cream',name:'Sea Buckthorn Foot cream 50gm',pieces:0},
+ {id:'71CLRWpat2xFfudoNVzM',oldSku:'Strect SCare',oldNames:['Stretch & Scar Cream'],sku:'stretch scar',name:'STRETCH & SCAR CREAM 50GM',pieces:0},
+] as const;
+function verifiedHistoricalAlias(l:any,m:Raw,bySku:Map<string,Raw[]>):boolean {
+ const a=HISTORICAL_MASTER_ALIASES.find(a=>a.id===l?.productId);
+ if(!a||m.id!==a.id||l.sku!==a.oldSku||!a.oldNames.some(n=>n===l.productName)||m.data.sku!==a.sku||m.data.name!==a.name||m.data.unit!=='pcs'||(m.data.piecesPerPack??0)!==a.pieces)return false;
+ if((bySku.get(a.oldSku)??[]).some(p=>p.id!==a.id)||(bySku.get(a.sku)??[]).some(p=>p.id!==a.id))return false;
+ if(l.saleUnit==='piece')return a.pieces===60&&l.unit==='piece'&&l.piecesPerPack===60;
+ if(l.saleUnit!=='pack'||l.unit!=='pcs'||l.piecesPerPack!=null&&l.piecesPerPack!==0&&l.piecesPerPack!==a.pieces)return false;
+ // Explicit recorded pack sale; lineEstimate independently validates quantities.
+ return a.pieces===0||l.productName==='SEA BUCKTHORN GUMMIES WITH NATURAL SUGAR (FOS)';
+}
 const uniq=(rows:Raw[])=>new Set(rows.map(r=>r.id)).size===rows.length;
 const safe=(a:number,b:number)=>{const n=a+b;return Number.isSafeInteger(n)?n:null;};
 export function masterEstimateCohort(event:EventPeriod,asOf:string,sales:Raw[],actual:ExhibitionPnl){
@@ -59,10 +77,10 @@ function lineEstimate(line:any,master:Record<string,any>,free:boolean):MasterLin
 }
 export type MasterProductEstimate={id:string;sku:string;name:string;packs:number;pieces:number;stockEquivalent:number;freeLines:number;sellingPaise:number;costPaise:number;spreadPaise:number;retailPaise:number|null;piecePricePaise:number|null;purchaseCostPaise:number|null};
 export type MasterIdentityReview={key:string;productId:string;sku:string;name:string;unit:string;saleUnit:string;piecesPerPack:number|null;bills:number;quantity:number|null;candidate:{kind:string;id:string;sku:string;name:string;unit:string;piecesPerPack:number|null}|null;candidateAmbiguous:boolean};
-export type HistoricalMasterEstimate={identityReviews:MasterIdentityReview[];productRows:MasterProductEstimate[];eligibleBills:number;coveredBills:number;heldBills:number;freeLines:number;coveredMasterSellingPaise:number|null;coveredMasterCostPaise:number|null;coveredSpreadPaise:number|null;recordedExpensesPaise:number|null;inDateEstimatePaise:number|null;heldReasons:Record<string,number>;complete:boolean;unavailableReason?:string};
+export type HistoricalMasterEstimate={identityReviews:MasterIdentityReview[];verifiedAliasLines:number;productRows:MasterProductEstimate[];eligibleBills:number;coveredBills:number;heldBills:number;freeLines:number;coveredMasterSellingPaise:number|null;coveredMasterCostPaise:number|null;coveredSpreadPaise:number|null;recordedExpensesPaise:number|null;inDateEstimatePaise:number|null;heldReasons:Record<string,number>;complete:boolean;unavailableReason?:string};
 export function estimateHistoricalMaster(event:EventPeriod,asOf:string,sales:Raw[],actual:ExhibitionPnl,products:Raw[],credits:Raw[],returns:Raw[],progress:Raw[]):HistoricalMasterEstimate{
  const cohort=masterEstimateCohort(event,asOf,sales,actual);
- const result:HistoricalMasterEstimate={identityReviews:[],productRows:[],eligibleBills:cohort.length,coveredBills:0,heldBills:0,freeLines:0,coveredMasterSellingPaise:0,coveredMasterCostPaise:0,coveredSpreadPaise:0,recordedExpensesPaise:actual.expenses,inDateEstimatePaise:null,heldReasons:{},complete:false};
+ const result:HistoricalMasterEstimate={identityReviews:[],verifiedAliasLines:0,productRows:[],eligibleBills:cohort.length,coveredBills:0,heldBills:0,freeLines:0,coveredMasterSellingPaise:0,coveredMasterCostPaise:0,coveredSpreadPaise:0,recordedExpensesPaise:actual.expenses,inDateEstimatePaise:null,heldReasons:{},complete:false};
  if(!historicalMasterEligible(event,asOf)||actual.cogs!==null||!actual.valid||!cohort.length||![products,credits,returns,progress].every(uniq)||actual.bills!==cohort.length){
   return {...result,heldBills:cohort.length,coveredMasterSellingPaise:null,coveredMasterCostPaise:null,coveredSpreadPaise:null,unavailableReason:'No complete eligible older in-date invoice cohort / return evidence.'};
  }
@@ -75,7 +93,7 @@ export function estimateHistoricalMaster(event:EventPeriod,asOf:string,sales:Raw
  const reviews=new Map<string,MasterIdentityReview>(),normalize=(v:unknown)=>text(v).normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
  const findMaster=(l:any)=>{const sku=text(l?.sku),id=l?.productId,explicitId=id!==undefined&&id!==null&&id!=='';
   const m=explicitId?(validId(id)?byId.get(id):undefined):safeSku(sku)&&bySku.get(sku)?.length===1?bySku.get(sku)![0]:undefined;
-  return m&&(!sku||m.data.sku===sku)?m:undefined;};
+  return m&&(!sku||m.data.sku===sku||explicitId&&verifiedHistoricalAlias(l,m,bySku))?m:undefined;};
  const reviewIdentity=(l:any,seen:Set<string>)=>{
   const productId=validId(l?.productId)?l.productId:'',sku=text(l?.sku),name=text(l?.productName),unit=text(l?.unit),saleUnit=text(l?.saleUnit),piecesPerPack=Number.isSafeInteger(l?.piecesPerPack)&&l.piecesPerPack>0?l.piecesPerPack:null;
   const key=JSON.stringify([productId,sku,name,unit,saleUnit,piecesPerPack]);let item=reviews.get(key);
@@ -94,7 +112,7 @@ export function estimateHistoricalMaster(event:EventPeriod,asOf:string,sales:Raw
   if(returnIds.has(row.id)||s.lastCreditNoteId||s.lastSalesReturnId||s.creditNoteAmount!==undefined&&s.creditNoteAmount!==0){hold('Return or credit: retained units need reconciliation');continue;}
   if(s.adjustedStock||s.saleDateCorrectionId||!Array.isArray(s.items)||!s.items.length||paise(s.total)===null){hold('Corrected or missing invoice line evidence');continue;}
   const seenReview=new Set<string>();for(const l of s.items)if(!findMaster(l))reviewIdentity(l,seenReview);
-  let price=0,cost=0,freeLines=0,lineGross=0,reason='';const billProducts:MasterProductEstimate[]=[];
+  let price=0,cost=0,freeLines=0,aliasLines=0,lineGross=0,reason='';const billProducts:MasterProductEstimate[]=[];
   for(const l of s.items){
    const masterRow=findMaster(l),matched=masterRow?.data;
    if(!masterRow||!matched){reason='Missing or conflicting Product Master identity';break;}
@@ -104,13 +122,13 @@ export function estimateHistoricalMaster(event:EventPeriod,asOf:string,sales:Raw
    if(!a){reason='Missing master selling price, cost or exact pack/piece quantity';break;}
    const p=safe(price,a.price),c=safe(cost,a.cost),g=safe(lineGross,gross);
    if(p===null||c===null||g===null){reason='Amount exceeds safe precision';break;}
-   price=p;cost=c;lineGross=g;if(free)freeLines++;
+   price=p;cost=c;lineGross=g;if(free)freeLines++;if(l.sku&&matched.sku!==l.sku)aliasLines++;
    billProducts.push({id:masterRow.id,sku:text(matched.sku),name:text(matched.name)||text(l.productName)||text(matched.sku)||'Product',packs:a.pieces?0:a.stockQty,pieces:a.pieces,stockEquivalent:a.stockQty,freeLines:free?1:0,sellingPaise:a.price,costPaise:a.cost,spreadPaise:a.price-a.cost,retailPaise:paise(matched.retailPrice),piecePricePaise:paise(matched.piecePrice),purchaseCostPaise:paise(matched.purchaseCost)});
   }
   if(reason||lineGross!==paise(s.total)){hold(reason||'Incomplete invoice line total');continue;}
   const p=safe(result.coveredMasterSellingPaise!,price),c=safe(result.coveredMasterCostPaise!,cost);
   if(p===null||c===null){hold('Amount exceeds safe precision');continue;}
-  result.coveredMasterSellingPaise=p;result.coveredMasterCostPaise=c;result.coveredBills++;result.freeLines+=freeLines;
+  result.coveredMasterSellingPaise=p;result.coveredMasterCostPaise=c;result.coveredBills++;result.freeLines+=freeLines;result.verifiedAliasLines+=aliasLines;
   for(const line of billProducts){const old=productRows.get(line.id);if(!old)productRows.set(line.id,line);else{old.packs+=line.packs;old.pieces+=line.pieces;old.stockEquivalent+=line.stockEquivalent;old.freeLines+=line.freeLines;old.sellingPaise+=line.sellingPaise;old.costPaise+=line.costPaise;old.spreadPaise=old.sellingPaise-old.costPaise;}}
 
  }

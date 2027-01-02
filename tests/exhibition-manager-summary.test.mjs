@@ -126,3 +126,23 @@ test('identity diagnostics group every unmatched historical product and never us
  const duplicate=estimateHistoricalMaster(event,'2027-01-02',[s],a,[p,raw('q',{...p.data})],[],[],[]);
  assert.equal(duplicate.identityReviews.find(r=>r.productId==='missing').candidate,null);assert.equal(duplicate.identityReviews.find(r=>r.productId==='missing').candidateAmbiguous,true);
 });
+
+test('verified old aliases match same exact product ID and unit/pack evidence only, immutable and older-only',()=>{
+ const gummyId='YazyWiFCli382aU073YG',powderId='GuaXILDu4T1NOFgwLQE9';
+ const gummy=raw(gummyId,{sku:'Gummies 60',name:'SEA BUCKTHORN GUMMIES WITH NATURAL SUGAR (FOS) 60 GUMMIES',unit:'pcs',piecesPerPack:60,retailPrice:1199,purchaseCost:634,piecePrice:25});
+ const powder=raw(powderId,{sku:'powder',name:'Sea Buckthorn Dry Berry Powder 100gm',unit:'pcs',retailPrice:399,purchaseCost:221});
+ const items=[{productId:gummyId,sku:'Gummies',productName:'Gummies 60',quantity:3,stockQuantity:.05,saleUnit:'piece',piecesPerPack:60,unit:'piece',lineTotal:30},
+ {productId:gummyId,sku:'Gummies',productName:'SEA BUCKTHORN GUMMIES WITH NATURAL SUGAR (FOS)',quantity:1,stockQuantity:1,saleUnit:'pack',unit:'pcs',lineTotal:50},
+ {productId:powderId,sku:'Dry BerrY Powder',productName:'Dry Berry Powder 100gms',quantity:1,stockQuantity:1,saleUnit:'pack',unit:'pcs',lineTotal:25}];
+ const s=raw('1',{...masterSale.data,items}),a=masterActual(s);
+ let m=estimateHistoricalMaster(event,'2027-01-02',[s],a,[gummy,powder],[],[],[]);
+ assert.equal(m.coveredBills,1);assert.equal(m.verifiedAliasLines,3);assert.equal(m.identityReviews.length,0);assert.equal(m.inDateEstimatePaise,77430);
+ for(const bad of [{piecesPerPack:30},{unit:'pcs'},{sku:'gummies'},{productName:'Other gummies'},{productId:'new-id'},{stockQuantity:.1}]){
+  const s2=raw('1',{...s.data,items:[{...items[0],...bad},...items.slice(1)]});m=estimateHistoricalMaster(event,'2027-01-02',[s2],masterActual(s2),[gummy,powder],[],[],[]);assert.equal(m.inDateEstimatePaise,null,JSON.stringify(bad));
+ }
+ for(const products of [[raw(gummyId,{...gummy.data,piecesPerPack:30}),powder],[gummy,powder,raw('other',{...gummy.data,sku:'Gummies'})],[gummy,powder,raw('other',{...gummy.data})]]){
+  m=estimateHistoricalMaster(event,'2027-01-02',[s],a,products,[],[],[]);assert.equal(m.inDateEstimatePaise,null);
+ }
+ const later={...event,startDate:'2026-12-19',endDate:'2026-12-20'};
+ m=estimateHistoricalMaster(later,'2027-01-02',[s],a,[gummy,powder],[],[],[]);assert.equal(m.inDateEstimatePaise,null);assert.equal(m.verifiedAliasLines,0);assert.equal(m.coveredBills,0);
+});
