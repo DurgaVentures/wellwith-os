@@ -1023,6 +1023,24 @@ service cloud.firestore {
           && next.createdBy == request.auth.uid;
       }
       allow read: if hasAnyRole(['super_admin', 'owner', 'manager', 'cashier', 'accounts', 'dispatch', 'inventory_manager']) || canReadAttributedCrmSale() || canReadPostSaleTaskSale() || (hasAnyRole(['marketing']) && resource.data.get('channel', '') == 'online' && resource.data.get('sourceLeadCampaignId', '') is string && exists(/databases/$(database)/documents/marketingCampaigns/$(resource.data.sourceLeadCampaignId)));
+      // POS recovery reads the deterministic invoice before it can be created.
+      // Telecallers may get only an exact server-prepared own receipt's missing
+      // invoice, or the matching committed invoice. This grants no list access.
+      function canReadOwnExhibitionAttemptSale() {
+        let attempt = get(/databases/$(database)/documents/exhibitionPosAttempts/$(saleId)).data;
+        return saleId.matches('^expo_[a-f0-9]{64}$') && isTelecaller()
+          && attempt.uid == request.auth.uid && attempt.eventId is string && attempt.eventId.size() > 0
+          && attempt.drawerId is string && attempt.drawerId.size() > 0
+          && attempt.fingerprint is string && attempt.fingerprint.matches('^[a-f0-9]{64}$')
+          && ((attempt.status == 'prepared' && resource == null)
+            || (attempt.status == 'committed' && attempt.saleId == saleId && resource != null
+              && resource.data.channel == 'exhibition' && resource.data.get('exhibitionScopeVersion',0) == 1
+              && resource.data.createdBy == request.auth.uid
+              && resource.data.exhibitionId == attempt.eventId && resource.data.cashierShiftId == attempt.drawerId
+              && resource.data.exhibitionAttemptId == saleId && resource.data.exhibitionAttemptFingerprint == attempt.fingerprint
+              && resource.data.invoiceNo == attempt.invoiceNo));
+      }
+      allow get: if canReadOwnExhibitionAttemptSale();
       // Optional server-prepared CRM materialization is only for an active
       // telecaller's exact committed sale. This adds a restriction, not a grant.
       function validTelecallerPosCrmMaterialization() {
