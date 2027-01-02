@@ -1087,8 +1087,9 @@ service cloud.firestore {
             && sale.get('exhibitionName','') == event.get('eventName','') && sale.get('exhibitionVenue','') == event.get('venue','') && sale.get('exhibitionCity','') == event.get('city','')
             && sale.get('exhibitionState','') == event.get('state','')
             && (isManagementTeam() || (event.get('staffUids',[]) is list && request.auth.uid in event.staffUids))
-            && control.get('status','') == 'open' && control.get('activeShiftId','') == sid
-            && shift.get('status','') == 'open' && shift.get('eventId','') == eid && shift.get('cashierUid','') == request.auth.uid
+            && control.get('eventId','') == eid && control.get('status','') == 'open' && control.get('activeShiftId','') == sid
+            && shift.get('status','') == 'open' && shift.get('eventId','') == eid
+            && shift.get('cashierUid','') is string && shift.get('cashierUid','').size() > 0
             && sale.get('exhibitionAttemptId','') == saleId && attempt.get('status','') == 'prepared' && attempt.get('uid','') == request.auth.uid
             && attempt.get('eventId','') == eid && attempt.get('drawerId','') == sid && sale.get('exhibitionAttemptFingerprint','') == attempt.get('fingerprint','')
             && sale.get('paymentMode','') == attempt.intent.paymentMode && sale.get('saleDate','') == attempt.intent.requestedSaleDate

@@ -2462,7 +2462,7 @@ authorized = true;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedSaleDate) || selectedSaleDate < earliestBackdate || selectedSaleDate > (channel === 'exhibition' ? exhibitionOverstockEndDate : today)) { error = `Sale date must be between ${earliestBackdate} and ${today}.`; return; }
     if (channel === 'exhibition') {
       if(!offlineSyncQueueId&&(connectivityState!=='online'||!navigator.onLine)){error='Exhibition billing requires an online connection. Reconnect before confirming.';return;}
-      if(scopeExhibition()&&(!eventDrawerReady||!eventDrawerId)){error='Open your exhibition cash drawer before completing a bill.';return;}
+      if(scopeExhibition()&&(!eventDrawerReady||!eventDrawerId)){error='An exhibition cash drawer must be open before completing a bill.';return;}
       if (exhibitionSelectionError) { error = exhibitionSelectionError; return; }
       if (!activeExhibition) { error = 'No active exhibition is configured. Ask management to create and activate an event in Exhibition Desk.'; return; }
       // Anonymous walk-in exhibition sales are valid; CRM follow-up is only for identified customers.
@@ -2601,8 +2601,10 @@ authorized = true;
           if(!ev||!isExhibitionLive({...ev,id:eid},indiaToday)||selectedSaleDate<ev.startDate||selectedSaleDate>ev.endDate||ev.eventName!==activeExhibition.name||ev.venue!==activeExhibition.venue||ev.city!==activeExhibition.city||ev.state!==activeExhibition.state)throw Error('Exhibition changed or closed. Review this original bill before retrying.');
           if(ev.stockScopeVersion===1){
             if(!scopeExhibition()||!resolveExhibitionForStaff([{...ev,id:eid}],billingUid,currentRole,indiaToday,eid).eligibleIds.includes(eid))throw Error('You are not assigned to this exhibition. Keep the original bill for review.');
-            const ctrl=(await tx.get(doc(db!,'exhibitionCashierControls',eid))).data(),shift=(await tx.get(doc(db!,'cashierShifts',eventDrawerId))).data();
-            if(!eventDrawerId||ctrl?.activeShiftId!==eventDrawerId||ctrl?.status!=='open'||shift?.status!=='open'||shift?.eventId!==eid||shift?.cashierUid!==billingUid)throw Error('Your exhibition drawer changed. Refresh before billing.');
+            // The shared counter control is transactionally pinned. The prepared intent and sale rules
+            // verify the exact open shift server-side without exposing another cashier's shift record.
+            const ctrl=(await tx.get(doc(db!,'exhibitionCashierControls',eid))).data();
+            if(!eventDrawerId||ctrl?.eventId!==eid||ctrl?.activeShiftId!==eventDrawerId||ctrl?.status!=='open')throw Error('The exhibition drawer changed. Refresh before billing.');
           }
         }
         // Allocate the invoice number inside the same transaction as the sale.
