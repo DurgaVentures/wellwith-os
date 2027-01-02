@@ -36,6 +36,30 @@
   let godownDiagnostic=$state<ReturnType<typeof reconcileGodownCosts>|null>(null);
   let monthlyGoods=$state.raw<MonthlyGoodsData>(emptyMonthlyGoods);
   let booksLoadGeneration=0;
+  // Drawer history is needed only on its three dedicated sections. Accounting
+  // core inputs stay unchanged and are refreshed after every financial action.
+  let shiftLoaded=$state(false),shiftLoading=$state(false),shiftError=$state('');
+  const cashSection=(section:Tab)=>['cashcontrol','shiftaudit','cashdaily'].includes(section);
+  function selectTab(next:Tab){
+    tab=next;
+    if(cashSection(next)&&!loading&&authorized&&!shiftLoaded&&!shiftLoading)void loadShiftHistory();
+  }
+  async function loadShiftHistory(generation=booksLoadGeneration,uid=auth?.currentUser?.uid){
+    if(!db||!uid||!authorized||!canManageCashShifts||generation!==booksLoadGeneration||shiftLoading)return;
+    shiftLoaded=false;shiftLoading=true;shiftError='';dailyClosingData=null;managerControl=null;managerUid='';cashierShifts=[];
+    const current=()=>generation===booksLoadGeneration&&auth?.currentUser?.uid===uid&&authorized&&canManageCashShifts;
+    try{
+      const shiftSnap=await getDocs(collection(db,'cashierShifts'));
+      if(!current())return;
+      if(shiftSnap.metadata.fromCache!==false||shiftSnap.metadata.hasPendingWrites!==false)throw Error('Current cashier shift records could not be confirmed. Connect online and retry.');
+      managerUid=uid;const ctl=shiftSnap.docs.find(d=>d.id==='active-control')?.data();
+      if(ctl)managerControl={status:String(ctl.status??''),activeShiftId:typeof ctl.activeShiftId==='string'?ctl.activeShiftId:null,lastClosedShiftId:typeof ctl.lastClosedShiftId==='string'?ctl.lastClosedShiftId:null};
+      cashierShifts=shiftSnap.docs.filter(d=>d.id!=='active-control').map(d=>({id:d.id,...d.data()} as CashierShift)).sort((a,b)=>{const ad=a.openedAt?.toDate?a.openedAt.toDate().getTime():0;const bd=b.openedAt?.toDate?b.openedAt.toDate().getTime():0;return bd-ad;});
+      dailyClosingData={viewerUid:uid,control:ctl??null,shifts:cashierShifts,expenses:shiftAuditExpenses,loadedAt:Date.now()};
+      shiftLoaded=true;
+    }catch(e){if(current())shiftError=e instanceof Error?e.message:'Unable to load cashier shifts.';}
+    finally{if(current())shiftLoading=false;}
+  }
   async function readDashboardSummary(uid:string,shiftId:string):Promise<unknown>{
     const snapshot=dailyClosingData, generation=booksLoadGeneration;
     const active=snapshot?currentDrawer(snapshot):null;
@@ -340,7 +364,7 @@
   }
   async function load(){
     const generation=++booksLoadGeneration;
-    dailyClosingData=null;godownDiagnostic=null;monthlyGoods=emptyMonthlyGoods;
+    dailyClosingData=null;godownDiagnostic=null;monthlyGoods=emptyMonthlyGoods;shiftLoaded=false;shiftLoading=false;shiftError='';cashierShifts=[];
     loading=true;error='';canManageCashShifts=false;managerControl=null;managerUid='';
     if(!db||!auth?.currentUser){authorized=false;loading=false;error='Sign in with an active WELLWITH OS account assigned to this module.';return;}
     try{
@@ -351,11 +375,8 @@
       authorized=true;
       canManageCashShifts=['super_admin','owner','manager','accounts'].includes(String(profile.data().role??''));
       const names=['sales','customerReceipts','customerCreditNotes','purchaseInvoices','supplierPayments','supplierDebitNotes','expenses','inventoryMovements','inventoryBatches','journalEntries'];
-      const [snaps,shiftSnap]=await Promise.all([Promise.all(names.map(name=>getDocs(collection(db!,name)))),getDocs(collection(db!,'cashierShifts'))]);
+      const snaps=await Promise.all(names.map(name=>getDocs(collection(db!,name))));
       if(auth?.currentUser?.uid!==loadUid||generation!==booksLoadGeneration)return;
-      managerUid=loadUid;const ctl=shiftSnap.docs.find(d=>d.id==='active-control')?.data();
-      if(ctl)managerControl={status:String(ctl.status??''),activeShiftId:typeof ctl.activeShiftId==='string'?ctl.activeShiftId:null,lastClosedShiftId:typeof ctl.lastClosedShiftId==='string'?ctl.lastClosedShiftId:null};
-      cashierShifts=shiftSnap.docs.filter(d=>d.id!=='active-control').map(d=>({id:d.id,...d.data()} as CashierShift)).sort((a,b)=>{const ad=a.openedAt?.toDate?a.openedAt.toDate().getTime():0;const bd=b.openedAt?.toDate?b.openedAt.toDate().getTime():0;return bd-ad;});
       const raw=(idx:number):Raw[]=>snaps[idx].docs.map(d=>({id:d.id,data:d.data()}));
       voidedCounterExpenseAudit=raw(6).filter(r=>!!counterExpenseDuplicateVoid(r.data));
       shiftAuditExpenses=raw(6).filter(r=>!counterExpenseDuplicateVoid(r.data)&&(r.data.recordedFrom==='cashier_shift'||Boolean(r.data.cashierShiftId)));
@@ -367,7 +388,7 @@
       paymentIssues=paymentAudit.issues; paymentAuditTotals=paymentAudit.totals;
       manualEntries=raw(9).map(r=>{const v=r.data;const lines=Array.isArray(v.lines)?v.lines as JournalLine[]:[];return{id:r.id,entryNo:String(v.entryNo??r.id),date:String(v.entryDate??''),reference:String(v.reference??''),description:String(v.description??''),source:'Manual journal',lines,debitTotal:num(v.totalDebit),creditTotal:num(v.totalCredit),createdAt:v.createdAt,manual:true};}).filter(e=>e.lines.length>0);
       if(canManageCashShifts&&generation===booksLoadGeneration&&auth?.currentUser?.uid===loadUid){
-        dailyClosingData={viewerUid:loadUid,control:ctl??null,shifts:cashierShifts,expenses:shiftAuditExpenses,loadedAt:Date.now()};
+        if(cashSection(tab))await loadShiftHistory(generation,loadUid);
         try{
           const warehouse=(await getDoc(doc(db!,'businessSettings','warehouseLocations'))).data();
           if(generation!==booksLoadGeneration||auth?.currentUser?.uid!==loadUid||!canManageCashShifts)return;
@@ -391,7 +412,7 @@
 <div class="source-note"><b>Live subledger compilation</b><span>Operational transactions are mapped into balanced journal lines for reporting. Manual journals are stored in Firestore. No operational invoices or source transactions are modified.</span></div>
 <div class="metric-grid metrics"><div class="metric-card"><span>Revenue after returns</span><strong>{money(netRevenue)}</strong><small>GST excluded</small></div><div class="metric-card"><span>Operating expenses + COGS</span><strong>{money(cogs+operatingExpenses)}</strong><small>Based on loaded transaction records</small></div><div class="metric-card"><span>Net profit / (loss)</span><strong class:negative={netProfit<0}>{money(netProfit)}</strong><small>Current filtered period</small></div><div class="metric-card"><span>Trial balance</span><strong>{money(tbDebit)}</strong><small>Debit total · Credit {money(tbCredit)}</small></div></div>
 <div class="filters panel"><label>From<input type="date" bind:value={fromDate}/></label><label>To<input type="date" bind:value={toDate}/></label><input class="search" bind:value={search} placeholder="Search journal, invoice, reference or narration…"/><button class="text-button" onclick={clearFilters}>Clear filters</button><span class="record-count">{filteredEntries.length} entries</span></div>
-<div class="tabs">{#each [['overview','Overview'],['monthlyclose','Monthly Close'],['reconcile','Reconciliation'],...(canManageCashShifts?[['godown','Batch-cost review']]:[]),['payments','Payments'],['daybook','Day Book'],['outstanding','Outstanding'],['journal','Journal'],['cashbank','Cash & Bank'],['cashcontrol','Cash Control'],['shiftaudit','Shift Audit'],['cashdaily','Daily Cash Report'],['trial','Trial Balance'],['pl','Profit & Loss'],['balance','Balance Sheet'],['ledger','General Ledger'],['accounts','Chart of Accounts']] as item}<button class:active={tab===item[0]} onclick={()=>tab=item[0] as Tab}>{item[1]}</button>{/each}</div>
+<div class="tabs">{#each [['overview','Overview'],['monthlyclose','Monthly Close'],['reconcile','Reconciliation'],...(canManageCashShifts?[['godown','Batch-cost review']]:[]),['payments','Payments'],['daybook','Day Book'],['outstanding','Outstanding'],['journal','Journal'],['cashbank','Cash & Bank'],['cashcontrol','Cash Control'],['shiftaudit','Shift Audit'],['cashdaily','Daily Cash Report'],['trial','Trial Balance'],['pl','Profit & Loss'],['balance','Balance Sheet'],['ledger','General Ledger'],['accounts','Chart of Accounts']] as item}<button class:active={tab===item[0]} onclick={()=>selectTab(item[0] as Tab)}>{item[1]}</button>{/each}</div>
 {#if tab==='overview'}
   <div class="metric-grid party-metrics">
     <button class="metric-card clickable-metric" onclick={()=>tab='outstanding'}><span>You'll Get · Customer receivables</span><strong>{money(customerReceivables)}</strong><small>Open customer invoice balances · as of selected date</small></button>
@@ -446,6 +467,8 @@
   <section class="panel"><div class="panel-title"><div><h2>General Journal</h2><p>System-generated from operating records plus manually posted vouchers.</p></div><button class="secondary" onclick={exportJournal}>Export CSV</button></div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Entry / Reference</th><th>Narration</th><th>Source</th><th class="num">Debits</th><th class="num">Credits</th></tr></thead><tbody>{#each filteredEntries as e (e.id)}<tr class="journal-header"><td>{fmtDate(e.date)}</td><td><b>{e.entryNo}</b><small>{e.reference}</small></td><td>{e.description}</td><td>{e.source}</td><td class="num">{money(e.debitTotal)}</td><td class="num">{money(e.creditTotal)}</td></tr>{#each e.lines as l,i}<tr class="journal-line"><td></td><td colspan="2">{l.accountCode} · {l.accountName}{#if l.memo}<small>{l.memo}</small>{/if}</td><td></td><td class="num">{l.debit?money(l.debit):'—'}</td><td class="num">{l.credit?money(l.credit):'—'}</td></tr>{/each}{:else}<tr><td colspan="6" class="empty-cell">No journal entries for this filter.</td></tr>{/each}</tbody><tfoot><tr><td colspan="4">Total</td><td class="num">{money(totals.debit)}</td><td class="num">{money(totals.credit)}</td></tr></tfoot></table></div></section>
 {:else if tab==='cashbank'}
   <section class="panel"><div class="panel-title"><div><h2>Cash & Bank Book</h2><p>Cash in hand, UPI settlements, bank transfers and card clearing.</p></div><button class="secondary" onclick={exportCashBank}>Export CSV</button></div><div class="source-grid bank-summaries">{#each ['1000','1010','1020','1030'] as code}<div><span>{accountByCode.get(code)?.name}</span><b>{money(amountFor(accountTotals,code,'debit')-amountFor(accountTotals,code,'credit'))}</b></div>{/each}</div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Entry / Reference</th><th>Account</th><th>Narration</th><th class="num">Debit</th><th class="num">Credit</th><th class="num">Running balance</th></tr></thead><tbody>{#each cashBankRows as r}<tr><td>{fmtDate(r.entry.date)}</td><td><b>{r.entry.entryNo}</b><small>{r.entry.reference}</small></td><td>{r.line.accountName}</td><td>{r.entry.description}</td><td class="num">{r.line.debit?money(r.line.debit):'—'}</td><td class="num">{r.line.credit?money(r.line.credit):'—'}</td><td class="num">{money(r.balance)}</td></tr>{:else}<tr><td colspan="7" class="empty-cell">No cash or bank movements in this period.</td></tr>{/each}</tbody></table></div><p class="hint">Account balances are transaction-derived. Enter verified opening balances through a balanced manual journal before using the book for bank reconciliation.</p></section>
+{:else if cashSection(tab)&&canManageCashShifts&&!shiftLoaded}
+  <section class="panel" role="status">{#if shiftLoading}Loading cashier shift records…{:else}<p>{shiftError||'Cashier shift history is not available.'}</p><button class="secondary" onclick={()=>void loadShiftHistory()}>Retry cashier shift records</button>{/if}</section>
 {:else if tab==='cashcontrol'}
   <section class="panel">
     <div class="panel-title"><div><h2>Daily Cash Reconciliation Worksheet</h2><p>Compare the cash account movement for one business date with the physical drawer count.</p></div><button class="secondary" onclick={exportCashControl}>Export worksheet CSV</button></div>

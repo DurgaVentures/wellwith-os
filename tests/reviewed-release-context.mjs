@@ -29,7 +29,18 @@ function exactPreAccessRuntimeBytes(path,actual){
  return actual;
 }
 const BI_DATE_HOTFIX_SOURCE={"c214cd207dcb6b78a4f1e33632c71e78fac5f2c6":"2449007fa50b4da0fa1d6aa43f73352c0fe51c40"};
+function unwrapBooksReportsReadOptimization(current){
+ if(current.reviewKind!=='reviewed_books_reports_read_optimization_ui_noop')return current;
+ assert.equal(current.before,'b6c8424f862a8b9fac9ea53683148d04f64bd8a5');assert.deepEqual(current.reviewedExports,[]);
+ const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-inventory-slim-header-821.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+ assert.equal(sha,'47bf275ed6c3792bc75950802fe2cefb16a71397');assert.equal(current.blobs['scripts/functions-deploy-reviewed-inventory-slim-header-821.json'],sha);
+ const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_inventory_slim_header_ui_noop');assert.deepEqual(previous.reviewedExports,[]);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(!current.paths.includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ assert.deepEqual(current.paths.filter(p=>p.startsWith('functions/')||p.startsWith('firestore.')||p==='storage.rules').sort(),[]);
+ return previous;
+}
 function unwrapInventorySlimHeader(current){
+ current=unwrapBooksReportsReadOptimization(current);
  if(current.reviewKind!=='reviewed_inventory_slim_header_ui_noop')return current;
  assert.equal(current.before,'f18375683e788ca7b8a1ed1dcee6c47e465cc83a');assert.deepEqual(current.reviewedExports,[]);
  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-customer-workspace-cache-819.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');

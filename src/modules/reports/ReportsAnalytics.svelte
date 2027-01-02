@@ -1,6 +1,7 @@
 <script lang="ts">
   import {onMount,untrack} from 'svelte';
   import {verifiedStaffSession,type StaffSessionReader,type VerifiedStaffSession} from '../../services/firebase/verifiedStaffSession';
+  import {reportDirectoryCountCache} from '../../services/firebase/displayReadCache';
   import {counterExpenseDuplicateVoid} from '../../../functions/src/expenses/counterExpenseDuplicateVoid';
   import RecordPager from '../shared/RecordPager.svelte';
   import { canAccessModule } from '../../permissions/rbac';
@@ -50,7 +51,7 @@
 
   let {readStaffSession}:{readStaffSession?:StaffSessionReader}=$props();
   const crmRoles=['super_admin','owner','manager','marketing'];
-  let reportEpoch=0,crmEpoch=0,profitEpoch=0,reportAccess:VerifiedStaffSession|null=null;
+  let reportEpoch=0,crmEpoch=0,profitEpoch=0,customerEpoch=0,reportAccess:VerifiedStaffSession|null=null;
   let profitLoading=$state(false),profitLoaded=$state(false),profitError=$state(''),profitLoadedAt=$state('');
   let crmLoading=$state(false),crmLoaded=$state(false),crmError=$state(''),crmCapped=$state(false),crmLoadedAt=$state(''),coreLoadedAt=$state('');
   let loading = $state(true);
@@ -63,6 +64,31 @@
   let activeCrmReport = $state<CrmReport>('summary');
   let sales = $state<Sale[]>([]);
   let customerRecords = $state<CustomerRecord[]>([]);
+  let customerLoaded=$state(false),customerLoading=$state(false),customerError=$state(''),directoryCheckedAt=$state(''),directoryReused=$state(false);
+  function mapCustomers(rows:RawDoc[]):CustomerRecord[]{return rows.map(({id,data})=>({
+    id, name:s(data.name), mobile:s(data.mobile), mobileNormalized:s(data.mobileNormalized || data.mobile),
+    acquisitionChannel:s(data.acquisitionChannel || data.acquisitionSource), lastInvoiceNo:s(data.lastInvoiceNo), type:s(data.type || 'retail'),
+    status:s(data.status || 'active'), createdAt:dateFromUnknown(data.createdAt)
+  }));}
+  function resetCustomers(){customerEpoch++;customerRecords=[];customerLoaded=false;customerLoading=false;customerError='';directoryCheckedAt='';directoryReused=false;}
+  async function loadCustomers(){
+    const access=reportAccess,epoch=reportEpoch;
+    if(!db||!authorized||loading||activeTab!=='customers'||customerLoaded||customerLoading)return;
+    if(!access||!sessionMatches(access)){customerError='Verified online customer report access is unavailable. Reconnect and refresh.';return;}
+    const generation=++customerEpoch;
+    const current=()=>reportEpoch===epoch&&customerEpoch===generation&&authorized&&activeTab==='customers'&&sessionMatches(access);
+    customerLoading=true;customerError='';
+    try{
+      const snap=await getDocsFromServer(query(collection(db,'customers'),limit(5000)));
+      if(!current())return;
+      if(snap.metadata.fromCache!==false||snap.metadata.hasPendingWrites!==false)throw Error('Current server customer records could not be confirmed.');
+      customerRecords=mapCustomers(snap.docs.map(d=>({id:d.id,data:d.data() as Record<string,unknown>})));
+      const count=customerRecords.filter(x=>x.status==='active').length;
+      if(count!==customersCount)reportDirectoryCountCache.clear();
+      customersCount=count;customerLoaded=true;
+    }catch(e){if(current()){reportDirectoryCountCache.clear();customerRecords=[];customerError=e instanceof Error?e.message:'Customer report records unavailable.';}}
+    finally{if(current())customerLoading=false;}
+  }
   let salesReturns = $state<ReturnRow[]>([]);
   let products = $state<Product[]>([]);
   let batches = $state<Batch[]>([]);
@@ -381,7 +407,7 @@
   }
   function resetProfit(){profitEpoch++;movements=[];profitLoading=false;profitLoaded=false;profitError='';profitLoadedAt='';}
   function invalidateReports(message:string){
-    reportEpoch++;reportAccess=null;resetCrm();resetProfit();authorized=false;loading=false;crmMetricsAvailable=false;payrollMetricsAvailable=false;coreLoadedAt='';error=message;
+    reportEpoch++;reportAccess=null;resetCrm();resetProfit();resetCustomers();reportDirectoryCountCache.clear();authorized=false;loading=false;crmMetricsAvailable=false;payrollMetricsAvailable=false;coreLoadedAt='';error=message;
     sales=[];salesReturns=[];products=[];batches=[];movements=[];expenses=[];purchases=[];purchaseReturns=[];customerRecords=[];campaigns=[];payrollEntries=[];payrollTestEntries=[];voidedRunIds=new Set();customersCount=0;suppliersCount=0;activeEmployeesCount=0;
   }
   const sessionMatches=(access:VerifiedStaffSession|null)=>!!access&&navigator.onLine&&auth?.currentUser?.uid===access.uid&&(!readStaffSession||readStaffSession()?.uid===access.uid&&readStaffSession()?.role===access.role);
@@ -437,15 +463,18 @@
     finally{if(current())profitLoading=false;}
   }
   function selectTab(tab:Tab){
+    if(activeTab==='customers'&&tab!=='customers'&&customerLoading){customerEpoch++;customerLoading=false;}
     if(activeTab==='crm'&&tab!=='crm'&&crmLoading)resetCrm();
     if(activeTab==='profitability'&&tab!=='profitability'&&profitLoading)resetProfit();
     activeTab=tab;
+    if(tab==='customers'&&!customerLoaded&&!customerLoading)void loadCustomers();
     if(tab==='crm'&&!crmLoaded&&!crmLoading)void loadCrm();
     if(tab==='profitability'&&!profitLoaded&&!profitLoading)void loadProfit();
   }
 
-  async function load() {
-    const epoch=++reportEpoch,uid=auth?.currentUser?.uid;reportAccess=null;resetCrm();resetProfit();authorized=false;coreLoadedAt='';
+  async function load(force=false) {
+    const epoch=++reportEpoch,uid=auth?.currentUser?.uid;reportAccess=null;resetCrm();resetProfit();resetCustomers();authorized=false;coreLoadedAt='';
+    if(force)reportDirectoryCountCache.clear();
     loading = true; error = ''; notice = '';
     const shared=readStaffSession?.();
     const current=()=>reportEpoch===epoch&&auth?.currentUser?.uid===uid&&navigator.onLine&&(!readStaffSession||readStaffSession()===shared);
@@ -464,8 +493,20 @@
         'marketingCampaigns'
       ];
       if (includePayroll) names.push('hrRecords');
-      const snapshots=await Promise.all(names.map(name=>getDocs(query(collection(db!,name),limit(5000)))));
+      // Do not cache transaction, payroll, price or stock records. Only exact
+      // active-directory counts may survive one short, verified-session reopen.
+      const revision=reportDirectoryCountCache.revision();
+      let cached=force||!shared?null:reportDirectoryCountCache.get(shared);
+      const directoryName=(name:string)=>name==='customers'||name==='suppliers';
+      const snapshots=await Promise.all(names.map(name=>cached&&directoryName(name)?Promise.resolve(null):directoryName(name)?getDocsFromServer(query(collection(db!,name),limit(5000))):getDocs(query(collection(db!,name),limit(5000)))));
       if(!current())return;
+      // If a mutation or expiry invalidated the count while the other reports
+      // were loading, fetch the two exact directory queries instead.
+      if(cached&&(!shared||revision!==reportDirectoryCountCache.revision()||!reportDirectoryCountCache.get(shared))){
+        const [customers,suppliers]=await Promise.all(['customers','suppliers'].map(name=>getDocsFromServer(query(collection(db!,name),limit(5000)))));
+        if(!current())return;
+        snapshots[names.indexOf('customers')]=customers;snapshots[names.indexOf('suppliers')]=suppliers;cached=null;
+      }
       const rows = (name: string): RawDoc[] => snapshots[names.indexOf(name)]?.docs.map(d => ({ id: d.id, data: d.data() as Record<string, unknown> })) ?? [];
       const saleRows = rows('sales');
       sales = saleRows.map(({ id, data }) => ({
@@ -492,13 +533,16 @@
         return { id, date: s(data.invoiceDate) || dateFromUnknown(data.createdAt), purchaseNo: s(data.purchaseNo || id), supplierName: s(data.supplierName), totalAmount: n(data.totalAmount), balanceDue: balance, netBalanceDue: data.netBalanceDue === undefined ? balance - ret : n(data.netBalanceDue), status: s(data.status || 'active') };
       });
       purchaseReturns = rows('purchaseReturns').map(({ id, data }) => ({ id, date: s(data.returnDate) || dateFromUnknown(data.createdAt), supplierName: s(data.supplierName), totalAmount: n(data.totalAmount), quantity: n(data.quantity) }));
-      customerRecords = rows('customers').map(({id,data}) => ({
-        id, name:s(data.name), mobile:s(data.mobile), mobileNormalized:s(data.mobileNormalized || data.mobile),
-        acquisitionChannel:s(data.acquisitionChannel || data.acquisitionSource), lastInvoiceNo:s(data.lastInvoiceNo), type:s(data.type || 'retail'),
-        status:s(data.status || 'active'), createdAt:dateFromUnknown(data.createdAt)
-      }));
-      customersCount = customerRecords.filter(x => x.status === 'active').length;
-      suppliersCount = rows('suppliers').filter(x => s(x.data.status || 'active') === 'active').length;
+      if(cached){customersCount=cached.customers;suppliersCount=cached.suppliers;directoryCheckedAt=cached.loadedAt;directoryReused=true;}
+      else{
+        const customerSnap=snapshots[names.indexOf('customers')],supplierSnap=snapshots[names.indexOf('suppliers')];
+        if(customerSnap?.metadata.fromCache!==false||customerSnap.metadata.hasPendingWrites!==false||supplierSnap?.metadata.fromCache!==false||supplierSnap.metadata.hasPendingWrites!==false)throw Error('Current server directory counts could not be confirmed.');
+        customerRecords=mapCustomers(rows('customers'));customerLoaded=true;
+        customersCount=customerRecords.filter(x=>x.status==='active').length;
+        suppliersCount=rows('suppliers').filter(x=>s(x.data.status||'active')==='active').length;
+        directoryCheckedAt=reportTime();
+        if(shared&&customerSnap.docs.length<5000&&supplierSnap.docs.length<5000)reportDirectoryCountCache.put(shared,{customers:customersCount,suppliers:suppliersCount,loadedAt:directoryCheckedAt},revision);
+      }
       campaigns = rows('marketingCampaigns').map(({ id, data }) => ({ id, name: s(data.name), platform: s(data.platform), status: s(data.status), startDate: s(data.startDate), endDate: s(data.endDate), spend: n(data.spend), revenue: n(data.revenue), conversations: n(data.conversations), leads: n(data.leads), orders: n(data.orders), clicks: n(data.clicks), impressions: n(data.impressions) }));
       const hrRows = includePayroll ? rows('hrRecords') : [];
       activeEmployeesCount = hrRows.filter(x => s(x.data.recordType) === 'employee' && s(x.data.status || 'active') === 'active').length;
@@ -516,15 +560,16 @@
       reportAccess=access;coreLoadedAt=reportTime();authorized=true;
       if(activeTab==='crm'&&!includeCrm)activeTab='overview';
     } catch (e) {
-      if(current()){authorized=false;error=e instanceof Error?e.message:'Unable to load reporting data.';}
+      if(current()){reportDirectoryCountCache.clear();authorized=false;error=e instanceof Error?e.message:'Unable to load reporting data.';}
     } finally {if(current())loading=false;}
+    if(current()&&authorized&&activeTab==='customers')void loadCustomers();
     if(current()&&authorized&&activeTab==='crm')void loadCrm();
     if(current()&&authorized&&activeTab==='profitability')void loadProfit();
   }
 
   function resetDates() { fromDate = monthStart(); toDate = today(); }
   function exportCsv() {
-    if(!authorized||loading||!sessionMatches(reportAccess)||(activeTab==='crm'&&(!crmLoaded||crmLoading||crmCapped))||(activeTab==='profitability'&&(!profitLoaded||profitLoading)))return;
+    if(!authorized||loading||!sessionMatches(reportAccess)||(activeTab==='customers'&&(!customerLoaded||customerLoading))||(activeTab==='crm'&&(!crmLoaded||crmLoading||crmCapped))||(activeTab==='profitability'&&(!profitLoaded||profitLoading)))return;
     let rows: unknown[][] = [];
     let filename = 'wellwith-reports-overview';
     if (activeTab === 'crm') {
@@ -578,7 +623,7 @@
 
   $effect(()=>{if(readStaffSession){const session=readStaffSession();untrack(()=>{if(session)void load();else invalidateReports('Verified online Reports & Analytics access is unavailable. Reconnect or sign in again.');});}});
   if(!readStaffSession){if(auth)observeComponentAuth(auth,user=>{if(user)void load();else invalidateReports('Sign in with an active account assigned to Reports & Analytics.');});else invalidateReports('Firebase Authentication is not configured.');}
-  onMount(()=>{const offline=()=>invalidateReports('Connect online and refresh to review Reports & Analytics.');window.addEventListener('offline',offline);return()=>{reportEpoch++;crmEpoch++;profitEpoch++;window.removeEventListener('offline',offline);};});
+  onMount(()=>{const offline=()=>invalidateReports('Connect online and refresh to review Reports & Analytics.');window.addEventListener('offline',offline);return()=>{reportEpoch++;crmEpoch++;profitEpoch++;customerEpoch++;window.removeEventListener('offline',offline);};});
   import './ReportsAnalytics.css';
   // These limits apply to displayed rows only, never report calculations or CSV exports.
   let reportPages=$state<Record<string,number>>({});const reportPageSize=20;
@@ -592,7 +637,7 @@
 <div class="reports-analytics-module">
 <div class="page-heading">
   <div><p class="eyebrow">MANAGEMENT</p><h1>Reports & Analytics</h1><p class="muted">One reporting view across sales, stock, finance, campaigns and people.</p></div>
-  <button class="secondary" onclick={load} disabled={loading}>{loading ? 'Loading…' : '↻ Refresh'}</button>
+  <button class="secondary" onclick={()=>void load(true)} disabled={loading}>{loading ? 'Loading…' : '↻ Refresh'}</button>
 </div>
 
 {#if import.meta.env.DEV}
@@ -610,7 +655,7 @@
     <button class="text-button" onclick={resetDates}>This month</button>
     <span class="filter-spacer"></span>
     <span class="period-label">{periodLabel}</span>
-    <button class="secondary" onclick={exportCsv} disabled={(activeTab==='crm'&&(!crmLoaded||crmLoading||crmCapped))||(activeTab==='profitability'&&(!profitLoaded||profitLoading))}>Export {activeTab === 'overview' ? 'summary' : activeTab} CSV</button>
+    <button class="secondary" onclick={exportCsv} disabled={(activeTab==='customers'&&(!customerLoaded||customerLoading))||(activeTab==='crm'&&(!crmLoaded||crmLoading||crmCapped))||(activeTab==='profitability'&&(!profitLoaded||profitLoading))}>Export {activeTab === 'overview' ? 'summary' : activeTab} CSV</button>
   </section>
 
   <nav class="tabs reports-tabs" aria-label="Reporting sections">
@@ -665,7 +710,7 @@
       </section>
       <section class="panel">
         <div class="panel-title"><div><h2>Operating health</h2><p>Current stock and payroll indicators.</p></div></div>
-        <div class="health-grid"><div><small>Active customers</small><b>{integer(customersCount)}</b></div><div><small>Active suppliers</small><b>{integer(suppliersCount)}</b></div><div><small>Low-stock products</small><b>{integer(lowStockCount)}</b></div><div><small>Expired stock units</small><b>{integer(expiredStockUnits)}</b></div><div><small>Regular payroll payable</small><b>{payrollMetricsAvailable ? money(payrollDue) : 'Restricted'}</b></div><div><small>Test payroll entries</small><b>{payrollMetricsAvailable ? integer(testPayrollInPeriod.length) : 'Restricted'}</b></div></div>
+        <p class="hint">Directory counts checked {directoryCheckedAt} IST{directoryReused?' · recent snapshot':''}. Transaction and stock sources are loaded separately on every visit.</p><div class="health-grid"><div><small>Active customers</small><b>{integer(customersCount)}</b></div><div><small>Active suppliers</small><b>{integer(suppliersCount)}</b></div><div><small>Low-stock products</small><b>{integer(lowStockCount)}</b></div><div><small>Expired stock units</small><b>{integer(expiredStockUnits)}</b></div><div><small>Regular payroll payable</small><b>{payrollMetricsAvailable ? money(payrollDue) : 'Restricted'}</b></div><div><small>Test payroll entries</small><b>{payrollMetricsAvailable ? integer(testPayrollInPeriod.length) : 'Restricted'}</b></div></div>
       </section>
     </div>
   {:else if activeTab === 'crm'}
@@ -713,6 +758,7 @@
       {#each displayReportRows("sales",sortedReportSales) as sale (sale.id)}<tr><td><b>{sale.invoiceNo}</b></td><td>{sale.date}</td><td>{sale.customerName || 'Walk-in customer'}</td><td>{sale.channel.toUpperCase()}</td><td>{sale.paymentMode}</td><td class="num">{integer(sale.items.reduce((sum,item)=>sum+item.quantity,0))}</td><td class="num"><b>{money(sale.total)}</b></td></tr>{:else}<tr><td colspan="7" class="empty-cell">No completed invoices in this period.</td></tr>{/each}
     </tbody></table></div><RecordPager page={currentReportPage("sales",sortedReportSales.length)} pageSize={reportPageSize} total={sortedReportSales.length} onPage={(next)=>setReportPage("sales",next)} label="sales invoices"/></section>
   {:else if activeTab === 'customers'}
+    {#if customerLoading}<section class="panel" role="status">Loading customer report records…</section>{:else if !customerLoaded}<section class="panel"><p role="status">{customerError||'Customer report records have not been loaded.'}</p><button class="secondary" onclick={()=>void loadCustomers()}>Retry customer report</button></section>{:else}
     <div class="metric-grid">
       <div class="metric-card"><span>Active customer records</span><strong>{integer(customerAnalytics.activeCustomers)}</strong><small>Customer Master · active records</small></div>
       <div class="metric-card"><span>Buying customers in period</span><strong>{integer(customerAnalytics.periodCustomers)}</strong><small>Unique identified customers with completed invoices</small></div>
@@ -734,6 +780,7 @@
     <section class="panel"><div class="panel-title"><div><h2>Repeat-purchase timing</h2><p>Estimated next purchase date from each customer's average gap between distinct completed-sale dates. Use this as a calling priority, not a guaranteed reorder prediction.</p></div><span class="snapshot-tag">BUYING CYCLE</span></div><div class="metric-grid compact-grid"><div class="metric-card"><span>Potentially overdue</span><strong>{integer(customerAnalytics.overdueReorders.length)}</strong><small>More than 14 days past estimated date</small></div><div class="metric-card"><span>Due soon</span><strong>{integer(customerAnalytics.dueSoon.length)}</strong><small>Within 14 days before/after estimate</small></div></div><RecordPager page={currentReportPage("cadence",customerAnalytics.cadenceRows.length)} pageSize={reportPageSize} total={customerAnalytics.cadenceRows.length} onPage={(next)=>setReportPage("cadence",next)} label="customers"/><div class="table-wrap"><table><thead><tr><th>Customer</th><th class="num">Orders</th><th class="num">Avg. gap</th><th>Last purchase</th><th>Estimated next purchase</th><th>Status</th><th class="num">Lifetime sales</th></tr></thead><tbody>{#each displayReportRows("cadence",customerAnalytics.cadenceRows) as row (row.key)}<tr><td><b>{row.name}</b></td><td class="num">{integer(row.orders)}</td><td class="num">{integer(row.averageGap)} days</td><td>{row.lastDate}</td><td>{row.expectedDate}</td><td>{row.status}</td><td class="num"><b>{money(row.lifetimeValue)}</b></td></tr>{:else}<tr><td colspan="7" class="empty-cell">At least two distinct completed-sale dates per customer are needed to estimate buying cycles.</td></tr>{/each}</tbody></table></div><RecordPager page={currentReportPage("cadence",customerAnalytics.cadenceRows.length)} pageSize={reportPageSize} total={customerAnalytics.cadenceRows.length} onPage={(next)=>setReportPage("cadence",next)} label="customers"/><p class="hint">Rows are capped at 50. Duplicate invoices on the same date count as one purchase date for interval estimation. Customers with only one purchase are excluded.</p></section>
     <section class="panel"><div class="panel-title"><div><h2>Products customers buy</h2><p>Lifetime product affinity from completed invoice line items, ranked by distinct identified customers.</p></div></div><RecordPager page={currentReportPage("affinity",customerAnalytics.productAffinity.length)} pageSize={reportPageSize} total={customerAnalytics.productAffinity.length} onPage={(next)=>setReportPage("affinity",next)} label="products"/><div class="table-wrap"><table><thead><tr><th>Product</th><th>SKU</th><th class="num">Customers</th><th class="num">Units</th><th class="num">Sales value</th></tr></thead><tbody>{#each displayReportRows("affinity",customerAnalytics.productAffinity) as row}<tr><td><b>{row.product}</b></td><td>{row.sku || '—'}</td><td class="num">{integer(row.customers)}</td><td class="num">{integer(row.units)}</td><td class="num"><b>{money(row.revenue)}</b></td></tr>{:else}<tr><td colspan="5" class="empty-cell">No identified product purchase data is available.</td></tr>{/each}</tbody></table></div><RecordPager page={currentReportPage("affinity",customerAnalytics.productAffinity.length)} pageSize={reportPageSize} total={customerAnalytics.productAffinity.length} onPage={(next)=>setReportPage("affinity",next)} label="products"/></section>
     <section class="panel"><div class="panel-title"><div><h2>Top customers by lifetime sales</h2><p>Ranked using loaded completed invoices; customer identity is matched using customer ID or normalized mobile.</p></div></div><RecordPager page={currentReportPage("topCustomers",customerAnalytics.topCustomers.length)} pageSize={reportPageSize} total={customerAnalytics.topCustomers.length} onPage={(next)=>setReportPage("topCustomers",next)} label="customers"/><div class="table-wrap"><table><thead><tr><th>Customer</th><th class="num">Completed invoices</th><th class="num">Lifetime sales</th></tr></thead><tbody>{#each displayReportRows("topCustomers",customerAnalytics.topCustomers) as row}<tr><td><b>{row.name}</b></td><td class="num">{integer(row.count)}</td><td class="num"><b>{money(row.value)}</b></td></tr>{:else}<tr><td colspan="3" class="empty-cell">No identified customer sales.</td></tr>{/each}</tbody></table></div><RecordPager page={currentReportPage("topCustomers",customerAnalytics.topCustomers.length)} pageSize={reportPageSize} total={customerAnalytics.topCustomers.length} onPage={(next)=>setReportPage("topCustomers",next)} label="customers"/></section>
+    {/if}
   {:else if activeTab === 'inventory'}
     <div class="metric-grid compact-grid"><div class="metric-card"><span>Available units</span><strong>{integer(totalStockUnits)}</strong><small>Expired units excluded</small></div><div class="metric-card"><span>Stock value</span><strong>{money(totalStockValue)}</strong><small>Remaining quantity × batch cost</small></div><div class="metric-card"><span>Low-stock products</span><strong>{integer(lowStockCount)}</strong></div><div class="metric-card"><span>Expired units</span><strong>{integer(expiredStockUnits)}</strong></div></div>
     <section class="panel"><div class="panel-title"><div><h2>Stock by product</h2><p>Current snapshot. Inventory quantities are not affected by date filters.</p></div></div><RecordPager page={currentReportPage("stock",stockRows.length)} pageSize={reportPageSize} total={stockRows.length} onPage={(next)=>setReportPage("stock",next)} label="products"/><div class="table-wrap"><table><thead><tr><th>Product</th><th>SKU</th><th class="num">Available</th><th class="num">Expired</th><th class="num">Batches</th><th class="num">Reorder level</th><th class="num">Stock value</th><th>Status</th></tr></thead><tbody>

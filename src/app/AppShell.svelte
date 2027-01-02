@@ -7,7 +7,7 @@
   import {clearStaffOrderPushBinding,disableStaffOrderPush,reconcileStaffOrderPush,staffOrderPushMatches} from '../modules/customerStore/staffOrderPush';
   import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
   import { doc, onSnapshot, getDocFromServer } from 'firebase/firestore';
-  import {dashboardDisplayReadCache} from '../services/firebase/displayReadCache';
+  import {dashboardDisplayReadCache,reportDirectoryCountCache} from '../services/firebase/displayReadCache';
   import {customerWorkspaceReadCache} from '../services/firebase/customerWorkspaceReadCache';
   import {verifiedStaffSession,type VerifiedStaffSession} from '../services/firebase/verifiedStaffSession';
   // Keep feature modules out of the initial application bundle. Each module is
@@ -191,6 +191,8 @@
       // their existing read/action boundary and component.
       if (key==='fulfilment'&&canAccessModule(currentRole,'appOrders')) key='appOrders';
       if(['pos','inventory','purchases','purchaseOrders','returns','salesReturns','books','expenses','hr','appOrders','fulfilment','products','settings','admin','crm','supplierLedger','customerLedger','customers','customerStoreMembers','exhibition','staffAttendance','whatsapp','whatsappInbox'].includes(key))dashboardDisplayReadCache.clear();
+      // Additional directory-writing routes invalidate only the count aggregate, not the existing Dashboard snapshot.
+      if(['supplierMaster','lists','customerSupport','customerReorders'].includes(key))reportDirectoryCountCache.clear();
       invalidateCustomerReadsAfterRoute(key);
       ledgerDuesEntry = key==='customerLedger' && fromDuesCard;
       active = key;
