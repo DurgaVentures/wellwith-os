@@ -12,8 +12,10 @@
   import OpeningStock from './OpeningStock.svelte';
   import BulkWarehouseTransfer from './BulkWarehouseTransfer.svelte';
   import LegacyExhibitionAssignment from './LegacyExhibitionAssignment.svelte';
+  import InventoryStockList from './InventoryStockList.svelte';
+  import {groupStockBatches,stockQuantityLabel,formatStockQuantity,validPiecesPerPack} from './inventoryStockDisplay.mjs';
 
-  type Product = { id: string; sku: string; name: string; unit: string; purchaseCost: number; reorderLevel: number; batchTracking: boolean; expiryTracking: boolean; status: string };
+  type Product = { id: string; sku: string; name: string; unit: string; purchaseCost: number; reorderLevel: number; batchTracking: boolean; expiryTracking: boolean; status: string; piecesPerPack:number|null };
   type SupplierOption = { id: string; name: string; supplierCode: string; status: string };
   type Movement = { id: string; type: string; batchId:string; productId:string; productName: string; sku: string; batchNo: string; quantity: number; movementDate: string; referenceNo: string; sourceType:string; sourceId:string; sourceDocumentNo:string; note: string; createdBy: string };
   type Batch = {
@@ -206,7 +208,7 @@
   const nearExpiryLimit = nearExpiryDate.toISOString().slice(0, 10);
   const selectedProduct = $derived(products.find(p => p.id === form.productId));
   const transferSourceBatch = $derived(batches.find(b => b.id === stockTransferForm.batchId));
-  const totalUnits = $derived(batches.reduce((sum, b) => sum + (batchStatus(b) === 'depleted' || batchStatus(b) === 'expired' ? 0 : Math.max(0, b.remainingQty)), 0));
+  const productsWithStock=$derived(stockProductCount(batches));
   function warehouseKey(batch:Batch) {
     const raw=String(batch.warehouseType||batch.warehouseId||'').toLowerCase().replace(/[^a-z]/g,'');
     if(raw.includes('exhibition')) return 'exhibition';
@@ -232,10 +234,16 @@
     }
     return result;
   });
+  function stockProductCount(rows:Batch[]){return new Set(rows.filter(b=>b.remainingQty>0&&['available','near expiry'].includes(batchStatus(b))).map(b=>b.productId&&b.sku?JSON.stringify([b.productId,b.sku]):'batch:'+b.id)).size;}
+  const warehouseProductCounts=$derived(Object.fromEntries(['store','exhibition','online','unassigned'].map(key=>[key,stockProductCount(batches.filter(b=>warehouseKey(b)===key))])));
+  const selectedWarehouseProductCount=$derived(stockProductCount(batches.filter(inWarehousePartition)));
+  const selectedExpiredBatchCount=$derived(batches.filter(inWarehousePartition).filter(b=>batchStatus(b)==='expired').length);
+  const warehouseGroups=$derived(groupStockBatches(warehouseBatchRows,products,batchStatus));
+  function batchLocation(b:Batch){const key=warehouseKey(b);return key==='exhibition'?'Exhibition · '+stockEventLabel(b.exhibitionId??''):key==='store'?'Store':key==='online'?'Online Orders':'Unassigned';}
   const warehouseComparisonRows = $derived(products.map(p=>{
     const rows=batches.filter(b=>b.productId===p.id&&b.remainingQty>0);
     const qty=(key:string)=>rows.filter(b=>warehouseKey(b)===key&&batchStatus(b)!=='expired').reduce((n,b)=>n+Math.max(0,b.remainingQty),0);
-    return {id:p.id,name:p.name,sku:p.sku,unit:p.unit,store:qty('store'),exhibition:qty('exhibition'),online:qty('online'),unassigned:qty('unassigned'),total:qty('store')+qty('exhibition')+qty('online')+qty('unassigned')};
+    return {id:p.id,name:p.name,sku:p.sku,unit:p.unit,divisor:rows.every(b=>b.sku===p.sku)?p.piecesPerPack:null,store:qty('store'),exhibition:qty('exhibition'),online:qty('online'),unassigned:qty('unassigned'),total:qty('store')+qty('exhibition')+qty('online')+qty('unassigned')};
   }).filter(p=>p.total>0).sort((a,b)=>a.name.localeCompare(b.name)));
   const projectionDriftRows = $derived(batches.flatMap(b => { const p=posStockProjection.find(x=>x.id===b.id); if(!p)return [{batch:b,reasons:['missing POS projection']}]; const reasons:string[]=[]; if(p.productId!==b.productId)reasons.push('product link'); if(p.batchNo!==b.batchNo)reasons.push('batch number'); if(p.remainingQty!==b.remainingQty)reasons.push(`quantity ${p.remainingQty} vs ${b.remainingQty}`); if(p.status!==b.status && !(b.remainingQty<=0 && p.status==='depleted'))reasons.push(`status ${p.status} vs ${b.status}`); return reasons.length?[{batch:b,reasons}]:[]; }));
   const orphanPosProjectionRows = $derived(posStockProjection.filter(p=>!batches.some(b=>b.id===p.id)));
@@ -369,6 +377,7 @@
     return matches && (statusFilter === 'all' || status === statusFilter);
   }));
 
+  const stockGroups=$derived(groupStockBatches(filtered,products,batchStatus));
   function batchStatus(b: Batch) {
     if (b.remainingQty <= 0) return 'depleted';
     if (b.expiryDate && b.expiryDate < today) return 'expired';
@@ -444,6 +453,7 @@
     return work;
   }
 
+  function refreshInventory(){if(!loading)void loadData();}
   async function loadData() {
     const generation=++dataGeneration,uid=auth?.currentUser?.uid??'';
     const sameAccount=!!uid&&dataUid===uid&&authorized;
@@ -486,7 +496,7 @@
           id: d.id, sku: String(v.sku ?? ''), name: String(v.name ?? ''),
           unit: String(v.unit ?? 'pcs'), purchaseCost: readOnly ? 0 : Number(v.purchaseCost ?? 0),
           reorderLevel: Number(v.reorderLevel ?? 0), batchTracking: v.batchTracking !== false,
-          expiryTracking: v.expiryTracking === true, status: String(v.status ?? 'active')
+          expiryTracking: v.expiryTracking === true, status: String(v.status ?? 'active'),piecesPerPack:validPiecesPerPack(v.piecesPerPack,v.piecePrice)
         };
       }).filter(p => p.status === 'active').sort((a,b) => a.name.localeCompare(b.name));
 
@@ -949,19 +959,24 @@
       <button class="inventory-more-button" class:active={!!toolLabels[activeInventoryPanel]} aria-expanded={inventoryMoreOpen} aria-controls="inventory-tools" onclick={()=>inventoryMoreOpen=!inventoryMoreOpen}>{toolLabels[activeInventoryPanel]??'More'} <span aria-hidden="true">▾</span></button>
     {/if}
   </div>
-  {#if !isReadOnlyStockViewer && inventoryMoreOpen}<div id="inventory-tools" class="inventory-tools" aria-label="Inventory tools">
-      <button class:active={activeInventoryPanel==='receive'} onclick={openReceive} disabled={!authorized || products.length===0}>＋ Receive</button>
-      <button class:active={activeInventoryPanel==='issue'} onclick={openIssue} disabled={!authorized || products.length===0 || !['super_admin','owner','manager'].includes(currentRole)}>− Issue</button>
+  {#if !isReadOnlyStockViewer && inventoryMoreOpen}<div id="inventory-tools" class="inventory-tools grouped-inventory-tools" aria-label="Inventory tools">
+    <section aria-label="Stock operations"><h3>Stock operations</h3><div class="tool-grid">
+      <button class:active={activeInventoryPanel==='receive'} onclick={openReceive} disabled={!authorized || products.length===0 || loading}>＋ Receive</button>
+      <button class:active={activeInventoryPanel==='issue'} onclick={openIssue} disabled={!authorized || products.length===0 || loading || !['super_admin','owner','manager'].includes(currentRole)}>− Issue</button>
+      {#if canReconcileRto}<button onclick={()=>{setInventoryPanel('warehouses');openBulkTransfer();}} disabled={loading}>Transfer</button>{/if}
+      <button class:active={activeInventoryPanel==='count'} onclick={startPhysicalCount} disabled={loading}>Stock count</button>
+    </div></section>
+    <section aria-label="Planning"><h3>Planning</h3><div class="tool-grid">
       <button class:active={activeInventoryPanel==='reorder'} onclick={()=>toggleInventoryPanel('reorder')}>Reorder</button>
-      {#if ['super_admin','owner','manager','inventory_manager','accounts'].includes(currentRole)}
-        <button class:active={activeInventoryPanel==='intelligence'} onclick={()=>void loadStockIntelligence()} disabled={!authorized || loading}>Intelligence</button>
-      {/if}
+      {#if ['super_admin','owner','manager','inventory_manager','accounts'].includes(currentRole)}<button class:active={activeInventoryPanel==='intelligence'} onclick={()=>void loadStockIntelligence()} disabled={!authorized || loading}>Intelligence</button>{/if}
       <button class:active={activeInventoryPanel==='expiry'} onclick={()=>toggleInventoryPanel('expiry')}>Expiry & ageing</button>
+    </div></section>
+    <section aria-label="Records"><h3>Records</h3><div class="tool-grid">
       <button class:active={activeInventoryPanel==='history'} onclick={()=>toggleInventoryPanel('history')}>History</button>
-      <button class:active={activeInventoryPanel==='count'} onclick={startPhysicalCount}>Stock count</button>
       <button class:active={activeInventoryPanel==='audit'} onclick={()=>toggleInventoryPanel('audit')}>Audit</button>
       {#if canApproveStockCount || canReconcileRto}<button class:active={activeInventoryPanel==='operations'} onclick={()=>toggleInventoryPanel('operations')}>Returns & approvals</button>{/if}
-    </div>{/if}{/if}
+    </div></section>
+  </div>{/if}{/if}
 </div>
 {#if !authorized}<section class="panel" aria-live="polite">{#if loading}<p>Loading verified inventory…</p>{:else}<p>Inventory unavailable. {error}</p><button class="secondary-action" onclick={loadData}>Retry</button>{/if}</section>{:else}
 {#if loading}<div class="message" role="status">Refreshing inventory. The previous complete stock snapshot remains visible.</div>{/if}
@@ -999,33 +1014,29 @@
 {/if}
 {#if activeInventoryPanel==='warehouses' && authorized}
 <section class="panel warehouse-stock-panel">
-  <div class="panel-title"><div><h2>Warehouse stock</h2><p>Live batch balances by assigned warehouse.</p></div><button class="secondary-action" onclick={loadData}>Refresh</button></div>
+  <div class="panel-title"><div><h2>Warehouse stock</h2><p>Live batch balances by assigned warehouse.</p></div><button class="secondary-action" onclick={refreshInventory} disabled={loading}>{loading?'Refreshing…':'Refresh'}</button></div>
   {#if canReconcileRto}<div class="product-toolbar"><button class="primary-action" onclick={()=>openBulkTransfer()} disabled={loading||showBulkTransfer||!!pendingWarehouseTransfer||!!pendingManualIssue||transferRecoveryBlocked||issueRecoveryBlocked}>{bulkTransferPending?"Recover bulk transfer":"＋ Bulk transfer"}</button></div>{/if}
   {#if showBulkTransfer&&canReconcileRto&&bulkTransferUid}{#key bulkTransferUid}<BulkWarehouseTransfer {batches} events={stockEvents} uid={bulkTransferUid} initialSource={bulkTransferSource} initialSourceEventId={bulkTransferSourceEventId} initialBatchId={bulkTransferBatchId} blocked={loading||!!pendingWarehouseTransfer||!!pendingManualIssue||transferRecoveryBlocked||issueRecoveryBlocked||stockTransferSaving} onPending={(v)=>bulkTransferPending=v} onComplete={async(message)=>{notice=message;await loadData();if(error)throw new Error(error);}} onClose={()=>showBulkTransfer=false}/>{/key}{/if}
   <div class="warehouse-tabs" role="tablist" aria-label="Warehouse stock">
-    <button class:active={warehouseFilter==='store'} onclick={()=>changeWarehouse('store')}>Store <strong>{warehouseTotals.store.units}</strong></button>
-    <button class:active={warehouseFilter==='exhibition'} onclick={()=>changeWarehouse('exhibition')}>Exhibition <strong>{warehouseTotals.exhibition.units}</strong></button>
-    <button class:active={warehouseFilter==='online'} onclick={()=>changeWarehouse('online')} >Online Orders <strong>{warehouseTotals.online.units}</strong></button>
-    <button class:active={warehouseFilter==='unassigned'} onclick={()=>changeWarehouse('unassigned')}>Unassigned <strong>{warehouseTotals.unassigned.units}</strong></button>
+    <button class:active={warehouseFilter==='store'} onclick={()=>changeWarehouse('store')}>Store <strong>{warehouseProductCounts.store} SKUs</strong></button>
+    <button class:active={warehouseFilter==='exhibition'} onclick={()=>changeWarehouse('exhibition')}>Exhibition <strong>{warehouseProductCounts.exhibition} SKUs</strong></button>
+    <button class:active={warehouseFilter==='online'} onclick={()=>changeWarehouse('online')} >Online Orders <strong>{warehouseProductCounts.online} SKUs</strong></button>
+    <button class:active={warehouseFilter==='unassigned'} onclick={()=>changeWarehouse('unassigned')}>Unassigned <strong>{warehouseProductCounts.unassigned} SKUs</strong></button>
   </div>
   {#if warehouseFilter==='exhibition'}<div class="product-toolbar"><label>Exhibition stock location <select bind:value={warehouseEventFilter} aria-label="Exhibition stock location"><option value="all">All Exhibition stock</option><option value="">Shared Exhibition stock</option>{#each exhibitionStockPartitions.filter(Boolean) as id (id)}<option value={id}>{stockEventLabel(id)}</option>{/each}</select></label></div>{/if}
   {#if stockEventsError}<p class="message warning-message">{stockEventsError} <button class="secondary-action" onclick={()=>void ensureStockEvents()}>Retry exhibition locations</button></p>{/if}
   <div class="warehouse-kpis">
-    <div><span>Available units</span><strong>{selectedWarehouseTotals.units}</strong></div>
+    <div><span>Products with stock</span><strong>{selectedWarehouseProductCount}</strong></div>
     {#if !isReadOnlyStockViewer}<div><span>Stock value at cost</span><strong>₹{selectedWarehouseTotals.value.toLocaleString('en-IN',{maximumFractionDigits:2})}</strong></div>{/if}
     <div><span>Active batch records</span><strong>{selectedWarehouseTotals.batches}</strong></div>
-    <div><span>Expired units</span><strong>{selectedWarehouseTotals.expiredUnits}</strong></div>
+    <div><span>Expired batches</span><strong>{selectedExpiredBatchCount}</strong></div>
   </div>
   {#if warehouseFilter==='unassigned' && warehouseTotals.unassigned.units>0}<p class="message warning-message">These batches do not have a recognized warehouse assignment. Review their source records before allocating them. They are not counted as Store, Exhibition or Online Orders stock.</p>{/if}
   <div class="product-toolbar"><input class="product-search" bind:value={warehouseSearch} placeholder="Search product, SKU or batch…" /></div>
   {#if warehouseBatchRows.length===0}
     <div class="empty-state">No remaining batches are assigned to this warehouse.</div>
   {:else}
-    <div class="table-scroll"><table class="batch-table" aria-label="Selected warehouse batch balances"><thead><tr><th>Product / SKU</th><th>Batch</th><th>Available</th><th>Expiry</th>{#if !isReadOnlyStockViewer}<th>Unit cost</th><th>Stock value</th>{/if}<th>Status</th>{#if canReconcileRto}<th>Action</th>{/if}</tr></thead><tbody>
-      {#each warehouseBatchRows as b (b.id)}
-        <tr><td><strong>{b.productName}</strong><small>{b.sku}</small>{#if warehouseFilter==='exhibition'}<small>{stockEventLabel(b.exhibitionId??'')}</small>{/if}</td><td>{b.batchNo||'—'}</td><td><strong>{batchStatus(b)==='expired'?0:b.remainingQty} {products.find(p=>p.id===b.productId)?.unit??'units'}</strong>{#if batchStatus(b)==='expired'}<small>{b.remainingQty} expired</small>{/if}</td><td>{b.expiryDate||'—'}</td>{#if !isReadOnlyStockViewer}<td>₹{b.unitCost.toFixed(2)}</td><td>₹{(b.remainingQty*b.unitCost).toLocaleString('en-IN',{maximumFractionDigits:2})}</td>{/if}<td><span class="status-pill" class:danger={batchStatus(b)==='expired'} class:warning={batchStatus(b)==='near expiry'}>{batchStatus(b)}</span></td>{#if canReconcileRto}<td><button class="secondary-action" onclick={()=>b.exhibitionId?openBulkTransfer(b):openWarehouseTransfer(b)} disabled={showBulkTransfer||batchStatus(b)==='expired'||b.remainingQty<=0}>{b.exhibitionId?'Event transfer':'Transfer'}</button></td>{/if}</tr>
-      {/each}
-    </tbody></table></div>
+    <InventoryStockList groups={warehouseGroups} label="Selected warehouse batch balances" readOnly={isReadOnlyStockViewer} canTransfer={canReconcileRto} busy={loading||showBulkTransfer||!!pendingWarehouseTransfer||!!pendingManualIssue||transferRecoveryBlocked||issueRecoveryBlocked||stockTransferSaving} statusFor={batchStatus} warehouseFor={batchLocation} onTransfer={b=>b.exhibitionId?openBulkTransfer(b):openWarehouseTransfer(b)}/>
   {/if}
   <div class="table-footer">Showing {warehouseBatchRows.length} batches · {isReadOnlyStockViewer ? 'Stock availability projection' : 'Batch ledger source: Firestore inventoryBatches'}.</div>
   {#if showStockTransfer && canReconcileRto}
@@ -1043,18 +1054,20 @@
       <div class="actions">{#if !pendingWarehouseTransfer&&transferSourceBatch}<button class="secondary-action" disabled={stockTransferSaving||transferRecoveryBlocked} onclick={()=>{if(transferSourceBatch)openBulkTransfer(transferSourceBatch);}}>Transfer to a specific exhibition</button>{/if}<button class="primary-action" onclick={transferWarehouseStock} disabled={loading||stockTransferSaving||transferRecoveryBlocked}>{stockTransferSaving?'Transferring…':pendingWarehouseTransfer?'Retry saved transfer':'Confirm stock transfer'}</button><button class="secondary-action" onclick={()=>showStockTransfer=false} disabled={stockTransferSaving||!!pendingWarehouseTransfer}>Cancel</button></div>
     </div>
   {/if}
-  <div class="intelligence-section"><div class="intelligence-section-head"><div><h3>Product-wise warehouse comparison</h3><p>Available, non-expired quantities across all warehouse assignments.</p></div></div>
+  <details class="warehouse-comparison">
+    <summary>Product-wise warehouse comparison <span>{warehouseComparisonRows.length} products</span></summary>
+    <p>Available, non-expired quantities by product; quantities across unrelated SKUs are not added together.</p>
     {#if warehouseComparisonRows.length===0}<div class="empty-state">No remaining stock is recorded.</div>{:else}
-      <div class="table-scroll"><table class="batch-table"><thead><tr><th>Product / SKU</th><th>Store</th><th>Exhibition</th><th>Online Orders</th><th>Unassigned</th><th>Total</th></tr></thead><tbody>
-        {#each warehouseComparisonRows as row (row.id)}<tr><td><strong>{row.name}</strong><small>{row.sku}</small></td><td>{row.store} {row.unit}</td><td>{row.exhibition} {row.unit}</td><td>{row.online} {row.unit}</td><td>{row.unassigned} {row.unit}</td><td><strong>{row.total} {row.unit}</strong></td></tr>{/each}
-      </tbody></table></div>
+      <div class="warehouse-comparison-list">{#each warehouseComparisonRows as row (row.id)}
+        <article><div><strong>{row.name}</strong><small>{row.sku}</small></div><div class="warehouse-comparison-cells"><div><small>Store</small><b>{stockQuantityLabel(row.store,row.unit,row.divisor)}</b></div><div><small>Exhibition</small><b>{stockQuantityLabel(row.exhibition,row.unit,row.divisor)}</b></div><div><small>Online</small><b>{stockQuantityLabel(row.online,row.unit,row.divisor)}</b></div><div><small>Unassigned</small><b>{stockQuantityLabel(row.unassigned,row.unit,row.divisor)}</b></div><div><small>Total</small><b>{stockQuantityLabel(row.total,row.unit,row.divisor)}</b></div></div></article>
+      {/each}</div>
     {/if}
-  </div>
+  </details>
 </section>
 {/if}
 
 {#if !activeInventoryPanel}<div class="inventory-metrics">
-  <div><span>Total available units</span><strong>{totalUnits.toLocaleString('en-IN')}</strong></div>
+  <div><span>Products with stock</span><strong>{productsWithStock}</strong></div>
   {#if !isReadOnlyStockViewer}<div><span>Stock value</span><strong>₹{stockValue.toLocaleString('en-IN',{maximumFractionDigits:2})}</strong></div>{/if}
   <div><span>Low-stock products</span><strong>{lowStock}</strong></div>
   <div><span>Near expiry · 90 days</span><strong>{nearExpiry}</strong></div>
@@ -1080,7 +1093,7 @@
     <div class="panel-title"><div><h2>Low-stock reorder planner</h2><p>Products at or below their configured reorder threshold. Suggested top-up restores stock to the threshold only; it is not a sales forecast or purchase order.</p></div><button class="text-button" onclick={()=>setInventoryPanel('')}>Close</button></div>
     <div class="stock-health-summary">
       <div><span>Products requiring review</span><strong>{reorderProductCount}</strong></div>
-      <div><span>Total top-up to threshold</span><strong>{reorderTopUpUnits.toLocaleString('en-IN')} units</strong></div>
+      <div><span>Top-up · mixed SKU units</span><strong>{formatStockQuantity(reorderTopUpUnits)}</strong></div>
       <div><span>Purchase orders created</span><strong>0</strong></div>
     </div>
     <div class="product-toolbar"><input bind:value={reorderSearch} placeholder="Search product or SKU…" /></div>
@@ -1243,9 +1256,9 @@
 <section class="panel batch-panel stock-health-panel">
   <div class="panel-title"><div><h2>Stock expiry & ageing report</h2><p>Read-only risk view based on remaining quantity, expiry date and received date. No stock is changed by this report.</p></div><button class="text-button" onclick={()=>setInventoryPanel('')}>Close report</button></div>
   <div class="stock-health-summary">
-    <div><span>Expired stock · units</span><strong class:danger-text={expiredStockUnits > 0}>{expiredStockUnits}</strong></div>
-    <div><span>Expiring in 30 days · units</span><strong>{expiring30Units}</strong></div>
-    <div><span>Stock held over 90 days · units</span><strong>{aged90Units}</strong></div>
+    <div><span>Expired stock · mixed SKU units</span><strong class:danger-text={expiredStockUnits > 0}>{formatStockQuantity(expiredStockUnits)}</strong></div>
+    <div><span>Expiring in 30 days · mixed SKU units</span><strong>{formatStockQuantity(expiring30Units)}</strong></div>
+    <div><span>Stock held over 90 days · mixed SKU units</span><strong>{formatStockQuantity(aged90Units)}</strong></div>
   </div>
   <div class="product-toolbar"><select bind:value={stockHealthFilter}><option value="all">All stock risks</option><option value="expired">Expired</option><option value="0–30 days">0–30 days</option><option value="31–60 days">31–60 days</option><option value="61–90 days">61–90 days</option><option value="over 90 days">Over 90 days</option><option value="no expiry">No expiry date</option><option value="unknown">Received date unknown</option></select></div>
   {#if stockHealthRows.length === 0}
@@ -1261,13 +1274,13 @@
 </section>
 {/if}
 {#if !activeInventoryPanel}<section class="panel batch-panel inventory-batches">
-  <div class="panel-title"><div><h2>Stock batches</h2><p>Search and filter your current stock.</p></div><span class="status-pill">{batches.length} batches</span></div>
+  <div class="panel-title"><div><h2>Product stock</h2><p>Tap a product to view its batch details.</p></div><span class="status-pill">{stockGroups.length} products</span></div>
   <div class="product-toolbar">
     <input class="product-search" bind:value={search} placeholder={isReadOnlyStockViewer ? 'Search product, SKU or batch…' : 'Search product, SKU, batch, supplier…'} />
     <select bind:value={statusFilter}><option value="all">All batches</option><option value="available">Available</option><option value="near expiry">Near expiry</option><option value="expired">Expired</option><option value="depleted">Depleted</option></select>
-    <button class="secondary-action" onclick={loadData}>Refresh</button>
+    <button class="secondary-action" onclick={refreshInventory} disabled={loading}>{loading?'Refreshing…':'Refresh'}</button>
   </div>
-  {#if loading}
+  {#if loading&&!batches.length}
     <div class="empty-state">Loading batch inventory…</div>
   {:else if !authorized}
     <div class="empty-state"><strong>Inventory unavailable</strong><span>Check your sign-in and Firestore permissions.</span></div>
@@ -1276,21 +1289,9 @@
   {:else if filtered.length === 0}
     <div class="empty-state"><strong>No matching batches</strong><span>Change your search or status filter.</span></div>
   {:else}
-    <div class="inventory-stock-cards">{#each filtered as b (b.id)}<article class="inventory-stock-card"><div class="inventory-stock-top"><div><strong>{b.productName}</strong><small>{b.sku} · {b.batchNo||'No batch'}</small></div><span class="status-pill" class:warning={batchStatus(b)==='near expiry'} class:danger={batchStatus(b)==='expired'} class:muted-pill={batchStatus(b)==='depleted'}>{batchStatus(b)}</span></div><div class="inventory-stock-details"><div><small>Available</small><b>{b.remainingQty.toLocaleString('en-IN',{maximumFractionDigits:3})} {products.find(p=>p.id===b.productId)?.unit??'units'}</b></div><div><small>Expiry</small><b>{b.expiryDate||'—'}</b></div>{#if !isReadOnlyStockViewer}<div><small>Unit cost</small><b>₹{b.unitCost.toFixed(2)}</b></div><div><small>Stock value</small><b>₹{(b.remainingQty*b.unitCost).toLocaleString('en-IN',{maximumFractionDigits:2})}</b></div><div><small>MFG</small><b>{b.mfgDate||'—'}</b></div><div><small>Received</small><b>{b.quantityReceived.toLocaleString('en-IN',{maximumFractionDigits:3})}</b></div>{/if}</div></article>{/each}</div>
-    <div class="table-scroll inventory-stock-table"><table class="batch-table">
-      <thead><tr><th>Product / SKU</th><th>Batch</th>{#if !isReadOnlyStockViewer}<th>MFG</th>{/if}<th>Expiry</th>{#if !isReadOnlyStockViewer}<th>Received</th>{/if}<th>Available</th>{#if !isReadOnlyStockViewer}<th>Unit cost</th><th>Stock value</th>{/if}<th>Status</th></tr></thead>
-      <tbody>{#each filtered as b (b.id)}
-        <tr>
-          <td><strong>{b.productName}</strong><small>{b.sku}</small></td><td>{b.batchNo}</td>
-          {#if !isReadOnlyStockViewer}<td>{b.mfgDate || '—'}</td>{/if}<td>{b.expiryDate || '—'}</td>{#if !isReadOnlyStockViewer}<td>{b.quantityReceived}</td>{/if}
-          <td><strong>{b.remainingQty} {products.find(p => p.id === b.productId)?.unit ?? 'units'}</strong></td>{#if !isReadOnlyStockViewer}<td>₹{b.unitCost.toFixed(2)}</td>
-          <td>₹{(b.remainingQty * b.unitCost).toLocaleString('en-IN',{maximumFractionDigits:2})}</td>{/if}
-          <td><span class="status-pill" class:warning={batchStatus(b)==='near expiry'} class:danger={batchStatus(b)==='expired'} class:muted-pill={batchStatus(b)==='depleted'}>{batchStatus(b)}</span></td>
-        </tr>
-      {/each}</tbody>
-    </table></div>
+    <InventoryStockList groups={stockGroups} readOnly={isReadOnlyStockViewer} statusFor={batchStatus} warehouseFor={batchLocation}/>
   {/if}
-  <div class="table-footer">Showing {filtered.length} of {batches.length} batches · Firestore-backed</div>
+  <div class="table-footer">Showing {stockGroups.length} products · {filtered.length} of {batches.length} batches</div>
 </section>{/if}
 {#if !isReadOnlyStockViewer && showMovementHistory}<section class="panel batch-panel movement-history-panel">
   <div class="panel-title"><div><h2>Inventory timeline & history</h2><p>Search and review recorded stock movements, including receipts, issues, sales and RTO reconciliation.</p></div><button class="text-button" onclick={()=>setInventoryPanel('')}>Close history</button></div>

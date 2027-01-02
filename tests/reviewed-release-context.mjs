@@ -29,7 +29,19 @@ function exactPreAccessRuntimeBytes(path,actual){
  return actual;
 }
 const BI_DATE_HOTFIX_SOURCE={"c214cd207dcb6b78a4f1e33632c71e78fac5f2c6":"2449007fa50b4da0fa1d6aa43f73352c0fe51c40"};
+function unwrapInventoryCompact(current){
+ if(current.reviewKind!=='reviewed_inventory_compact_workspace_ui_noop')return current;
+ assert.equal(current.before,'3758ea315177262be770ed876587b12403a493d2');assert.deepEqual(current.reviewedExports,[]);
+ const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-exhibition-workspace-facelift-816.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+ assert.equal(sha,'a2c3fb3b4e531b52261120f9862ef186de6b97c3');assert.equal(current.blobs['scripts/functions-deploy-reviewed-exhibition-workspace-facelift-816.json'],sha);
+ const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_exhibition_workspace_facelift_ui_noop');assert.deepEqual(previous.reviewedExports,[]);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(!current.paths.includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(p.startsWith('functions/')||['firebase.json','firestore.rules','firestore.rules.src','firestore.indexes.json','storage.rules'].includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ assert.deepEqual(current.paths.filter(p=>p.startsWith('functions/')||p.startsWith('firestore.')||p==='storage.rules'),[]);
+ return previous;
+}
 function unwrapExhibitionWorkspaceFacelift(current){
+ current=unwrapInventoryCompact(current);
  if(current.reviewKind!=='reviewed_exhibition_workspace_facelift_ui_noop')return current;
  assert.equal(current.before,'277ed4c7bba8157980584445b7602fc9eec88821');assert.deepEqual(current.reviewedExports,[]);
  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-customer-dues-drilldown-815.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');

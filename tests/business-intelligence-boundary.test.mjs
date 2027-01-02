@@ -41,5 +41,5 @@ test('Publisher permits no primary writes and two daily create-only isolated slo
  assert.match(p,/PILOT_DAILY_GENERATIONS=2/);assert.match(p,/destinationApp.options.projectId!==SPARK_PROJECT/);assert.match(p,/biGenerationSlots/);
  assert.match(transport,/timeoutSeconds:90,memory:'512MiB',cpu:1,minInstances:0,maxInstances:1,concurrency:1/);
  assert.match(transport,/getAuth\(isolated\).verifyIdToken/);assert.match(transport,/checkGrant:checkGrantProof/);assert.doesNotMatch(transport,/getFirestore\(\).*(?:set|update|delete|create)\(/);
- assert.deepEqual(readExactPublisherReview().reviewedExports,['publishBusinessIntelligenceProjection']);const current=JSON.parse(read('scripts/functions-deploy-reviewed-scope.json'));assert.equal(current.reviewKind,'reviewed_exhibition_workspace_facelift_ui_noop');assert.deepEqual(current.reviewedExports,[]);assert.deepEqual(readExactBiDateHotfixReview().reviewedExports,['publishBusinessIntelligenceProjection']);
+ assert.deepEqual(readExactPublisherReview().reviewedExports,['publishBusinessIntelligenceProjection']);const current=JSON.parse(read('scripts/functions-deploy-reviewed-scope.json'));assert.equal(current.reviewKind,'reviewed_inventory_compact_workspace_ui_noop');assert.deepEqual(current.reviewedExports,[]);assert.deepEqual(readExactBiDateHotfixReview().reviewedExports,['publishBusinessIntelligenceProjection']);
 });
