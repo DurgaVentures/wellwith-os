@@ -2,7 +2,19 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 const BI_DATE_HOTFIX_SOURCE={"c214cd207dcb6b78a4f1e33632c71e78fac5f2c6":"2449007fa50b4da0fa1d6aa43f73352c0fe51c40"};
+function unwrapModernShipment(current){
+ if(current.reviewKind!=='reviewed_modern_shipment_sheet_ui_noop')return current;
+ assert.equal(current.before,'b88084a1979d1c6bfeb7fcd5f5e9db6b79499c8f');assert.deepEqual(current.reviewedExports,[]);
+ const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-packed-dispatch-801.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+ assert.equal(sha,'deb1fdeaa9ad21a4b91daa5bd5d01f4657f86ea4');assert.equal(current.blobs['scripts/functions-deploy-reviewed-packed-dispatch-801.json'],sha);
+ const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_packed_dispatch_ui_rules_noop');assert.deepEqual(previous.reviewedExports,[]);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(!current.paths.includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(p.startsWith('functions/')||['firebase.json','firestore.rules','firestore.rules.src','firestore.indexes.json','storage.rules'].includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ assert.deepEqual(current.paths.filter(p=>p.startsWith('functions/')||p.startsWith('firestore.')||p==='storage.rules'),[]);
+ return previous;
+}
 function unwrapPackedDispatch(current){
+ current=unwrapModernShipment(current);
  if(current.reviewKind!=='reviewed_packed_dispatch_ui_rules_noop')return current;
  assert.equal(current.before,'a113f4e78ada9e4a19c5bf4400f773e52d54297a');assert.deepEqual(current.reviewedExports,[]);
  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-unified-orders-800.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
