@@ -140,6 +140,10 @@
   const isSelectedModule=(key:ModuleKey)=>staffPortalActive(currentRole,active,key)||(isExhibitionModule(active)&&isExhibitionModule(key))||(isOrdersModule(active)&&isOrdersModule(key))||(isProductModule(active)&&isProductModule(key))||(isExpensesModule(active)&&isExpensesModule(key))||(isCustomerModule(active)&&isCustomerModule(key));
   function selectModule(key: ModuleKey) {
     if (currentRole && canAccessModule(currentRole, key)) {
+      // Preserve the legacy route authority, but route users with both capabilities
+      // to the single Online Orders workspace. Restricted fulfilment roles retain
+      // their existing read/action boundary and component.
+      if (key==='fulfilment'&&canAccessModule(currentRole,'appOrders')) key='appOrders';
       if(['pos','inventory','purchases','purchaseOrders','returns','salesReturns','books','expenses','hr','appOrders','fulfilment','products','settings','admin','crm','supplierLedger','customerLedger','customers','customerStoreMembers','exhibition','staffAttendance','whatsapp','whatsappInbox'].includes(key))dashboardDisplayReadCache.clear();
       active = key;
       dashboardReturn = false;
@@ -483,12 +487,6 @@
           {#each customerTabs as tab}
             <button class:chosen={active===tab.key} aria-current={active===tab.key?'page':undefined} onclick={()=>{const back=dashboardReturn;selectModule(tab.key);dashboardReturn=back;}}>{tab.label}</button>
           {/each}
-        </nav>
-      {/if}
-      {#if sessionState==='ready'&&currentRole&&isOrdersModule(active)&&canAccessModule(currentRole,'appOrders')&&canAccessModule(currentRole,'fulfilment')}
-        <nav class="orders-workspace-tabs" aria-label="App Orders workspace">
-          <button class:chosen={active==='appOrders'} aria-current={active==='appOrders'?'page':undefined} onclick={()=>{const back=dashboardReturn;selectModule('appOrders');dashboardReturn=back;}}>Orders</button>
-          <button class:chosen={active==='fulfilment'} aria-current={active==='fulfilment'?'page':undefined} onclick={()=>{const back=dashboardReturn;selectModule('fulfilment');dashboardReturn=back;}}>Dispatch &amp; labels</button>
         </nav>
       {/if}
       {#if sessionState==='ready'&&currentRole&&isExpensesModule(active)&&canAccessModule(currentRole,'expenses')&&canAccessModule(currentRole,'expensesMaster')}

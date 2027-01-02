@@ -63,3 +63,35 @@ test('existing permitted non-owner roles can prepare and pack, no finance change
  }
  assert.equal((await readAll()).staffWalletTransactions.length,0);
 });
+
+test('packed scan transition preserves exact COD invoice and posts only one existing dispatch history and wallet credit',async()=>{
+ const packed={...draft,status:'packed',courier:'',trackingNumber:''};
+ await assertSucceeds(save(actor,sale,packed,''));const db=env.authenticatedContext(actor).firestore(),expected=(await getDocFromServer(doc(db,'dispatchOrders','pos'))).data();const before=await readAll();
+ const dispatched={...packed,status:'dispatched',courier:'India Post'};await assertSucceeds(save(actor,sale,dispatched,'1234567890127',expected));const after=await readAll();
+ assert.equal(after.history.length,before.history.length+1);assert.equal(after.staffWalletTransactions.length,1);assert.equal(after.dispatchOrders.find(x=>x.id==='pos').data.status,'dispatched');assert.equal(after.dispatchOrders.find(x=>x.id==='pos').data.codAmount,1400);
+ for(const name of ['sales','customerReceipts','inventoryMovements','inventoryBatches','posStockBatches','invoiceSequences'])assert.deepEqual(after[name],before[name]);
+ assert.equal(await assertSucceeds(save(actor,sale,dispatched,'1234567890127',expected)),'already');const replay=await readAll();assert.deepEqual(replay.history,after.history);assert.deepEqual(replay.staffWalletTransactions,after.staffWalletTransactions);
+});
+test('existing dispatch/inventory/manager can read only missing exact packed incentive and dispatch once',async()=>{
+ for(const [i,uid] of ['dispatch','inventory','manager','owner'].entries()){
+  const selected={...sale,id:uid,invoiceNo:'ONL-'+uid};
+  await env.withSecurityRulesDisabled(async c=>{const db=c.firestore();await setDoc(doc(db,'sales',uid),selected);await setDoc(doc(db,'dispatchOrders',uid),{...dispatchSaveFields(selected,{...draft,status:'packed',courier:''},''),createdBy:uid,updatedBy:uid});});
+  const db=env.authenticatedContext(uid).firestore();const expected=(await getDocFromServer(doc(db,'dispatchOrders',uid))).data();
+  const article='A'+String(i+20).padStart(12,'0');assert.equal((await assertSucceeds(getDocFromServer(doc(db,'staffWalletTransactions','dispatch_'+uid)))).exists(),false);
+  await assertSucceeds(save(uid,selected,{...draft,status:'dispatched'},article,expected));assert.equal((await getDocFromServer(doc(db,'dispatchOrders',uid))).data().status,'dispatched');
+  assert.equal(await assertSucceeds(save(uid,selected,{...draft,status:'dispatched'},article,expected)),'already');
+  assert.equal((await getDocFromServer(doc(db,'staffWalletTransactions','dispatch_'+uid))).data().staffUid,uid);
+ }
+ assert.equal((await readAll()).staffWalletTransactions.length,4);
+});
+test('missing-incentive exception does not admit wrong sale/stage, existing other wallet, broad list or unauthorized roles',async()=>{
+ await env.withSecurityRulesDisabled(async c=>{const db=c.firestore();for(const id of ['packed','other','notPacked','wrongChannel','wrongLink']){const selected={...sale,id,invoiceNo:'ONL-'+id,channel:id==='wrongChannel'?'store':'online'};await setDoc(doc(db,'sales',id),selected);await setDoc(doc(db,'dispatchOrders',id),{...dispatchSaveFields(selected,{...draft,status:id==='notPacked'?'pending':'packed'},''),saleId:id==='wrongLink'?'another':id,createdBy:'owner',updatedBy:'owner'});}await setDoc(doc(db,'staffWalletTransactions','dispatch_other'),{staffUid:'owner'});});
+ for(const uid of ['dispatch','inventory','manager']){
+  const db=env.authenticatedContext(uid).firestore();
+  assert.equal((await assertSucceeds(getDocFromServer(doc(db,'staffWalletTransactions','dispatch_packed')))).exists(),false);
+  for(const id of ['dispatch_other','dispatch_missing','dispatch_notPacked','dispatch_wrongChannel','dispatch_wrongLink','arbitrary-wallet'])await assertFails(getDocFromServer(doc(db,'staffWalletTransactions',id)));
+  await assertFails(getDocsFromServer(collection(db,'staffWalletTransactions')));
+  await assertFails(setDoc(doc(db,'staffWalletTransactions','dispatch_packed'),{staffUid:uid,type:'credit',amount:35,source:'dispatch',sourceId:'packed',historyEventId:'missing',createdBy:uid}));
+ }
+ for(const uid of ['cashier','telecaller','inactive'])await assertFails(getDocFromServer(doc(env.authenticatedContext(uid).firestore(),'staffWalletTransactions','dispatch_packed')));
+});
