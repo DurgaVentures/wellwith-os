@@ -37,7 +37,7 @@
   let saving = $state(false);
 
   let active = $state<Shift | null>(null);
-  let foreignOpen=$state(false);
+  let foreignOpen=$state(false),sharedBillingDrawerId=$state('');
   let previousShift = $state<Shift | null>(null);
 
   let openingCash = $state('');
@@ -138,6 +138,7 @@
     const user = auth?.currentUser,generation=++refreshGeneration;
     const current=()=>generation===refreshGeneration&&auth?.currentUser?.uid===user?.uid;
     invalidateSummary();
+    sharedBillingDrawerId='';
 
     if (!db || !user) {
       allowed = false;canManage=false;
@@ -185,7 +186,7 @@
       if(!current())return;
       if(control.exists()&&(control.data().eventId??'')!==eventId)throw Error('Counter scope mismatch. Ask Accounts.');
 
-      previousShift = null;foreignOpen=false;mismatchRows=[];mismatchMore=false;
+      previousShift = null;foreignOpen=false;sharedBillingDrawerId='';mismatchRows=[];mismatchMore=false;
 
       if (
         control.exists() &&
@@ -197,10 +198,15 @@
           if(!current())return;
           active=shiftSnap.exists()&&(shiftSnap.data().eventId??'')===eventId?{id:shiftSnap.id,...shiftSnap.data()} as Shift:null;
           if(!active){foreignOpen=true;error='Active counter record unavailable. Ask Accounts to review.';}
+          else if(eventId&&active.status==='open'&&active.cashierUid)sharedBillingDrawerId=active.id;
         }catch(e){
           if(!current())return;
           if((e as {code?:string})?.code!=='permission-denied')throw e;
           active=null;foreignOpen=true;
+          // Assigned staff can read the event control but not another cashier’s private shift.
+          // The callable and sale rules check the exact active event/shift before posting.
+          const sid=control.data().activeShiftId;
+          if(eventId&&typeof sid==='string'&&sid.length>0&&sid.length<=150&&!sid.includes('/')&&sid!=='.'&&sid!=='..'&&sid!=='active-control'&&!/^__.*__$/.test(sid))sharedBillingDrawerId=sid;
         }
       } else {
         active = null;
@@ -226,16 +232,13 @@
         }
       }
 
-      onShiftAccessChange(
-        Boolean(!pendingDrawer&&!drawerRecoveryBlocked&&!pendingManager&&!managerRecoveryBlocked&&!settlementPending&&active && active.cashierUid === currentUid && active.status === 'open'),
-        !pendingDrawer&&!drawerRecoveryBlocked&&!pendingManager&&!managerRecoveryBlocked&&!settlementPending&&active && active.cashierUid === currentUid && active.status === 'open'
-          ? active.id
-          : undefined
-      );
+      const billingDrawer=eventId?sharedBillingDrawerId:(active?.cashierUid===currentUid&&active.status==='open'?active.id:'');
+      const billingReady=Boolean(!pendingDrawer&&!drawerRecoveryBlocked&&!pendingManager&&!managerRecoveryBlocked&&!settlementPending&&billingDrawer);
+      onShiftAccessChange(billingReady,billingReady?billingDrawer:undefined);
 
     } catch (e) {
       if(!current())return;
-      active=null;foreignOpen=false;previousShift=null;
+      active=null;foreignOpen=false;sharedBillingDrawerId='';previousShift=null;
       error = e instanceof Error
         ? e.message
         : 'Unable to load cashier shift.';
@@ -363,7 +366,7 @@
   }
 
   if (auth) {
-    observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(uid!==currentUid){allowed=false;canManage=false;active=null;previousShift=null;foreignOpen=false;mismatchRows=[];mismatchMore=false;resetClosing();openingCash='';closingCash='';closingNote='';pettyAmount='';pettyDescription='';pettyCategory='Food';mismatchReason='';notice='';error='';settlement=null;settlementPending=null;settlementUpi=undefined;settlementCard=undefined;settlementReason='';}if(uid){restoreDrawer(uid);restoreManagerAction(uid);if(eventId){try{const p=JSON.parse(sessionStorage.getItem(drawerKey(uid)+':finance-review')??'null');settlementPending=p?.eventId===eventId?p:null;}catch{settlementPending=null;}}}else{pendingDrawer=null;drawerRecoveryBlocked=false;pendingManager=null;managerRecoveryBlocked=false;settlement=null;settlementPending=null;settlementReason='';}void refresh();});
+    observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(uid!==currentUid){allowed=false;canManage=false;active=null;previousShift=null;foreignOpen=false;sharedBillingDrawerId='';mismatchRows=[];mismatchMore=false;resetClosing();openingCash='';closingCash='';closingNote='';pettyAmount='';pettyDescription='';pettyCategory='Food';mismatchReason='';notice='';error='';settlement=null;settlementPending=null;settlementUpi=undefined;settlementCard=undefined;settlementReason='';}if(uid){restoreDrawer(uid);restoreManagerAction(uid);if(eventId){try{const p=JSON.parse(sessionStorage.getItem(drawerKey(uid)+':finance-review')??'null');settlementPending=p?.eventId===eventId?p:null;}catch{settlementPending=null;}}}else{pendingDrawer=null;drawerRecoveryBlocked=false;pendingManager=null;managerRecoveryBlocked=false;settlement=null;settlementPending=null;settlementReason='';}void refresh();});
   } else {
     loading = false;
   }
@@ -377,14 +380,14 @@
       aria-expanded={expanded}
     >
       <span>
-        <b>{drawerLabel} cash counter · {active?.cashierUid===currentUid?'I am at the counter':active||foreignOpen?'Occupied':'Log into cash counter'}</b>
+        <b>{drawerLabel} cash counter · {active?.cashierUid===currentUid?'I am at the counter':eventId&&sharedBillingDrawerId?'Shared counter · bill ready':active||foreignOpen?'Occupied':'Log into cash counter'}</b>
         <small>
           {#if loading}
             Checking shift status…
           {:else if active}
             {active.cashierUid===currentUid?!expanded?'Recorded expected cash · '+(closeSummary?money(closeSummary.expectedCashPaise/100):'—'):'Your counter is open':'Open · '+active.cashierName+(!expanded&&mayReadCurrentSummary?' · Recorded expected '+(closeSummary?money(closeSummary.expectedCashPaise/100):'—'):'')}
           {:else if foreignOpen}
-            Another cashier has the counter open
+            {eventId&&sharedBillingDrawerId?'Shared counter open · bill using the existing float':'Another cashier has the counter open'}
           {:else}
             {previousShift?.status==='pending_review'?'Closed · Finance review pending':previousShift?.status==='auto_closed'?(isAutomaticallyClosed(previousShift.id,previousShift)?'Closed · Automatically balanced':'Closed · Check auto-close evidence'):'Ready to open'}
           {/if}
@@ -599,11 +602,11 @@
           </div>
 
         {:else if active.cashierUid!==currentUid&&!canManage}
-          <p class="shift-muted">This counter belongs to another cashier. Ask them to record the expense or close the counter.</p>
+          <p class="shift-muted">{eventId?'This shared counter is available for billing. Ask its opening cashier to record expenses or close the counter.':'This counter belongs to another cashier. Ask them to record the expense or close the counter.'}</p>
         {/if}
 
       {:else if foreignOpen}
-        <p class="shift-muted">Another cashier has the shared {drawerLabel} counter open. Only that cashier or authorized finance can close it.</p>
+        <p class="shift-muted">{#if eventId&&sharedBillingDrawerId}Bill from this shared counter without opening another float. {:else}Another cashier has the {drawerLabel} counter open. {/if}Only the opening cashier or authorized finance can close it.</p>
       {:else}
         {#if eventId&&canManage&&(previousShift?.status==='pending_review'||settlementPending)}
           <div class="closing-preview"><b>Review exhibition settlement</b><p>Confirm recorded collections and any difference. This does not confirm bank settlement.</p>

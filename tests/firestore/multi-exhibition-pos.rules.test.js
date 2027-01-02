@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import {initializeTestEnvironment,assertFails,assertSucceeds} from '@firebase/rules-unit-testing';
 import {doc,setDoc,getDoc,runTransaction,serverTimestamp,Timestamp,writeBatch} from 'firebase/firestore';
 let env;const today=new Date(Date.now()+19800000).toISOString().slice(0,10);
-before(async()=>{env=await initializeTestEnvironment({projectId:'demo-multi-expo-pos-rules',firestore:{rules:fs.readFileSync(new URL('../../firestore.rules',import.meta.url),'utf8'),host:'127.0.0.1',port:8080}});});
+before(async()=>{env=await initializeTestEnvironment({projectId:'demo-multi-expo-pos-rules',firestore:{rules:fs.readFileSync(new URL('../../firestore.rules',import.meta.url),'utf8'),host:'127.0.0.1',port:Number(process.env.FIRESTORE_RULES_TEST_PORT||8080)}});});
 after(async()=>env?.cleanup());
 beforeEach(async()=>{await env.clearFirestore();await env.withSecurityRulesDisabled(async c=>{const db=c.firestore();
  await setDoc(doc(db,'businessSettings','warehouseLocations'),{channelIsolation:{version:1,status:'active'},locations:Object.fromEntries(['store','exhibition','online'].map(id=>[id,{id,type:id,status:'active'}]))});
@@ -19,14 +19,14 @@ beforeEach(async()=>{await env.clearFirestore();await env.withSecurityRulesDisab
   for(const collection of ['inventoryBatches','posStockBatches'])await setDoc(doc(db,collection,'lot-'+eid),{productId:'p',remainingQty:4,quantityReceived:4,status:'active',warehouseId:'exhibition',warehouseType:'exhibition',exhibitionId:eid,lastMovementId:'old'});
  }
 });});
-async function sell(uid,eid,lot=eid,attempt='attempt-'+eid){
+async function sell(uid,eid,lot=eid,attempt='attempt-'+eid,mode='Cash'){
  const db=env.authenticatedContext(uid).firestore(),seq=doc(db,'invoiceSequences','exhibition_2026_27'),sale=doc(db,'sales',attempt),receipt=doc(db,'exhibitionPosAttempts',attempt);
  return runTransaction(db,async tx=>{
   const [old,s,b]=await Promise.all([tx.get(sale),tx.get(seq),tx.get(doc(db,'posStockBatches','lot-'+lot))]);
   if(old.exists())return old.data().invoiceNo;
   const next=s.data().lastNumber+1,invoiceNo='EX-2026-27/'+String(next).padStart(6,'0');
   tx.update(seq,{lastNumber:next,lastSaleId:attempt,lastInvoiceNo:invoiceNo,updatedBy:uid});
-  tx.set(sale,{invoiceSequenceId:'exhibition_2026_27',invoiceSequenceNumber:next,invoiceNo,channel:'exhibition',transactionChannel:'exhibition',status:'completed',createdBy:uid,total:100,paymentMode:'Cash',paymentStatus:'paid',saleDate:today,exhibitionScopeVersion:1,exhibitionId:eid,exhibitionName:'Expo '+eid,exhibitionVenue:'Venue '+eid,exhibitionCity:'City '+eid,exhibitionState:'Karnataka',cashierShiftId:'shift-'+eid,exhibitionAttemptId:attempt,exhibitionAttemptFingerprint:'a'.repeat(64)});
+  tx.set(sale,{invoiceSequenceId:'exhibition_2026_27',invoiceSequenceNumber:next,invoiceNo,channel:'exhibition',transactionChannel:'exhibition',status:'completed',createdBy:uid,total:100,paidAmount:100,paymentMode:mode,paymentStatus:'paid',...(mode==='Split'?{paymentBreakdown:[{method:'Cash',amount:40},{method:'UPI',amount:60}]}:{}),saleDate:today,exhibitionScopeVersion:1,exhibitionId:eid,exhibitionName:'Expo '+eid,exhibitionVenue:'Venue '+eid,exhibitionCity:'City '+eid,exhibitionState:'Karnataka',cashierShiftId:'shift-'+eid,exhibitionAttemptId:attempt,exhibitionAttemptFingerprint:'a'.repeat(64)});
   tx.update(receipt,{status:'committed',saleId:attempt,invoiceNo,committedAt:serverTimestamp()});
   const movementId='movement-'+attempt,upd={remainingQty:b.data().remainingQty-1,status:'active',lastMovementId:movementId,lastSaleId:attempt,updatedAt:serverTimestamp()};
   tx.set(doc(db,'inventoryMovements',movementId),{type:'sales_out',batchId:'lot-'+lot,productId:'p',channel:'exhibition',exhibitionId:eid,warehouseId:'exhibition',warehouseType:'exhibition',quantity:1,referenceNo:invoiceNo,sourceType:'pos_sale',sourceId:attempt,createdBy:uid});
@@ -45,3 +45,32 @@ it('wrong event lot, other staff, closed event and direct fake receipt are rejec
 });
 
 it('owner cannot bypass technical rollout readiness through a direct Firestore write',async()=>{const db=env.authenticatedContext('owner').firestore();await assertFails(setDoc(doc(db,'businessSettings','multiExhibitionExecution'),{executionVersion:1,state:'ready'}));});
+
+it('same-event owner and assigned staff post four tenders to one drawer without access to another cashier’s private shift',async()=>{
+ await env.withSecurityRulesDisabled(async c=>{const db=c.firestore();
+  await setDoc(doc(db,'users','samrajya-fixture'),{role:'super_admin',status:'active'});
+  await setDoc(doc(db,'users','ajith-second'),{role:'cashier',status:'active'});
+  await setDoc(doc(db,'users','inactive'),{role:'cashier',status:'inactive'});
+  await setDoc(doc(db,'exhibitionEvents','a'),{staffUids:['A','ajith-second','inactive']},{merge:true});
+  await setDoc(doc(db,'cashierShifts','shift-a'),{openingCash:100},{merge:true});
+  for(const name of ['inventoryBatches','posStockBatches'])await setDoc(doc(db,name,'lot-a'),{remainingQty:8,quantityReceived:8},{merge:true});
+  for(const [id,uid,mode] of [['cash','A','Cash'],['upi','samrajya-fixture','UPI'],['card','A','Card'],['split','ajith-second','Split'],['foreign','B','Cash'],['inactive','inactive','Cash']]){await setDoc(doc(db,'exhibitionPosAttempts','attempt-shared-'+id),{uid,eventId:'a',drawerId:'shift-a',status:'prepared',fingerprint:'a'.repeat(64),intent:{paymentMode:mode,requestedSaleDate:today,heldBillId:'',amountPaise:10000}});}
+ });
+ const staff=env.authenticatedContext('ajith-second').firestore();
+ assert.equal((await assertSucceeds(getDoc(doc(staff,'exhibitionCashierControls','a')))).data().activeShiftId,'shift-a');
+ await assertFails(getDoc(doc(staff,'cashierShifts','shift-a')));
+ await assertFails(getDoc(doc(staff,'exhibitionCashierControls','b')));
+ await assertFails(sell('B','a','a','attempt-shared-foreign'));await assertFails(sell('inactive','a','a','attempt-shared-inactive'));
+ const checked=(uid,id,mode)=>sell(uid,'a','a','attempt-shared-'+id,mode).catch(e=>{throw Error(uid+' '+id+' transaction failed: '+e.message,{cause:e})});
+ const pair=async(entries)=>{const attempts=await Promise.allSettled(entries.map(x=>checked(...x)));return Promise.all(attempts.map((result,i)=>result.status==='fulfilled'?result.value:checked(...entries[i])));};
+ const batch1=await pair([['A','cash','Cash'],['samrajya-fixture','upi','UPI']]);
+ const batch2=await pair([['A','card','Card'],['ajith-second','split','Split']]);
+ assert.equal(new Set([...batch1,...batch2]).size,4);assert.equal(await sell('A','a','a','attempt-shared-cash'),batch1[0]);
+ await env.withSecurityRulesDisabled(async c=>{const db=c.firestore();
+  assert.equal((await getDoc(doc(db,'invoiceSequences','exhibition_2026_27'))).data().lastNumber,4);
+  assert.equal((await getDoc(doc(db,'cashierShifts','shift-a'))).data().openingCash,100);
+  for(const [id,uid] of [['cash','A'],['upi','samrajya-fixture'],['card','A'],['split','ajith-second']]){const d=(await getDoc(doc(db,'sales','attempt-shared-'+id))).data();assert.equal(d.createdBy,uid);assert.equal(d.cashierShiftId,'shift-a');}
+  assert.equal((await getDoc(doc(db,'inventoryBatches','lot-a'))).data().remainingQty,4);
+  assert.equal((await getDoc(doc(db,'inventoryBatches','lot-b'))).data().remainingQty,4);
+ });
+});

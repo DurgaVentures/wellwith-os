@@ -51,3 +51,48 @@ test('scoped held bill retains original event, claim only once, rehold exact and
  await assert.rejects(hold('A',{...req,requestId:randomUUID()}),{code:'failed-precondition'});
  const replacement=await hold('A',{requestId:randomUUID(),bill:{...bill,priorHeldId:r.heldBillId}});assert.notEqual(replacement.heldBillId,r.heldBillId);assert.equal((await db.doc('exhibitionHeldBills/'+r.heldBillId).get()).get('status'),'reheld');assert.equal((await hold('A',{action:'listForStaff'})).bills.length,1);
 });
+
+test('one physical event float supports independently attributed simultaneous owner and assigned staff attempts, with no wider drawer rights',async()=>{
+ const eid='shared-karavali',ajith='ajith-fixture',sam='samrajya-fixture',staff='second-assigned-fixture',outsider='other-event-fixture',inactive='inactive-fixture';
+ const {openCashierShift}=await import('../lib/pos/openCashierShift.js');
+ const {closeCashierShift}=await import('../lib/pos/closeCashierShift.js');
+ const {getCashierClosingSummary}=await import('../lib/pos/cashierClosingSummary.js');
+ const {recordCashierPettyCash}=await import('../lib/pos/recordCashierPettyCash.js');
+ const fn=(f,uid,data)=>f.run({auth:{uid},data});
+ for(const [uid,role,status] of [[ajith,'cashier','active'],[sam,'owner','active'],[staff,'cashier','active'],[outsider,'cashier','active'],[inactive,'cashier','inactive']])await db.doc('users/'+uid).set({role,status});
+ await db.doc('exhibitionEvents/'+eid).set({eventName:eid,venue:eid,city:eid,state:'Karnataka',status:'active',stockScopeVersion:1,staffUids:[ajith,staff,inactive],startDate:day,endDate:day,executionStartAt:Timestamp.fromMillis(now-3600000),executionEndAt:Timestamp.fromMillis(now+3600000)});
+ const openReq={eventId:eid,openingCash:100,requestId:randomUUID(),handoverVersion:1,expectedPreviousShiftId:null,mismatchReason:''};
+ const opened=await fn(openCashierShift,ajith,openReq),drawerId=opened.shiftId;
+ assert.equal((await fn(openCashierShift,ajith,openReq)).shiftId,drawerId);
+ for(const uid of [sam,staff])await assert.rejects(fn(openCashierShift,uid,{...openReq,requestId:randomUUID()}),{code:'failed-precondition'});
+ const request=(mode='Cash')=>({action:'prepare',requestId:randomUUID(),intent:{...makeIntent(eid),drawerId,paymentMode:mode,bill:{...makeIntent(eid).bill,splitTenders:mode==='Split'?[{method:'Cash',amount:200,reference:''},{method:'UPI',amount:500,reference:''}]:[]}}});
+ for(const [uid,code] of [[outsider,'failed-precondition'],[inactive,'permission-denied']])await assert.rejects(run(uid,request()),{code});
+ await assert.rejects(run(staff,{...request(),intent:{...request().intent,drawerId:'drawer-b'}}),{code:'failed-precondition'});
+ const cash=request('Cash'),upi=request('UPI');
+ const [cashA,upiB]=await Promise.all([run(ajith,cash),run(sam,upi)]);
+ assert.notEqual(cashA.attemptId,upiB.attemptId);assert.equal(cashA.uid,ajith);assert.equal(upiB.uid,sam);assert.equal(cashA.drawerId,drawerId);assert.equal(upiB.drawerId,drawerId);
+ assert.equal((await run(ajith,cash)).attemptId,cashA.attemptId);await assert.rejects(run(ajith,request()),{code:'failed-precondition'});
+ const first=await fn(getCashierClosingSummary,ajith,{eventId:eid,shiftId:drawerId});
+ const closeReq={eventId:eid,shiftId:drawerId,closingCash:100,reason:'',autoBalanceVersion:1,reconciliation:{reviewDigest:first.reviewDigest,observedCard:0,observedUpi:0},requestId:randomUUID()};
+ await assert.rejects(fn(closeCashierShift,ajith,closeReq),{code:'failed-precondition'});
+ await assert.rejects(fn(closeCashierShift,staff,closeReq),{code:'permission-denied'});
+ await assert.rejects(fn(recordCashierPettyCash,staff,{eventId:eid,shiftId:drawerId,amount:25,category:'Food & staff welfare',description:'Fixture expense',requestId:randomUUID()}),{code:'permission-denied'});
+ // Synthetic Admin fixtures model committed receipts; the independent rules test executes the real client transaction and sequence allocator.
+ const post=async(attempt,number,mode,split)=>{
+  const invoiceNo='EX-SHARED-'+number;
+  await db.doc('sales/'+attempt.attemptId).set({channel:'exhibition',exhibitionId:eid,exhibitionScopeVersion:1,cashierShiftId:drawerId,exhibitionAttemptId:attempt.attemptId,exhibitionAttemptFingerprint:attempt.fingerprint,createdBy:attempt.uid,invoiceNo,status:'completed',paymentStatus:'paid',paymentMode:mode,total:700,paidAmount:700,createdAt:Timestamp.now(),...(split?{paymentBreakdown:split}:{})});
+  await db.doc('exhibitionPosAttempts/'+attempt.attemptId).update({status:'committed',saleId:attempt.attemptId,invoiceNo});
+  await assert.rejects(run(attempt.uid===sam?ajith:sam,{action:'acknowledge',attemptId:attempt.attemptId}),{code:'permission-denied'});
+  assert.equal((await run(attempt.uid,{action:'acknowledge',attemptId:attempt.attemptId})).invoiceNo,invoiceNo);
+ };
+ await Promise.all([post(cashA,1,'Cash'),post(upiB,2,'UPI')]);
+ const [card,split]=await Promise.all([run(ajith,request('Card')),run(staff,request('Split'))]);
+ await Promise.all([post(card,3,'Card'),post(split,4,'Split',[{method:'Cash',amount:200},{method:'UPI',amount:500}])]);
+ const s=await fn(getCashierClosingSummary,ajith,{eventId:eid,shiftId:drawerId});
+ assert.deepEqual(s.shift,{cash:90000,upi:120000,card:70000,bank:0});assert.equal(s.expectedCashPaise,100000);assert.equal(s.unresolvedPayments,0);
+ assert.equal((await db.collection('cashierShifts').where('eventId','==',eid).get()).size,1);assert.equal((await db.doc('cashierShifts/'+drawerId).get()).get('openingCash'),100);
+ const finalClose={...closeReq,closingCash:1000,reconciliation:{reviewDigest:s.reviewDigest,observedCard:700,observedUpi:1200},requestId:randomUUID()};
+ assert.equal((await fn(closeCashierShift,ajith,finalClose)).status,'auto_closed');
+ await assert.rejects(run(sam,request()),{code:'failed-precondition'});
+ assert.equal((await db.doc('exhibitionCashierControls/'+eid).get()).get('status'),'closed');
+});

@@ -53,7 +53,7 @@ export const manageExhibitionPosAttempt=onCall({cors:callableCors,region:'asia-s
    if(priorId){if(!idOk(priorId))return fail('Checkout recovery requires management review.');const prior=await tx.get(db.doc('exhibitionPosAttempts/'+priorId));if(!prior.exists||prior.get('uid')!==uid||prior.get('status')==='prepared')return fail('Recover your original exhibition payment before starting another bill.');}
    const e=event.data();
    if(!e||e.stockScopeVersion!==1||!resolveExhibitionForStaff([{id:v.eventId,...e} as EventContext],uid,p.get('role'),day(),v.eventId).eligibleIds.includes(v.eventId)||v.requestedSaleDate<e.startDate||v.requestedSaleDate>e.endDate)return fail('Original exhibition is not assigned or open.');
-   if(drawer.get('status')!=='open'||drawer.get('activeShiftId')!==v.drawerId||shift.get('status')!=='open'||shift.get('eventId')!==v.eventId||shift.get('cashierUid')!==uid)return fail('Original exhibition drawer changed.');
+   if(drawer.get('eventId')!==v.eventId||drawer.get('status')!=='open'||drawer.get('activeShiftId')!==v.drawerId||shift.get('status')!=='open'||shift.get('eventId')!==v.eventId||typeof shift.get('cashierUid')!=='string'||!shift.get('cashierUid'))return fail('Original exhibition drawer changed.');
    if(v.heldBillId){const h=await tx.get(db.doc('exhibitionHeldBills/'+v.heldBillId));if(h.get('status')!=='resumed'||h.get('claimedBy')!==uid||h.get('eventId')!==v.eventId)return fail('The resumed bill is not yours or is no longer available.');}
    const values={uid,eventId:v.eventId,drawerId:v.drawerId,requestId:d.requestId,fingerprint,intent:v,status:'prepared'};
    tx.create(attempt,{...values,createdAt:FieldValue.serverTimestamp()});tx.set(control,{attemptId,updatedAt:FieldValue.serverTimestamp()});
