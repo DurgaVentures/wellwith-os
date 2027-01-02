@@ -9,6 +9,7 @@ const row=(id,value)=>({id,data:()=>value,exists:()=>true});
 const base={channel:'online',status:'completed',paymentMode:'UPI',customerName:'Synthetic customer',saleDate:'2026-12-28',customerMobile:'9000000000',customerAddress:'Synthetic address',shippingCity:'Mangaluru',shippingState:'Karnataka',shippingPincode:'575002',sourceLeadAssignedToUid:'fixture',total:100};
 const sales=[row('app-sale',{...base,invoiceNo:'ONL-APP-FIXTURE'}),row('manual-sale',{...base,customerName:'Synthetic manual COD',invoiceNo:'ONL-MANUAL-FIXTURE',sourceLeadAssignedToUid:'other',paymentMode:'COD',paymentStatus:'unpaid',paidAmount:0,balanceDue:100}),row('history-sale',{...base,customerName:'Synthetic historical invoice',invoiceNo:'ONL-HISTORY-FIXTURE',sourceLeadAssignedToUid:'other'}),...['store','exhibition','b2b'].map(channel=>row(channel,{...base,channel,invoiceNo:'EXCLUDED-'+channel}))];
 const dispatches=[row('history-sale',{invoiceNo:'ONL-HISTORY-FIXTURE',status:'delivered',trackingNumber:'HISTORICAL-TRACKING'})];
+window.__makeFixturePacked=()=>dispatches.push(row('manual-sale',{saleId:'manual-sale',invoiceNo:'ONL-MANUAL-FIXTURE',status:'packed',recipientName:'Synthetic manual COD',recipientMobile:'9000000000',addressLine:'Synthetic address',city:'Mangaluru',state:'Karnataka',pincode:'575002',courier:'India Post',codAmount:100,trackingNumber:''}));
 export const doc=(_db,...p)=>p.join('/'),collection=doc,query=(name,...filters)=>({name,filters});
 export const where=(field,op,value)=>({field,op,value}),limit=n=>({limit:n}),orderBy=()=>({});
 export const getDoc=async ref=>ref.startsWith('users/')?row('fixture',{role:role(),status:'active',name:'Fixture'}):sales.find(s=>ref==='sales/'+s.id)||dispatches.find(s=>ref==='dispatchOrders/'+s.id)||{exists:()=>false,id:ref};
@@ -54,7 +55,18 @@ if(both){
   if(width<=1000)await p.getByRole('region',{name:'Order details'}).getByRole('button',{name:'Back to orders'}).click();
   await p.getByRole('navigation',{name:'Order stages'}).getByRole('button',{name:/To pack 1/}).click();await list.locator('.order').filter({hasText:'Synthetic manual COD'}).click();
   const details=p.getByRole('region',{name:'Order details'});assert.match(await details.innerText(),/Collect on delivery/);assert.match(await details.innerText(),/Outstanding ₹100/);assert.doesNotMatch(await details.innerText(),/Payment captured/);assert.equal(await p.getByRole('button',{name:'Accept & Generate ONL Invoice',exact:true}).count(),0);assert.equal(await p.getByRole('button',{name:'Scan & dispatch',exact:true}).count(),0,'pending POS cannot scan');
-  await p.getByRole('button',{name:'Prepare / pack order',exact:true}).click();await p.getByRole('heading',{name:'ONL-MANUAL-FIXTURE',exact:true}).waitFor();assert.equal(await p.evaluate(()=>window.__calls.filter(x=>x.name!=='manageOnlineOrders'||x.payload.action!=='list').length),0,'direct POS dispatch must never call app mutation');assert.ok(await p.evaluate(()=>window.__reads.some(x=>x.name==='sales'&&x.filters?.some(f=>f.field==='channel'&&f.value==='online')&&x.filters?.some(f=>f.limit===501))), 'bounded Online-only source query');
+  await p.getByRole('button',{name:'Prepare / pack order',exact:true}).click();await p.getByRole('heading',{name:'ONL-MANUAL-FIXTURE',exact:true}).waitFor();
+  const sheet=p.getByRole('dialog',{name:'Dispatch order details'});assert.equal(await sheet.getByRole('button',{name:'Scan & dispatch',exact:true}).count(),0);
+  assert.equal(await sheet.getByRole('region',{name:'Delivery address'}).getByLabel('Recipient name *',{exact:true}).count(),0);
+  await sheet.getByRole('button',{name:'Close',exact:true}).click();
+  if(width<=1000)await p.getByRole('region',{name:'Order details'}).getByRole('button',{name:'Back to orders'}).click();
+  await p.evaluate(()=>window.__makeFixturePacked());await p.getByRole('button',{name:'Refresh app orders'}).click();
+  await p.getByRole('navigation',{name:'Order stages'}).getByRole('button',{name:/Packed 1/}).click();await list.locator('.order').filter({hasText:'Synthetic manual COD'}).click();
+  await p.getByRole('button',{name:'Label · address · history',exact:true}).click();await sheet.getByRole('heading',{name:'ONL-MANUAL-FIXTURE'}).waitFor();
+  assert.ok(await sheet.getByRole('button',{name:'Scan & dispatch',exact:true}).isEnabled(),'embedded sheet exposes existing packed-only scan action');
+  await sheet.getByRole('button',{name:'Scan & dispatch',exact:true}).click();
+  const scan=p.getByRole('dialog',{name:'Scan & dispatch'});await scan.getByRole('heading',{name:'ONL-MANUAL-FIXTURE'}).waitFor();await scan.getByRole('button',{name:'Close',exact:true}).click();
+assert.equal(await p.evaluate(()=>window.__calls.filter(x=>x.name!=='manageOnlineOrders'||x.payload.action!=='list').length),0,'direct POS dispatch must never call app mutation');assert.ok(await p.evaluate(()=>window.__reads.some(x=>x.name==='sales'&&x.filters?.some(f=>f.field==='channel'&&f.value==='online')&&x.filters?.some(f=>f.limit===501))), 'bounded Online-only source query');
 }else if(dispatchOnly){
  await p.getByRole('heading',{name:/Dispatch & labels|Online Orders|Order tracking/}).waitFor();await p.waitForFunction(()=>document.body.textContent.includes('ONL-APP-FIXTURE'));
  assert.equal(await p.getByRole('button',{name:'Bulk print labels'}).count(),Number(role!=='telecaller'));assert.equal(await p.locator('.fulfilment-module').getByText('ONL-MANUAL-FIXTURE',{exact:true}).count()>0,role!=='telecaller');assert.equal(await p.locator('.fulfilment-module').getByText(/EXCLUDED-/).count(),0);
