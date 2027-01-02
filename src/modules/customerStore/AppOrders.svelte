@@ -149,15 +149,15 @@
     } catch(e) { error=e instanceof Error?e.message:'Unable to update app order.'; }
     finally { saving=false; }
   }
-  let fulfilmentView=$state<{saleId:string;uid:string;mode:'details'|'scan'|'bulk';orderSource?:'app'|'pos'}|null>(null);
+  let fulfilmentView=$state<{saleId:string;uid:string;mode:'details'|'scan'|'bulk';expectedInvoiceNo?:string;orderSource?:'app'|'pos'}|null>(null);
   function openFulfilment(order:OrderRow,mode:'details'|'scan'='details') {
     const uid=auth?.currentUser?.uid,id=appRow(order)?order.saleId:order.labelSaleId;
     if(!uid||!id||order.linkReviewRequired||!fulfilmentAllowed){error='A confirmed linked invoice and dispatch access are required.';return;}
-    if(mode==='scan'&&displayStatus(order)!=='packed'){error='Only a packed order can be dispatched.';return;}
-    fulfilmentView={saleId:id,uid,mode,orderSource:appRow(order)&&order.sale?.id===id&&!order.linkReviewRequired?'app':order.source==='pos'?'pos':undefined};
+    if(mode==='scan'&&(displayStatus(order)!=='packed'||!order.invoiceNo)){error='Only a packed order can be dispatched.';return;}
+    fulfilmentView={saleId:id,uid,mode,expectedInvoiceNo:order.invoiceNo,orderSource:appRow(order)&&order.sale?.id===id&&!order.linkReviewRequired?'app':order.source==='pos'?'pos':undefined};
   }
   function openBulkLabels(){const uid=auth?.currentUser?.uid;if(!uid||!fulfilmentAllowed||saving||loading)return;fulfilmentView={saleId:'',uid,mode:'bulk'};}
-  async function closeFulfilment(){fulfilmentView=null;await load();}
+  function closeFulfilment(){fulfilmentView=null;}
   async function fulfilmentChanged(receipt?:ScanReceipt){
     const view=fulfilmentView;
     if(view?.mode==='scan'&&view.uid===auth?.currentUser?.uid&&receipt?.saleId===view.saleId&&receipt.status==='dispatched'&&typeof receipt.trackingNumber==='string'&&receipt.trackingNumber.trim()){
@@ -200,8 +200,8 @@
     <select aria-label="Order source" bind:value={sourceFilter} onchange={clearSelection} disabled={saving}><option value="all">All sources</option><option value="app">App</option><option value="pos">POS</option></select>
     <select aria-label="More order stages" value={stages.slice(6).some(s=>s.key===activeStage)?activeStage:''} onchange={event=>{const v=event.currentTarget.value as Stage;if(v)changeStage(v);}} disabled={saving}><option value="">More</option>{#each stages.slice(6) as stage}<option value={stage.key}>{stage.label} ({stageCounts[stage.key]??0})</option>{/each}</select>
     {#if search}<button class="search-clear" onclick={()=>{search='';clearSelection();}} disabled={saving} aria-label="Clear order search">{@render icon('close')}</button>{/if}
+    {#if fulfilmentAllowed}<button class="bulk-label secondary" onclick={openBulkLabels} disabled={loading||saving} aria-label="Bulk labels" title="Bulk labels">{@render icon('printer')}<span>Bulk labels</span></button>{/if}
   </div>
-  {#if fulfilmentAllowed}<button class="bulk-label secondary" onclick={openBulkLabels} disabled={loading||saving}>Bulk labels</button>{/if}
 </div>
 {#if error}<div class="alert error" role="alert">{error}</div>{/if}
 {#if notice}<div class="alert success" role="status">{notice}</div>{/if}
@@ -286,13 +286,13 @@
   {#if fulfilmentView}
     <div class="embedded-shipment" role="region" aria-label="Order shipment tools">
       {#key fulfilmentView.saleId+':'+fulfilmentView.mode}
-        <Fulfilment embedded={true} saleId={fulfilmentView.saleId} mode={fulfilmentView.mode} orderSource={fulfilmentView.orderSource} onClose={closeFulfilment} onChanged={fulfilmentChanged}/>
+        <Fulfilment embedded={true} saleId={fulfilmentView.saleId} mode={fulfilmentView.mode} expectedInvoiceNo={fulfilmentView.expectedInvoiceNo} orderSource={fulfilmentView.orderSource} onClose={closeFulfilment} onChanged={fulfilmentChanged}/>
       {/key}
     </div>
   {/if}
 
 {#snippet icon(name:string)}
-<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{#if name==='refresh'}<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>{:else if name==='bell'}<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>{:else if name==='search'}<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>{:else if name==='check'}<path d="m5 12 4 4L19 6"/>{:else if name==='back'}<path d="m10 5-7 7 7 7M3 12h18"/>{:else if name==='close'}<path d="m6 6 12 12M18 6 6 18"/>{:else if name==='chevron'}<path d="m9 5 7 7-7 7"/>{:else}<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 12h5l2 3h4l2-3h5"/>{/if}</svg>
+<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{#if name==='refresh'}<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>{:else if name==='bell'}<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>{:else if name==='search'}<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>{:else if name==='check'}<path d="m5 12 4 4L19 6"/>{:else if name==='printer'}<rect x="6" y="3" width="12" height="6" rx="1"/><rect x="3" y="9" width="18" height="10" rx="2"/><path d="M7 15h10v7H7zM17 12h1"/>{:else if name==='back'}<path d="m10 5-7 7 7 7M3 12h18"/>{:else if name==='close'}<path d="m6 6 12 12M18 6 6 18"/>{:else if name==='chevron'}<path d="m9 5 7 7-7 7"/>{:else}<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 12h5l2 3h4l2-3h5"/>{/if}</svg>
 {/snippet}
 
 <style>
@@ -353,7 +353,7 @@
   .item small{display:block;color:#66786b;font-size:11px;margin-top:4px}
   .address{margin:10px 0;background:#f5f8f4;border-radius:10px;padding:10px;font-size:12px}.address p{margin:5px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
   .detail label{display:block;font-size:12px;font-weight:700}.detail textarea{width:100%;margin-top:6px;padding:9px;border:1px solid #dce8df;border-radius:9px;font:inherit;resize:vertical}
-  .actions{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}.actions .primary{flex:1}.sticky-actions{position:sticky;bottom:0;padding:8px 0;background:white;z-index:2;border-top:1px solid #e7e5e4}.shipment-tools{display:flex;gap:6px;flex-wrap:wrap;margin:7px 0}.bulk-label{margin:0 0 8px;min-height:34px;padding:5px 9px}.embedded-shipment{position:fixed;inset:0;z-index:1000;background:#fafaf9;overflow:auto;padding:12px;display:block}.toolbar select{max-width:94px}
+  .actions{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}.actions .primary{flex:1}.sticky-actions{position:sticky;bottom:0;padding:8px 0;background:white;z-index:2;border-top:1px solid #e7e5e4}.shipment-tools{display:flex;gap:6px;flex-wrap:wrap;margin:7px 0}.bulk-label{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:0 0 auto;margin:0;min-height:44px;padding:6px 9px;white-space:nowrap}.bulk-label span{white-space:nowrap}.embedded-shipment{position:fixed;inset:0;z-index:1000;background:#fafaf9;overflow:auto;padding:12px;display:block}.toolbar select{max-width:94px}
   .footnote{font-size:11px;color:#65776a;line-height:1.5;margin-top:10px}
   .procurement{margin:10px 0;padding:11px;border:1px solid #ead5ad;background:#fffaf0;border-radius:10px}.proc-head{display:flex;justify-content:space-between;gap:7px;align-items:flex-start;font-size:12px}.proc-head>span{font-size:11px;font-weight:800;color:#87520b;text-align:right}.proc-head small,.proc-line small{display:block;color:#7b745f;font-size:11px;margin-top:4px}.proc-line{display:flex;justify-content:space-between;gap:7px;padding:8px 0;border-bottom:1px solid #f0e4cf;font-size:12px}.proc-line b{color:#87520b;white-space:nowrap}.procurement>button{margin-top:9px}.procurement>p{font-size:11px;line-height:1.45;color:#786e5b;margin:7px 0 0}.procurement-done{padding:10px;background:#edf4e9;color:#315b27;border-radius:8px;font-size:12px;margin:10px 0}
   .empty{display:flex;flex-direction:column;align-items:center;gap:5px;padding:24px 8px;text-align:center;color:#627469;font-size:13px}.empty>svg{width:25px;height:25px;color:#728e79}.empty small{font-size:11px}.empty button{margin-top:5px}.complete{font-size:12px;color:#55704d}
@@ -368,8 +368,7 @@
     .order.selected{background:#fff;box-shadow:none}
     .actions .primary{flex-basis:100%}
   }
-  @media(max-width:550px){.stage-rail{grid-template-columns:repeat(3,minmax(0,1fr));gap:3px}}
-  @media(max-width:380px){.toolbar{flex-wrap:wrap}.order-search{flex:1 1 100%}.toolbar select{flex:1;max-width:none}.order-avatar{width:27px;height:27px;flex-basis:27px}.order{gap:6px}.top strong,.top b{font-size:13px}.sub small,.sub span{font-size:9px}.list-head{font-size:12px}.paid-caption{font-size:9px}}
+  @media(max-width:380px){.order-avatar{width:27px;height:27px;flex-basis:27px}.order{gap:6px}.top strong,.top b{font-size:13px}.sub small,.sub span{font-size:9px}.list-head{font-size:12px}.paid-caption{font-size:9px}}
   .heading>div:first-child{min-width:0}
   .heading-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
   .heading-actions .refresh{min-height:44px}
@@ -383,6 +382,21 @@
   .alert-on .alert-state{background:#315d45;color:#fff}
   .alert-message{margin:0 0 8px;padding:7px 10px;border-radius:9px;background:#fff4da;color:#74541b;font-size:12px;overflow-wrap:anywhere}
   .alert-message small{display:block;font-size:11px;margin-top:3px}
-  @media(max-width:550px){.stage-rail{grid-template-columns:repeat(3,minmax(0,1fr));gap:3px}}
-  @media(max-width:380px){.toolbar{flex-wrap:wrap}.order-search{flex:1 1 100%}.toolbar select{flex:1;max-width:none}.heading{gap:6px}.heading-actions{gap:4px}.heading-actions .order-alert-control{gap:4px;padding:4px 6px}}
+  @media(max-width:380px){.heading{gap:6px}.heading-actions{gap:4px}.heading-actions .order-alert-control{gap:4px;padding:4px 6px}}
+  @media(max-width:550px){
+    .stage-rail{display:flex;grid-template-columns:none;gap:4px;overflow-x:auto;scroll-snap-type:x proximity;padding:4px;margin-bottom:6px;scrollbar-width:none}
+    .stage-rail::-webkit-scrollbar{display:none}
+    .stage-rail button{flex:0 0 auto;min-width:62px;min-height:44px;scroll-snap-align:start;padding:5px 7px;white-space:nowrap}
+    .stage-rail button span{white-space:nowrap;overflow-wrap:normal}
+    .toolbar{flex-wrap:nowrap;gap:4px;margin-bottom:6px}
+    .order-search{flex:1 1 0;min-width:0;padding:0 6px;gap:4px}
+    .order-search svg{width:16px;flex:0 0 16px}
+    .toolbar select{flex:0 0 64px;max-width:64px;min-width:0;padding:4px;font-size:11px}
+    .toolbar select[aria-label="Order source"]{flex-basis:76px;max-width:76px}
+    .bulk-label{flex:0 0 44px;width:44px;padding:0}
+    .bulk-label span{display:none}
+    .toolbar:has(.search-clear){flex-wrap:wrap}
+    .toolbar:has(.search-clear) .order-search{flex:1 1 100%}
+    .toolbar:has(.search-clear) select{flex:1 1 0;max-width:none}
+  }
 </style>

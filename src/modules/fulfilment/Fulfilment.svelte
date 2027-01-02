@@ -10,10 +10,10 @@
   import { httpsCallable } from 'firebase/functions';
   import { canAccessModule, type AppRole } from '../../permissions/rbac';
 
-  let {embedded=false,saleId='',mode='details',orderSource,onClose,onChanged}: {embedded?:boolean;saleId?:string;mode?:'details'|'scan'|'bulk';orderSource?:'pos'|'app';onClose?:()=>void;onChanged?:(receipt?:{saleId:string;trackingNumber:string;status:'dispatched'})=>void|Promise<void>}=$props();
+  let {embedded=false,saleId='',mode='details',expectedInvoiceNo='',orderSource,onClose,onChanged}: {embedded?:boolean;saleId?:string;mode?:'details'|'scan'|'bulk';expectedInvoiceNo?:string;orderSource?:'pos'|'app';onClose?:()=>void;onChanged?:(receipt?:{saleId:string;trackingNumber:string;status:'dispatched'})=>void|Promise<void>}=$props();
   let standaloneScan=$state(false);
   const scanMode=$derived((embedded&&mode==='scan')||standaloneScan);
-  let scanReceipt=$state(false);
+  let scanReceipt=$state(false),scanLabelReady=$state(false);
   type Sale = {
     id: string; invoiceNo: string; channel: string; status: string; paymentMode: string; sourceOrderId?:string; sourcePaymentId?:string;
     customerName: string; customerMobile: string; customerAlternateMobile: string; customerAddress: string; deliveryCallingMobile?:string; orderContactDeclared?:boolean;
@@ -180,6 +180,24 @@
   function filterDispatch(key:string){filter=key;page=1;}
 
 
+  let shipmentHistoryOpen=$state(false),shipmentHistoryBusy=$state(false),shipmentHistoryReady=$state(false),shipmentHistoryError=$state(''),shipmentHistory=$state<DispatchEvent[]>([]);
+  let historyEpoch=0;
+  function resetShipmentHistory(){historyEpoch++;shipmentHistoryOpen=false;shipmentHistoryBusy=false;shipmentHistoryReady=false;shipmentHistoryError='';shipmentHistory=[];}
+  async function loadShipmentHistory(){
+    if(!selected||!db||!authorized||isTelecaller||!currentUid||auth?.currentUser?.uid!==currentUid||shipmentHistoryBusy||shipmentHistoryReady)return;
+    const uid=currentUid,id=selected.id,generation=listGeneration,epoch=historyEpoch,firestore=db;
+    const valid=()=>isCurrentList(generation,uid)&&authorized&&!isTelecaller&&selected?.id===id&&historyEpoch===epoch;
+    shipmentHistoryBusy=true;shipmentHistoryError='';
+    try{
+      const {orderBy}=await import('firebase/firestore');
+      if(!valid())return;
+      const snap=await getDocsFromServer(query(collection(firestore,'dispatchOrders',id,'statusHistory'),orderBy('createdAt','desc'),limit(50)));
+      if(!valid())return;
+      if(snap.metadata.fromCache||snap.metadata.hasPendingWrites)throw Error('Shipment history could not be verified from the server.');
+      shipmentHistory=snap.docs.map(d=>({id:d.id,...(d.data() as Omit<DispatchEvent,'id'>),type:'status' as const}));shipmentHistoryReady=true;
+    }catch{if(valid())shipmentHistoryError='Shipment history unavailable. Retry.';}
+    finally{if(valid())shipmentHistoryBusy=false;}
+  }
   function isCurrentList(generation:number,uid:string){
     return !destroyed&&generation===listGeneration&&auth?.currentUser?.uid===uid;
   }
@@ -220,7 +238,7 @@
   async function load() {
     const generation=++listGeneration;
     loading = true; error = ''; notice = '';
-    eventHistory={};historyLoaded={};historyLoading={};historyErrors={};
+    eventHistory={};historyLoaded={};historyLoading={};historyErrors={};resetShipmentHistory();
     const firestore = db; const user = auth?.currentUser;
     if (!firestore || !user) { authorized = false; currentUid='';currentRole=null;sales=[];records={};loading = false; error = 'Sign in with an active Dispatch, Manager, Owner or Super Admin account.'; return; }
     const uid=user.uid;
@@ -298,7 +316,7 @@
       if(!isCurrentList(generation,uid))return;
       sales=nextSales;records=next;currentUid=uid;currentRole=nextRole;authorized=true;
       if(embedded&&mode==='bulk'){openBulk();}
-      else if(labelTarget&&!telecaller){const target=sales.find(row=>row.id===labelTarget);if(target){openOrder(target);if(!scanMode)notice='Saved labels can be printed here. Scan & dispatch is available after packing.';}else error='This online invoice is not available in the authorised dispatch queue.';}
+      else if(labelTarget&&!telecaller){const target=sales.find(row=>row.id===labelTarget);if(target){if(exactEmbedded&&expectedInvoiceNo&&target.invoiceNo!==expectedInvoiceNo)throw Error('The selected invoice no longer matches the online order. Refresh and review.');openOrder(target);if(!scanMode)notice='Saved labels can be printed here. Scan & dispatch is available after packing.';}else error='This online invoice is not available in the authorised dispatch queue.';}
     } catch (e) {
       if(isCurrentList(generation,uid)){authorized=false;currentUid='';currentRole=null;sales=[];records={};stopCameraScan();selected=null;draft=null;confirmedTracking='';bulkOpen=false;bulkSelected={};bulkReview=false;error=e instanceof Error ? e.message : 'Unable to load dispatch orders.';}
     }
@@ -307,7 +325,7 @@
 
   function openOrder(sale: Sale) {
     if(!authorized||isTelecaller||auth?.currentUser?.uid!==currentUid||!sales.some(row=>row.id===sale.id))return;
-    stopCameraScan(); standaloneScan=false;scanReceipt=false;confirmedTracking=''; secondSaleId='';secondConfirmed='';cameraError='';
+    resetShipmentHistory();stopCameraScan(); standaloneScan=false;scanReceipt=false;scanLabelReady=false;confirmedTracking=''; secondSaleId='';secondConfirmed='';cameraError='';
     selected = sale;
     const existing = records[sale.id];
     draft = existing ? { ...existing } : {
@@ -387,6 +405,7 @@
     const id=selected.id,article=parsed.value,current=records[id];
     if(embedded&&id!==saleId){cameraError='The selected invoice changed. Reopen the correct packed order.';return;}
     if(!current||!(current.status==='packed'||(current.status==='dispatched'&&normalizeArticle(current.trackingNumber).value===article))){cameraError='Only a packed order can be dispatched. Refresh the order and check its recorded stage.';return;}
+    if(current.courier.trim()&&!isIndiaPostCourier(current.courier)){cameraError='This shipment already has a different courier. Its saved carrier and tracking remain unchanged.';return;}
     if(current.trackingNumber&&normalizeArticle(current.trackingNumber).value!==article){cameraError='This order already has a different saved physical article. Reopen and review.';return;}
     if(findDuplicateArticle(records,id,article)){cameraError='This article number is already assigned to another dispatch order.';return;}
     stopCameraScan();
@@ -454,7 +473,7 @@
   const directPos=(sale:Pick<Sale,'sourceOrderId'|'sourcePaymentId'>|null,record:Pick<DispatchRecord,'sourceOrderId'|'sourceType'>|null|undefined)=>!!sale&&(!embedded||orderSource==='pos')&&!sale.sourceOrderId&&!sale.sourcePaymentId&&!record?.sourceOrderId&&record?.sourceType!=='customer_store_order';
   const permittedStatus=(previous:string,next:string,isPos:boolean)=>next===previous||(previous==='pending'&&next==='packed'&&isPos)||(['pending','packed'].includes(previous)&&next==='cancelled'&&isPos)||(['dispatched','in_transit','delivered','returned'].includes(previous)&&['in_transit','returned','cancelled',...(isPos?['delivered']:[])].includes(next));
   function startStandaloneDispatch(){if(embedded||!selected||!draft||saving||records[selected.id]?.status!=='packed')return;standaloneScan=true;scanReceipt=false;cameraError='';}
-  function closeOrder() { if(saving)return; stopCameraScan(); standaloneScan=false;scanReceipt=false; selected = null; draft = null; confirmedTracking=''; if(embedded)onClose?.(); }
+  function closeOrder() { if(saving)return; resetShipmentHistory();stopCameraScan(); standaloneScan=false;scanReceipt=false;scanLabelReady=false; selected = null; draft = null; confirmedTracking=''; if(embedded)onClose?.(); }
 
   async function saveDispatch(scanArticle?:string) {
     if (isTelecaller || !authorized || loading || auth?.currentUser?.uid!==currentUid || !db || !draft || !selected || !currentUid || saving) return;
@@ -501,7 +520,7 @@
         if(!saleSnapshot.exists()||!sale||sale.channel!=='online'||sale.status!=='completed'||String(sale.invoiceNo??reopenSaleId)!==selectedSale.invoiceNo||Number(sale.total??0)!==selectedSale.total||String(sale.paymentMode??'')!==selectedSale.paymentMode)throw new Error('The linked online invoice changed. Reopen and review before saving.');
         const current=dispatchSnapshot.exists()?dispatchSnapshot.data():null;
         if(current&&(current.saleId!==reopenSaleId||current.invoiceNo!==selectedSale.invoiceNo))throw new Error('Linked dispatch identity changed. Reopen and review.');
-        if(isScan&&(!current||!(current.status==='packed'||(current.status==='dispatched'&&normalizeArticle(current.trackingNumber).value===article))||(current.trackingNumber&&normalizeArticle(current.trackingNumber).value!==article)))throw new Error('Only a packed order can be dispatched. The recorded stage changed; reopen and review.');
+        if(isScan&&(!current||!(current.status==='packed'||(current.status==='dispatched'&&normalizeArticle(current.trackingNumber).value===article))||(current.trackingNumber&&normalizeArticle(current.trackingNumber).value!==article)||(String(current.courier??'').trim()&&!isIndiaPostCourier(current.courier))||String(current.courier??'').trim()!==String(expectedDispatch?.courier??'').trim()))throw new Error('Only a packed order can be dispatched. The recorded stage changed; reopen and review.');
         const sameSource=String(sale.sourceOrderId??'')===String(selectedSale.sourceOrderId??'')&&String(sale.sourcePaymentId??'')===String(selectedSale.sourcePaymentId??'')&&String(current?.sourceOrderId??'')===String(expectedDispatch?.sourceOrderId??'')&&String(current?.sourceType??'')===String(expectedDispatch?.sourceType??'');
         if(!sameSource)throw Error('The order source identity changed. Reopen and review.');
         if(!isScan&&!permittedStatus(String(current?.status??'pending'),nextStatus,directPos(sale,current)))throw Error('This order stage must be updated through its original app workflow.');
@@ -553,7 +572,15 @@
       });
       notice=result.walletCredited?`Dispatch details saved. ₹35 incentive credited to your staff wallet for ${selectedSale.invoiceNo}.`:`Dispatch details saved for ${selectedSale.invoiceNo}.`;
       if(isScan){
-        if(!destroyed&&auth?.currentUser?.uid===saveUid&&selected?.id===reopenSaleId){scanReceipt=true;notice='Dispatched · '+article+(result.walletCredited?' · ₹35 incentive credited.':'');await onChanged?.({saleId:reopenSaleId,trackingNumber:article,status:'dispatched'});if(!embedded){standaloneScan=false;await load();const refreshed=sales.find(row=>row.id===reopenSaleId);if(refreshed&&records[reopenSaleId]?.trackingNumber===article){openOrder(refreshed);confirmedTracking=article;notice='Dispatched · '+article;}}}
+        if(!destroyed&&auth?.currentUser?.uid===saveUid&&selected?.id===reopenSaleId){scanReceipt=true;notice='Dispatched · '+article+(result.walletCredited?' · ₹35 incentive credited.':'');await onChanged?.({saleId:reopenSaleId,trackingNumber:article,status:'dispatched'});if(embedded){
+          try{
+            const saved=await getDocFromServer(doc(firestore,'dispatchOrders',reopenSaleId));
+            const v=saved.data();
+            if(!destroyed&&auth?.currentUser?.uid===saveUid&&selected?.id===reopenSaleId&&saved.exists()&&!saved.metadata.fromCache&&!saved.metadata.hasPendingWrites&&v.saleId===reopenSaleId&&v.invoiceNo===selectedSale.invoiceNo&&v.trackingNumber===article&&v.status==='dispatched'&&isIndiaPostCourier(v.courier)){
+              records={...records,[reopenSaleId]:{...savedDraft,...v,id:reopenSaleId} as DispatchRecord};draft={...records[reopenSaleId]};confirmedTracking=article;labelPlacement='left';scanLabelReady=true;
+            }
+          }catch{/* Receipt confirmed; label tools remain reachable from the order. */}
+        }if(!embedded){standaloneScan=false;await load();const refreshed=sales.find(row=>row.id===reopenSaleId);if(refreshed&&records[reopenSaleId]?.trackingNumber===article){openOrder(refreshed);confirmedTracking=article;notice='Dispatched · '+article;}}}
         return;
       }
       const completedNotice=notice;
@@ -565,7 +592,7 @@
   }
 
   onDestroy(()=>{destroyed=true;listGeneration++;stopCameraScan();});
-  if (auth) observeComponentAuth(auth, () => { stopCameraScan();confirmedTracking='';selected=null;draft=null;bulkOpen=false;bulkSelected={};bulkReview=false; authorized=false;currentUid='';currentRole=null;sales=[];records={}; void load(); });
+  if (auth) observeComponentAuth(auth, () => { resetShipmentHistory();stopCameraScan();confirmedTracking='';selected=null;draft=null;bulkOpen=false;bulkSelected={};bulkReview=false; authorized=false;currentUid='';currentRole=null;sales=[];records={}; void load(); });
   else { loading=false; error='Firebase Authentication is not configured.'; }
   import './Fulfilment.css';
 </script>
@@ -666,7 +693,7 @@
   <div class="overlay" role="presentation">
     <dialog open class="drawer" aria-label="Scan & dispatch">
       <div class="drawer-head"><div><p class="eyebrow">PACKED ORDER</p><h2>{selected.invoiceNo}</h2><p class="muted">{selected.customerName}</p></div><button type="button" class="close" onclick={closeOrder} disabled={saving}>Close</button></div>
-      {#if scanReceipt}<p class="message success" role="status">{notice}</p>{:else}
+      {#if scanReceipt}<p class="message success" role="status">{notice}</p>{#if scanLabelReady}<div class="scan-actions"><button type="button" class="secondary" onclick={downloadParcelLabel} disabled={!readyForOutput||saving}>Download label PDF</button><button type="button" class="secondary" onclick={printParcelLabel} disabled={!readyForOutput||saving}>Print label</button></div>{:else}<p class="field-help">Open Label · address · history from the order to review and print the saved label.</p>{/if}{:else}
         <p class="field-help">Scan the physical India Post sticker to dispatch this packed order, or enter its exact article number below.</p>
         <label>Tracking / Consignment number<input value={draft.trackingNumber} oninput={onTrackingInput} maxlength="13" disabled={saving}/></label>
         <div class="scan-actions"><button type="button" class="secondary" onclick={startCameraScan} disabled={saving||cameraOpen||scanOpening}>Scan India Post sticker</button><button type="button" class="primary" onclick={()=>void scanDispatch(draft?.trackingNumber??'')} disabled={saving||!draft.trackingNumber.trim()}>{saving?'Dispatching…':'Scan & dispatch'}</button></div>
@@ -680,6 +707,15 @@
     <dialog open class="drawer" aria-label="Dispatch order details">
       <div class="drawer-head"><div><p class="eyebrow">SHIPMENT WORKSPACE</p><h2>{selected.invoiceNo}</h2><p class="muted">{selected.customerName} · {money(selected.total)}</p></div><button class="close" onclick={closeOrder}>Close</button></div>
       {#if embedded&&error}<p role="alert" class="message error">{error}</p>{/if}{#if embedded&&notice}<p role="status" class="message success">{notice}</p>{/if}
+      <details bind:open={shipmentHistoryOpen} ontoggle={(e)=>{if(e.currentTarget.open)void loadShipmentHistory();}}>
+        <summary>Shipment history</summary>
+        {#if shipmentHistoryOpen}
+          {#if shipmentHistoryBusy}<p role="status" class="muted">Loading shipment history…</p>
+          {:else if shipmentHistoryError}<p class="message error" role="alert">{shipmentHistoryError}</p><button type="button" class="secondary" onclick={loadShipmentHistory}>Retry shipment history</button>
+          {:else if shipmentHistoryReady&&!shipmentHistory.length}<p class="muted">No recorded shipment history.</p>
+          {:else if shipmentHistoryReady}<p class="field-help">Latest recorded shipment events (up to 50).</p>{#each shipmentHistory as event (event.id)}<div class="activity-event"><span>{event.message??(event.previousStatus?event.previousStatus.replaceAll('_',' ')+' → ':'')+(event.status??'updated').replaceAll('_',' ')}</span><small>{eventDate(event.createdAt)} · {event.actorName||'Team'}{event.trackingNumber?' · '+event.trackingNumber:''}</small></div>{/each}{/if}
+        {/if}
+      </details>
       <fieldset class="form-grid" disabled={saving} style="border:0;padding:0;margin:0;min-width:0">
         <label>Recipient name *<input bind:value={draft.recipientName}/></label>
         <label>Mobile number *<input bind:value={draft.recipientMobile}/></label>
