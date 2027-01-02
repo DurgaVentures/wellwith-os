@@ -1,4 +1,6 @@
 <script lang="ts">
+  import {untrack} from 'svelte';
+  import {normalizedMobile,belongsToCustomer,paidAmount,balanceDue,customerCredit,hasOutstanding,customerOutstandingIndex,filterLedgerCustomers} from './customerLedgerBalances';
   import RecordPager from '../shared/RecordPager.svelte';
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
@@ -15,6 +17,8 @@
   type CreditNote = { id:string; creditNoteNo:string; customerId:string; customerName:string; saleId:string; invoiceNo:string; totalAmount:number; returnDate:string; productName:string; quantity:number; createdAt?:unknown };
   type StatementRow = { id:string; date:string; sortAt:number; priority:number; type:'Invoice'|'Receipt'|'Credit Note'; reference:string; description:string; debit:number; credit:number; balance:number; paymentMode:string };
 
+  let {initialDuesOnly=false}:{initialDuesOnly?:boolean}=$props();
+  let duesOnly=$state(untrack(()=>initialDuesOnly));
   let customers = $state<Customer[]>([]);
   let sales = $state<Sale[]>([]);
   let receipts = $state<Receipt[]>([]);
@@ -37,7 +41,9 @@
   let notice = $state('');
 
   const selectedCustomer = $derived(customers.find(c=>c.id===selectedCustomerId) ?? null);
-  const filteredCustomers = $derived(customers.filter(c=>`${c.name} ${c.mobile} ${c.gstin} ${c.city}`.toLowerCase().includes(searchText.trim().toLowerCase())));
+  const outstandingByCustomer=$derived(customerOutstandingIndex(customers,sales));
+  const dueCustomers=$derived(customers.filter(c=>hasOutstanding(outstandingByCustomer.get(c.id)??0)));
+  const filteredCustomers=$derived(filterLedgerCustomers(customers,outstandingByCustomer,duesOnly,searchText));
   const currentCustomerPage=$derived(Math.min(customerPage,Math.max(1,Math.ceil(filteredCustomers.length/pageSize))));
   const visibleCustomers=$derived(filteredCustomers.slice((currentCustomerPage-1)*pageSize,currentCustomerPage*pageSize));
   const customerSales = $derived(selectedCustomer ? sales.filter(s=>belongsToCustomer(s,selectedCustomer)) : []);
@@ -67,23 +73,6 @@
   const visibleStatement=$derived(statementRows.slice((currentStatementPage-1)*statementPageSize,currentStatementPage*statementPageSize));
   const fmt = (n:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',minimumFractionDigits:2,maximumFractionDigits:2}).format(Number.isFinite(n)?n:0);
   const today = new Date().toISOString().slice(0,10);
-  const digits = (s:string)=>s.replace(/\D/g,'');
-  function normalizedMobile(s:string){let v=digits(s);if(v.startsWith('91')&&v.length===12)v=v.slice(2);if(v.startsWith('0')&&v.length===11)v=v.slice(1);return v;}
-  function belongsToCustomer(s:Sale,c:Customer){return s.customerId===c.id || (!!s.customerMobile && normalizedMobile(s.customerMobile)===c.mobileNormalized);}
-  function paidAmount(s:Sale){
-    if(Number.isFinite(s.paidAmount)) return Math.max(0,Number(s.paidAmount));
-    return s.paymentMode.toLowerCase()==='credit'?0:s.total;
-  }
-  function balanceDue(s:Sale){
-    if(Number.isFinite(s.balanceDue)) return Math.max(0,Number(s.balanceDue));
-    const revisedTotal=Math.max(0,s.total-Math.max(0,s.creditNoteAmount||0));
-    return Math.max(0,revisedTotal-paidAmount(s));
-  }
-  function customerCredit(s:Sale){
-    if(Number.isFinite(s.customerCreditBalance)) return Math.max(0,Number(s.customerCreditBalance));
-    const revisedTotal=Math.max(0,s.total-Math.max(0,s.creditNoteAmount||0));
-    return Math.max(0,paidAmount(s)-revisedTotal);
-  }
   function timestampMillis(value:unknown, date:string){
     if(value && typeof value==='object'){
       const ts=value as {toMillis?:()=>number;seconds?:number};
@@ -135,9 +124,18 @@
       sales=saleSnap.docs.map(d=>{const v=d.data();return{id:d.id,invoiceNo:String(v.invoiceNo??d.id),customerId:String(v.customerId??''),customerName:String(v.customerName??''),customerMobile:String(v.customerMobile??''),channel:String(v.channel??'store'),status:String(v.status??'unknown'),paymentMode:String(v.paymentMode??''),paymentStatus:String(v.paymentStatus??''),total:Number(v.total??0),creditNoteAmount:Number(v.creditNoteAmount??0),customerCreditBalance:Number.isFinite(v.customerCreditBalance)?Number(v.customerCreditBalance):NaN,paidAmount:Number.isFinite(v.paidAmount)?Number(v.paidAmount):NaN,balanceDue:Number.isFinite(v.balanceDue)?Number(v.balanceDue):NaN,dueDate:String(v.dueDate??''),saleDate:String(v.saleDate??''),createdAt:v.createdAt,items:Array.isArray(v.items)?v.items:[]};});
       receipts=receiptSnap.docs.map(d=>{const v=d.data();return{id:d.id,receiptNo:String(v.receiptNo??d.id),customerId:String(v.customerId??''),customerName:String(v.customerName??''),saleId:String(v.saleId??''),invoiceNo:String(v.invoiceNo??''),amount:Number(v.amount??0),paymentMode:String(v.paymentMode??''),referenceNo:String(v.referenceNo??''),receiptDate:String(v.receiptDate??''),createdAt:v.createdAt};});
       creditNotes=creditSnap.docs.map(d=>{const v=d.data();return{id:d.id,creditNoteNo:String(v.creditNoteNo??d.id),customerId:String(v.customerId??''),customerName:String(v.customerName??''),saleId:String(v.saleId??''),invoiceNo:String(v.invoiceNo??''),totalAmount:Number(v.totalAmount??0),returnDate:String(v.returnDate??''),productName:String(v.productName??''),quantity:Number(v.quantity??0),createdAt:v.createdAt};});
-      if(selectedCustomerId&&!customers.some(c=>c.id===selectedCustomerId))selectedCustomerId='';
-      if(!selectedCustomerId&&customers.length)selectedCustomerId=customers[0].id;
+      if(!pendingReceipt&&!receiptMarker)syncSelection();
     }catch(e){authorized=false;error=e instanceof Error?e.message:'Unable to load customer ledger.';}finally{loading=false;}
+  }
+  function syncSelection(){
+    if(pendingReceipt||receiptMarker)return;
+    const candidates=duesOnly?filterLedgerCustomers(customers,outstandingByCustomer,true,''):customers;
+    if(candidates.some(c=>c.id===selectedCustomerId))return;
+    selectedCustomerId=candidates[0]?.id??'';selectedInvoiceId='';receiptAmount='';receiptReference='';dateFrom='';dateTo='';statementPage=1;mobileDetail=false;
+  }
+  function setDuesOnly(next:boolean){
+    if(saving||pendingReceipt||receiptMarker)return;
+    duesOnly=next;customerPage=1;mobileDetail=false;syncSelection();
   }
   function chooseCustomer(id:string){if(pendingReceipt||receiptMarker||saving)return;selectedCustomerId=id;selectedInvoiceId='';receiptAmount='';receiptReference='';dateFrom='';dateTo='';statementPage=1;mobileDetail=true;}
   function chooseInvoice(id:string){if(pendingReceipt||receiptMarker||saving)return;selectedInvoiceId=id;const invoice=openInvoices.find(s=>s.id===id);receiptAmount=invoice?balanceDue(invoice).toFixed(2):'';}
@@ -245,9 +243,11 @@
 {#if loading}<div class="panel empty">Loading customer ledger…</div>{:else if !authorized}<div class="panel empty">Ledger access unavailable. Check Super Admin login and Firestore rules.</div>{:else}
 <div class="stats"><div class="stat"><span>Invoice receivables</span><strong>{fmt(overallOutstanding)}</strong></div><div class="stat"><span>Customer credit balances</span><strong>{fmt(overallCustomerCredit)}</strong></div><div class="stat"><span>Customers with dues</span><strong>{overallDueCustomers}</strong></div><div class="stat"><span>Receipts this month</span><strong>{fmt(monthReceipts)}</strong></div><div class="stat"><span>Open invoices · selected</span><strong>{openInvoices.length}</strong></div></div>
 <div class="ledger-layout" class:detail-active={(mobileDetail||!!pendingReceipt||!!receiptMarker)&&!!selectedCustomer}>
- <section class="panel customer-panel"><div class="panel-title"><h2>Customers</h2><span>{customers.length}</span></div><input class="search" aria-label="Search ledger customers" bind:value={searchText} oninput={()=>customerPage=1} placeholder="Search customer / mobile / GSTIN"/>
+ <section class="panel customer-panel"><div class="panel-title"><h2>{duesOnly?'Customers with dues':'Customers'}</h2><span>{filteredCustomers.length}</span></div>
+ <div class="ledger-filters" role="group" aria-label="Customer ledger filter"><button type="button" aria-pressed={duesOnly} disabled={saving||!!pendingReceipt||!!receiptMarker} onclick={()=>setDuesOnly(true)}>Dues only <b>{dueCustomers.length}</b></button><button type="button" aria-pressed={!duesOnly} disabled={saving||!!pendingReceipt||!!receiptMarker} onclick={()=>setDuesOnly(false)}>All customers <b>{customers.length}</b></button></div>
+ {#if duesOnly}<p class="list-hint">Highest outstanding first. {#if sales.length>=1000}Latest 1,000 invoices only; older balances may not appear.{/if}</p>{/if}<input class="search" aria-label="Search ledger customers" bind:value={searchText} oninput={()=>customerPage=1} placeholder="Search customer / mobile / GSTIN"/>
  <RecordPager page={currentCustomerPage} {pageSize} total={filteredCustomers.length} onPage={(next)=>customerPage=next} label="customers"/>
-  <div class="customer-list">{#each visibleCustomers as c (c.id)}<button class="customer-item" class:active={selectedCustomerId===c.id} onclick={()=>chooseCustomer(c.id)} disabled={saving||!!pendingReceipt||!!receiptMarker}><span class="avatar">{c.name.slice(0,1).toUpperCase()}</span><span class="customer-copy"><b>{c.name}</b><small>{c.mobile} · {c.type.toUpperCase()}</small></span><span class="due-tag">{fmt(sales.filter(s=>belongsToCustomer(s,c)).reduce((n,s)=>n+balanceDue(s),0))}</span></button>{/each}{#if filteredCustomers.length===0}<p class="empty-note">No customer records found.</p>{/if}</div>
+  <div class="customer-list">{#each visibleCustomers as c (c.id)}<button class="customer-item" class:active={selectedCustomerId===c.id} onclick={()=>chooseCustomer(c.id)} disabled={saving||!!pendingReceipt||!!receiptMarker}><span class="avatar">{c.name.slice(0,1).toUpperCase()}</span><span class="customer-copy"><b>{c.name}</b><small>{c.mobile} · {c.type.toUpperCase()}</small></span><span class="due-tag">{fmt(outstandingByCustomer.get(c.id)??0)}</span></button>{/each}{#if filteredCustomers.length===0}<p class="empty-note">{duesOnly?'No customers with outstanding invoices match this view.':'No customer records found.'}</p>{/if}</div>
  </section>
  <section class="panel detail-panel">
   <button type="button" class="ledger-back" onclick={()=>mobileDetail=false} disabled={saving||!!pendingReceipt||!!receiptMarker}>‹ Back to customers</button>
@@ -279,4 +279,5 @@
 .ledger-workspace{min-width:0}.ledger-header{display:flex;align-items:center;justify-content:space-between;gap:9px;margin-bottom:12px}.ledger-header h1{font:800 27px Manrope,sans-serif;margin:0;letter-spacing:-.04em;color:#26392e}.ledger-header .muted{margin-top:4px}.ledger-header button{white-space:nowrap;min-height:42px;font-size:12px}.stats{margin-bottom:12px;gap:8px}.stat{min-width:0;border-radius:13px;padding:10px}.stat strong{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.panel{border-radius:14px;min-width:0}.customer-panel{top:72px}.customer-list{max-height:none;overflow:visible;gap:5px}.customer-item{min-width:0;border:1px solid #e5ebe5;border-radius:10px;padding:9px 7px}.customer-copy b,.customer-copy small{overflow-wrap:anywhere}.customer-copy b{font-size:12px}.customer-copy small,.due-tag{font-size:10px}.due-tag{white-space:normal;text-align:right}.customer-panel .search{margin:0 0 5px;border-radius:9px;min-height:44px;font-size:14px}.customer-head{flex-wrap:wrap}.customer-head>div{min-width:0}.balance-pill{white-space:normal;max-width:100%;overflow-wrap:anywhere}.account-stats>div{min-width:0}.account-stats b{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.ledger-back{display:none}.section-head h3,.panel h3{font-size:14px}.table-wrap th,.table-wrap td{font-size:11px}.table-wrap tbody tr:nth-child(even){background:#f8faf8}.date-filters{flex-wrap:wrap}.receipt-fields select,.receipt-fields input{min-height:44px}.receipt-box .primary,.statement-head .secondary{min-height:42px;font-size:12px}
 @media(max-width:950px){.ledger-layout{grid-template-columns:minmax(0,1fr)}.ledger-layout.detail-active .customer-panel,.ledger-layout:not(.detail-active) .detail-panel{display:none}.customer-panel{position:static}.ledger-back{display:inline-flex;align-items:center;border:1px solid #dce7df;background:#edf5ee;color:#315d45;padding:8px 11px;border-radius:9px;font-weight:700;font-size:12px;min-height:42px;margin-bottom:10px}.ledger-back:disabled{opacity:.5}.stats{grid-template-columns:repeat(3,minmax(0,1fr))}.ledger-header h1{font-size:22px}.account-stats{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:650px){.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.stat{padding:8px}.stat strong{font-size:17px}.ledger-header h1{font-size:21px}.ledger-header{flex-wrap:wrap}.account-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.receipt-fields{grid-template-columns:minmax(0,1fr)}.receipt-fields select,.receipt-fields input,.customer-panel .search{font-size:16px}.date-filters label{width:calc(50% - 6px);min-width:0}.date-filters input{font-size:16px}.table-wrap{border:0;overflow:visible}.table-wrap table{display:block;width:100%;min-width:0;max-width:100%;white-space:normal}.table-wrap thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}.table-wrap tbody{display:grid;gap:7px;width:100%}.table-wrap tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;border:1px solid #dfe7df;border-radius:10px;padding:8px;gap:4px;background:#fff}.table-wrap td{display:grid;gap:2px;min-width:0;padding:5px;text-align:left;border:0;overflow-wrap:anywhere}.table-wrap td[data-label]::before{content:attr(data-label);font-size:10px;color:#617268;font-weight:600}.table-wrap td.empty-cell{grid-column:1/-1;text-align:center}.table-wrap td[data-label="Description"]{grid-column:1/-1}}
+.ledger-filters{display:flex;gap:6px;margin:9px 0 7px}.ledger-filters button{flex:1;min-width:0;min-height:40px;padding:6px;border:1px solid #e5e0da;background:#fff;color:#59483e;border-radius:8px;font:inherit;font-size:11px;font-weight:700;cursor:pointer}.ledger-filters button[aria-pressed=true]{background:#fff1e8;border-color:#e5a27d;color:#943b18}.ledger-filters button:disabled{opacity:.5;cursor:not-allowed}.ledger-filters b{font-variant-numeric:tabular-nums;margin-left:2px}.list-hint{font-size:11px;color:#776358;margin:0 0 8px;line-height:1.4}
 </style>
