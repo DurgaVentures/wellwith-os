@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+const baseline=process.env.CRM_CUSTOMER_BASELINE_SOURCE?await readFile(process.env.CRM_CUSTOMER_BASELINE_SOURCE,'utf8'):'';
 import {createServer} from 'vite';
 import {svelte} from '@sveltejs/vite-plugin-svelte';
 import {chromium} from 'playwright-core';
@@ -24,7 +26,7 @@ export const collection=(_db,...parts)=>parts.join('/');export const doc=(_db,..
 export const where=(field,op,value)=>({type:'where',field,op,value});export const limit=(n)=>({type:'limit',n});export const orderBy=(...v)=>({type:'sort',v});export const query=(ref,...filters)=>({ref,filters});export const startAfter=()=>({type:'cursor'});
 export const getDoc=async(ref)=>{if(ref==='users/fixture')return {exists:()=>true,data:()=>({role:new URLSearchParams(location.search).get('role')||'owner',status:'active',displayName:'Fixture'})};const [name,id]=ref.split('/');const v=(datasets[name]??[]).find(d=>d.id===id);return {id,exists:()=>!!v,data:()=>v??{}};};export const getDocsFromServer=(...args)=>getDocs(...args);
 export const getDocFromServer=async(ref)=>{const r=await getDoc(ref);if(ref.startsWith('leads/')&&location.search.includes('mode=stale')&&r.exists())return {...r,data:()=>({...r.data(),stage:'contacted'})};return r;};
-export const getDocs=async(ref)=>{const key=typeof ref==='string'?ref:ref.ref;let data=[...(datasets[key]??[])];for(const f of ref.filters??[]){if(f.type==='where'&&f.op==='==')data=data.filter(d=>d[f.field]===f.value);if(f.type==='limit')data=data.slice(0,f.n);}return{metadata:{fromCache:false},docs:data.map(x=>({id:x.id,data:()=>x}))};};
+export const getDocs=async(ref)=>{const key=typeof ref==='string'?ref:ref.ref;let data=[...(datasets[key]??[])];if(key==='customers'&&typeof ref==='string'){(window.__fullCustomerReads??=[]).push(data.length);if(location.search.includes('customer-deny=1')&&!window.__customerRetry)throw Error('Synthetic customer-link denial');}for(const f of ref.filters??[]){if(f.type==='where'&&f.op==='==')data=data.filter(d=>d[f.field]===f.value);if(f.type==='limit')data=data.slice(0,f.n);}return{metadata:{fromCache:false},docs:data.map(x=>({id:x.id,data:()=>x}))};};
 export const onAuthStateChanged=(auth,cb)=>{queueMicrotask(()=>cb(auth.currentUser));return ()=>{};};
 export const serverTimestamp=()=>({seconds:1730000000});export const setDoc=async()=>{window.__direct=(window.__direct??0)+1;throw Error('Fixture rejects writes');};export const updateDoc=setDoc;export const runTransaction=setDoc;export const addDoc=setDoc;export const deleteDoc=setDoc;export const writeBatch=setDoc;export const increment=(n)=>n;
 const readRoles=()=>new URLSearchParams(location.search).get('role')||'owner';
@@ -38,7 +40,7 @@ export const httpsCallable=(_f,name)=>async(payload)=>{
  if(name==='manageCrmAutomation'&&payload.action==='status'){(window.__reads??=[]).push({name,payload});return{data:{version:0,ready:false,roundRobinWorkloadEnabled:false,staleEnabled:false,overdueEnabled:false,reorderEnabled:false,staleSlaMinutes:30,reorderDays:28,eligibleProductIds:[],products:[{id:'product1',name:'Product 01',sku:'SKU-01'}]}};}
  (window.__calls??=[]).push({name,payload});if(name==='correctCrmLeadRecords'){if(location.search.includes('mode=retry')&&window.__calls.filter(x=>x.name===name).length===1){const e=Error('Synthetic lost reply');e.code='functions/unavailable';throw e;}const target=leads.find(l=>l.id===payload.targets[0].id);Object.assign(target,payload.changes);return{data:{processed:1,changed:1,replayed:location.search.includes('mode=retry')}};}if(name==='saveCrmLeadMetadata')return{data:{id:payload.leadId,replayed:false}};throw Error('Synthetic fixture refuses other mutations');};`;
 const modules=`import CrmLeads from './modules/crm/CrmLeads.svelte';`;
-const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,strictPort:true},plugins:[{name:'report-promotion-fixture',enforce:'pre',resolveId(id){if(['firebase/firestore','firebase/functions','firebase/auth'].includes(id))return '\0fixture-data';},load(id){if(id==='\0fixture-data')return fixtures;},transform(source,id){if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';${modules}import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';document.getElementById('app').innerHTML='<div class="app-frame"><main class="main-area"><div class="page-content" id="fixture"></div></main></div>';const mod={crm:CrmLeads};mount(mod[new URLSearchParams(location.search).get('module')],{target:document.getElementById('fixture')});`;if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:{uid:'fixture'}},db={},functions={},hasConfig=true;`;if(id.endsWith('/services/firebase/componentAuth.ts'))return `export function observeComponentAuth(auth,cb){queueMicrotask(()=>cb(auth.currentUser));return ()=>{};}`;}},svelte()]});await vite.listen();
+const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,strictPort:true},plugins:[{name:'report-promotion-fixture',enforce:'pre',resolveId(id){if(['firebase/firestore','firebase/functions','firebase/auth'].includes(id))return '\0fixture-data';},load(id){if(id==='\0fixture-data')return fixtures;},transform(source,id){if(baseline&&id.endsWith('/modules/crm/CrmLeads.svelte'))return baseline;if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';${modules}import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';document.getElementById('app').innerHTML='<div class="app-frame"><main class="main-area"><div class="page-content" id="fixture"></div></main></div>';const mod={crm:CrmLeads};mount(mod[new URLSearchParams(location.search).get('module')],{target:document.getElementById('fixture')});`;if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:{uid:'fixture'}},db={},functions={},hasConfig=true;`;if(id.endsWith('/services/firebase/componentAuth.ts'))return `export function observeComponentAuth(auth,cb){queueMicrotask(()=>cb(auth.currentUser));return ()=>{};}`;}},svelte()]});await vite.listen();
 const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});const screens=process.env.SCREENSHOT_DIR;
 async function pageFor(width,module,suffix=''){const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(15000);await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());await p.goto(`http://127.0.0.1:${port}/?module=${module}${suffix}`);return p;}
 async function photo(p,name){if(screens)await p.screenshot({path:`${screens}/${name}.png`,fullPage:false});}
@@ -54,6 +56,31 @@ const save=(d)=>d.getByRole('button',{name:'Save changes',exact:true});
 const stage=(d)=>d.locator('label').filter({hasText:'Pipeline stage'}).locator('select');
 async function noWrites(p){assert.equal(await p.evaluate(()=>window.__direct??0),0);assert.ok(await p.evaluate(()=>(window.__calls??[]).every(x=>x.name!=='recordCrmLeadCall')));}
 try{
+ const lazy=await pageFor(390,'crm','&role=owner');
+ await lazy.getByRole('navigation',{name:'CRM workspace'}).waitFor();
+ assert.deepEqual(await lazy.evaluate(()=>window.__fullCustomerReads??[]),[]);
+ const draft=await edit(lazy,'owner');await draft.locator('label').filter({hasText:'Link existing customer'}).locator('select option').filter({hasText:'Customer 41'}).waitFor({state:'attached'});
+ assert.deepEqual(await lazy.evaluate(()=>window.__fullCustomerReads??[]),[41]);
+ console.log('Synthetic 41-customer fixture: '+(baseline?'baseline All Leads eager one query / 41 records':'candidate All Leads no eager query; edit one query / 41 records'));
+ await draft.getByRole('button',{name:'Cancel',exact:true}).click();await noWrites(lazy);await lazy.close();
+ const passive=await pageFor(390,'crm','&role=owner');
+ await passive.getByRole('navigation',{name:'CRM workspace'}).getByRole('button',{name:/^All Leads/}).click();
+ await passive.locator('button:visible').filter({hasText:'Open lead'}).first().waitFor();
+ assert.deepEqual(await passive.evaluate(()=>window.__fullCustomerReads??[]),baseline?[41]:[],'Passive All Leads exact full-directory request comparison');
+ console.log('PASS passive All Leads full customer directory queries='+Number(!!baseline)+', synthetic returned documents='+(baseline?41:0));
+ if(baseline){await passive.close();}else{
+ // Existing CSV remains available, and lazily obtains the customer labels.
+ const exportBtn=passive.getByRole('button',{name:'Export CSV',exact:true});
+ if(!await exportBtn.isVisible())await passive.locator('.crm-heading-tools summary').click();
+ const download=passive.waitForEvent('download');await exportBtn.click();const csv=await download;
+ assert.match(await readFile(await csv.path(),'utf8'),/Customer 38/);
+ assert.deepEqual(await passive.evaluate(()=>window.__fullCustomerReads??[]),[41]);
+ await noWrites(passive);await passive.close();
+ const denied=await pageFor(390,'crm','&role=owner&customer-deny=1');
+ const deniedDraft=await edit(denied,'owner');await deniedDraft.getByText(/Could not verify customer links/).waitFor();
+ assert.ok(await deniedDraft.locator('label').filter({hasText:'Link existing customer'}).locator('select').isDisabled());
+ await denied.evaluate(()=>window.__customerRetry=true);await deniedDraft.getByRole('button',{name:'Retry customer links'}).click();await deniedDraft.locator('label').filter({hasText:'Link existing customer'}).locator('select option').filter({hasText:'Customer 41'}).waitFor({state:'attached'});
+ assert.deepEqual(await denied.evaluate(()=>window.__fullCustomerReads??[]),[41,41]);await noWrites(denied);await denied.close();
  for(const role of ['owner','manager','super_admin']){
   const p=await pageFor(1280,'crm','&role='+role+'&mode=retry');const d=await edit(p,role);await stage(d).selectOption('contacted');await save(d).click();const review=p.getByRole('dialog',{name:'Review lead status correction'});await review.waitFor();await review.getByRole('button',{name:'Cancel',exact:true}).click();await d.waitFor();assert.equal(await stage(d).inputValue(),'contacted');await save(d).click();await review.getByLabel('Reason for correction',{exact:false}).fill('Reviewed stage correction');await review.getByRole('button',{name:'Preview corrections'}).click();await review.getByRole('button',{name:'Confirm and apply corrections'}).click();await review.getByRole('button',{name:'Retry unchanged correction'}).waitFor();await review.getByRole('button',{name:'Retry unchanged correction'}).click();await review.waitFor({state:'detached'});const calls=await p.evaluate(()=>window.__calls??[]);assert.equal(calls.length,2);assert.deepEqual(calls[0],calls[1]);assert.equal(calls[0].name,'correctCrmLeadRecords');assert.deepEqual(calls[0].payload.changes,{stage:'contacted'});assert.equal(calls[0].payload.targets[0].before.stage,'new');await p.getByLabel('Update lead stage',{exact:true}).waitFor();assert.equal(await p.getByLabel('Update lead stage',{exact:true}).inputValue(),'contacted');await noWrites(p);await p.close();
  }
@@ -66,4 +93,5 @@ try{
  const lost=await pageFor(1280,'crm','&role=owner');d=await edit(lost);await stage(d).selectOption('lost');await save(d).click();await lost.getByText(/Select or enter a reason/).first().waitFor({state:'attached'});assert.equal(await lost.getByRole('dialog',{name:'Review lead status correction'}).count(),0);await noWrites(lost);await lost.close();
  const stale=await pageFor(1280,'crm','&role=owner&mode=stale');d=await edit(stale);await stage(d).selectOption('contacted');await save(d).click();await stale.getByText(/Lead status or follow-up changed/).first().waitFor({state:'attached'});await noWrites(stale);await stale.close();
  console.log('PASS: manager/owner/root correction, cancel/retry, mixed draft, role restrictions, lost/converted and stale review.');
+ }
 }finally{await browser.close();await vite.close();}

@@ -900,3 +900,79 @@
 .smart-call-panel .smart-call-context,.smart-call-panel .smart-panel-actions{display:flex;justify-content:space-between;gap:.4rem;align-items:center;flex-wrap:wrap}.smart-call-panel .smart-check{display:flex;gap:.4rem;align-items:center;font-size:.8rem}
 .smart-call-panel .smart-mini-history{display:grid;gap:.3rem;min-width:0}.smart-call-panel .smart-mini-history h3{margin:.2rem 0}.smart-call-panel .smart-mini-history>div{display:grid;gap:.15rem;background:#fff;border:1px solid #eaded2;border-radius:.5rem;padding:.4rem;font-size:.78rem}.smart-call-panel .modal-foot{position:sticky;bottom:0;background:#fafaf9;padding:.4rem 0;box-shadow:0 -3px 9px #29252410}
 @media(max-width:620px){.crm-leads-module .smart-call-header{display:none}.crm-leads-module .smart-call-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:.4rem}.crm-leads-module .smart-call-row .smart-row-actions{justify-content:flex-end}.crm-leads-module .smart-call-panel{width:100%;max-width:100%;padding:.55rem}.smart-call-panel .modal-foot button{flex:1}}
+
+/* Compact Call Now: keep all calling state and operations, change only presentation. */
+.crm-leads-module .crm-callnow-heading{padding:4px 2px 3px;margin:0 0 4px;background:transparent;border:0;box-shadow:none;display:flex;align-items:center}
+.crm-leads-module .crm-callnow-heading .crm-heading-content{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 11px;min-width:0}
+.crm-leads-module .crm-callnow-heading .eyebrow{display:none}
+.crm-leads-module .crm-callnow-heading h1{font-size:22px;line-height:1.15;white-space:nowrap}
+.crm-leads-module .crm-callnow-heading p.muted{margin:0;font-size:11px;line-height:1.25;color:#64766b}
+.crm-leads-module .crm-callnow-reminder{margin:0 0 6px;min-width:0}
+.crm-leads-module .crm-callnow-reminder .alerts{background:#f5f9f5;color:#294a36;border-color:#d9e5db;border-radius:9px;padding:5px 8px;gap:4px}
+.crm-leads-module .crm-callnow-reminder .alerts header,.crm-leads-module .crm-callnow-reminder .alerts article{gap:5px}
+.crm-leads-module .crm-callnow-reminder .alerts article{border-color:#dce7de;padding-top:4px}
+.crm-leads-module .crm-callnow-reminder .alerts article>div:first-child{min-width:0;flex:1 1 105px;overflow-wrap:anywhere}
+.crm-leads-module .crm-callnow-reminder .alerts button{background:#fff;color:#315d45;border-color:#d7e4da;font-weight:700;min-height:44px;padding:5px 7px;font-size:11px}
+.crm-leads-module .crm-callnow-reminder .alerts:not(:has(article)){grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:5px 8px;padding:3px 7px}
+.crm-leads-module .crm-callnow-reminder .alerts:not(:has(article)) header{display:contents}
+.crm-leads-module .crm-callnow-reminder .alerts:not(:has(article)) header strong{grid-column:1;grid-row:1;font-size:11px;white-space:nowrap}
+.crm-leads-module .crm-callnow-reminder .alerts:not(:has(article)) header button{grid-column:3;grid-row:1}
+.crm-leads-module .crm-callnow-reminder .alerts:not(:has(article))>small{grid-column:2;grid-row:1;font-size:10px;line-height:1.25;overflow-wrap:normal}
+.crm-leads-module .smart-call-workspace{color:#294a36;gap:6px}
+.crm-leads-module .smart-queue-status{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px;min-width:0;color:#607468;font-size:11px;line-height:1.3;padding:0 2px}
+.crm-leads-module .smart-queue-status>p,.crm-leads-module .smart-queue-status>small{margin:0;flex:1 1 150px;min-width:0;font-size:11px;line-height:1.3}
+.crm-leads-module .smart-queue-status>button{min-height:44px;color:#315d45;border-color:#d7e4da;font-size:11px}
+.crm-leads-module .smart-stat-pills{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+.crm-leads-module .smart-stat-pills>span{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px;min-width:0;padding:6px 7px;min-height:38px;border:1px solid #d7e4da;border-radius:8px;background:#f4f8f4;color:#315d45;font-size:11px}
+.crm-leads-module .smart-stat-pills>span:first-child{background:#fff5ef;border-color:#efdbd0;color:#9a4b32}
+.crm-leads-module .smart-stat-pills>span>small{font-size:10px;line-height:1.15;white-space:nowrap}
+.crm-leads-module .smart-stat-pills>span>b{font-size:15px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1}
+.crm-leads-module .smart-call-controls{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px}
+.crm-leads-module .smart-call-controls input{min-width:0;width:100%;min-height:44px;border-color:#d7e4da;border-radius:9px;font-size:14px;padding:7px 9px}
+.crm-leads-module .smart-call-controls>button{min-height:44px;white-space:nowrap;color:#315d45;border-color:#d7e4da;border-radius:9px;font-size:11px;padding:7px 9px;font-weight:750}
+.crm-leads-module .smart-session{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;padding:4px;border:1px solid #d7e4da;background:#f4f8f4;border-radius:9px}
+.crm-leads-module .smart-session label{display:flex;gap:5px;align-items:center;min-height:44px;padding:0 5px;min-width:0;font-size:12px;color:#294a36;line-height:1.15}
+.crm-leads-module .smart-session label input[type=checkbox]{min-height:18px;height:18px;width:18px;flex:0 0 18px;margin:0;accent-color:#315d45}
+.crm-leads-module .smart-session label span{display:grid;gap:2px;min-width:0;font-weight:750}
+.crm-leads-module .smart-session label small{font-size:10px;font-weight:500;color:#607468;white-space:nowrap}
+.crm-leads-module .smart-session button{min-height:44px;font-size:12px;font-weight:750;white-space:nowrap;padding:6px 9px}
+.crm-leads-module .smart-session .primary,.crm-leads-module .smart-call-row .primary,.smart-call-panel .primary{background:#315d45;border-color:#315d45;color:#fff}
+.crm-leads-module .smart-session .secondary,.crm-leads-module .smart-call-row .secondary{color:#315d45;background:#fff;border-color:#d7e4da}
+.crm-leads-module .smart-session-active{grid-template-columns:repeat(2,minmax(0,1fr))}
+.crm-leads-module .smart-session-progress{font-size:11px;font-weight:700;align-self:center;text-align:right;padding-right:4px}
+.crm-leads-module .smart-session-active button{white-space:normal}
+.crm-leads-module .smart-call-rows{border-color:#d7e4da;border-radius:10px}
+.crm-leads-module .smart-call-row{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) minmax(0,.85fr) auto;gap:7px;padding:6px 8px;border-color:#e4ece5;color:#294a36;overflow-wrap:normal}
+.crm-leads-module .smart-call-header{background:#f2f7f3;font-size:11px;font-weight:750;color:#64766b}
+.crm-leads-module .smart-call-row>div{gap:3px;min-width:0}
+.crm-leads-module .smart-call-row .smart-lead-link{display:grid;gap:2px;align-content:center;justify-items:start;min-height:44px;width:100%;padding:1px 0;text-align:left;line-height:1.2;color:#294a36}
+.crm-leads-module .smart-call-row .smart-lead-link strong{font-size:13px;overflow-wrap:anywhere;max-width:100%}
+.crm-leads-module .smart-call-row .smart-lead-link small{white-space:nowrap;font-size:11px;color:#64766b}
+.crm-leads-module .smart-call-row .smart-row-context>strong{font-size:11px;font-weight:750;line-height:1.2;text-transform:capitalize;overflow-wrap:normal}
+.crm-leads-module .smart-call-row .smart-row-context>small,.crm-leads-module .smart-row-priority>small{font-size:10px;color:#64766b;line-height:1.25;overflow-wrap:anywhere}
+.crm-leads-module .smart-call-row .smart-row-priority{justify-items:start}
+.crm-leads-module .smart-call-row .smart-badge{font-size:10px;line-height:1.2;padding:3px 5px;max-width:100%;white-space:normal;overflow-wrap:normal}
+.crm-leads-module .smart-call-row .smart-row-actions{gap:4px}
+.crm-leads-module .smart-call-row .smart-row-actions button{min-width:44px;min-height:44px;padding:6px 7px;font-size:12px;white-space:nowrap;border-radius:8px}
+.crm-leads-module .smart-empty-queue{margin:0;padding:12px;font-size:12px}
+.smart-call-panel .smart-timer{background:#f2f7f3;border-color:#d7e4da;color:#294a36}
+@media(max-width:680px){
+ .crm-leads-module .crm-callnow-heading h1{font-size:20px}
+ .crm-leads-module .crm-callnow-heading p.muted{font-size:10px}
+ .crm-leads-module .smart-stat-pills>span{grid-template-columns:minmax(0,1fr);justify-items:center;gap:2px;padding:5px 2px;min-height:40px}
+ .crm-leads-module .smart-stat-pills>span>small{font-size:clamp(9px,2.45vw,10px)}
+ .crm-leads-module .smart-call-controls input{font-size:16px}
+ .crm-leads-module .smart-call-header{display:none}
+ .crm-leads-module .smart-call-row{grid-template-columns:minmax(0,1fr) auto;gap:3px 7px;padding:7px 6px}
+ .crm-leads-module .smart-call-row .smart-row-contact{grid-column:1;grid-row:1}
+ .crm-leads-module .smart-call-row .smart-row-priority{grid-column:1;grid-row:2;display:flex;align-items:center;flex-wrap:wrap;gap:4px}
+ .crm-leads-module .smart-call-row .smart-row-context{grid-column:1;grid-row:3;gap:1px}
+ .crm-leads-module .smart-call-row .smart-row-actions{grid-column:2;grid-row:1/4;align-self:center;flex-direction:column;gap:4px}
+ .crm-leads-module .smart-call-row .smart-row-actions button{width:48px}
+ .crm-leads-module .smart-call-row .smart-lead-link{min-height:44px;padding:0}
+ .crm-leads-module .smart-call-row .smart-lead-link small{font-size:12px}
+ .crm-leads-module .smart-call-row .smart-row-context small{display:block}
+}
+
+/* Explicit accessible tap size after shared mobile button presets. */
+.crm-leads-module .crm-workspace-nav .primary-nav>button{min-width:44px;min-height:46px;box-sizing:border-box;}
