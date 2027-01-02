@@ -2,7 +2,23 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 const BI_DATE_HOTFIX_SOURCE={"c214cd207dcb6b78a4f1e33632c71e78fac5f2c6":"2449007fa50b4da0fa1d6aa43f73352c0fe51c40"};
+function unwrapCompactDashboard(current){
+ if(current.reviewKind!=='reviewed_compact_dashboard_layout_noop')return current;
+ assert.equal(current.before,'ea2abb12bc36c3913a9ba7bb78611358e2e3a294');assert.deepEqual(current.reviewedExports,[]);
+ const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-bi-date-hotfix-796.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+ assert.equal(sha,'4b231fd2da1a313bc42edd03c2850d189acd45c9');assert.equal(current.blobs['scripts/functions-deploy-reviewed-bi-date-hotfix-796.json'],sha);
+ const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_bi_date_bucket_hotfix_v1');assert.deepEqual(previous.reviewedExports,['publishBusinessIntelligenceProjection']);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(!current.paths.includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(p.startsWith('functions/')||['firebase.json','firestore.rules','firestore.indexes.json','storage.rules'].includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ return previous;
+}
+export function readExactBiDateHotfixReview(){
+ const head=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
+ const current=unwrapCompactDashboard(head);assert.equal(current.reviewKind,'reviewed_bi_date_bucket_hotfix_v1');
+ unwrapBiDateHotfix(current);return current;
+}
 function unwrapBiDateHotfix(current){
+ current=unwrapCompactDashboard(current);
  if(current.reviewKind!=='reviewed_bi_date_bucket_hotfix_v1')return current;
  assert.equal(current.before,'2c61bb01f3819e8debe13b9d1c1fd3f43b9be1f8');assert.deepEqual(current.reviewedExports,['publishBusinessIntelligenceProjection']);
  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-report-profitability-795.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
@@ -119,7 +135,7 @@ export function readReviewedReleaseContext(){
 // Exact reviewed publisher is a read-only dependency of historical MM scope
 // closures. Require its archived manifest and every registered source byte.
 export function readExactPublisherReview(){
- const head=JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8'));
+ const head=unwrapCompactDashboard(JSON.parse(readFileSync(new URL('../scripts/functions-deploy-reviewed-scope.json',import.meta.url),'utf8')));
  const current=unwrapPurchaseDisplayReview(head);
  assert.equal(current.reviewKind,'reviewed_frontend_read_efficiency_noop');assert.equal(current.before,'87492f79d4c68fa9f03775a46fcff0a11e2b8ce2');assert.deepEqual(current.reviewedExports,[]);
  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-bi-publisher-792.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');

@@ -16,7 +16,7 @@ permissions:
 jobs:
   grouped-navigation:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,7 +28,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: node --test tests/workspace-navigation.test.mjs
       - run: npm install --no-save --no-package-lock playwright-core@1.51.1
-      - name: Verify actual staff shell and Dashboard navigation at 320, 390, 768 and 1280 pixels
+      - name: Verify actual staff shell and Dashboard at 320, 375, 390, 430, 768 and 1280 pixels, large text
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
           test -x "$CHROMIUM_PATH"
