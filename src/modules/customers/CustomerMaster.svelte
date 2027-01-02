@@ -1,4 +1,9 @@
 <script lang="ts">
+  import {onMount,onDestroy,untrack} from 'svelte';
+  import type {StaffSessionReader,VerifiedStaffSession} from '../../services/firebase/verifiedStaffSession';
+  import {permissionDenied} from '../../services/firebase/verifiedStaffSession';
+  import {customerWorkspaceReadCache as customerCache,sameCustomerActor,shouldQuietlyRefresh,customerCheckedLabel,CUSTOMER_CACHE_TTL_MS} from '../../services/firebase/customerWorkspaceReadCache';
+  import {projectCustomerDirectory,type CustomerDirectoryRecord} from './customerDirectoryProjection';
   import RecordPager from '../shared/RecordPager.svelte';
   import PreviousPurchaseImport from './PreviousPurchaseImport.svelte';
   import PreviousPurchaseHistory from './PreviousPurchaseHistory.svelte';
@@ -6,21 +11,16 @@
   import { canAccessModule } from '../../permissions/rbac';
   import { observeComponentAuth } from '../../services/firebase/componentAuth';
   import {
-    collection, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc,
+    collection, doc, getDoc, getDocs, getDocsFromServer, query, serverTimestamp, setDoc, updateDoc,
     where, limit, runTransaction
   } from 'firebase/firestore';
   import { auth, db, functions } from '../../services/firebase/client';
   import { httpsCallable } from 'firebase/functions';
   import { customerAcquisitionSegment, customerCrmSegment, normalizeIndianMobile } from '../../services/customerIdentity';
 
-  type CustomerType = 'retail' | 'b2b' | 'online';
-type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
-  type Customer = {
-    id: string; name: string; mobile: string; mobileNormalized: string; acquisitionChannel: string; crmSegmentChannel: string; lastPurchaseChannel: string; lastInvoiceNo: string;
-    type: CustomerType; email: string; gstin: string; billingAddress: string;
-    shippingAddress: string; city: string; state: string; stateCode: string;
-    pincode: string; notes: string; status: string;
-  };
+  let {readStaffSession}:{readStaffSession?:StaffSessionReader}=$props();
+  type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
+  type Customer = CustomerDirectoryRecord;
   type SaleSummary = { id: string; invoiceNo: string; saleDate: string; total: number; status: string; channel: string; paymentMode: string };
   type LeadSummary = { id:string; leadNo:string; source:string; stage:string; followUpDate:string; assignedTo:string; createdAt:string; estimatedValue:number };
   type CustomerForm = Omit<Customer, 'id' | 'mobileNormalized' | 'status' | 'acquisitionChannel' | 'crmSegmentChannel' | 'lastPurchaseChannel' | 'lastInvoiceNo'>;
@@ -45,6 +45,8 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   let crmAccess = $state(false);
   let canReconcileChannels = $state(false);
   let loading = $state(true);
+  let refreshing=$state(false),checkedAt=$state(0),moreOpen=$state(false);
+  let directoryGeneration=0,actorSession:VerifiedStaffSession|null=null;
   let saving = $state(false);
   let syncingSales = $state(false);
   let error = $state('');
@@ -98,11 +100,11 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   }
   async function submitMaster(){
     if(!functions||!authorized||loading||saving||!pendingMaster||auth?.currentUser?.uid!==pendingMaster.uid)return;
-    const p=$state.snapshot(pendingMaster);saving=true;error='';notice='';
+    const p=$state.snapshot(pendingMaster);customerCache.invalidate();saving=true;error='';notice='';
     try{const r=(await httpsCallable<MasterRequest,{saved:boolean;customerId:string}>(functions,'saveCustomerMaster')(p.payload)).data;
       if(!r?.saved||!r.customerId)throw new Error('Customer save not confirmed.');
-      sessionStorage.removeItem(masterKey(p.uid));if(auth?.currentUser?.uid!==p.uid)return;pendingMaster=null;masterBefore=null;selectedId=r.customerId;showForm=false;await load();notice=p.payload.action==='create'?'Customer created successfully.':'Customer details updated.';
-    }catch(e){if(auth?.currentUser?.uid!==p.uid)return;const c=(e as {code?:string})?.code;
+      sessionStorage.removeItem(masterKey(p.uid));if(auth?.currentUser?.uid!==p.uid)return;pendingMaster=null;masterBefore=null;selectedId=r.customerId;showForm=false;await invalidateAndReload();notice=p.payload.action==='create'?'Customer created successfully.':'Customer details updated.';
+    }catch(e){if(auth?.currentUser?.uid!==p.uid)return;customerCache.invalidate();const c=(e as {code?:string})?.code;
       if(['functions/invalid-argument','functions/failed-precondition','functions/not-found','functions/already-exists','functions/resource-exhausted'].includes(c??'')){try{sessionStorage.removeItem(masterKey(p.uid));pendingMaster=null;error=e instanceof Error?e.message:'Customer save not applied. Refresh and review.';}catch{error='Unable to clear saved customer request. Retry unchanged.';}}
       else error='Customer save outcome not confirmed. Retry the same saved request.';
     }finally{saving=false;}
@@ -144,30 +146,54 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
     }
     if(current())purchaseHistoryLoading=false;
   }
-  async function load() {
-    loading=true; error='';
-    if(!db || !auth?.currentUser){authorized=false;loading=false;error='Sign in with an active WELLWITH OS account assigned to this module.';return;}
-    try {
-      const profile=await getDoc(doc(db,'users',auth.currentUser.uid));
-      if(!profile.exists()||!canAccessModule(profile.data().role, 'customers')||profile.data().status!=='active') throw new Error('Your assigned role does not have access to this module.');
-      authorized=true;
-      canImportPrevious=['super_admin','owner'].includes(String(profile.data().role??''));
-      canViewActualPrices=['super_admin','owner','manager','accounts'].includes(String(profile.data().role??''));
-      canManageStoreAccess=['super_admin','owner','manager','cashier'].includes(String(profile.data().role??'').toLowerCase());
-      crmAccess=canAccessModule(profile.data().role, 'crm');
-      canReconcileChannels=['super_admin','owner','manager'].includes(String(profile.data().role??'').toLowerCase());
-      const snap=await getDocs(collection(db,'customers'));
-      customers=snap.docs.map(d=>{const v=d.data();return {id:d.id,name:String(v.name??''),mobile:String(v.mobile??''),mobileNormalized:String(v.mobileNormalized??normalizedMobile(String(v.mobile??''))),acquisitionChannel:String(v.acquisitionChannel || v.acquisitionSource || ''),crmSegmentChannel:String(v.crmSegmentChannel ?? ''),lastPurchaseChannel:String(v.lastPurchaseChannel ?? ''),lastInvoiceNo:String(v.lastInvoiceNo ?? ''),type:(v.type??'retail') as CustomerType,email:String(v.email??''),gstin:String(v.gstin??''),billingAddress:String(v.billingAddress??''),shippingAddress:String(v.shippingAddress??''),city:String(v.city??''),state:String(v.state??''),stateCode:String(v.stateCode??''),pincode:String(v.pincode??''),notes:String(v.notes??''),status:String(v.status??'active')};}).sort((a,b)=>a.name.localeCompare(b.name));
-      if(selectedId && !customers.some(c=>c.id===selectedId)) selectedId='';
-      const segmentCustomers = customers.filter(c => segmentOf(c) === activeSegment);
-      if(selectedId && !segmentCustomers.some(c => c.id === selectedId)) selectedId='';
-      if(!selectedId && segmentCustomers.length) selectedId=segmentCustomers[0].id;
-      const c=customers.find(x=>x.id===selectedId); if(c) await loadPurchases(c); else { purchases=[]; linkedLeads=[]; }
-    } catch(e){authorized=false;error=e instanceof Error?e.message:'Unable to load customers.';} finally{loading=false;}
+  function applyDirectory(rows:Customer[]){
+    customers=rows;
+    if(selectedId&&!customers.some(c=>c.id===selectedId&&segmentOf(c)===activeSegment)){
+      selectedId='';mobileDetail=false;purchaseLoadGeneration++;purchases=[];linkedLeads=[];purchaseHistoryLoading=false;
+    }
+    // Even on desktop the first row is not a user selection; never load
+    // a customer's financial/CRM history until they open that profile.
   }
+  function clearDirectoryRead(){
+    directoryGeneration++;purchaseLoadGeneration++;customers=[];purchases=[];linkedLeads=[];selectedId='';mobileDetail=false;checkedAt=0;refreshing=false;authorized=false;purchaseHistoryLoading=false;
+    crmAccess=false;canImportPrevious=false;canViewActualPrices=false;canManageStoreAccess=false;canReconcileChannels=false;
+    clearCustomerDetailMessages();showForm=false;editingId='';masterBefore=null;moreOpen=false;searchText='';activeSegment='store';customerPage=1;purchasePage=1;form=emptyForm();notice='';
+  }
+  async function load(force=false) {
+    const uid=auth?.currentUser?.uid,session=readStaffSession?.()??null,generation=++directoryGeneration;
+    const current=()=>generation===directoryGeneration&&auth?.currentUser?.uid===uid&&(!readStaffSession||sameCustomerActor(session,readStaffSession()));
+    error='';
+    if(!db||!uid||readStaffSession&&!session){clearDirectoryRead();loading=false;authorized=false;error='Sign in online with an active WELLWITH OS account assigned to this module.';return;}
+    loading=customers.length===0;refreshing=!loading;
+    try {
+      let role:string;
+      if(session)role=session.role;
+      else {const profile=await getDoc(doc(db,'users',uid));if(!profile.exists()||profile.data().status!=='active')throw Error('Your assigned role does not have access to this module.');role=String(profile.data().role??'');}
+      if(!current())return;
+      if(!canAccessModule(role,'customers'))throw Error('Your assigned role does not have access to this module.');
+      authorized=true;
+      canImportPrevious=['super_admin','owner'].includes(role);
+      canViewActualPrices=['super_admin','owner','manager','accounts'].includes(role);
+      canManageStoreAccess=['super_admin','owner','manager','cashier'].includes(role);
+      crmAccess=canAccessModule(role,'crm');
+      canReconcileChannels=['super_admin','owner','manager'].includes(role);
+      const cached=session?customerCache.peek<Customer[]>(session,'directory'):null;
+      if(cached){applyDirectory(cached.value);checkedAt=cached.checkedAt;loading=false;refreshing=force||shouldQuietlyRefresh(cached.checkedAt);}
+      if(cached&&!force&&!refreshing)return;
+      const read=async()=>{const snap=await (session?getDocsFromServer(collection(db!,'customers')):getDocs(collection(db!,'customers')));return snap.docs.map(d=>projectCustomerDirectory(d.id,d.data())).sort((a,b)=>a.name.localeCompare(b.name));};
+      const result=session?await customerCache.load(session,'directory',read,!!cached||force):{value:await read(),checkedAt:Date.now()};
+      if(!current())return;
+      applyDirectory(result.value);checkedAt=result.checkedAt;
+    } catch(e){
+      if(!current())return;
+      if(permissionDenied(e)||!checkedAt||Date.now()-checkedAt>=CUSTOMER_CACHE_TTL_MS){customerCache.invalidate();clearDirectoryRead();loading=false;}
+      error=e instanceof Error?e.message:'Unable to load customers.';
+    } finally{if(current()){loading=false;refreshing=false;}}
+  }
+  function invalidateAndReload(){customerCache.invalidate();return load(true);}
   async function syncHistoricalSalesCustomers() {
     if (!db || !auth?.currentUser || !authorized || syncingSales || pendingMaster || masterRecoveryBlocked || saving) return;
-    syncingSales = true; error = ''; notice = '';
+    customerCache.invalidate();syncingSales = true; error = ''; notice = '';
     try {
       const [salesSnap, customerSnap] = await Promise.all([
         getDocs(collection(db, 'sales')),
@@ -296,9 +322,9 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
         if (!current.exists()) { await setDoc(ref, data); created += 1; }
       }
       notice = `Historical sales sync complete. ${created} customer record(s) added; ${reconciled} latest-sale record(s) reconciled; ${transferredSegments} customer CRM segment(s) corrected from exhibition-transfer history; ${ambiguousTransferMatches} ambiguous and ${unmatchedTransferAudits} unmatched transfer audit(s) require manual review. Original acquisition channels were preserved.`;
-      await load();
+      await invalidateAndReload();
     } catch (e) {
-      error = e instanceof Error ? e.message : 'Unable to sync historical sales customers.';
+      customerCache.invalidate();error = e instanceof Error ? e.message : 'Unable to sync historical sales customers.';
     } finally { syncingSales = false; }
   }
 
@@ -317,7 +343,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
     if(!editingId){await startMaster({action:'create',requestId:crypto.randomUUID(),profile:clean});return;}
     if(existing?.status==='active'&&normalizedMobile(existing.mobileNormalized||existing.mobile)===mobile&&normalizedMobile(existing.mobile)===mobile){if(!masterBefore){error='Refresh and review the customer profile.';return;}await startMaster({action:'edit',requestId:crypto.randomUUID(),customerId:editingId,before:$state.snapshot(masterBefore),profile:clean});return;}
     // Existing exceptional mobile-identity and inactive-profile corrections remain unchanged; never a callable retry fallback.
-    saving=true;
+    customerCache.invalidate();saving=true;
     try {
       // The in-memory directory is already loaded for this screen. Check it first
       // so legacy records with formatted mobile values are also detected.
@@ -342,17 +368,18 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
         });
         selectedId=editingId;notice='Customer details updated.';
       }
-      showForm=false;await load();
-    }catch(e){error=e instanceof Error?e.message:'Unable to save customer.';}finally{saving=false;}
+      showForm=false;await invalidateAndReload();
+    }catch(e){customerCache.invalidate();error=e instanceof Error?e.message:'Unable to save customer.';}finally{saving=false;}
   }
 
   async function manageStorePin(action: 'issuePin' | 'resetPin' | 'disable') {
     if (!selected || !functions || !canManageStoreAccess || storePinBusy || pendingMaster || masterRecoveryBlocked) return;
     const customerId=selected.id,uid=auth?.currentUser?.uid;
-    storePinBusy = true; storePinMessage = ''; issuedTemporaryPin = ''; error = '';
+    customerCache.invalidate();storePinBusy = true; storePinMessage = ''; issuedTemporaryPin = ''; error = '';
     try {
       const call = httpsCallable(functions, 'manageCustomerStoreAccess');
       const result = await call({ action, customerId });
+      if(auth?.currentUser?.uid===uid)customerCache.invalidate();
       if(auth?.currentUser?.uid!==uid||selectedId!==customerId)return;
       const data = result.data as { action: string; temporaryPin?: string };
       if (data.temporaryPin) {
@@ -362,7 +389,7 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
         storePinMessage = 'Customer store access disabled.';
       }
     } catch (e) {
-      if(auth?.currentUser?.uid===uid&&selectedId===customerId)storePinMessage = e instanceof Error ? e.message : 'Unable to update customer store access.';
+      if(auth?.currentUser?.uid===uid){customerCache.invalidate();if(selectedId===customerId)storePinMessage = e instanceof Error ? e.message : 'Unable to update customer store access.';}
     } finally { storePinBusy = false; }
   }
 
@@ -376,17 +403,18 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
       return;
     }
     const customerId=selected.id,uid=auth?.currentUser?.uid;
-    updatingOnlineMobile = true; onlineMobileMessage = ''; storePinMessage = ''; error = '';
+    customerCache.invalidate();updatingOnlineMobile = true; onlineMobileMessage = ''; storePinMessage = ''; error = '';
     try {
       const call = httpsCallable(functions, 'updateCustomerStoreMobile');
       const result = await call({ customerId, mobile, updateInvoices: updateHistoricalInvoices });
+      if(auth?.currentUser?.uid===uid)customerCache.invalidate();
       if(auth?.currentUser?.uid!==uid||selectedId!==customerId)return;
       const data = result.data as { updated?: boolean; updatedInvoices?: number; mobile?: string };
       onlineMobileMessage = 'Online Store login mobile updated to ' + (data.mobile ?? mobile) + '. ' +
         (updateHistoricalInvoices ? (data.updatedInvoices ?? 0) + ' linked invoice(s) corrected.' : 'Existing invoices were left unchanged.');
       showOnlineMobileEditor = false;
     } catch (e) {
-      if(auth?.currentUser?.uid===uid&&selectedId===customerId)onlineMobileMessage = e instanceof Error ? e.message : 'Unable to update the Online Store mobile number.';
+      if(auth?.currentUser?.uid===uid){customerCache.invalidate();if(selectedId===customerId)onlineMobileMessage = e instanceof Error ? e.message : 'Unable to update the Online Store mobile number.';}
     } finally { updatingOnlineMobile = false; }
   }
 
@@ -395,29 +423,37 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
   async function selectSegment(segment: CustomerSegment) {
     if(switchingBlocked)return;clearCustomerDetailMessages();mobileDetail=false;customerPage=1;purchasePage=1;
     activeSegment = segment; searchText = '';
-    const first = customers.find(c => segmentOf(c) === segment);
-    selectedId = first?.id ?? '';
-    if (first) await loadPurchases(first); else { purchaseLoadGeneration++;purchases=[];linkedLeads=[];purchaseHistoryLoading=false; }
+    selectedId='';purchaseLoadGeneration++;purchases=[];linkedLeads=[];purchaseHistoryLoading=false;
   }
-  if(auth) observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;purchaseLoadGeneration++;purchaseHistoryLoading=false;clearCustomerDetailMessages();if(uid)restoreMaster(uid);else{pendingMaster=null;masterRecoveryBlocked=false;masterBefore=null;showForm=false;editingId='';}void load();}); else {loading=false;error='Firebase Authentication is not configured.';}
+  if(untrack(()=>!!readStaffSession)){
+    $effect(()=>{
+      const session=readStaffSession?.()??null;
+      untrack(()=>{
+        if(sameCustomerActor(actorSession,session))return;
+        actorSession=session;clearDirectoryRead();pendingMaster=null;masterRecoveryBlocked=false;masterBefore=null;showForm=false;editingId='';
+        if(session){restoreMaster(session.uid);void load();}else{loading=false;error='Sign in online to view customers.';}
+      });
+    });
+  }else if(auth)observeComponentAuth(auth,()=>{const uid=auth?.currentUser?.uid;clearDirectoryRead();if(uid)restoreMaster(uid);else{pendingMaster=null;masterRecoveryBlocked=false;masterBefore=null;showForm=false;editingId='';}void load();});else{loading=false;error='Firebase Authentication is not configured.';}
+  onMount(()=>{const refreshOnFocus=()=>{if(!document.hidden&&!loading&&!refreshing&&!switchingBlocked&&!showForm&&checkedAt&&Date.now()-checkedAt>=CUSTOMER_CACHE_TTL_MS)void load(true);};window.addEventListener('focus',refreshOnFocus);document.addEventListener('visibilitychange',refreshOnFocus);return()=>{window.removeEventListener('focus',refreshOnFocus);document.removeEventListener('visibilitychange',refreshOnFocus);};});
+  onDestroy(()=>{directoryGeneration++;purchaseLoadGeneration++;});
 </script>
 
 <svelte:head><title>Customer Directory · WELLWITH OS</title></svelte:head>
-<div class="customer-workspace"><header class="customer-header"><div><p class="eyebrow">SALES & CUSTOMER RELATIONSHIPS</p><h1>Customer Directory</h1><p class="muted">One customer record, organised by its assigned CRM channel. Original acquisition channel and latest purchase channel are tracked separately.</p></div><div class="heading-actions"><button class="secondary" onclick={syncHistoricalSalesCustomers} disabled={switchingBlocked || loading || !authorized || masterRecoveryBlocked}>{syncingSales?'Syncing…':'↻ Sync past sales'}</button><button class="primary" onclick={blankForm} disabled={!authorized||loading||switchingBlocked||masterRecoveryBlocked}>＋ Add customer</button></div></header>
+<div class="customer-workspace"><header class="customer-header"><div><p class="eyebrow">CUSTOMERS</p><h1>Customer Directory</h1><p class="muted">{customers.length} customers {#if checkedAt}· {customerCheckedLabel(checkedAt)}{/if}{#if refreshing} · Updating…{/if}</p></div><div class="heading-actions"><button class="secondary" aria-expanded={moreOpen} onclick={()=>moreOpen=!moreOpen} disabled={!authorized||switchingBlocked}>More</button><button class="primary" onclick={blankForm} disabled={!authorized||loading||switchingBlocked||masterRecoveryBlocked}>＋ Add customer</button></div></header>
 {#if pendingMaster}<div class="message error">Customer save awaiting confirmation. <button class="primary" onclick={submitMaster} disabled={saving||loading||!authorized}>Retry same customer save</button></div>{/if}
 {#if masterRecoveryBlocked}<div class="message error">Recovery storage unavailable. No customer changes can be sent from this tab.</div>{/if}
 {#if error}<div class="message error">{error}</div>{/if}{#if notice}<div class="message success">{notice}</div>{/if}
 {#if loading}<div class="panel empty">Loading customer records…</div>{:else if !authorized}<div class="panel empty">Customer access is unavailable. Check your account and Firestore permissions.</div>{:else}
-<div class="stats"><div class="stat"><span>Total customers</span><strong>{customers.length}</strong></div><div class="stat"><span>Store</span><strong>{segmentCounts.store}</strong></div><div class="stat"><span>Online</span><strong>{segmentCounts.online}</strong></div><div class="stat"><span>B2B</span><strong>{segmentCounts.b2b}</strong></div></div>
-{#if authorized&&canImportPrevious}<PreviousPurchaseImport refresh={load}/>{/if}
-<nav class="segment-tabs" aria-label="Customer acquisition channels">
- <button class:active={activeSegment==='store'} aria-pressed={activeSegment==='store'} disabled={switchingBlocked} onclick={()=>void selectSegment('store')}>Store Customers <span>{segmentCounts.store}</span></button>
- <button class:active={activeSegment==='online'} aria-pressed={activeSegment==='online'} disabled={switchingBlocked} onclick={()=>void selectSegment('online')}>Online Customers <span>{segmentCounts.online}</span></button>
- <button class:active={activeSegment==='b2b'} aria-pressed={activeSegment==='b2b'} disabled={switchingBlocked} onclick={()=>void selectSegment('b2b')}>B2B Customers <span>{segmentCounts.b2b}</span></button>
- <button class:active={activeSegment==='exhibition'} aria-pressed={activeSegment==='exhibition'} disabled={switchingBlocked} onclick={()=>void selectSegment('exhibition')}>Exhibition Customers <span>{segmentCounts.exhibition}</span></button>
-</nav>
+<div class="directory-more panel" hidden={!moreOpen}><button class="secondary" onclick={()=>load(true)} disabled={loading||refreshing||switchingBlocked}>↻ Refresh</button><button class="secondary" onclick={syncHistoricalSalesCustomers} disabled={switchingBlocked||loading||!authorized||masterRecoveryBlocked}>{syncingSales?'Syncing…':'↻ Sync past sales'}</button>{#if canImportPrevious}<PreviousPurchaseImport refresh={invalidateAndReload}/>{/if}</div>
 <div class="master-layout" class:detail-active={mobileDetail&&!!selected}>
- <section class="panel list-panel"><div class="list-head"><h2>{activeSegment==='store'?'Store Customers':activeSegment==='online'?'Online Customers':activeSegment==='b2b'?'B2B Customers':'Exhibition Customers'}</h2><input aria-label="Search Customer Directory" bind:value={searchText} oninput={()=>customerPage=1} placeholder="Search name, mobile, GSTIN…"/></div>
+ <section class="panel list-panel"><div class="list-head"><input aria-label="Search Customer Directory" bind:value={searchText} oninput={()=>customerPage=1} placeholder="Search name, mobile, GSTIN…"/></div>
+<nav class="segment-tabs" aria-label="Customer acquisition channels">
+ <button class:active={activeSegment==='store'} aria-label={'Store Customers '+segmentCounts.store} aria-pressed={activeSegment==='store'} disabled={switchingBlocked} onclick={()=>void selectSegment('store')}>Store <span>{segmentCounts.store}</span></button>
+ <button class:active={activeSegment==='online'} aria-label={'Online Customers '+segmentCounts.online} aria-pressed={activeSegment==='online'} disabled={switchingBlocked} onclick={()=>void selectSegment('online')}>Online <span>{segmentCounts.online}</span></button>
+ <button class:active={activeSegment==='b2b'} aria-label={'B2B Customers '+segmentCounts.b2b} aria-pressed={activeSegment==='b2b'} disabled={switchingBlocked} onclick={()=>void selectSegment('b2b')}>B2B <span>{segmentCounts.b2b}</span></button>
+ <button class:active={activeSegment==='exhibition'} aria-label={'Exhibition Customers '+segmentCounts.exhibition} aria-pressed={activeSegment==='exhibition'} disabled={switchingBlocked} onclick={()=>void selectSegment('exhibition')}>Exhibition <span>{segmentCounts.exhibition}</span></button>
+</nav><div class="list-caption">{filtered.length} matching</div>
   {#if filtered.length===0}<div class="empty">{customers.length?'No customers in this section match your search.':'No customers in this section yet.'}</div>{:else}
    <RecordPager page={currentCustomerPage} pageSize={customerPageSize} total={filtered.length} onPage={(next)=>customerPage=next} label="customers"/><div class="customer-list">{#each visibleCustomers as c (c.id)}<button class="customer-row" class:selected={selectedId===c.id} onclick={()=>selectCustomer(c.id)} disabled={switchingBlocked}><span class="initial">{c.name.slice(0,1).toUpperCase()}</span><span class="customer-copy"><strong>{c.name}</strong><small>{c.mobile} · {segmentOf(c).toUpperCase()}</small></span><span class="row-arrow">›</span></button>{/each}</div><RecordPager page={currentCustomerPage} pageSize={customerPageSize} total={filtered.length} onPage={(next)=>customerPage=next} label="customers"/>
   {/if}
@@ -651,4 +687,6 @@ type CustomerSegment = 'store' | 'online' | 'b2b' | 'exhibition';
 .customer-workspace{min-width:0}.customer-header{display:flex;align-items:flex-start;justify-content:space-between;gap:9px;margin-bottom:12px}.customer-header h1{font:800 27px Manrope,sans-serif;letter-spacing:-.04em;margin:0;color:#26392e}.customer-header .muted{margin-top:4px;max-width:440px;color:#617268;font-size:11px;line-height:1.4}.customer-header .heading-actions{display:flex;flex-wrap:wrap;gap:7px;justify-content:flex-end}.customer-header .heading-actions button{min-height:42px;font-size:12px;white-space:nowrap}.stats{gap:8px;margin-bottom:12px}.stat{min-width:0;border-radius:13px;padding:10px}.stat strong{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.segment-tabs{gap:6px;margin-bottom:12px}.segment-tabs button{border-radius:10px;min-height:44px;font-size:12px;padding:9px;white-space:normal;min-width:0}.segment-tabs button:disabled,.customer-row:disabled,.customer-back:disabled{opacity:.5;cursor:not-allowed}.segment-tabs span{font-size:11px;white-space:nowrap}.master-layout{gap:12px;min-width:0}.panel{border-radius:14px;padding:12px;min-width:0}.list-head{flex-direction:column;align-items:stretch;gap:7px}.list-head input{width:100%;min-height:44px;border-radius:10px;font-size:14px}.customer-list{display:grid;gap:6px;max-height:none;overflow:visible;margin-top:0}.customer-row{border:1px solid #e0e9e0;border-radius:11px;padding:9px 8px;min-height:48px}.customer-copy strong{font-size:13px;white-space:normal;line-height:1.3;overflow-wrap:anywhere}.customer-copy small{font-size:11px;color:#617268}.customer-row.selected{border-color:#a9c2ae}.customer-back{display:none}.detail-head{flex-direction:row;align-items:flex-start;gap:8px}.detail-head>div{min-width:0}.detail-head h2{font-size:19px;overflow-wrap:anywhere}.detail-head .secondary{height:auto;min-height:42px;font-size:12px}.inner-stats{gap:8px;margin:11px 0}.inner-stats .stat{padding:9px}.inner-stats .stat strong,.customer-360-stats .stat strong{font-size:14px}.profile-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:12px 0}.profile-grid .wide{grid-column:1/-1}.profile-grid span{font-size:11px;color:#617268}.profile-grid b{font-size:12px}.history-head h3{font-size:14px}.history-head span{font-size:11px}.table-wrap th,.table-wrap td{font-size:11px}.store-access-actions button,.online-mobile-tools button{min-height:42px;font-size:12px;height:auto}.online-mobile-editor .invoice-correction input{width:18px;min-height:18px;height:18px;padding:0;flex:0 0 18px}.customer-workspace .empty{font-size:12px;color:#617268}.form-grid input,.form-grid select{min-height:44px}
 @media(max-width:950px){.customer-header h1{font-size:23px}.master-layout{grid-template-columns:minmax(0,1fr)}.master-layout.detail-active .list-panel,.master-layout:not(.detail-active) .detail-panel{display:none}.customer-back{display:inline-flex;align-items:center;border:1px solid #dce7df;background:#edf5ee;color:#315d45;border-radius:9px;padding:8px 11px;font-size:12px;font-weight:700;min-height:42px;margin-bottom:12px}.segment-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:650px){.customer-header{flex-wrap:wrap;gap:7px}.customer-header h1{font-size:21px}.customer-header .heading-actions{justify-content:flex-start}.customer-header .heading-actions button{font-size:11px;padding:8px 10px}.stats{gap:6px}.stat{padding:8px}.stat strong{font-size:17px}.segment-tabs button{font-size:11px;padding:8px;min-height:42px;height:auto}.panel{padding:10px;margin-bottom:0}.list-head input,.form-grid input,.form-grid select,.online-mobile-editor input:not([type=checkbox]){font-size:16px}.customer-row{padding:7px;min-height:48px}.initial{width:32px;height:32px;flex-basis:32px}.detail-head h2{font-size:18px}.profile-grid{gap:8px}.history-head h3{font-size:13px}.purchase-history-table{overflow:visible}.purchase-history-table table{display:block;width:100%;min-width:0;max-width:100%;white-space:normal}.purchase-history-table thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}.purchase-history-table tbody{display:grid;gap:7px;width:100%}.purchase-history-table tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;border:1px solid #dfe7df;border-radius:10px;padding:8px;gap:4px;background:#fff}.purchase-history-table td{display:grid;gap:3px;min-width:0;padding:4px;text-align:left;border:0;overflow-wrap:anywhere}.purchase-history-table td[data-label]::before{content:attr(data-label);font-size:10px;color:#617268}}
+.directory-more[hidden]{display:none}.directory-more{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:9px;padding:9px}.directory-more :global(.import-box){flex:1 1 100%;margin:0;padding:9px}.customer-header .heading-actions{gap:6px}.list-head input{width:100%;min-height:44px}.list-head{margin-bottom:8px}.segment-tabs{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin:0 0 7px}.segment-tabs button{min-height:39px;padding:6px 8px;font-size:11px;min-width:0}.segment-tabs span{padding:2px 6px;white-space:nowrap}.list-caption{font-size:11px;color:#617268;margin-bottom:5px}.customer-list{margin-top:4px}.customer-workspace .customer-header{margin-bottom:9px}
+ @media(max-width:650px){.customer-header h1{font-size:21px}.customer-header .heading-actions{flex-wrap:nowrap}.heading-actions .primary,.heading-actions .secondary{padding:8px 10px;min-height:40px}.list-head input{font-size:16px}.segment-tabs button{min-height:40px}}
 </style>
