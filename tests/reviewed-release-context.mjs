@@ -2,7 +2,19 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 const BI_DATE_HOTFIX_SOURCE={"c214cd207dcb6b78a4f1e33632c71e78fac5f2c6":"2449007fa50b4da0fa1d6aa43f73352c0fe51c40"};
+function unwrapExhibitionIdentityReview(current){
+ if(current.reviewKind!=='reviewed_exhibition_identity_review_ui_noop')return current;
+ assert.equal(current.before,'b692e63dbb07d8cbf7f77a57750a533d15febf68');assert.deepEqual(current.reviewedExports,[]);
+ const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-exhibition-master-estimate-805.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+ assert.equal(sha,'431c883ec06b966bb8480aeb83cb13feac45f022');assert.equal(current.blobs['scripts/functions-deploy-reviewed-exhibition-master-estimate-805.json'],sha);
+ const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_exhibition_master_estimate_ui_noop');assert.deepEqual(previous.reviewedExports,[]);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(!current.paths.includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(p.startsWith('functions/')||['firebase.json','firestore.rules','firestore.rules.src','firestore.indexes.json','storage.rules'].includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ assert.deepEqual(current.paths.filter(p=>p.startsWith('functions/')||p.startsWith('firestore.')||p==='storage.rules'),[]);
+ return previous;
+}
 function unwrapExhibitionMasterEstimate(current){
+ current=unwrapExhibitionIdentityReview(current);
  if(current.reviewKind!=='reviewed_exhibition_master_estimate_ui_noop')return current;
  assert.equal(current.before,'30bfb5672efc6dc25a0b12e9c0e535b142251a5c');assert.deepEqual(current.reviewedExports,[]);
  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-exhibition-date-evidence-804.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');

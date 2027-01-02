@@ -115,3 +115,14 @@ test('returns, refunded amounts, incomplete quantity held; known out-of-date inv
  const incomplete=raw('1',{...masterSale.data,items:[{...masterSale.data.items[0],stockQuantity:1}]});
  m=estimateHistoricalMaster(event,'2027-01-02',[incomplete],masterActual(incomplete),[masterProduct],[],[],[]);assert.equal(m.inDateEstimatePaise,null);
 });
+
+test('identity diagnostics group every unmatched historical product and never use candidate suggestions in estimate',()=>{
+ const p=raw('p',{...masterProduct.data,name:'Current variant',sku:'NEW-SKU'});
+ const s=raw('1',{...masterSale.data,items:[{...masterSale.data.items[0],sku:'OLD-SKU',productName:'Historical variant',quantity:1,lineTotal:50},{...masterSale.data.items[0],sku:'OLD-SKU',productName:'Historical variant',quantity:2,lineTotal:30},{...masterSale.data.items[0],productId:'missing',sku:'NEW-SKU',productName:'Current variant',quantity:3,lineTotal:25}]});
+ const a=masterActual(s),m=estimateHistoricalMaster(event,'2027-01-02',[s],a,[p],[],[],[]);
+ assert.equal(m.inDateEstimatePaise,null);assert.equal(m.heldBills,1);assert.equal(m.coveredBills,0);assert.equal(m.identityReviews.length,2);
+ const old=m.identityReviews.find(r=>r.sku==='OLD-SKU');assert.equal(old.bills,1);assert.equal(old.quantity,3);assert.equal(old.candidate.id,'p');assert.match(old.candidate.kind,/Same saved product ID/);assert.equal(old.name,'Historical variant');
+ const missing=m.identityReviews.find(r=>r.productId==='missing');assert.equal(missing.quantity,3);assert.match(missing.candidate.kind,/Normalized SKU/);
+ const duplicate=estimateHistoricalMaster(event,'2027-01-02',[s],a,[p,raw('q',{...p.data})],[],[],[]);
+ assert.equal(duplicate.identityReviews.find(r=>r.productId==='missing').candidate,null);assert.equal(duplicate.identityReviews.find(r=>r.productId==='missing').candidateAmbiguous,true);
+});
