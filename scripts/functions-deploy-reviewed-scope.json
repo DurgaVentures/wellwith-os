@@ -1,33 +1,36 @@
 {
-  "reviewKind": "reviewed_bi_date_bucket_hotfix_v1",
-  "before": "2c61bb01f3819e8debe13b9d1c1fd3f43b9be1f8",
-  "reviewedExports": [
-    "publishBusinessIntelligenceProjection"
-  ],
+  "reviewKind": "reviewed_compact_dashboard_layout_noop",
+  "before": "ea2abb12bc36c3913a9ba7bb78611358e2e3a294",
+  "reviewedExports": [],
   "paths": [
-    "functions/src/bi/biReports.ts",
-    "functions/test/businessIntelligence.emulator.mjs",
+    ".github/workflows/deploy-role-claim-functions.yml",
+    ".github/workflows/workspace-navigation-validation.yml",
     "scripts/deploy-functions-serial.mjs",
-    "scripts/functions-deploy-reviewed-report-profitability-795.json",
+    "scripts/functions-deploy-reviewed-bi-date-hotfix-796.json",
     "scripts/functions-deploy-reviewed-scope.json",
+    "src/modules/dashboard/Dashboard.svelte",
     "tests/business-intelligence-boundary.test.mjs",
     "tests/functions-deploy-serial.test.mjs",
-    "tests/reviewed-release-context.mjs"
+    "tests/reviewed-release-context.mjs",
+    "tests/workspace-navigation.browser.mjs",
+    "tests/workspace-navigation.test.mjs"
   ],
   "blobs": {
-    "functions/src/bi/biReports.ts": "2449007fa50b4da0fa1d6aa43f73352c0fe51c40",
-    "functions/test/businessIntelligence.emulator.mjs": "5501baed642e8fabb8a2b75d01a20e79236c9c09",
-    "scripts/deploy-functions-serial.mjs": "1c7a3454e1ffd053d1ffa6e24401d31d00f110d9",
-    "scripts/functions-deploy-reviewed-report-profitability-795.json": "5d5f0beaa367c852f31d272a925ec811e3c3c3a5",
-    "tests/business-intelligence-boundary.test.mjs": "491cd4d9b8ba4efcdca70c844dd7a7cdc72cb891",
-    "tests/functions-deploy-serial.test.mjs": "8a8708075efcd67d520bd0f794a4088bfb729ec3",
-    "tests/reviewed-release-context.mjs": "1ceb85865c2db9ea8dfbadf8481bf537bf29429c"
+    ".github/workflows/deploy-role-claim-functions.yml": "c70fa792df91d501a107af4ee2eb2498f5cb2292",
+    ".github/workflows/workspace-navigation-validation.yml": "32f6161b22d20bbdfad3d30c132abb3f586c9f0e",
+    "scripts/deploy-functions-serial.mjs": "93fd3c26bc9c1df5b0fc87d0433d2ea5d772e867",
+    "scripts/functions-deploy-reviewed-bi-date-hotfix-796.json": "4b231fd2da1a313bc42edd03c2850d189acd45c9",
+    "src/modules/dashboard/Dashboard.svelte": "894ac67efc4538728a1f3b62d71c3cafc89b3986",
+    "tests/business-intelligence-boundary.test.mjs": "75b07b4850e8c2beac8a3be5496c68b0aeea1d6b",
+    "tests/functions-deploy-serial.test.mjs": "f6c04c9edc96bda3690fd348674548bf8842ec6f",
+    "tests/reviewed-release-context.mjs": "584bcac96fb3dee95f7443be996010a32d077774",
+    "tests/workspace-navigation.browser.mjs": "15161ad171bf8de024beac218fc060307d3c26db",
+    "tests/workspace-navigation.test.mjs": "c449b5c99ebfa5ebd86cd9f46d1a2ffb97e402e0"
   },
   "unchangedBlobs": {
     ".github/workflows/automation-workflow-phase1-validation.yml": "d449f5279424927d7f9ff47e57a951d6327e0b5c",
     ".github/workflows/business-intelligence-validation.yml": "8726ff2e773c599067b065dfd7ff41396f523158",
     ".github/workflows/core-workspaces-visual-validation.yml": "f468f404addd41e7875839aa499714ff67594bae",
-    ".github/workflows/deploy-role-claim-functions.yml": "95d4e73b55b71a1545ff356cbe510cdf49c5df21",
     ".github/workflows/exhibition-install-review-validation.yml": "9e3a9bd73eaf7fc2825e9dc94a3d3ac87f7e2c60",
     ".github/workflows/functions-validation.yml": "18ae0cdd31d4e184ccf418c067e804ddd55b9b20",
     ".github/workflows/multi-exhibition-validation.yml": "58aab4f181afb9fc1d0a44a8cad3b94fda21d34f",
@@ -35,7 +38,6 @@
     ".github/workflows/partners-workspace-validation.yml": "dc57d680e1119f2f5de4dead78aa4eeaeef3a41a",
     ".github/workflows/purchase-entry-validation.yml": "62efe34c44192956aae931c86cfca7788fa66f29",
     ".github/workflows/reports-deferred-crm-validation.yml": "6cd15b30e9a34db8955214126e46f4a3840aea2e",
-    ".github/workflows/workspace-navigation-validation.yml": "0dc925f65462349bf029d16b752d652aab85cec5",
     "docs/business-workflow-canvas-migration.md": "657ea21d0e6460e33ba5b7fff780cb1b08db13f4",
     "docs/legacy-business-retirement.md": "e97e633dfb1716814e1e60a526406a1578737d6b",
     "docs/new-year-store-offer.md": "08102df7813a0c4c8cd787822e5abe0a04c10513",
@@ -51,6 +53,7 @@
     "functions/src/bi/biProjectionAdapter.ts": "241b8b4660c6b4bd34e8fd46dae45082a5cfd991",
     "functions/src/bi/biProjectionPublisher.ts": "09198162948f57734898ec70eb0ab223477c7a45",
     "functions/src/bi/biReadPort.ts": "855dd92486e26c9160fb77c0ed85fe09eeb21f07",
+    "functions/src/bi/biReports.ts": "2449007fa50b4da0fa1d6aa43f73352c0fe51c40",
     "functions/src/bi/publishBusinessIntelligenceProjection.ts": "80c9d23641d917b1702e9296f0a37ba7cb78fba1",
     "functions/src/bi/readBusinessIntelligence.ts": "b946b77de4f1a02815a30c9aec01deac1784f84d",
     "functions/src/config/cors.ts": "e6f691e67a9f3e3cc07d1953b3f861b86a4fe460",
@@ -292,6 +295,7 @@
     "functions/test/biProjectionPublisher.emulator.mjs": "68759628f8251dc355349bea517e902cb06db657",
     "functions/test/businessAutomationCanvas.test.mjs": "b1848d1353005d49679249c374eca4cf6885569a",
     "functions/test/businessCanvasReleaseMarker.test.mjs": "d54237488c38fdf05a31174ac128094b1493d3fb",
+    "functions/test/businessIntelligence.emulator.mjs": "5501baed642e8fabb8a2b75d01a20e79236c9c09",
     "functions/test/createPurchaseReturn.emulator.mjs": "56668ebaeb3d8f68fffc3c604cc2f9280105c2cf",
     "functions/test/crmReportingModel.test.mjs": "856b9e448fdc18768d4a6a0482f34068ee93811d",
     "functions/test/customerCrmSegment.test.mjs": "0556be2bd6104d469e5d5a3a4fb269ea27358545",
@@ -329,6 +333,7 @@
     "scripts/functions-deploy-reviewed-purchase-display-794.json": "57ec2c96def0f8ea902c023714531c69679459f8",
     "scripts/functions-deploy-reviewed-read-efficiency-793.json": "f6e9931ee28559709d35d964606a7fbcedd4d2a0",
     "scripts/functions-deploy-reviewed-registration-notifications-789.json": "4150b69c893ac3d0487e7d16c11b176df165df5e",
+    "scripts/functions-deploy-reviewed-report-profitability-795.json": "5d5f0beaa367c852f31d272a925ec811e3c3c3a5",
     "scripts/functions-deploy-reviewed-required-checkout-tick-787.json": "bc5bed63fd648ef671365e4d8551f20477f5945c",
     "scripts/functions-deploy-reviewed-workspace-navigation-786.json": "8142209a5eb7c4208e284e175a4101e50b0321c9",
     "src/app/AppShell.svelte": "2c8cead6562ae74b0898fd44ad8612dbe9c68bf8",
@@ -347,7 +352,6 @@
     "src/modules/customers/CustomerLists.svelte": "b8037c706a028935440240eb79d9707df96e0714",
     "src/modules/customers/CustomerMaster.svelte": "d5ed56b19395ef36e18562d71653f1fbf6661e90",
     "src/modules/customers/ExhibitionDesk.svelte": "a48d9c928158fcaf3cc98e4c2c879ad84653909e",
-    "src/modules/dashboard/Dashboard.svelte": "132d39baaf30bf7b2a522bf903c12168fe374b07",
     "src/modules/exhibition/ExhibitionPerformance.svelte": "042c886fd076f38390f45970ff7e57aa54f342fe",
     "src/modules/exhibition/exhibitionReportGrouping.ts": "097b83d47f1d8f2a944378953fd6a77312a61627",
     "src/modules/fulfilment/Fulfilment.svelte": "6beb9e681d16d64c0367875325dfcb3b200bd9cb",
@@ -432,8 +436,6 @@
     "tests/visual-checkout-capture-scope.test.mjs": "c45b3b2b7d66883aa11080829174ada715642f50",
     "tests/visual-crm-internal-scope.test.mjs": "a95a278203d7104d7d858624309feb80ab7241df",
     "tests/visual-owner-pilot-scope.test.mjs": "529489d5c15e6a541ffc2017c665cff2d67c39d4",
-    "tests/whatsapp-reviewed-templates.browser.mjs": "4c1845445cdd280baf50daef7e84ab2603efb66a",
-    "tests/workspace-navigation.browser.mjs": "fd40984dde4d7f3fbc44364f81192c5bc825c80c",
-    "tests/workspace-navigation.test.mjs": "02dba837b68c741a9308045e5cba8c2bc5ab1bbd"
+    "tests/whatsapp-reviewed-templates.browser.mjs": "4c1845445cdd280baf50daef7e84ab2603efb66a"
   }
 }

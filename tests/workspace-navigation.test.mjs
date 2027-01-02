@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {buildSync} from 'esbuild';
 import {test} from 'node:test';
 const {outputFiles}=buildSync({stdin:{contents:"export * from './src/app/workspaceNavigation.ts';export * from './src/permissions/rbac.ts';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
@@ -38,4 +39,16 @@ test('all ten roles have only exact authorised routes, 4–6 unique daily action
  }
  assert.deepEqual(groupCounts,expectedGroups);
  assert.equal(workspaceLinksFor('telecaller').find(x=>x.key==='fulfilment').label,'Order tracking');
+});
+
+test('Compact dashboard changes only presentation; exact data/cache and role-aware component script retained',()=>{
+ const dashboard=readFileSync('src/modules/dashboard/Dashboard.svelte','utf8');
+ assert.equal(createHash('sha256').update(dashboard.split('</script>',1)[0]).digest('hex'),'b521c3a85efdcdddeb9f50ae13182b984119cc0d2c05cca00a724b20bef72aad');
+ assert.match(dashboard,/<span class="workspace-name">\{group.title\}<\/span>/);
+ assert.match(dashboard,/\.workspace-name\{[^}]+overflow-wrap:normal;word-break:normal;hyphens:none/);
+ assert.match(dashboard,/\.cashier-compact :global\(\.shift-heading\)/);
+ assert.match(dashboard,/\.action-strip button\{display:grid;grid-template-columns:auto minmax\(0,1fr\)/);
+ assert.match(dashboard,/repeat\(auto-fit,minmax\(min\(100%,max\(8\.5rem,calc\(\(100% - 6px\)\/2\)\)\),1fr\)\)/);
+ const styles=readFileSync('src/styles/mobile-foundation.css','utf8');
+ assert.match(styles,/\.mobile-bottom-nav \{[\s\S]*?position: fixed;[\s\S]*?env\(safe-area-inset-bottom/);
 });

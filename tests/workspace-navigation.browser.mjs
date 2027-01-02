@@ -9,8 +9,10 @@ const shell=readFileSync('src/app/AppShell.svelte','utf8');
 const paths=new Map([...shell.matchAll(/^    (\w+): \(\) => import\('\.\.\/(.*?)'\),?$/gm)].map(([,key,path])=>[path,key]));
 const data=`
 const role=new URLSearchParams(location.search).get('role');
-const row={id:'fixture',exists:()=>true,data:()=>({role,status:'active',name:'Fixture'}),metadata:{fromCache:false,hasPendingWrites:false}};
-export const doc=(_db,...p)=>p.join('/'),collection=doc,getDoc=async()=>row,getDocs=async()=>({docs:[],size:0}),getDocFromServer=getDoc;
+const snap=(id,data)=>({id,exists:()=>data!==null,data:()=>data,metadata:{fromCache:false,hasPendingWrites:false}});
+const row=snap('fixture',{role,status:'active',name:'Fixture Owner'});
+const shift=snap('shift',{id:'shift',status:'open',cashierUid:role==='cashier'?'fixture':'synthetic-other',cashierName:'Synthetic cashier',openingCash:1000,openedAtClient:'2027-01-02T08:00:00Z'});
+export const doc=(_db,...p)=>p.join('/'),collection=doc,getDoc=async path=>path==='cashierShifts/active-control'?snap('active-control',{status:'open',activeShiftId:'shift'}):path==='cashierShifts/shift'?shift:row,getDocs=async()=>({docs:[],size:0,metadata:{fromCache:false,hasPendingWrites:false}}),getDocFromServer=getDoc;
 export const onSnapshot=(_r,optionsOrCb,maybeCb)=>{const cb=typeof optionsOrCb==='function'?optionsOrCb:maybeCb;queueMicrotask(()=>cb(row));return()=>{}};
 export const query=(...x)=>x,where=query,limit=query,orderBy=query;
 export const serverTimestamp=()=>{throw Error('Unexpected write')},writeBatch=serverTimestamp,runTransaction=serverTimestamp;
@@ -20,7 +22,7 @@ const vite=await createServer({configFile:false,optimizeDeps:{exclude:['firebase
  resolveId(id){if(id==='firebase/firestore')return '\0nav-data';if(id==='firebase/functions')return '\0nav-functions';if(id==='firebase/auth')return '\0nav-auth';if(id==='firebase/messaging')return '\0nav-message';},
  load(id){
  if(id==='\0nav-data')return data;
- if(id==='\0nav-functions')return 'export const httpsCallable=()=>async()=>{throw Error("Unexpected callable")};';
+ if(id==='\0nav-functions')return 'export const httpsCallable=(_f,name)=>async p=>{if(name==="getCashierClosingSummary"&&p.shiftId==="shift")return {data:{version:1,shiftId:"shift",date:"2027-01-02",shiftStartedAt:1,asOf:2,openingCashPaise:100000,expectedCashPaise:376000,shift:{cash:276000,upi:0,card:0,bank:0},today:{cash:276000,upi:0,card:0,bank:0},pettyCashPaise:0,pettyCount:0,todayPettyCashPaise:0,otherCashMovements:0,unresolvedPayments:0,businessDayChanged:false,reviewDigest:"a".repeat(64)}};if(name==="manageStaffCounterExpenses"&&p.action==="list")return {data:{own:[],pending:[],canPay:false,mayReview:false,payoutsEnabled:false,activeShiftId:null,more:false}};throw Error("Unexpected callable "+name)};';
  if(id==='\0nav-auth')return 'export const onAuthStateChanged=(auth,cb)=>{queueMicrotask(()=>cb(auth.currentUser));return()=>{}},signInWithEmailAndPassword=()=>{},signOut=()=>{};';
  if(id==='\0nav-message')return 'export const isSupported=async()=>false,getMessaging=()=>{},onMessage=()=>{};';
  },
@@ -28,7 +30,7 @@ const vite=await createServer({configFile:false,optimizeDeps:{exclude:['firebase
  if(id.endsWith('/src/main.ts'))return "import {mount} from 'svelte';import Shell from './app/AppShell.svelte';import {workspaceGroupsFor,dailyActionsFor,mobileActionsFor,customerTabsFor} from './app/workspaceNavigation';import {getAllowedModules} from './permissions/rbac';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';const role=new URLSearchParams(location.search).get('role');window.__policy={groups:workspaceGroupsFor(role),daily:dailyActionsFor(role),mobile:mobileActionsFor(role),tabs:customerTabsFor(role),allowed:getAllowedModules(role)};mount(Shell,{target:document.getElementById('app')});";
  if(id.endsWith('/services/firebase/client.ts'))return "export const auth={currentUser:{uid:'fixture'}},db={},functions={},app=null,hasConfig=true;";
  if(id.endsWith('/customerStore/staffOrderPush.ts'))return 'export const clearStaffOrderPushBinding=async()=>{},disableStaffOrderPush=async()=>{},reconcileStaffOrderPush=async()=>{},staffOrderPushMatches=async()=>false;';
- if(['/hr/StaffPunchReminder.svelte','/hr/CounterHandoverExceptions.svelte','/pos/CashierShiftPanel.svelte'].some(x=>id.endsWith(x)))return '<script>let props=$props();</script>';
+ if(['/hr/StaffPunchReminder.svelte','/hr/CounterHandoverExceptions.svelte'].some(x=>id.endsWith(x)))return '<script>let props=$props();</script>';
  const relative=id.split('/src/')[1]?.split('?')[0];if(relative&&paths.has(relative)&&!relative.endsWith('/Dashboard.svelte'))return `<script>let props=$props();</script><h1 data-testid="fixture-module">{props.initialModule||${JSON.stringify(paths.get(relative))}}</h1>`;
  }} ,svelte()]});
 await vite.listen();
@@ -36,8 +38,25 @@ let browser;
 try{
  browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
  const roles=['super_admin','owner','manager','cashier','inventory_manager','accounts','dispatch','hr','marketing','telecaller'];
- for(const width of [320,390,768,1280])for(const role of roles){
-  const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(20000);
+ async function verifyCompact(p,width,policy,zoom=false){
+  const data=await p.evaluate(({zoom})=>{
+   const el=document.querySelector('.command-centre'),q=document.querySelector('.action-strip'),w=document.querySelector('.workspace-grid');
+   const rect=e=>e.getBoundingClientRect();
+   const labels=[...document.querySelectorAll('.workspace-name,.action-strip b')].filter(e=>e.getClientRects().length);
+   const broken=[],clipped=[];
+   for(const label of labels){const node=label.firstChild;if(node?.nodeType!==Node.TEXT_NODE)throw Error('Expected separate label text node');for(const word of node.textContent.matchAll(/\S+/g)){let range=document.createRange();range.setStart(node,word.index);range.setEnd(node,word.index+word[0].length);const boxes=[...range.getClientRects()];if(boxes.length!==1)broken.push(word[0]);const card=label.closest('summary,button'),bounds=rect(card);if(boxes.some(r=>r.left<bounds.left-1||r.right>bounds.right+1))clipped.push(word[0]);}}
+   const actions=[...q.querySelectorAll('button')],summaries=[...w.querySelectorAll('summary')];
+   const sizes=actions.map(e=>({height:rect(e).height,side:rect(e.querySelector('span')).right<=rect(e.querySelector('b')).left+1}));
+   return {scroll:document.documentElement.scrollWidth,width:innerWidth,quickColumns:getComputedStyle(q).gridTemplateColumns.split(' ').length,workspaceColumns:getComputedStyle(w).gridTemplateColumns.split(' ').length,broken,clipped,sizes,workspaceHeights:summaries.map(x=>rect(x).height),workspaceTop:rect(w).top,pageTop:rect(el).top,cash:document.querySelector('.shift-heading')?rect(document.querySelector('.shift-heading')).height:0};
+  },{zoom});
+  assert.equal(data.broken.length,0,'split words '+JSON.stringify(data));assert.equal(data.clipped.length,0,'clipped words '+JSON.stringify(data));assert.ok(data.scroll<=data.width+2,'overflow '+JSON.stringify(data));assert.ok(data.sizes.every(x=>x.side&&x.height>=44),'side-by-side actions '+JSON.stringify(data));assert.ok(data.workspaceHeights.every(x=>x>=44),'touch targets '+JSON.stringify(data));
+  if(width<=650&&!zoom){assert.equal(data.quickColumns,2);assert.equal(data.workspaceColumns,2);assert.ok(data.sizes.every(x=>x.height<=70),'oversize shortcut '+JSON.stringify(data));assert.ok(Math.max(...data.workspaceHeights)-Math.min(...data.workspaceHeights)<=2,'uneven workspace cards '+JSON.stringify(data));assert.ok(data.workspaceTop-data.pageTop<=(width===320?435:420),'workspaces below compact fold '+JSON.stringify(data));if(data.cash)assert.ok(data.cash<=76,'cash counter too tall '+JSON.stringify(data));}
+  if(zoom){assert.equal(data.quickColumns,1);assert.equal(data.workspaceColumns,1);}
+  assert.deepEqual(await p.locator('.workspace-name').allTextContents(),policy.groups.map(x=>x.label));
+  return data;
+ }
+ for(const width of [320,375,390,430,768,1280])for(const role of roles){
+  const p=await browser.newPage({viewport:{width,height:844},isMobile:width<=650,hasTouch:width<=650,deviceScaleFactor:width===375||width===390?3:width<=650?2:1});p.setDefaultTimeout(20000);
   await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
   await p.goto('http://127.0.0.1:5229/?role='+role);
   const quick=p.getByRole('region',{name:'Quick actions'});await quick.waitFor();
@@ -46,9 +65,17 @@ try{
   assert.deepEqual(await quick.getByRole('button').locator('b').allTextContents(),policy.daily.map(x=>x.label));
   assert.deepEqual(await p.locator('.sidebar .workspace-group-toggle .nav-label').allTextContents(),policy.groups.map(x=>x.label));
   assert.equal(await p.locator('.workspace-grid details').count(),policy.groups.length);
+  const ownerCash=['super_admin','owner','manager'].includes(role)&&policy.allowed.includes('pos');
+  if(ownerCash)await p.getByRole('button',{name:/Store cash counter.*Occupied/}).filter({hasText:'₹3,760.00'}).waitFor();
+  await verifyCompact(p,width,policy);
+  // Each visible workspace expands to exactly its authorized module list.
+  const g=p.locator('.workspace-grid details').first();const summary=g.locator('summary');await summary.click();assert.equal(await g.getAttribute('open'),'');assert.deepEqual(await g.locator('.module-links button').evaluateAll(rows=>rows.map(x=>x.textContent.slice(1,-1).trim())),policy.groups[0].items.map(x=>x.label));await summary.click();
+  if(ownerCash&&width===390){const counter=p.getByRole('button',{name:/Store cash counter.*Occupied/});await counter.click();await p.getByText('Recorded expected cash',{exact:true}).waitFor();assert.equal(await counter.getAttribute('aria-expanded'),'true');assert.ok(await p.getByRole('button',{name:/Leave \/ Close counter/}).isVisible());await counter.click();assert.equal(await counter.getAttribute('aria-expanded'),'false');}
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),role+' dashboard overflow '+width);
   if(width<=650){
-   const bottom=p.getByRole('navigation',{name:'Command centre navigation'});assert.equal(await bottom.getByRole('button').count(),4);for(const name of ['Home',...policy.mobile.map(x=>x.label),'More'])assert.equal(await bottom.getByRole('button',{name,exact:true}).count(),1,'accessible mobile button name '+name);await bottom.getByRole('button',{name:'More',exact:true}).click();
+   const bottom=p.getByRole('navigation',{name:'Command centre navigation'});assert.ok(await bottom.evaluate(e=>getComputedStyle(e).position==='fixed'&&Math.abs(e.getBoundingClientRect().bottom-innerHeight)<=2));
+   await p.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));assert.ok(await bottom.evaluate(e=>Math.abs(e.getBoundingClientRect().bottom-innerHeight)<=2));await p.evaluate(()=>window.scrollTo(0,0));
+   assert.equal(await bottom.getByRole('button').count(),4);for(const name of ['Home',...policy.mobile.map(x=>x.label),'More'])assert.equal(await bottom.getByRole('button',{name,exact:true}).count(),1,'accessible mobile button name '+name);await bottom.getByRole('button',{name:'More',exact:true}).click();
    const drawer=p.getByRole('complementary',{name:'Mobile navigation'});await drawer.waitFor();
    assert.equal(await drawer.locator('.mobile-group-toggle').count(),policy.groups.length);for(const group of policy.groups)assert.equal(await drawer.getByRole('button',{name:group.label,exact:true}).count(),1,'accessible workspace group '+group.label);
    await drawer.getByRole('searchbox',{name:'Search modules'}).fill('customer ledger');
@@ -82,4 +109,8 @@ try{
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),role+' module overflow '+width);await p.close();
   console.log('PASS',role,width,'real shell/daily actions/menu/customer tabs/denied routes');
  }
+ // Browser text-size increase models large accessible text while retaining
+ // the real mobile viewport. Layout can switch to one column, not clip names.
+ const z=await browser.newPage({viewport:{width:320,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:2});z.setDefaultTimeout(20000);await z.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());await z.goto('http://127.0.0.1:5229/?role=super_admin');await z.getByRole('region',{name:'Quick actions'}).waitFor();await z.getByRole('button',{name:/Store cash counter.*Occupied/}).filter({hasText:'₹3,760.00'}).waitFor();await z.evaluate(()=>document.documentElement.style.fontSize='200%');await verifyCompact(z,320,await z.evaluate(()=>window.__policy),true);await z.close();
+ console.log('Compact dashboard: 200% text size reflows to a single column without splitting or clipping labels; fixed bottom navigation retains existing safe-area styles.');
 }finally{await browser?.close();await vite.close();}

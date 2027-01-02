@@ -102,7 +102,7 @@
   {#each quick as action,index}<button class:featured={index===0} onclick={()=>go(action.action)}><span aria-hidden="true">{action.icon}</span><b>{action.label}</b></button>{/each}
  </section>
  <section class="modules-section" aria-label="All modules"><div class="command-section-head"><h2>Workspaces</h2><button class="text-link" onclick={()=>go('menu')}>All modules ›</button></div>
-  <div class="workspace-grid">{#each groups as group}<details class="module-group"><summary><span class="workspace-card-title"><i aria-hidden="true">{group.icon}</i>{group.title}</span><span>{group.items.length} <i>⌄</i></span></summary><div class="module-links">{#each group.items as item}<button onclick={()=>go(item.action)}><span>{item.icon}</span>{item.label}<i>›</i></button>{/each}</div></details>{/each}</div>
+  <div class="workspace-grid">{#each groups as group}<details class="module-group"><summary><span class="workspace-card-title"><i aria-hidden="true">{group.icon}</i><span class="workspace-name">{group.title}</span></span><span class="workspace-count">{group.items.length}<i aria-hidden="true">⌄</i></span></summary><div class="module-links">{#each group.items as item}<button onclick={()=>go(item.action)}><span>{item.icon}</span>{item.label}<i>›</i></button>{/each}</div></details>{/each}</div>
  </section>
  {#if overview.length||refreshing}
  <section class="overview-section" aria-label="Today overview">
@@ -152,20 +152,65 @@
  @media(max-width:1000px){.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.action-strip button{flex-direction:column;justify-content:center;gap:4px;text-align:center;padding:6px 4px;min-height:58px}.action-strip b{font-size:10px}}
  @media(max-width:760px){.command-centre{padding:4px 5px 20px}.command-header{padding-bottom:8px}.welcome-line{margin:10px 0 8px}.overview-section,.attention-section,.cashier-compact,.modules-section{margin-bottom:12px}.action-strip{gap:5px;margin-bottom:12px}.action-strip button span{width:28px;height:28px;flex-basis:28px;font-size:19px}.metric-card{padding:9px;min-height:78px}.metric-card small{font-size:9px}.command-section-head{margin-bottom:6px}.module-group summary{min-height:40px;padding:9px}}
 
+ /* Home layout only: reserve the label column instead of inheriting the
+    shell's break-anywhere rule. Keep all actions and exact role policy. */
  .command-centre{color:#292524}
  .command-brand strong,.welcome-line h1{color:#292524}
  .brand-tile{background:#292524}.profile-tile{background:#fff7ed;color:#9a3412}
  .welcome-line p,.text-link{color:#c2410c}
- .action-strip{grid-template-columns:repeat(3,minmax(0,1fr))}
- .action-strip button{min-height:76px;border-color:#e7e5e4;color:#292524;background:white;flex-direction:column;align-items:flex-start;padding:10px 12px;gap:8px;text-align:left}
- .action-strip button span{background:#fff7ed;color:#c2410c}.action-strip button.featured{background:#c2410c;color:white;border-color:#c2410c}.action-strip button.featured span{background:#ffffff29;color:white}
- .action-strip b{font-size:13px}
- .workspace-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;align-items:start}
- .module-group{border-color:#e7e5e4;margin-bottom:0}
- .module-group summary{min-height:57px;padding:10px;gap:5px}
- .module-group summary .workspace-card-title{color:#292524;font-size:13px;font-weight:750;display:flex;align-items:center;gap:8px;min-width:0}
- .workspace-card-title i{display:grid;place-items:center;flex:0 0 30px;min-height:30px;padding:0;border-radius:8px;background:#fff7ed;color:#c2410c;font-size:18px}
- .module-links{grid-template-columns:1fr}.module-links button{background:#fff7ed;color:#292524}
- .module-links button span,.module-links button i{color:#c2410c}
- @media(max-width:650px){.action-strip,.workspace-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.action-strip button{min-height:72px;padding:9px;gap:6px}.action-strip b{font-size:12px}.module-group summary{padding:8px;min-height:52px}.module-group summary .workspace-card-title{font-size:12px;gap:5px}.workspace-card-title i{flex-basis:24px;min-height:28px;font-size:16px}}
+ .welcome-line{margin:9px 0;gap:8px}
+ .welcome-line>div{min-width:0}
+ .welcome-line h1{font-size:1.5rem!important;line-height:1.2;overflow-wrap:normal;word-break:normal}
+ .refresh-button{flex:none;min-width:44px;min-height:44px}
+ .action-strip{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-bottom:13px}
+ .action-strip button{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;justify-content:stretch;gap:7px;min-height:54px;border-color:#e7e5e4;color:#292524;background:white;padding:8px 10px;text-align:left}
+ .action-strip button span{background:#fff7ed;color:#c2410c;width:30px;height:30px;flex:none;font-size:20px}
+ .action-strip button.featured{background:#c2410c;color:white;border-color:#c2410c}.action-strip button.featured span{background:#ffffff29;color:white}
+ .action-strip b{font-size:.8125rem;line-height:1.25;white-space:normal;overflow-wrap:normal;word-break:normal;hyphens:none;overflow:visible;text-overflow:clip;min-width:0;max-width:none}
+ .workspace-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;align-items:start}
+ .module-group{border-color:#e7e5e4;margin-bottom:0;min-width:0}
+ .module-group summary{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;min-height:56px;padding:8px;gap:5px}
+ .module-group summary .workspace-card-title{color:#292524;font-size:.8125rem;font-weight:750;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:6px;min-width:0}
+ .module-group summary .workspace-name{color:inherit;font:inherit;line-height:1.25;white-space:normal;overflow-wrap:normal;word-break:normal;hyphens:none}
+ .workspace-card-title i{display:grid;place-items:center;width:28px;height:28px;padding:0;border-radius:8px;background:#fff7ed;color:#c2410c;font-size:18px}
+ .module-group summary .workspace-count{display:flex;align-items:center;gap:3px;white-space:nowrap;overflow-wrap:normal;font-size:.6875rem;flex:none}
+ .workspace-count i{padding:0;font-size:.875rem}
+ .module-group[open] .workspace-count i{transform:rotate(180deg)}
+ .module-links{grid-template-columns:1fr}.module-links button{background:#fff7ed;color:#292524;white-space:normal;overflow-wrap:normal;word-break:normal;min-height:44px}
+ .module-links button span,.module-links button i{color:#c2410c;flex:none}
+ .cashier-compact{margin-bottom:12px}
+ .cashier-compact :global(.shift-heading){display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px;min-height:58px;padding:8px 12px}
+ .cashier-compact :global(.shift-heading > span:first-child){min-width:0;gap:3px;overflow-wrap:normal;word-break:normal}
+ .cashier-compact :global(.shift-heading b){font-size:.875rem;line-height:1.2;overflow-wrap:normal}
+ .cashier-compact :global(.shift-heading small){font-size:.75rem;line-height:1.25;overflow-wrap:normal}
+ .cashier-compact :global(.shift-state){padding:4px 7px;font-size:.625rem;white-space:nowrap}
+ .cashier-compact :global(.shift-chevron){width:25px;height:25px;flex:none;font-size:18px}
+ @media(max-width:760px){
+  .command-centre{padding:0 3px 16px}
+  .command-header{padding-top:0;padding-bottom:7px}
+  .welcome-line{margin:5px 0 6px}
+  .welcome-line h1{font-size:1.25rem!important}
+  .welcome-line p{font-size:.625rem}
+  .command-section-head{margin-bottom:5px}
+  .cashier-compact{margin-bottom:8px}
+ }
+ @media(max-width:650px){
+  /* 2 columns at normal phone text sizes; allow 1 at large text/zoom
+     rather than clipping a word or a control. */
+  .action-strip,.workspace-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,max(8.5rem,calc((100% - 6px)/2))),1fr));gap:6px}
+  .action-strip{margin-bottom:12px}
+  .action-strip button{min-height:48px;padding:6px 7px;gap:6px}
+  .action-strip button span{width:26px;height:26px;font-size:18px}
+  .action-strip b{font-size:.8125rem}
+  .module-group summary{min-height:52px;padding:6px;gap:4px}
+  .module-group summary .workspace-card-title{font-size:.8125rem;gap:5px}
+  .workspace-card-title i{width:24px;height:24px;font-size:16px}
+  .module-group summary .workspace-count{gap:2px}
+  .cashier-compact :global(.shift-heading){padding:6px 8px;column-gap:5px;row-gap:2px;min-height:56px}
+  .cashier-compact :global(.shift-heading > span:first-child){display:contents}
+  .cashier-compact :global(.shift-heading b){grid-column:1;grid-row:1;font-size:.8125rem}
+  .cashier-compact :global(.shift-heading small){grid-column:1/-1;grid-row:2}
+  .cashier-compact :global(.shift-state){grid-column:2;grid-row:1}
+  .cashier-compact :global(.shift-chevron){grid-column:3;grid-row:1}
+ }
 </style>
