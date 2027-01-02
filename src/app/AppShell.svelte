@@ -8,6 +8,7 @@
   import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
   import { doc, onSnapshot, getDocFromServer } from 'firebase/firestore';
   import {dashboardDisplayReadCache} from '../services/firebase/displayReadCache';
+  import {customerWorkspaceReadCache} from '../services/firebase/customerWorkspaceReadCache';
   import {verifiedStaffSession,type VerifiedStaffSession} from '../services/firebase/verifiedStaffSession';
   // Keep feature modules out of the initial application bundle. Each module is
   // downloaded only when an authorised user opens it.
@@ -113,8 +114,8 @@
     return()=>{alive=false;sequence++;stop();staffFeatures=null;};
   });
 
-  $effect(()=>{dashboardDisplayReadCache.setSession(verifiedSession);});
-  const readVerifiedStaffSession=()=>verifiedSession?.uid===auth?.currentUser?.uid&&navigator.onLine?verifiedSession:null;
+  $effect(()=>{dashboardDisplayReadCache.setSession(verifiedSession);customerWorkspaceReadCache.setSession(verifiedSession);});
+  const readVerifiedStaffSession=()=>{const session=verifiedSession?.uid===auth?.currentUser?.uid&&navigator.onLine?verifiedSession:null;customerWorkspaceReadCache.setSession(session);return session;};
   let currentName = $state('');
   let sessionError = $state('');
   let loginEmail = $state('');
@@ -177,6 +178,12 @@
   const isOrdersModule=(key:ModuleKey)=>key==='appOrders'||key==='fulfilment';
   const navMatches=(item:WorkspaceLink)=>!!currentRole&&matchesWorkspaceLink(currentRole,item,mobileMenuSearch);
   const isSelectedModule=(key:ModuleKey)=>staffPortalActive(currentRole,active,key)||(isExhibitionModule(active)&&isExhibitionModule(key))||(isOrdersModule(active)&&isOrdersModule(key))||(isProductModule(active)&&isProductModule(key))||(isExpensesModule(active)&&isExpensesModule(key))||(isCustomerModule(active)&&isCustomerModule(key));
+  // Legacy writers outside Customer workspace may have changed invoices,
+  // customer details or membership. Conservatively invalidate when leaving
+  // those screens, without evicting on simple intra-workspace tab changes.
+  function invalidateCustomerReadsAfterRoute(next:ModuleKey){
+    if(active!==next&&['pos','sales','salesReturns','appOrders','fulfilment','crm','whatsapp','whatsappInbox','exhibition','admin','books'].includes(active))customerWorkspaceReadCache.invalidate();
+  }
   function selectModule(key: ModuleKey, fromDuesCard = false) {
     if (currentRole && canSelectModule(currentRole, key)) {
       // Preserve the legacy route authority, but route users with both capabilities
@@ -184,6 +191,7 @@
       // their existing read/action boundary and component.
       if (key==='fulfilment'&&canAccessModule(currentRole,'appOrders')) key='appOrders';
       if(['pos','inventory','purchases','purchaseOrders','returns','salesReturns','books','expenses','hr','appOrders','fulfilment','products','settings','admin','crm','supplierLedger','customerLedger','customers','customerStoreMembers','exhibition','staffAttendance','whatsapp','whatsappInbox'].includes(key))dashboardDisplayReadCache.clear();
+      invalidateCustomerReadsAfterRoute(key);
       ledgerDuesEntry = key==='customerLedger' && fromDuesCard;
       active = key;
       dashboardReturn = false;
@@ -195,6 +203,7 @@
 
   function openHome() {
     if (currentRole && canAccessModule(currentRole, 'dashboard')) {
+      invalidateCustomerReadsAfterRoute('dashboard');
       active = 'dashboard';
       dashboardReturn = false;
       showLegacyDashboard = false;
@@ -205,6 +214,7 @@
 
   function returnToCompactDashboard() {
     if (!currentRole || !canAccessModule(currentRole, 'dashboard')) return;
+    invalidateCustomerReadsAfterRoute('dashboard');
     active = 'dashboard';
     dashboardReturn = false;
     showLegacyDashboard = false;
@@ -315,6 +325,7 @@
         return;
       }
       posPrefill = detail;
+      invalidateCustomerReadsAfterRoute('pos');
       active = 'pos';
     };
     const handleModuleNavigation = (event: Event) => {
@@ -338,7 +349,7 @@
     let alive = true;
 
     let authGeneration=0,profileRevision=0;
-    const clearVerified=()=>{dashboardDisplayReadCache.setSession(null);verifiedSession=null;};
+    const clearVerified=()=>{dashboardDisplayReadCache.setSession(null);customerWorkspaceReadCache.setSession(null);verifiedSession=null;};
     const reconnect=()=>{const uid=auth?.currentUser?.uid, generation=authGeneration,revision=profileRevision;if(!uid||sessionState!=='ready')return;void getDocFromServer(doc(firestore,'users',uid)).then(snapshot=>{if(!alive||generation!==authGeneration||revision!==profileRevision||auth?.currentUser?.uid!==uid||sessionState!=='ready')return;const candidate=verifiedStaffSession(verifiedSession,uid,snapshot.exists()?snapshot.data():null,snapshot.metadata,navigator.onLine);verifiedSession=candidate?.role===currentRole?candidate:null;},()=>{if(alive&&generation===authGeneration&&revision===profileRevision)clearVerified();});};
     window.addEventListener('offline',clearVerified);
     window.addEventListener('online',reconnect);
@@ -646,7 +657,9 @@
       {:else if isProductModule(active)&&moduleLoaders[active]}
         <ActiveComponent role={currentRole} initialModule={active}/>
       {:else if active === 'customerLedger'}
-        <ActiveComponent initialDuesOnly={ledgerDuesEntry}/>
+        <ActiveComponent initialDuesOnly={ledgerDuesEntry} readStaffSession={readVerifiedStaffSession}/>
+      {:else if active === 'customers'}
+        <ActiveComponent readStaffSession={readVerifiedStaffSession}/>
       {:else if active === 'staffAttendance'}
         <ActiveComponent onNavigate={selectModule} ownHistoryEnabled={ownHistory} />
       {:else if active === 'lunchAdmin'}

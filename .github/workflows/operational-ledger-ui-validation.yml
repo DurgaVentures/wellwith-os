@@ -13,6 +13,9 @@ on:
       - 'src/modules/fulfilment/Fulfilment.svelte'
       - 'src/modules/fulfilment/Fulfilment.css'
       - 'tests/operational-ledger-return-workspaces.browser.mjs'
+      - 'tests/customer-workspace-cache.browser.mjs'
+      - 'src/services/firebase/customerWorkspaceReadCache.ts'
+      - 'src/modules/customers/customerDirectoryProjection.ts'
       - '.github/workflows/operational-ledger-ui-validation.yml'
 permissions:
   contents: read
@@ -36,6 +39,7 @@ jobs:
           test -x "$CHROMIUM_PATH"
           mkdir -p "$RUNNER_TEMP/wellwith-operations-screens"
           SCREENSHOT_DIR="$RUNNER_TEMP/wellwith-operations-screens" node tests/operational-ledger-return-workspaces.browser.mjs
+          node tests/customer-workspace-cache.browser.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

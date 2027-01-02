@@ -80,6 +80,26 @@ test('Customer ledger dues list uses completed outstanding amounts, not credits,
  const larger=customerOutstandingIndex(customers,many),ranked=filterLedgerCustomers(customers,larger,true,'');
  assert.equal(larger.get('c24'),2250);assert.equal(larger.get('c25'),260);assert.equal(ranked[0].id,'c24');assert.equal(ranked[1].id,'c25');assert.equal(ranked.slice(12,24).length,12);assert.equal(ranked[25].id,'c0');
  const legacy=sale(customers[3],{total:900,paidAmount:200,creditNoteAmount:100,balanceDue:NaN});assert.equal(balanceDue(legacy),600);
- const ledger=readFileSync('src/modules/customers/CustomerLedger.svelte','utf8');const oldQueryCount=4;assert.equal((ledger.match(/getDocs\(/g)||[]).length,oldQueryCount);
+ const ledger=readFileSync('src/modules/customers/CustomerLedger.svelte','utf8');assert.match(ledger,/collection\(db!,'customers'\)/);assert.match(ledger,/collection\(db!,'sales'\),orderBy\('createdAt','desc'\),limit\(1000\)/);assert.match(ledger,/collection\(db!,'customerReceipts'\),orderBy\('createdAt','desc'\),limit\(2000\)/);assert.match(ledger,/collection\(db!,'customerCreditNotes'\),orderBy\('createdAt','desc'\),limit\(2000\)/);
  assert.match(ledger,/visibleCustomers=\$derived\(filteredCustomers\.slice/);assert.match(shell,/onDuesNavigate=\{\(\) => \{if\(canAccessModule\(currentRole,'sales'\)&&canAccessModule\(currentRole,'customerLedger'\)\)/);
+});
+
+test('Customer memory cache is verified single-actor, scoped, defensive-copy, bounded TTL, deduplicated and rejects stale completion',async()=>{
+ const {outputFiles}=buildSync({stdin:{contents:"export * from './src/services/firebase/customerWorkspaceReadCache.ts';export * from './src/modules/customers/customerDirectoryProjection.ts';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
+ const {createCustomerWorkspaceReadCache,StaleCustomerRead,projectCustomerDirectory,shouldQuietlyRefresh,customerReadDenied}=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].text).toString('base64'));
+ let now=1000,count=0;const cache=createCustomerWorkspaceReadCache(60000,()=>now),a={uid:'A',role:'owner'},b={uid:'A',role:'accounts'},c={uid:'C',role:'owner'};
+ const read=async()=>{count++;return [{name:'Fixture'}];};
+ await assert.rejects(cache.load(a,'directory',read),StaleCustomerRead);assert.equal(count,0);
+ cache.setSession(a);let release;const pending=()=>{count++;return new Promise(resolve=>release=resolve);};
+ const left=cache.load(a,'directory',pending),right=cache.load(a,'directory',pending);assert.equal(count,1);release([{name:'Fixture'}]);const [first,second]=await Promise.all([left,right]);first.value[0].name='Mutated';assert.equal(second.value[0].name,'Fixture');
+ assert.equal((await cache.load(a,'directory',read)).value[0].name,'Fixture');assert.equal(count,1);
+ assert.equal(cache.peek(a,'ledger'),null);await cache.load(a,'ledger',read);await cache.load(a,'members',read);assert.equal(count,3);
+ now+=31000;assert.equal(shouldQuietlyRefresh(1000,now),true);assert.ok(cache.peek(a,'directory'));await cache.load(a,'directory',read,true);assert.equal(count,4);
+ now+=60001;assert.equal(cache.peek(a,'directory'),null);await cache.load(a,'directory',read);assert.equal(count,5);
+ const delayed=cache.load(a,'directory',pending,true);cache.setSession(b);release([{name:'Old owner data'}]);await assert.rejects(delayed,StaleCustomerRead);assert.equal(cache.peek(b,'directory'),null);assert.equal(cache.peek(a,'directory'),null);
+ const delayed2=cache.load(b,'ledger',pending);cache.invalidate();release([{name:'Old debt'}]);await assert.rejects(delayed2,StaleCustomerRead);assert.equal(cache.peek(b,'ledger'),null);
+ await cache.load(b,'directory',read);cache.setSession(c);assert.equal(cache.peek(c,'directory'),null);
+ cache.setSession(null);assert.equal(cache.peek(c,'directory'),null);
+ const projected=projectCustomerDirectory('c',{name:'Fixture',pin:'0000',pinHash:'secret',temporaryPin:'1234',token:'sensitive',whatsappOrderEnrollment:{secret:'x'}});
+ assert.ok(!('pin' in projected)&&!('pinHash' in projected)&&!('temporaryPin' in projected)&&!('token' in projected)&&!('whatsappOrderEnrollment' in projected));assert.equal(projected.name,'Fixture');assert.equal(customerReadDenied({code:'functions/permission-denied'}),true);assert.equal(customerReadDenied({code:'firestore/unauthenticated'}),true);assert.equal(customerReadDenied({code:'functions/unavailable'}),false);
 });

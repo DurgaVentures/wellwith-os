@@ -1,0 +1,7 @@
+import {normalizeIndianMobile} from '../../services/customerIdentity';
+export type CustomerDirectoryRecord={id:string;name:string;mobile:string;mobileNormalized:string;acquisitionChannel:string;crmSegmentChannel:string;lastPurchaseChannel:string;lastInvoiceNo:string;type:'retail'|'b2b'|'online';email:string;gstin:string;billingAddress:string;shippingAddress:string;city:string;state:string;stateCode:string;pincode:string;notes:string;status:string};
+// Whitelist the exact fields the existing Directory renderer needs. In particular
+// never retain auth tokens, PINs, hashes, enrollment internals or other document fields.
+export function projectCustomerDirectory(id:string,v:Record<string,unknown>):CustomerDirectoryRecord{
+ return {id,name:String(v.name??''),mobile:String(v.mobile??''),mobileNormalized:String(v.mobileNormalized??normalizeIndianMobile(String(v.mobile??''))),acquisitionChannel:String(v.acquisitionChannel||v.acquisitionSource||''),crmSegmentChannel:String(v.crmSegmentChannel??''),lastPurchaseChannel:String(v.lastPurchaseChannel??''),lastInvoiceNo:String(v.lastInvoiceNo??''),type:String(v.type??'retail') as CustomerDirectoryRecord['type'],email:String(v.email??''),gstin:String(v.gstin??''),billingAddress:String(v.billingAddress??''),shippingAddress:String(v.shippingAddress??''),city:String(v.city??''),state:String(v.state??''),stateCode:String(v.stateCode??''),pincode:String(v.pincode??''),notes:String(v.notes??''),status:String(v.status??'active')};
+}

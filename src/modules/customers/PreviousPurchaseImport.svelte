@@ -1,5 +1,6 @@
 <script lang="ts">
  import {httpsCallable} from 'firebase/functions';
+ import {customerWorkspaceReadCache} from '../../services/firebase/customerWorkspaceReadCache';
  import {auth,functions} from '../../services/firebase/client';
  type Row={sourceId:string;invoiceNo:string;date:string;mobile:string;name:string;productCode:string;productName:string;quantity:number;paidQuantity:number;paidAmountPaise:number;segment:'retail'|'b2b';sourceChannel:'store'|'online'|'b2b'|'exhibition';sourceUnit:string;fullyPaid:boolean;matchedSku?:string;matchedUnit?:string;historyOnly?:boolean;kind:'purchase'|'free'|'credit_note'};
  type Preview={ready:boolean;digest:string|null;issues:{sourceId:string;reason:string}[];rows:number;newCustomers:number;alreadyImported:number;historyOnly:number;priceEligible:number;matches:{sourceId:string;productName:string;unitPricePaise:number|null;fullyPaid:boolean;sourceChannel:string;sourceProductCode:string;sourceUnit:string;matchedUnit:string;historyOnly:boolean;priceEligible:boolean}[]};
@@ -46,7 +47,7 @@
  async function commit(){
   if(busy||!ready||!functions||!auth?.currentUser)return;
   if(!confirm('Import the reviewed previous purchases? No accounting, stock or sale will be created.'))return;
-  const uid=auth.currentUser.uid;busy=true;error='';committed=0;message='';
+  const uid=auth.currentUser.uid;customerWorkspaceReadCache.invalidate();busy=true;error='';committed=0;message='';
   try{
    for(let i=0;i<chunks.length;i++){
     const result=(await httpsCallable<{action:'commit';rows:Row[];digest:string},{committed:boolean;imported:number;replayed:number}>(functions,'managePreviousPurchases')({action:'commit',rows:$state.snapshot(chunks[i]),digest:previews[i].digest!})).data;
@@ -55,7 +56,7 @@
     committed+=result.imported+result.replayed;message='Confirmed '+committed+' of '+count+' historical rows.';
    }
    message='Previous purchases imported and confirmed. No sales or accounting entries created.';chunks=[];previews=[];await refresh();
-  }catch(ex){error='Import paused after '+committed+' confirmed rows. Preview the same file and retry safely; completed source rows will not duplicate. '+(ex instanceof Error?ex.message:'Result unknown.');previews=[];}finally{busy=false;}
+  }catch(ex){if(auth.currentUser?.uid===uid)customerWorkspaceReadCache.invalidate();error='Import paused after '+committed+' confirmed rows. Preview the same file and retry safely; completed source rows will not duplicate. '+(ex instanceof Error?ex.message:'Result unknown.');previews=[];}finally{busy=false;}
  }
 </script>
 <details class="import-box">
