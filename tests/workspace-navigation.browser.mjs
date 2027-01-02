@@ -31,7 +31,7 @@ const vite=await createServer({configFile:false,optimizeDeps:{exclude:['firebase
  if(id.endsWith('/services/firebase/client.ts'))return "export const auth={currentUser:{uid:'fixture'}},db={},functions={},app=null,hasConfig=true;";
  if(id.endsWith('/customerStore/staffOrderPush.ts'))return 'export const clearStaffOrderPushBinding=async()=>{},disableStaffOrderPush=async()=>{},reconcileStaffOrderPush=async()=>{},staffOrderPushMatches=async()=>false;';
  if(['/hr/StaffPunchReminder.svelte','/hr/CounterHandoverExceptions.svelte'].some(x=>id.endsWith(x)))return '<script>let props=$props();</script>';
- const relative=id.split('/src/')[1]?.split('?')[0];if(relative&&paths.has(relative)&&!relative.endsWith('/Dashboard.svelte'))return `<script>let props=$props();</script><h1 data-testid="fixture-module">{props.initialModule||${JSON.stringify(paths.get(relative))}}</h1>`;
+ const relative=id.split('/src/')[1]?.split('?')[0];if(relative&&paths.has(relative)&&!relative.endsWith('/Dashboard.svelte'))return `<script>let props=$props();</script><h1 data-testid="fixture-module" data-dues-mode={props.initialDuesOnly===true?"dues":"all"}>{props.initialModule||${JSON.stringify(paths.get(relative))}}</h1>`;
  }} ,svelte()]});
 await vite.listen();
 let browser;
@@ -97,6 +97,19 @@ try{
   assert.equal(await p.getByTestId('fixture-module').textContent(),policy.daily[0].key);
   const navigate=key=>p.evaluate(key=>window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key}})),key);
   await navigate('dashboard');await quick.waitFor();
+  // Only the home receivables metric passes the dues-view hint; ordinary
+  // customer workspace navigation still opens All customers.
+  const dues=p.getByRole('button',{name:/Recorded dues/});
+  const canDues=policy.allowed.includes('sales')&&policy.allowed.includes('customerLedger');
+  if(canDues)await dues.waitFor();
+  assert.equal(await dues.count(),Number(canDues),role+' dues visibility');
+  if(canDues){
+    await dues.click();await p.getByTestId('fixture-module').filter({hasText:'customerLedger'}).waitFor();
+    assert.equal(await p.getByTestId('fixture-module').getAttribute('data-dues-mode'),'dues');
+    await navigate('dashboard');await quick.waitFor();await navigate('customerLedger');await p.getByTestId('fixture-module').filter({hasText:'customerLedger'}).waitFor();
+    assert.equal(await p.getByTestId('fixture-module').getAttribute('data-dues-mode'),'all');
+    await navigate('dashboard');await quick.waitFor();
+  }
   // One direct top-level Exhibition entry (including restricted fallback) and no Sales duplicate.
   const expo=policy.groups.find(g=>g.label==='Exhibition');
   if(width<=650){

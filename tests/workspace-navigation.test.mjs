@@ -50,7 +50,7 @@ test('all ten roles have only exact authorised routes, 4–6 unique daily action
 
 test('Compact dashboard changes only presentation; exact data/cache and role-aware component script retained',()=>{
  const dashboard=readFileSync('src/modules/dashboard/Dashboard.svelte','utf8');
- assert.equal(createHash('sha256').update(dashboard.split('</script>',1)[0].replace(" import WorkspaceIcon from '../../components/WorkspaceIcon.svelte';\n",'')).digest('hex'),'b521c3a85efdcdddeb9f50ae13182b984119cc0d2c05cca00a724b20bef72aad');
+ assert.equal(createHash('sha256').update(dashboard.split('</script>',1)[0].replace(" import WorkspaceIcon from '../../components/WorkspaceIcon.svelte';\n",'').replace(',onDuesNavigate,showLegacyDashboard',',showLegacyDashboard').replace('onDuesNavigate?:()=>void;','')).digest('hex'),'b521c3a85efdcdddeb9f50ae13182b984119cc0d2c05cca00a724b20bef72aad');
  assert.match(dashboard,/<span class="workspace-name">\{group.title\}<\/span>/);
  assert.match(dashboard,/\.workspace-name\{[^}]+overflow-wrap:normal;word-break:normal;hyphens:none/);
  assert.match(dashboard,/\.cashier-compact :global\(\.shift-heading\)/);
@@ -61,4 +61,25 @@ test('Compact dashboard changes only presentation; exact data/cache and role-awa
  assert.match(shell,/desktop-module-search[^>]+onclick=\{openModuleSearch\}/);assert.match(shell,/function openModuleSearch\(\)[\s\S]*openMobileNav\(\);[\s\S]*moduleSearchInput\?\.focus\(\)/);
  const styles=readFileSync('src/styles/mobile-foundation.css','utf8');
  assert.match(styles,/\.mobile-bottom-nav \{[\s\S]*?position: fixed;[\s\S]*?env\(safe-area-inset-bottom/);
+});
+
+test('Customer ledger dues list uses completed outstanding amounts, not credits, before pagination; normal route remains alphabetical',async()=>{
+ const {outputFiles}=buildSync({stdin:{contents:"export * from './src/modules/customers/customerLedgerBalances.ts';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
+ const {customerOutstandingIndex,filterLedgerCustomers,balanceDue,customerCredit}=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].text).toString('base64'));
+ const customers=Array.from({length:26},(_,i)=>({id:'c'+i,name:'Customer '+String(i).padStart(2,'0'),mobile:'987650'+String(i).padStart(4,'0'),mobileNormalized:'987650'+String(i).padStart(4,'0'),gstin:'',city:'Mangalore'}));
+ const sale=(c,overrides={})=>({customerId:c.id,customerMobile:c.mobile,status:'completed',paymentMode:'credit',total:200,paidAmount:0,balanceDue:200,creditNoteAmount:0,customerCreditBalance:0,...overrides});
+ const credit=sale(customers[0],{total:100,paidAmount:150,balanceDue:0,customerCreditBalance:50});
+ const cancelled=sale(customers[1],{status:'cancelled',balanceDue:50000});
+ const zero=sale(customers[2],{balanceDue:0});
+ const one=sale(customers[25],{balanceDue:1400,total:1500,paidAmount:100});
+ const index=customerOutstandingIndex(customers,[credit,cancelled,zero,one]);
+ assert.deepEqual(filterLedgerCustomers(customers,index,true,'').map(c=>c.id),['c25']);assert.equal(index.get('c25'),1400);assert.equal(index.get('c1'),0);assert.equal(customerCredit(credit),50);assert.equal(balanceDue(credit),0);
+ assert.deepEqual(filterLedgerCustomers(customers,index,false,'').map(c=>c.id),customers.map(c=>c.id));
+ assert.equal(filterLedgerCustomers(customers,index,true,'Customer 00').length,0);
+ const many=customers.map((c,i)=>sale(c,{balanceDue:(i+1)*10}));many.push(sale(customers[24],{customerId:'',customerMobile:'+91 '+customers[24].mobile,balanceDue:2000}));
+ const larger=customerOutstandingIndex(customers,many),ranked=filterLedgerCustomers(customers,larger,true,'');
+ assert.equal(larger.get('c24'),2250);assert.equal(larger.get('c25'),260);assert.equal(ranked[0].id,'c24');assert.equal(ranked[1].id,'c25');assert.equal(ranked.slice(12,24).length,12);assert.equal(ranked[25].id,'c0');
+ const legacy=sale(customers[3],{total:900,paidAmount:200,creditNoteAmount:100,balanceDue:NaN});assert.equal(balanceDue(legacy),600);
+ const ledger=readFileSync('src/modules/customers/CustomerLedger.svelte','utf8');const oldQueryCount=4;assert.equal((ledger.match(/getDocs\(/g)||[]).length,oldQueryCount);
+ assert.match(ledger,/visibleCustomers=\$derived\(filteredCustomers\.slice/);assert.match(shell,/onDuesNavigate=\{\(\) => \{if\(canAccessModule\(currentRole,'sales'\)&&canAccessModule\(currentRole,'customerLedger'\)\)/);
 });

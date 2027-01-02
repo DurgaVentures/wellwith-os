@@ -129,6 +129,7 @@
   let moduleSearchInput: HTMLInputElement | undefined = $state();
   let showLegacyDashboard = $state(false);
   let dashboardReturn = $state(false);
+  let ledgerDuesEntry = $state(false);
   let ActiveComponent: any = $state(null);
   let loadedModuleKey: ModuleKey | null = $state(null);
   let moduleLoadError = $state('');
@@ -176,13 +177,14 @@
   const isOrdersModule=(key:ModuleKey)=>key==='appOrders'||key==='fulfilment';
   const navMatches=(item:WorkspaceLink)=>!!currentRole&&matchesWorkspaceLink(currentRole,item,mobileMenuSearch);
   const isSelectedModule=(key:ModuleKey)=>staffPortalActive(currentRole,active,key)||(isExhibitionModule(active)&&isExhibitionModule(key))||(isOrdersModule(active)&&isOrdersModule(key))||(isProductModule(active)&&isProductModule(key))||(isExpensesModule(active)&&isExpensesModule(key))||(isCustomerModule(active)&&isCustomerModule(key));
-  function selectModule(key: ModuleKey) {
+  function selectModule(key: ModuleKey, fromDuesCard = false) {
     if (currentRole && canSelectModule(currentRole, key)) {
       // Preserve the legacy route authority, but route users with both capabilities
       // to the single Online Orders workspace. Restricted fulfilment roles retain
       // their existing read/action boundary and component.
       if (key==='fulfilment'&&canAccessModule(currentRole,'appOrders')) key='appOrders';
       if(['pos','inventory','purchases','purchaseOrders','returns','salesReturns','books','expenses','hr','appOrders','fulfilment','products','settings','admin','crm','supplierLedger','customerLedger','customers','customerStoreMembers','exhibition','staffAttendance','whatsapp','whatsappInbox'].includes(key))dashboardDisplayReadCache.clear();
+      ledgerDuesEntry = key==='customerLedger' && fromDuesCard;
       active = key;
       dashboardReturn = false;
       if (key === 'dashboard') { showLegacyDashboard = true; }
@@ -625,6 +627,7 @@
           canViewBooks={canAccessModule(currentRole, 'books')}
           canViewWhatsApp={canAccessModule(currentRole, 'whatsappInbox')}
           showLegacyDashboard={showLegacyDashboard}
+          onDuesNavigate={() => {if(canAccessModule(currentRole,'sales')&&canAccessModule(currentRole,'customerLedger')){selectModule('customerLedger',true);dashboardReturn=true;}}}
           onNavigate={(key: HomeAction) => {
             if (key === 'menu') openMobileMenu();
             else if (key === 'dashboard') { showLegacyDashboard = true; active = 'dashboard'; }
@@ -642,6 +645,8 @@
         <ActiveComponent role={currentRole} initialModule={active}/>
       {:else if isProductModule(active)&&moduleLoaders[active]}
         <ActiveComponent role={currentRole} initialModule={active}/>
+      {:else if active === 'customerLedger'}
+        <ActiveComponent initialDuesOnly={ledgerDuesEntry}/>
       {:else if active === 'staffAttendance'}
         <ActiveComponent onNavigate={selectModule} ownHistoryEnabled={ownHistory} />
       {:else if active === 'lunchAdmin'}
