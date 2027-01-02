@@ -19,14 +19,14 @@ beforeEach(async()=>{await env.clearFirestore();await env.withSecurityRulesDisab
   for(const collection of ['inventoryBatches','posStockBatches'])await setDoc(doc(db,collection,'lot-'+eid),{productId:'p',remainingQty:4,quantityReceived:4,status:'active',warehouseId:'exhibition',warehouseType:'exhibition',exhibitionId:eid,lastMovementId:'old'});
  }
 });});
-async function sell(uid,eid,lot=eid,attempt='attempt-'+eid,mode='Cash'){
+async function sell(uid,eid,lot=eid,attempt='attempt-'+eid,mode='Cash',extras={}){
  const db=env.authenticatedContext(uid).firestore(),seq=doc(db,'invoiceSequences','exhibition_2026_27'),sale=doc(db,'sales',attempt),receipt=doc(db,'exhibitionPosAttempts',attempt);
  return runTransaction(db,async tx=>{
   const [old,s,b]=await Promise.all([tx.get(sale),tx.get(seq),tx.get(doc(db,'posStockBatches','lot-'+lot))]);
   if(old.exists())return old.data().invoiceNo;
   const next=s.data().lastNumber+1,invoiceNo='EX-2026-27/'+String(next).padStart(6,'0');
   tx.update(seq,{lastNumber:next,lastSaleId:attempt,lastInvoiceNo:invoiceNo,updatedBy:uid});
-  tx.set(sale,{invoiceSequenceId:'exhibition_2026_27',invoiceSequenceNumber:next,invoiceNo,channel:'exhibition',transactionChannel:'exhibition',status:'completed',createdBy:uid,total:100,paidAmount:100,paymentMode:mode,paymentStatus:'paid',...(mode==='Split'?{paymentBreakdown:[{method:'Cash',amount:40},{method:'UPI',amount:60}]}:{}),saleDate:today,exhibitionScopeVersion:1,exhibitionId:eid,exhibitionName:'Expo '+eid,exhibitionVenue:'Venue '+eid,exhibitionCity:'City '+eid,exhibitionState:'Karnataka',cashierShiftId:'shift-'+eid,exhibitionAttemptId:attempt,exhibitionAttemptFingerprint:'a'.repeat(64)});
+  tx.set(sale,{invoiceSequenceId:'exhibition_2026_27',invoiceSequenceNumber:next,invoiceNo,channel:'exhibition',transactionChannel:'exhibition',status:'completed',createdBy:uid,total:100,paidAmount:100,paymentMode:mode,paymentStatus:'paid',...(mode==='Split'?{paymentBreakdown:[{method:'Cash',amount:40},{method:'UPI',amount:60}]}:{}),saleDate:today,exhibitionScopeVersion:1,exhibitionId:eid,exhibitionName:'Expo '+eid,exhibitionVenue:'Venue '+eid,exhibitionCity:'City '+eid,exhibitionState:'Karnataka',cashierShiftId:'shift-'+eid,exhibitionAttemptId:attempt,exhibitionAttemptFingerprint:'a'.repeat(64),...extras});
   tx.update(receipt,{status:'committed',saleId:attempt,invoiceNo,committedAt:serverTimestamp()});
   const movementId='movement-'+attempt,upd={remainingQty:b.data().remainingQty-1,status:'active',lastMovementId:movementId,lastSaleId:attempt,updatedAt:serverTimestamp()};
   tx.set(doc(db,'inventoryMovements',movementId),{type:'sales_out',batchId:'lot-'+lot,productId:'p',channel:'exhibition',exhibitionId:eid,warehouseId:'exhibition',warehouseType:'exhibition',quantity:1,referenceNo:invoiceNo,sourceType:'pos_sale',sourceId:attempt,createdBy:uid});
@@ -73,4 +73,25 @@ it('same-event owner and assigned staff post four tenders to one drawer without 
   assert.equal((await getDoc(doc(db,'inventoryBatches','lot-a'))).data().remainingQty,4);
   assert.equal((await getDoc(doc(db,'inventoryBatches','lot-b'))).data().remainingQty,4);
  });
+});
+
+it('new or unprepared legacy clients cannot write stock override, but exact older paid attempt survives',async()=>{
+ const extra={stockOverride:{type:'exhibition_overstock',date:today,enabled:true},stockFulfilmentStatus:'shortage_pending',stockShortageLines:[{productId:'p',quantity:1}]};
+ const trusted=async(patch)=>env.withSecurityRulesDisabled(async c=>{await setDoc(doc(c.firestore(),'exhibitionPosAttempts','attempt-a'),patch,{merge:true});});
+ await trusted({createdAt:Timestamp.now(),stockAllocationRequiredVersion:1,intent:{paymentConfirmed:true}});
+ await assertFails(sell('A','a','a','attempt-a','Cash',extra));
+ await assertFails(sell('A','a','a','attempt-a','Cash',{stockShortageLines:[]}));
+ await env.withSecurityRulesDisabled(async c=>{const db=c.firestore();assert.equal((await getDoc(doc(db,'invoiceSequences','exhibition_2026_27'))).data().lastNumber,0);assert.equal((await getDoc(doc(db,'posStockBatches','lot-a'))).data().remainingQty,4);});
+ await trusted({stockReviewRequired:true});await assertFails(sell('A','a'));await trusted({stockReviewRequired:false});
+ await assertSucceeds(sell('A','a'));assert.equal(await sell('A','a'),'EX-2026-27/000001');
+ await env.withSecurityRulesDisabled(async c=>{await setDoc(doc(c.firestore(),'exhibitionPosAttempts','attempt-b'),{createdAt:Timestamp.now(),intent:{paymentConfirmed:false}},{merge:true});});
+ await assertFails(sell('B','b','b','attempt-b','Cash',extra));
+ await env.withSecurityRulesDisabled(async c=>{await setDoc(doc(c.firestore(),'exhibitionPosAttempts','attempt-b'),{intent:{paymentConfirmed:true}},{merge:true});});
+ await assertSucceeds(sell('B','b','b','attempt-b','Cash',extra));assert.equal(await sell('B','b'),'EX-2026-27/000002');
+ await env.withSecurityRulesDisabled(async c=>{assert.equal((await getDoc(doc(c.firestore(),'sales','attempt-b'))).data().stockFulfilmentStatus,'shortage_pending');});
+});
+
+it('legacy unmanaged direct sale with stock override is rejected, ordinary non-exhibition route unchanged',async()=>{
+ const db=env.authenticatedContext('A').firestore(),sale={invoiceSequenceId:'exhibition_2026_27',invoiceSequenceNumber:1,invoiceNo:'EX-2026-27/000001',channel:'exhibition',transactionChannel:'exhibition',status:'completed',createdBy:'A',total:100,paidAmount:100,paymentMode:'Cash',paymentStatus:'paid',saleDate:today,exhibitionId:'legacy'};
+ await assertFails(setDoc(doc(db,'sales','old-legacy'),{...sale,stockOverride:{type:'exhibition_overstock',date:today,enabled:true},stockFulfilmentStatus:'shortage_pending',stockShortageLines:[{productId:'p',quantity:1}]}));
 });

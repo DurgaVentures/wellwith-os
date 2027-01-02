@@ -86,7 +86,7 @@
   let previewEpoch=0, actorEpoch=0, loadEpoch=0;
   let blockedPrefill:CrmBillPrefill|null=null, blockedInvoiceEdit:Record<string,any>|null=null;
   const sameActor=(uid:string|undefined,epoch:number)=>!!uid&&auth?.currentUser?.uid===uid&&actorEpoch===epoch;
-  function resetBillChoices(){channelChosen=false;paymentMode='';paymentConfirmed=false;mobileCartOpen=false;checkoutOpen=false;invoiceConsentChoice=null;nextInvoicePreview='';invoicePreviewError='';invoicePreviewLoading=false;++previewEpoch;cardTerminalTxnRef='';cardTerminalRrn='';cardTerminalApprovalCode='';cardTerminalLast4='';splitTenders=[{method:'Cash',amount:0,reference:''},{method:'UPI',amount:0,reference:''}];stopCameraBarcodeScanner();}
+  function resetBillChoices(){checkingExhibitionStock=false;exhibitionStockReviewFailed=false;channelChosen=false;paymentMode='';paymentConfirmed=false;mobileCartOpen=false;checkoutOpen=false;invoiceConsentChoice=null;nextInvoicePreview='';invoicePreviewError='';invoicePreviewLoading=false;++previewEpoch;cardTerminalTxnRef='';cardTerminalRrn='';cardTerminalApprovalCode='';cardTerminalLast4='';splitTenders=[{method:'Cash',amount:0,reference:''},{method:'UPI',amount:0,reference:''}];stopCameraBarcodeScanner();}
   let customerName = $state('');
   let showCustomerDetails = $state(false);
   let customerMobile = $state('');
@@ -269,7 +269,7 @@
   let exhibitionSelectionError = $state('');
   const canonicalExpo=(v:any):any=>Array.isArray(v)?v.map(canonicalExpo):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonicalExpo(v[k])])):v;
   const sameExpoIntent=(a:unknown,b:unknown)=>JSON.stringify(canonicalExpo(a))===JSON.stringify(canonicalExpo(b));
-  type ExpoAttempt={attemptId:string;uid:string;eventId:string;drawerId:string;requestId:string;fingerprint:string;status:'prepared'|'committed'|'cancelled';intent:Record<string,any>;invoiceNo?:string};
+  type ExpoAttempt={attemptId:string;uid:string;eventId:string;drawerId:string;requestId:string;fingerprint:string;status:'prepared'|'committed'|'cancelled';intent:Record<string,any>;invoiceNo?:string;stockAllocationRequiredVersion?:number;stockReviewRequired?:boolean;createdAt?:unknown};
   let expoAttempt=$state<ExpoAttempt|null>(null),expoRecovering=$state(false),expoRecoveryError=$state(''),expoMarkerEventId=$state(''),expoWorkingUid=$state('');
   const expoPending=()=>expoAttempt?.status==='prepared'||!!expoMarkerEventId;
   const expoPaymentKey=(uid:string)=>'wellwith-exhibition-payment-attempt-v1:'+uid;
@@ -349,7 +349,7 @@
 
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
   const earliestBackdate = (() => { const date = new Date(`${today}T00:00:00Z`); date.setUTCDate(date.getUTCDate() - 30); return date.toISOString().slice(0, 10); })();
-  const exhibitionOverstockEndDate = (() => { const date = new Date(`${today}T00:00:00Z`); date.setUTCDate(date.getUTCDate() + 1); return date.toISOString().slice(0, 10); })();
+  const exhibitionSaleDateEnd = (() => { const date = new Date(`${today}T00:00:00Z`); date.setUTCDate(date.getUTCDate() + 1); return date.toISOString().slice(0, 10); })();
   let selectedSaleDate = $state(today);
   let saleDateReason = $state('');
   function selectSaleDateOffset(daysAgo: number) {
@@ -678,21 +678,24 @@
   const splitHasValidRows = $derived(splitTenders.length >= 2 && splitTenders.every(t => Number.isFinite(Number(t.amount)) && Number(t.amount) > 0));
   const splitIsBalanced = $derived(splitHasValidRows && Math.round(splitPaidTotal * 100) === Math.round(subtotal * 100));
   function setSplitPayment(enabled: boolean) {
-    if(!channelChosen)return;
+    if(!channelChosen||expoPending())return;
     paymentMode = enabled ? 'Split' : '';
     splitTenders = [{ method: 'Cash', amount: enabled ? Math.round(subtotal * 100) / 100 : 0, reference: '' }, { method: 'UPI', amount: 0, reference: '' }];
     paymentConfirmed = false;
     cardTerminalTxnRef = ''; cardTerminalRrn = ''; cardTerminalApprovalCode = ''; cardTerminalLast4 = '';
   }
   function updateSplitTender(index: number, patch: Partial<SplitTender>) {
+    if(expoPending())return;
     splitTenders = splitTenders.map((tender, i) => i === index ? { ...tender, ...patch } : tender);
     paymentConfirmed = false;
   }
   function addSplitTender() {
+    if(expoPending())return;
     if (splitTenders.length >= 4) return;
     splitTenders = [...splitTenders, { method: 'UPI', amount: 0, reference: '' }];
   }
   function removeSplitTender(index: number) {
+    if(expoPending())return;
     if (splitTenders.length <= 2) return;
     splitTenders = splitTenders.filter((_, i) => i !== index);
     paymentConfirmed = false;
@@ -702,22 +705,23 @@
     || ['paid', 'partial', 'partially_paid'].includes(String(invoiceEditSale.paymentStatus ?? '').toLowerCase())
     || !['credit', 'cod'].includes(String(invoiceEditSale.paymentMode ?? '').toLowerCase())
   ) : false);
-  function openCheckout() {
+  async function openCheckout() {
     if(!channelChosen){error='Choose sales channel first.';return;}
     if(!editingExistingInvoice&&!paymentChosen){error='Choose payment method first.';return;}
     if (!cart.length) { error = 'Add at least one product to the bill.'; return; }
     error = '';
-    paymentConfirmed = false;
-    saleDateReason = '';
+    if(!await refreshExhibitionCartStock())return;
+    if(!expoPending()){paymentConfirmed = false; saleDateReason = '';}
     mobileCartOpen = false;
     invoiceConsentChoice=null;checkoutOpen = true;
   }
   function closeCheckout() {
     if (saving || invoiceEditSaving) return;
     checkoutOpen = false;
-    invoiceConsentChoice=null;paymentConfirmed = false;
+    invoiceConsentChoice=null;if(!expoPending())paymentConfirmed = false;
   }
   function changePaymentMode(next: string) {
+    if(expoPending())return;
     if(!editingExistingInvoice&&(!channelChosen||!channelPaymentMethods.includes(next)))return;
     paymentMode = next;
     paymentConfirmed = false;
@@ -1554,14 +1558,35 @@
     }
   }
 
-  function isExhibitionOverstockBilling() { return channel === 'exhibition' && selectedSaleDate >= today && selectedSaleDate <= exhibitionOverstockEndDate && !editingExistingInvoice; }
-  function hasExhibitionCartShortage(){return isExhibitionOverstockBilling()&&cart.some(row=>row.qty*stockFactor(row)>availableFor(row.product.id)+0.0000001);}
+  // Only a server-prepared, already-paid exact original receipt can retain the
+  // old stock-shortage recovery semantics. Never permit this for a new cart.
+  function legacyPaidExhibitionRecovery(){return channel==='exhibition'&&scopeExhibition()&&expoAttempt?.status==='prepared'&&expoAttempt.stockAllocationRequiredVersion===undefined&&expoAttempt.createdAt!==undefined&&expoAttempt.intent.paymentConfirmed===true&&!['credit','cod'].includes(String(expoAttempt.intent.paymentMode).toLowerCase())&&sameExpoIntent(expoAttempt.intent,expoIntent());}
+  function hasExhibitionCartShortage(){return channel==='exhibition'&&!editingExistingInvoice&&cart.some(row=>row.qty*stockFactor(row)>availableFor(row.product.id)+0.0000001);}
+  function exhibitionStockBlocked(){return hasExhibitionCartShortage()&&!legacyPaidExhibitionRecovery();}
+  const shortageMessage=()=>legacyPaidExhibitionRecovery()?'Original paid bill recovery only. Do not collect payment again.':'Insufficient exhibition stock. Reduce the quantity or transfer stock before collecting payment.';
+  let checkingExhibitionStock=$state(false),exhibitionStockReviewFailed=$state(false);
+  async function refreshExhibitionCartStock(){
+    if(channel!=='exhibition'||editingExistingInvoice||expoPending())return true;
+    if(!db||!auth?.currentUser||checkingExhibitionStock)return false;
+    const uid=auth.currentUser.uid,epoch=actorEpoch,eventId=activeExhibition?.id??'',ids=[...new Set(cart.map(r=>r.product.id))];
+    checkingExhibitionStock=true;exhibitionStockReviewFailed=false;
+    try{
+      const rows=await Promise.all(ids.map(id=>getDocsFromServer(query(collection(db!, 'posStockBatches'),where('productId','==',id)))));
+      const master=await getDocFromServer(doc(db,'businessSettings','warehouseLocations'));
+      if(!sameActor(uid,epoch)||channel!=='exhibition'||(activeExhibition?.id??'')!==eventId||ids.join('|')!==[...new Set(cart.map(r=>r.product.id))].join('|')){if(sameActor(uid,epoch)&&channel==='exhibition'){exhibitionStockReviewFailed=true;error='Bill changed during live stock review. Reopen payment after checking the cart.';}return false;}
+      warehouseMaster=master.data()??{};
+      batches=[...batches.filter(b=>!ids.includes(b.productId)),...rows.flatMap(s=>s.docs.map(d=>{const v=d.data();return {id:d.id,productId:String(v.productId??''),batchNo:String(v.batchNo??''),remainingQty:Number(v.remainingQty??0),expiryDate:String(v.expiryDate??''),receivedDate:String(v.receivedDate??''),status:String(v.status??'active'),warehouseId:v.warehouseId,warehouseType:v.warehouseType,exhibitionId:v.exhibitionId};}))];
+      if(exhibitionStockBlocked()){error=shortageMessage();return false;}return true;
+    }catch{if(sameActor(uid,epoch)){exhibitionStockReviewFailed=true;error='Unable to verify live exhibition stock. Reconnect and retry before collecting payment.';}return false;}
+    finally{if(sameActor(uid,epoch))checkingExhibitionStock=false;}
+  }
+  async function openMobileCart(){if(checkingExhibitionStock||!auth?.currentUser)return;const uid=auth.currentUser.uid,epoch=actorEpoch,originalChannel=channel,eventId=activeExhibition?.id??'';await refreshExhibitionCartStock();if(sameActor(uid,epoch)&&channel===originalChannel&&(activeExhibition?.id??'')===eventId&&cart.length)mobileCartOpen=true;}
 
   function canAddProduct(product: Product, saleUnit: 'pack' | 'piece' = 'pack') {
-    if (!channelChosen || loading || !authorized || (editingExistingInvoice && invoiceEditPaid) || (saleUnit === 'piece' ? Number(product.piecePrice) <= 0 : priceFor(product) <= 0)) return false;
+    if (expoPending() || !channelChosen || loading || !authorized || (editingExistingInvoice && invoiceEditPaid) || (saleUnit === 'piece' ? Number(product.piecePrice) <= 0 : priceFor(product) <= 0)) return false;
     const existing = cart.find(row => row.product.id === product.id);
     if (existing && existing.saleUnit !== saleUnit) return false;
-    if (isExhibitionOverstockBilling()) return true;
+
     const currentStock = existing ? existing.qty * stockFactor(existing) : 0;
     const requestedStock = saleUnit === 'piece' ? 1 / Math.max(1, Number(product.piecesPerPack) || 1) : 1;
     return currentStock + requestedStock <= availableFor(product.id) + 0.0000001;
@@ -1570,7 +1595,7 @@
   function availableFor(productId: string, stockChannel:Channel=channel) {
     let target:string|null;
     try{target=requiredPosWarehouse(warehouseMaster,stockChannel);}catch{return 0;}
-    const onHand = batches.filter(b => posWarehouseEligible(b,target,activeExhibition?.id,stockChannel==='exhibition'&&activeExhibition?.stockScopeVersion===1)&&b.productId === productId && b.remainingQty > 0 && b.status !== 'expired' && (!b.expiryDate || b.expiryDate >= today))
+    const onHand = batches.filter(b => posWarehouseEligible(b,target,activeExhibition?.id,stockChannel==='exhibition'&&activeExhibition?.stockScopeVersion===1)&&b.productId === productId && b.remainingQty > 0 && (stockChannel==='exhibition'?b.status==='active':b.status !== 'expired') && (!b.expiryDate || b.expiryDate >= today))
       .reduce((sum, b) => sum + b.remainingQty, 0);
     if (!editingExistingInvoice || !invoiceEditSale) return onHand;
     const original = Array.isArray(invoiceEditSale.items) ? invoiceEditSale.items as Array<Record<string, any>> : [];
@@ -2147,6 +2172,7 @@ authorized = true;
   }
 
   function addProduct(product: Product, saleUnit: 'pack' | 'piece' = 'pack') {
+    if(expoPending()){error='Recover the original exhibition bill before changing its items or payment.';return;}
     if(!channelChosen||loading||!authorized){error='Choose sales channel first.';return;}
     const editPaid = editingExistingInvoice && Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0)) > 0;
     if (editPaid) { invoiceEditError = 'Product and quantity changes are locked on invoices with recorded payment.'; return; }
@@ -2160,12 +2186,13 @@ authorized = true;
     if (existing && existing.saleUnit !== saleUnit) { error = `Remove the existing ${existing.saleUnit} line for ${product.name} before adding it in ${saleUnit} units.`; return; }
     const currentStock = existing ? existing.qty * stockFactor(existing) : 0;
     const requestedStock = saleUnit === 'piece' ? 1 / piecesPerPack : 1;
-    if (!isExhibitionOverstockBilling() && currentStock + requestedStock > available + 0.0000001) { error = `Insufficient stock for ${product.name}. Available: ${saleUnit === 'piece' ? Math.floor(available * piecesPerPack) + ' pieces' : available + ' ' + product.unit}.`; return; }
+    if (currentStock + requestedStock > available + 0.0000001) { error = `Insufficient stock for ${product.name}. Available: ${saleUnit === 'piece' ? Math.floor(available * piecesPerPack) + ' pieces' : available + ' ' + product.unit}.`; return; }
     if (existing) cart = cart.map(row => row.product.id === product.id ? { ...row, qty: row.qty + 1 } : row);
     else {const p=priorPrice(product.id,saleUnit);cart = [...cart, { product, qty: 1, masterPrice: price, unitPrice:p?.price??price, saleUnit,...(p?{previousPriceContext,previousAppliedPrice:p.price}:{}) }];}
   }
 
   function changeSellingPrice(productId: string, rawValue: string) {
+    if(expoPending()){error='Recover the original exhibition bill before changing its items or payment.';return;}
     if (editingExistingInvoice && Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0)) > 0) { invoiceEditError = 'Price changes are locked on invoices with recorded payment.'; return; }
     const value = Number(rawValue);
     if (!Number.isFinite(value) || value <= 0 || value > 10000000) { error = 'Enter a valid selling price greater than zero.'; return; }
@@ -2174,6 +2201,7 @@ authorized = true;
   }
 
   function toggleFreeItem(productId: string) {
+    if(expoPending()){error='Recover the original exhibition bill before changing its items or payment.';return;}
     if (editingExistingInvoice && Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0)) > 0) { invoiceEditError = 'Free-item changes are locked on invoices with recorded payment.'; return; }
     cart = cart.map(row => row.product.id === productId
       ? { ...row, isFree: !row.isFree, unitPrice: row.isFree ? row.masterPrice : 0,previousPriceContext:undefined,previousAppliedPrice:undefined }
@@ -2182,12 +2210,13 @@ authorized = true;
   }
 
   function changeQty(productId: string, next: number) {
+    if(expoPending()){error='Recover the original exhibition bill before changing its items or payment.';return;}
     if (editingExistingInvoice && Number(invoiceEditSale?.paidAmount ?? (['credit', 'cod'].includes(String(invoiceEditSale?.paymentMode ?? '').toLowerCase()) ? 0 : invoiceEditSale?.total ?? 0)) > 0) { invoiceEditError = 'Product and quantity changes are locked on invoices with recorded payment.'; return; }
     const row = cart.find(item => item.product.id === productId);
     if (!row) return;
     if(!channelChosen&&next>row.qty){error='Choose sales channel first.';return;}
     if (next <= 0) {cart=cart.filter(item=>item.product.id!==productId);if(!cart.length&&!editingExistingInvoice){resetBillChoices();mobileCartOpen=false;checkoutOpen=false;}return;}
-    if (!isExhibitionOverstockBilling() && next * stockFactor(row) > availableFor(productId) + 0.0000001) { const available = row.saleUnit === 'piece' ? Math.floor(availableFor(productId) * row.product.piecesPerPack) + ' pieces' : availableFor(productId) + ' ' + row.product.unit; error = `Only ${available} available.`; return; }
+    if ((channel!=='exhibition'||next>row.qty) && next * stockFactor(row) > availableFor(productId) + 0.0000001) { const available = row.saleUnit === 'piece' ? Math.floor(availableFor(productId) * row.product.piecesPerPack) + ' pieces' : availableFor(productId) + ' ' + row.product.unit; error = `Only ${available} available.`; return; }
     cart = cart.map(item => item.product.id === productId ? { ...item, qty: next } : item);
     error = '';
   }
@@ -2459,11 +2488,12 @@ authorized = true;
     if (customerMobile.trim() && !/^[0-9+\-\s]{8,15}$/.test(customerMobile.trim())) { error = 'Enter a valid customer mobile number or leave it blank.'; return; }
     if (paymentMode === 'Credit' && !selectedCustomerId) { error = 'Credit sales need a saved customer. Select an existing customer or use Save customer in the POS customer details.'; return; }
     if (paymentMode === 'Credit' && (!creditDueDate || creditDueDate < today)) { error = 'Select a valid credit due date.'; return; }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedSaleDate) || selectedSaleDate < earliestBackdate || selectedSaleDate > (channel === 'exhibition' ? exhibitionOverstockEndDate : today)) { error = `Sale date must be between ${earliestBackdate} and ${today}.`; return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedSaleDate) || selectedSaleDate < earliestBackdate || selectedSaleDate > (channel === 'exhibition' ? exhibitionSaleDateEnd : today)) { error = `Sale date must be between ${earliestBackdate} and ${channel==='exhibition'?exhibitionSaleDateEnd:today}.`; return; }
     if (channel === 'exhibition') {
       if(!offlineSyncQueueId&&(connectivityState!=='online'||!navigator.onLine)){error='Exhibition billing requires an online connection. Reconnect before confirming.';return;}
       if(scopeExhibition()&&(!eventDrawerReady||!eventDrawerId)){error='An exhibition cash drawer must be open before completing a bill.';return;}
       if (exhibitionSelectionError) { error = exhibitionSelectionError; return; }
+      if(!expoPending()&&(exhibitionStockBlocked()||exhibitionStockReviewFailed)){error=exhibitionStockReviewFailed?'Refresh live exhibition stock before collecting payment.':shortageMessage();return;}
       if (!activeExhibition) { error = 'No active exhibition is configured. Ask management to create and activate an event in Exhibition Desk.'; return; }
       // Anonymous walk-in exhibition sales are valid; CRM follow-up is only for identified customers.
       if (!resolveStateCode(activeExhibition.state)) { error = 'The configured exhibition state is not recognised for GST place-of-supply. Correct it in the Exhibition workspace before billing.'; return; }
@@ -2502,6 +2532,7 @@ authorized = true;
       const eventAttempt=scopeExhibition()?await prepareExpoAttempt(billingUid,billingActorEpoch):null;
       if(eventAttempt?.status==='committed'){await recoverExhibitionAttempt();return;}
       if(eventAttempt&&eventAttempt.status!=='prepared')throw Error('This payment attempt is no longer available.');
+      if(eventAttempt?.stockReviewRequired===true)throw Error('Original payment recorded for recovery, but exhibition stock is insufficient or uncertain. Transfer stock or ask management to reconcile. Do not collect again.');
       const saleRef = eventAttempt?doc(db,'sales',eventAttempt.attemptId):offlineSyncQueueId
         ? doc(db, 'sales', getOfflineSaleDocumentId(offlineSyncQueueId))
         : appliedCrmLeadId
@@ -2523,11 +2554,12 @@ authorized = true;
       // Firestore client transactions can read document references, not queries.
       // Discover candidate batch references first, then re-read every candidate
       // inside the transaction so concurrent deductions are detected and retried.
+      const allowLegacyPaidShortage=legacyPaidExhibitionRecovery();
       const batchRefsByProduct = new Map<string, Array<{ id: string; ref: DocumentReference }>>();
       for (const row of cart) {
         billingStep = `loading saleable stock for ${row.product.name}`;
         const batchQuery = query(collection(db, 'posStockBatches'), where('productId', '==', row.product.id));
-        const snap = await getDocs(batchQuery);
+        const snap = channel==='exhibition' ? await getDocsFromServer(batchQuery) : await getDocs(batchQuery);
         batchRefsByProduct.set(row.product.id, snap.docs.map(d => ({
           id: d.id,
           ref: doc(db!, 'posStockBatches', d.id)
@@ -2660,7 +2692,7 @@ authorized = true;
               ref: snapshot.ref,
               data: snapshot.data() as Record<string, unknown>
             }))
-            .filter(b => posWarehouseEligible(b.data,target,activeExhibition?.id,scopeExhibition())&&Number(b.data.remainingQty ?? 0) > 0 && String(b.data.status ?? 'active') !== 'expired' && (!String(b.data.expiryDate ?? '') || String(b.data.expiryDate) >= today))
+            .filter(b => posWarehouseEligible(b.data,target,activeExhibition?.id,scopeExhibition())&&Number(b.data.remainingQty ?? 0) > 0 && (channel==='exhibition'?String(b.data.status??'')==='active':String(b.data.status ?? 'active') !== 'expired') && (!String(b.data.expiryDate ?? '') || String(b.data.expiryDate) >= today))
             .sort((a,b) => String(a.data.expiryDate || '9999-12-31').localeCompare(String(b.data.expiryDate || '9999-12-31')) || String(a.data.receivedDate || '').localeCompare(String(b.data.receivedDate || '')));
           candidatesByProduct.set(row.product.id, eligible);
         }
@@ -2671,7 +2703,7 @@ authorized = true;
           let needed = row.qty * stockFactor(row);
           const candidates = candidatesByProduct.get(row.product.id) ?? [];
           const available = candidates.reduce((sum,b) => sum + Number(b.data.remainingQty ?? 0), 0);
-          if (available < needed && !isExhibitionOverstockBilling()) throw new Error(`${row.product.name}: only ${available} saleable units remain. Refresh POS and retry.`);
+          if (available+(channel==='exhibition'?0.0000001:0) < needed && !allowLegacyPaidShortage) throw new Error(`${row.product.name}: only ${available} saleable units remain. ${channel==='exhibition'&&expoPending()?'Keep this original payment pending; restock or ask management to reconcile it. Do not collect again.':'Refresh POS and retry.'}`);
           for (const batch of candidates) {
             if (needed <= 0) break;
             const take = Math.min(Number(batch.data.remainingQty ?? 0), needed);
@@ -2778,7 +2810,7 @@ authorized = true;
           saleLines.push({
             productId: row.product.id, sku: row.product.sku, productName: row.product.name, category: row.product.category, subcategory: row.product.subcategory, hsn: row.product.hsn,
             unit: row.saleUnit === 'piece' ? 'piece' : row.product.unit, quantity: row.qty, stockQuantity: row.qty * stockFactor(row), saleUnit: row.saleUnit, piecesPerPack: row.saleUnit === 'piece' ? row.product.piecesPerPack : null, masterUnitPrice: row.masterPrice, unitPrice: row.unitPrice,
-            ...(isExhibitionOverstockBilling() ? { stockFulfilment: { status: (exhibitionStockShortages.get(row.product.id) ?? 0) > 0 ? 'shortage_pending' : 'stock_fulfilled', allocatedFromStock: Math.round((row.qty * stockFactor(row) - (exhibitionStockShortages.get(row.product.id) ?? 0)) * 100000000) / 100000000, pendingQuantity: exhibitionStockShortages.get(row.product.id) ?? 0 } } : {}),
+            ...(allowLegacyPaidShortage ? { stockFulfilment: { status: (exhibitionStockShortages.get(row.product.id) ?? 0) > 0 ? 'shortage_pending' : 'stock_fulfilled', allocatedFromStock: Math.round((row.qty * stockFactor(row) - (exhibitionStockShortages.get(row.product.id) ?? 0)) * 100000000) / 100000000, pendingQuantity: exhibitionStockShortages.get(row.product.id) ?? 0 } } : {}),
             isFree: row.isFree === true, lineType: row.isFree === true ? 'free_item' : 'sale',
             lineTotal: lineGross, gstRate,
             // Immutable bill-time product-cost snapshot for historical profit reporting.
@@ -2826,7 +2858,7 @@ authorized = true;
           invoiceNo, invoiceSequenceId: sequenceId, invoiceSequenceNumber: nextSequenceNumber,
           channel, transactionChannel: channel, status: 'completed', paymentMode,
           ...(eventAttempt?{cashierShiftId:eventDrawerId,exhibitionScopeVersion:1,exhibitionAttemptId:eventAttempt.attemptId,exhibitionAttemptFingerprint:eventAttempt.fingerprint,...(resumedExhibitionHeldId?{exhibitionHeldBillId:resumedExhibitionHeldId}:{})}:{}),
-          ...(isExhibitionOverstockBilling() ? { stockOverride: { type: 'exhibition_overstock', date: selectedSaleDate, expiresOn: exhibitionOverstockEndDate, enabled: true, note: 'Temporary exhibition billing override through the end of the next business date; unallocated quantity requires fulfilment.' }, stockFulfilmentStatus: exhibitionStockShortages.size > 0 ? 'shortage_pending' : 'stock_fulfilled', stockShortageLines: [...exhibitionStockShortages.entries()].map(([productId, quantity]) => ({ productId, quantity })) } : {}),
+          ...(allowLegacyPaidShortage ? { stockOverride: { type: 'exhibition_overstock', date: selectedSaleDate, expiresOn: exhibitionSaleDateEnd, enabled: true, note: 'Original paid exhibition recovery; legacy pre-policy shortage remains pending fulfilment.' }, stockFulfilmentStatus: exhibitionStockShortages.size > 0 ? 'shortage_pending' : 'stock_fulfilled', stockShortageLines: [...exhibitionStockShortages.entries()].map(([productId, quantity]) => ({ productId, quantity })) } : {}),
           ...(offlineSyncQueueId ? { offlineQueueId: offlineSyncQueueId, offlineQueuedByUid, offlineQueuedByName } : {}),
           ...(paymentMode === 'Split' ? { paymentBreakdown: splitTenders.map(t => ({ method: t.method, amount: Math.round(Number(t.amount) * 100) / 100, ...(t.reference.trim() ? { reference: t.reference.trim() } : {}) })) } : {}),
           ...(channel === 'exhibition' && activeExhibition ? { acquisitionSource: 'exhibition', exhibitionId: activeExhibition.id ?? '', exhibitionName: activeExhibition.name, exhibitionVenue: activeExhibition.venue, exhibitionCity: activeExhibition.city, exhibitionState: activeExhibition.state, exhibitionPincode: activeExhibition.pincode, exhibitionStartDate: activeExhibition.startDate, exhibitionEndDate: activeExhibition.endDate } : {}),
@@ -2944,10 +2976,7 @@ authorized = true;
 {#if pendingOfflineOrders.length > 0}<div class="pos-message offline-prepared-note"><strong>Offline order queue · {pendingOfflineOrders.length} waiting</strong>{#each pendingOfflineOrders as order (order.id)}<div>{order.channel.toUpperCase()} · {new Date(order.createdAt).toLocaleString('en-IN')} · {order.status === 'blocked' ? 'Needs review: ' + order.lastError : order.status === 'syncing' ? 'Syncing…' : 'Waiting to sync'}</div>{/each}</div>{/if}
 {#if notice}<div class="pos-message success">{notice}</div>{/if}
 {#if saleConfirmation}<div class="pos-sale-confirmation" role="status"><span aria-hidden="true">✓</span><strong>Invoice {saleConfirmation} saved</strong><button type="button" aria-label="Dismiss invoice confirmation" onclick={clearSaleConfirmation}>×</button></div>{/if}
-{#if isExhibitionOverstockBilling()}
-  <details class="pos-stock-override"><summary>Stock override · until {exhibitionOverstockEndDate}</summary><p>Billing beyond stock is allowed. Available stock is deducted; the remainder is recorded as pending fulfilment.</p></details>
-  {#if hasExhibitionCartShortage()&&!mobileCartOpen&&!checkoutOpen}<div class="pos-message warning pos-shortage-notice" role="status">Stock shortage: excess quantity will remain pending fulfilment.</div>{/if}
-{/if}
+{#if hasExhibitionCartShortage()&&!mobileCartOpen&&!checkoutOpen}<div class="pos-message warning pos-shortage-notice" role="status">{shortageMessage()}</div>{/if}
 
 {#if editingExistingInvoice && invoiceEditSale}
 <div class="pos-message success invoice-edit-mode-banner"><strong>Editing {invoiceEditSale.invoiceNo}</strong> · This is the original POS bill. Product, quantity and price changes will reconcile stock against the original FEFO batches. Invoice number and payment evidence are never replaced.</div>
@@ -2965,7 +2994,7 @@ authorized = true;
       <div class="next-invoice-preview pos-invoice-meta" aria-live="polite">
         <label class="pos-sale-date-compact">
           <span class="pos-meta-label">SALE DATE</span>
-          <input type="date" aria-label="Actual sale date" bind:value={selectedSaleDate} min={earliestBackdate} max={channel === 'exhibition' ? exhibitionOverstockEndDate : today} />
+          <input type="date" aria-label="Actual sale date" bind:value={selectedSaleDate} min={earliestBackdate} max={channel === 'exhibition' ? exhibitionSaleDateEnd : today} />
         </label>
         <div class="pos-next-bill">
           <span class="pos-meta-label">NEXT BILL · PREVIEW</span>
@@ -3367,13 +3396,13 @@ authorized = true;
 {#if cart.length > 0 && !checkoutOpen && !mobileCartOpen}
   <div class="mobile-bill-bar" aria-live="polite">
     {#if !editingExistingInvoice}
-      <button type="button" class="mobile-cart-peek" onclick={() => mobileCartOpen = true} aria-expanded={false}>
+      <button type="button" class="mobile-cart-peek" onclick={openMobileCart} aria-expanded={false}>
         <span>🛒 {cartUnits} {cartUnits === 1 ? 'item' : 'items'}</span><strong>{money(subtotal)}</strong><span class="cart-chevron">⌃</span>
       </button>
     {:else}
       <div class="mobile-cart-peek"><span>Editing {invoiceEditSale?.invoiceNo}</span><strong>{money(subtotal)}</strong></div>
     {/if}
-    <button type="button" class="mobile-checkout-button" onclick={editingExistingInvoice ? openCheckout : () => mobileCartOpen = true}
+    <button type="button" class="mobile-checkout-button" onclick={editingExistingInvoice ? openCheckout : openMobileCart}
       disabled={saving || invoiceEditSaving || loading || !authorized || !channelChosen}>{editingExistingInvoice ? 'Review correction' : 'Checkout'}</button>
   </div>
 {/if}
@@ -3455,13 +3484,13 @@ authorized = true;
           <p class="mobile-payment-hint" role="status">Choose payment method before confirming.</p>
         {:else if !paymentIsUnpaid}
           <label class="payment-confirm-check mobile-payment-confirm-check">
-            <input type="checkbox" bind:checked={paymentConfirmed} />
+            <input type="checkbox" bind:checked={paymentConfirmed} disabled={expoPending()||checkingExhibitionStock||exhibitionStockBlocked()||channel==='exhibition'&&exhibitionStockReviewFailed} />
             <span>I have received and verified the full payment of <strong>{money(subtotal)}</strong>{paymentMode === 'Split' ? ' across the selected payment methods' : paymentMode.toLowerCase() === 'card' ? ' on the physical terminal' : ' through ' + paymentMode}.</span>
           </label>
         {:else}
           <div class="checkout-payment-status unpaid"><strong>{paymentMode.toLowerCase() === 'cod' ? 'Collect on delivery' : 'Credit sale'}</strong><span>{money(subtotal)} will remain outstanding{paymentMode === 'Credit' ? ' · Due ' + creditDueDate : ''}.</span></div>
         {/if}
-        {#if hasExhibitionCartShortage()}<div class="pos-message warning pos-shortage-notice" role="status">Stock shortage: excess quantity will remain pending fulfilment.</div>{/if}
+        {#if hasExhibitionCartShortage()}<div class="pos-message warning pos-shortage-notice" role="status">{shortageMessage()}</div>{/if}
         <p class="mobile-payment-hint">Confirming records the sale and deducts stock. No automatic payment verification is connected.</p>
         {#if error}<div class="pos-message error mobile-checkout-error" role="alert">{error}</div>{/if}
         {#if expoRecoveryError||expoPending()}<div class="pos-message warning" role="status"><strong>Exhibition payment recovery</strong><p>{expoRecoveryError||'Complete the original invoice only. Do not collect payment again.'}</p><button type="button" class="secondary" onclick={()=>recoverExhibitionAttempt(true)} disabled={expoRecovering||saving}>Recover original bill</button></div>{/if}
@@ -3481,7 +3510,7 @@ authorized = true;
       {@render invoiceConsentPanel()}
       {#if priorCheckoutWarning()}<div class="previous-price-state previous-checkout-warning" role="alert">{priorCheckoutWarning()}</div>{/if}
       <button class="primary-button" onclick={completeSale}
-        disabled={saving || loading || !authorized || !channelChosen || !paymentChosen || cart.length === 0 || (!paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))}>
+        disabled={saving || loading || checkingExhibitionStock || channel==='exhibition'&&!expoPending()&&exhibitionStockReviewFailed || exhibitionStockBlocked()&&!expoPending() || !authorized || !channelChosen || !paymentChosen || cart.length === 0 || (!paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))}>
         {saving ? 'Saving sale…' : expoPending()?'Retry original invoice':'Confirm & complete sale'} <span>· {money(subtotal)}</span>
       </button>
     </div>
@@ -3561,17 +3590,17 @@ authorized = true;
           <div class="checkout-payment-row"><span>Payment method</span><strong>{paymentMode}</strong></div>
           {#if paymentMode === 'Split'}
             <div class="checkout-payment-status paid"><strong>Split payment · {money(splitPaidTotal)} received</strong>{#each splitTenders as tender}<span>{tender.method}: {money(tender.amount)}{tender.reference ? ' · ' + tender.reference : ''}</span>{/each}</div>
-            <label class="payment-confirm-check"><input type="checkbox" bind:checked={paymentConfirmed} /><span>I have received and verified the full payment of <strong>{money(subtotal)}</strong> across the selected payment methods.</span></label>
+            <label class="payment-confirm-check"><input type="checkbox" bind:checked={paymentConfirmed} disabled={expoPending()||checkingExhibitionStock||exhibitionStockBlocked()||channel==='exhibition'&&exhibitionStockReviewFailed} /><span>I have received and verified the full payment of <strong>{money(subtotal)}</strong> across the selected payment methods.</span></label>
           {:else if paymentIsUnpaid}
             <div class="checkout-payment-status unpaid"><strong>{paymentMode.toLowerCase() === 'cod' ? 'Collect on delivery' : 'Credit sale'}</strong><span>{money(subtotal)} will remain outstanding{paymentMode === 'Credit' ? ' · Due ' + creditDueDate : ''}.</span></div>
           {:else}
             <div class="checkout-payment-status paid"><strong>Record as paid</strong><span>Verify receipt of {money(subtotal)} through {paymentMode} before confirming.</span></div>
-            <label class="payment-confirm-check"><input type="checkbox" bind:checked={paymentConfirmed} /><span>I have received and verified the full payment of <strong>{money(subtotal)}</strong>{paymentMode.toLowerCase() === 'card' ? ' on the physical terminal' : ''}.</span></label>
+            <label class="payment-confirm-check"><input type="checkbox" bind:checked={paymentConfirmed} disabled={expoPending()||checkingExhibitionStock||exhibitionStockBlocked()||channel==='exhibition'&&exhibitionStockReviewFailed} /><span>I have received and verified the full payment of <strong>{money(subtotal)}</strong>{paymentMode.toLowerCase() === 'card' ? ' on the physical terminal' : ''}.</span></label>
           {/if}
         {/if}
       </div>
       {#if error}<div class="pos-message error checkout-error" role="alert">{error}</div>{/if}
-      {#if hasExhibitionCartShortage()}<div class="pos-message warning pos-shortage-notice" role="status">Stock shortage: excess quantity will remain pending fulfilment.</div>{/if}
+      {#if hasExhibitionCartShortage()}<div class="pos-message warning pos-shortage-notice" role="status">{shortageMessage()}</div>{/if}
       {#if expoRecoveryError||expoPending()}<div class="pos-message warning" role="status"><strong>Exhibition payment recovery</strong><p>{expoRecoveryError||'Complete the original invoice only. Do not collect payment again.'}</p><button type="button" class="secondary" onclick={()=>recoverExhibitionAttempt(true)} disabled={expoRecovering||saving}>Recover original bill</button></div>{/if}
       {#if editingExistingInvoice && invoiceEditError}<div class="pos-message error checkout-error" role="alert">{invoiceEditError}</div>{/if}
       {@render invoiceConsentPanel()}
@@ -3582,7 +3611,7 @@ authorized = true;
         {/if}
         <button type="button" class="checkout-cancel" onclick={closeCheckout} disabled={saving || invoiceEditSaving}>Back to bill</button>
         <button type="button" class="checkout-confirm" onclick={editingExistingInvoice ? saveExistingInvoiceEdit : completeSale}
-          disabled={saving || invoiceEditSaving || (!editingExistingInvoice && (!channelChosen || !paymentChosen || (!paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))))}>
+          disabled={saving || invoiceEditSaving || checkingExhibitionStock || channel==='exhibition'&&!expoPending()&&exhibitionStockReviewFailed || exhibitionStockBlocked()&&!expoPending() || (!editingExistingInvoice && (!channelChosen || !paymentChosen || (!paymentIsUnpaid && (!paymentConfirmed || (paymentMode === 'Split' && !splitIsBalanced)))))}>
           {editingExistingInvoice ? (invoiceEditSaving ? 'Saving correction…' : 'Save correction to original invoice') : (saving ? 'Saving sale…' : expoPending()?'Retry original invoice':'Confirm & complete sale')}
         </button>
       </div>

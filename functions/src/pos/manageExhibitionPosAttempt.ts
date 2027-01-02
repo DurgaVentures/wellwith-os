@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
-import {FieldValue,getFirestore} from 'firebase-admin/firestore';
+import {FieldValue,getFirestore,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
+import {channelWarehouse,canonicalWarehousePair} from '../inventory/channelWarehouse.js';
 import {callableCors} from '../config/cors.js';
 import {exhibitionPosRoles,exhibitionManagementRoles,resolveExhibitionForStaff,type EventContext} from '../exhibition/multiExhibitionPolicy.js';
 const idOk=(s:unknown):s is string=>typeof s==='string'&&s.length>0&&s.length<=150&&!s.includes('/')&&s!=='.'&&s!=='..'&&!/^__.*__$/.test(s);
@@ -26,6 +27,28 @@ function intent(d:any){
  if(Buffer.byteLength(JSON.stringify(d),'utf8')>150000)throw new HttpsError('resource-exhausted','Exhibition bill is too large for safe checkout recovery.');
  return d;
 }
+/** Fresh, exact event-only batch and paired POS stock check. Never reserves or
+ * mutates stock; the existing invoice transaction rechecks every allocation. */
+async function requireSaleableExhibitionStock(db:Firestore,tx:Transaction,v:any){
+ const master=(await tx.get(db.doc('businessSettings/warehouseLocations'))).data();
+ if(channelWarehouse(master,'exhibition')!=='exhibition')fail('Exhibition warehouse requires review before collecting payment.');
+ for(const line of v.bill.cart){
+  const product=(await tx.get(db.doc('products/'+line.productId))).data();
+  if(!product||product.status!=='active')fail('Original bill product is unavailable; review payment before retrying.');
+  const divisor=line.saleUnit==='piece'?product!.piecesPerPack:1;
+  if(!Number.isInteger(divisor)||divisor<(line.saleUnit==='piece'?2:1)||divisor>10000)fail('Original bill unit requires review before retrying.');
+  const rows=await tx.get(db.collection('inventoryBatches').where('productId','==',line.productId).where('status','==','active'));
+  const candidates=rows.docs.filter(b=>b.get('warehouseId')==='exhibition'&&b.get('warehouseType')==='exhibition'&&b.get('exhibitionId')===v.eventId&&Number(b.get('remainingQty'))>0&&(!b.get('expiryDate')||typeof b.get('expiryDate')==='string'&&b.get('expiryDate')>=day()));
+  let available=0;
+  for(const b of candidates){
+   const pos=(await tx.get(db.doc('posStockBatches/'+b.id))).data();
+   if(!canonicalWarehousePair(b.data(),pos,'exhibition')||pos?.exhibitionId!==v.eventId)fail('Exhibition stock evidence differs; review stock and original payment before retrying.');
+   available+=Number(b.get('remainingQty'));
+  }
+  const required=line.qty*(line.saleUnit==='piece'?Math.round(100000000/divisor)/100000000:1);
+  if(available+0.0000001<required)fail('Insufficient saleable stock at this exhibition. Transfer stock, then retry only the original payment; do not collect again.');
+ }
+}
 /** Existing POS remains the only billing transaction. This callable registers an
  * immutable payment/bill recovery intent and never posts a sale or collects money. */
 export const manageExhibitionPosAttempt=onCall({cors:callableCors,region:'asia-south1',serviceAccount:'wellwith-functions-runtime@wellwithosnew.iam.gserviceaccount.com'},async request=>{
@@ -48,14 +71,28 @@ export const manageExhibitionPosAttempt=onCall({cors:callableCors,region:'asia-s
   return db.runTransaction(async tx=>{
    const [p,c,a,event,drawer,shift]=await Promise.all([tx.get(actor),tx.get(control),tx.get(attempt),tx.get(db.doc('exhibitionEvents/'+v.eventId)),tx.get(db.doc('exhibitionCashierControls/'+v.eventId)),tx.get(db.doc('cashierShifts/'+v.drawerId))]);
    if(!active(p.data()))throw new HttpsError('permission-denied','Active staff required.');
-   if(a.exists){if(a.get('uid')!==uid||a.get('fingerprint')!==fingerprint)return fail('This checkout request has different bill details.');return {attemptId,...a.data(),replayed:true};}
+   if(a.exists){if(a.get('uid')!==uid||a.get('fingerprint')!==fingerprint)return fail('This checkout request has different bill details.');
+    // A previously recorded paid shortage remains the same immutable payment.
+    // Clear its stock-review hold only after fresh paired stock is present.
+    if(a.get('status')==='prepared'&&a.get('stockAllocationRequiredVersion')===1&&a.get('stockReviewRequired')===true){
+     try{await requireSaleableExhibitionStock(db,tx,v);}catch(err){if(err instanceof HttpsError&&err.code==='failed-precondition')return {attemptId,...a.data(),replayed:true};throw err;}
+     tx.update(attempt,{stockReviewRequired:false});return {attemptId,...a.data(),stockReviewRequired:false,replayed:true};
+    }return {attemptId,...a.data(),replayed:true};}
    const priorId=c.get('attemptId');
    if(priorId){if(!idOk(priorId))return fail('Checkout recovery requires management review.');const prior=await tx.get(db.doc('exhibitionPosAttempts/'+priorId));if(!prior.exists||prior.get('uid')!==uid||prior.get('status')==='prepared')return fail('Recover your original exhibition payment before starting another bill.');}
    const e=event.data();
    if(!e||e.stockScopeVersion!==1||!resolveExhibitionForStaff([{id:v.eventId,...e} as EventContext],uid,p.get('role'),day(),v.eventId).eligibleIds.includes(v.eventId)||v.requestedSaleDate<e.startDate||v.requestedSaleDate>e.endDate)return fail('Original exhibition is not assigned or open.');
    if(drawer.get('eventId')!==v.eventId||drawer.get('status')!=='open'||drawer.get('activeShiftId')!==v.drawerId||shift.get('status')!=='open'||shift.get('eventId')!==v.eventId||typeof shift.get('cashierUid')!=='string'||!shift.get('cashierUid'))return fail('Original exhibition drawer changed.');
    if(v.heldBillId){const h=await tx.get(db.doc('exhibitionHeldBills/'+v.heldBillId));if(h.get('status')!=='resumed'||h.get('claimedBy')!==uid||h.get('eventId')!==v.eventId)return fail('The resumed bill is not yours or is no longer available.');}
-   const values={uid,eventId:v.eventId,drawerId:v.drawerId,requestId:d.requestId,fingerprint,intent:v,status:'prepared'};
+   let stockReviewRequired=false;
+   try{await requireSaleableExhibitionStock(db,tx,v);}catch(err){
+    // Stock may have sold concurrently after staff physically received payment.
+    // Keep an immutable server-side recovery receipt; do not create an invoice
+    // or permit a fresh shortage. Unpaid attempts remain rejected.
+    if(!(err instanceof HttpsError&&err.code==='failed-precondition')||v.paymentConfirmed!==true||['credit','cod'].includes(String(v.paymentMode).toLowerCase()))throw err;
+    stockReviewRequired=true;
+   }
+   const values={uid,eventId:v.eventId,drawerId:v.drawerId,requestId:d.requestId,fingerprint,intent:v,status:'prepared',stockAllocationRequiredVersion:1,stockReviewRequired};
    tx.create(attempt,{...values,createdAt:FieldValue.serverTimestamp()});tx.set(control,{attemptId,updatedAt:FieldValue.serverTimestamp()});
    return {attemptId,...values,replayed:false};
   });

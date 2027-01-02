@@ -407,7 +407,7 @@ export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({re
     const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
     const offset = (Date.parse(saleDate) - Date.parse(today)) / 86400000;
     current(offset >= -30 && offset <= (exhibition ? 1 : 0));
-    const overstock = exhibition && offset >= 0;
+
     if (dueDate) current(dueDate >= today);
     const start = Number(today.slice(0, 4)) - Number(Number(today.slice(5, 7)) < 4);
     const financialYear = start + '-' + String(start + 1).slice(-2);
@@ -469,7 +469,7 @@ export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({re
           endDate: legacy.endDate,
         };
       }
-      current(filled(e.state) && filled(e.eventName));
+      current(filled(e.state) && filled(e.eventName) && e.stockScopeVersion !== 1);
       e = { ...e, venue: e.venue ?? '', city: e.city ?? '', pincode: e.pincode ?? '' };
     }
 
@@ -572,7 +572,7 @@ export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({re
     const requiredWarehouse=channelWarehouse(warehouseMaster,channel);
     const items = [];
     const deductions = [];
-    const shortages = [];
+
     let gross = 0,
       tax = 0,
       central = 0;
@@ -666,8 +666,7 @@ export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({re
       }
       const needed = piece ? Math.round((unitsLeft * scale) / divisor) : unitsLeft;
       const required = allocated + needed;
-      current(!needed || overstock);
-      if (needed) shortages.push({ productId, quantity: needed / scale });
+      current(!needed);
       const sellingPaise = isFree ? 0 : (finalPaise ?? expectedPaise);
       const unitPrice = sellingPaise / 100;
       const amount = quantity * sellingPaise;
@@ -711,15 +710,7 @@ export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({re
           totalTax: lineTax / 100,
           grossValue: amount / 100,
         },
-        ...(overstock
-          ? {
-              stockFulfilment: {
-                status: needed ? 'shortage_pending' : 'stock_fulfilled',
-                allocatedFromStock: (required - needed) / scale,
-                pendingQuantity: needed / scale,
-              },
-            }
-          : {}),
+
       });
     }
 
@@ -929,19 +920,7 @@ export const walkInCheckout = onCall<Checkout | { statusRequestId: string }>({re
             exhibitionPincode: e.pincode,
             exhibitionStartDate: e.startDate,
             exhibitionEndDate: e.endDate,
-            ...(overstock
-              ? {
-                  stockOverride: {
-                    type: 'exhibition_overstock',
-                    date: saleDate,
-                    enabled: true,
-                    expiresOn: new Date(Date.parse(today) + 86400000).toISOString().slice(0, 10),
-                    note: 'Unallocated quantity requires fulfilment.',
-                  },
-                  stockFulfilmentStatus: shortages.length ? 'shortage_pending' : 'stock_fulfilled',
-                  stockShortageLines: shortages,
-                }
-              : {}),
+
           }
         : {}),
     });
