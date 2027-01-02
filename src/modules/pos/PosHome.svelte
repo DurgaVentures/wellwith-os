@@ -2117,8 +2117,8 @@ authorized = true;
   }
 
   onDestroy(() => {
-    clearSaleConfirmation();
     crmSearchEpoch++;
+    clearSaleConfirmation();
     heldDiscardEpoch++;
     quickCustomerDestroyed=true;
     window.removeEventListener('storage',handleStoreCashStorage);

@@ -19,9 +19,9 @@
     "scripts/deploy-functions-serial.mjs": "2e1d3eed7140c72be76b999f48033ea190792f6b",
     "scripts/functions-deploy-reviewed-shared-sales-register-810.json": "85821bf067c918aa5e8b65055652a99bd08af02c",
     "src/modules/pos/PosHome.css": "b8ea7d4c490c70cdc6573d1db0e8650d60537144",
-    "src/modules/pos/PosHome.svelte": "9e09b762e4b1171dcff41478f94698f3b55275c1",
+    "src/modules/pos/PosHome.svelte": "0f872972ea210312c72901dbf6998de68afc6633",
     "tests/business-intelligence-boundary.test.mjs": "593d58d4259503105ed7ba6ca2e2a1fd126323b2",
-    "tests/functions-deploy-serial.test.mjs": "b5ae40a4b04aeff027478fc95871281e03f9465e",
+    "tests/functions-deploy-serial.test.mjs": "455a9345424bf76cecaf48ef4cdb752e9ee833ce",
     "tests/pos-transaction-retry.browser.mjs": "8415ecaca7a90f0edcf7b4c79e62b4c0f092ef4d",
     "tests/reviewed-release-context.mjs": "ff897c5ffa36064a08391d24dd05340a5bb870e0"
   },
