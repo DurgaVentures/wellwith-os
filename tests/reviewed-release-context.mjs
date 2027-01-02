@@ -19,7 +19,18 @@ function exactPreAccessRuntimeBytes(path,actual){
  return actual;
 }
 const BI_DATE_HOTFIX_SOURCE={"c214cd207dcb6b78a4f1e33632c71e78fac5f2c6":"2449007fa50b4da0fa1d6aa43f73352c0fe51c40"};
+function unwrapSharedSalesRegister(current){
+ if(current.reviewKind!=='reviewed_shared_sales_register_v1')return current;
+ assert.equal(current.before,'cb12a9d11527217ae31d55a41438aaf030c946f8');assert.deepEqual(current.reviewedExports,['readGeneralSalesRegister']);
+ const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-exhibition-attempt-recovery-811.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+ assert.equal(sha,'365257b0d09e799392283f3a84547abc9a8f7124');assert.equal(current.blobs['scripts/functions-deploy-reviewed-exhibition-attempt-recovery-811.json'],sha);
+ const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_exhibition_attempt_recovery_rules_v1');assert.deepEqual(previous.reviewedExports,[]);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(!current.paths.includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ assert.deepEqual(current.paths.filter(p=>p.startsWith('functions/')||p.startsWith('firestore.')||p==='storage.rules').sort(),["functions/src/sales/generalSalesProjection.ts","functions/src/sales/readGeneralSalesRegister.ts","functions/test/generalSalesRegister.transport.mjs"]);
+ return previous;
+}
 function unwrapExpoRecoveryRules(current){
+ current=unwrapSharedSalesRegister(current);
  if(current.reviewKind!=='reviewed_exhibition_attempt_recovery_rules_v1')return current;
  assert.equal(current.before,'65c23f2e6c79ba36557b5859e59afa643b24796c');assert.deepEqual(current.reviewedExports,[]);
  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-calm-dashboard-809.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');

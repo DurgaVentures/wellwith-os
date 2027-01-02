@@ -19,7 +19,7 @@
     products: () => import('../modules/products/ProductWorkspace.svelte'),
     productCategories: () => import('../modules/products/ProductWorkspace.svelte'),
     inventory: () => import('../modules/inventory/Inventory.svelte'),
-    sales: () => import('../modules/sales/SalesAccessWorkspace.svelte'),
+    sales: () => import('../modules/sales/SalesRegister.svelte'),
     posAnalytics: () => import('../modules/sales/SalesAnalytics.svelte'),
     exhibitionAnalytics: () => import('../modules/exhibition/ExhibitionWorkspace.svelte'),
     exhibitionPriceGuide: () => import('../modules/exhibition/ExhibitionWorkspace.svelte'),
@@ -637,7 +637,7 @@
           if (key === 'dashboard' || key === 'pos' || key === 'sales' || key === 'customers' || key === 'inventory' || key === 'reports') selectModule(key);
         }} />
       {:else if active === 'sales' && moduleLoaders[active]}
-        <ActiveComponent operationalAllowed={canAccessModule(currentRole,'sales')} generalAllowed={generalSales} totalsAllowed={generalTotals} onEditInvoiceInPos={(sale: Record<string, any>) => { posInvoiceEdit = sale; selectModule('pos'); }} />
+        {#key currentRole}<ActiveComponent safeMode={!canAccessModule(currentRole,'sales')} safeTotalsEnabled={generalTotals} onEditInvoiceInPos={(sale: Record<string, any>) => { posInvoiceEdit = sale; selectModule('pos'); }} />{/key}
       {:else if isExhibitionModule(active)&&moduleLoaders[active]}
         <ActiveComponent role={currentRole} initialModule={active}/>
       {:else if isProductModule(active)&&moduleLoaders[active]}

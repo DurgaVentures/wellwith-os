@@ -35,3 +35,9 @@ jobs:
           export CHROMIUM_PATH="$(command -v google-chrome)"
           test -x "$CHROMIUM_PATH"
           node_modules/.bin/firebase emulators:exec --project demo-sales-kpi --only auth,firestore 'node tests/sales-register-performance.browser.mjs'
+      - name: Verify exact shared register and safe projection for all ten roles
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node_modules/.bin/firebase emulators:exec --project demo-sales-shared-layout --only auth,firestore,functions 'node tests/sales-register-shared-layout.browser.mjs'
+
