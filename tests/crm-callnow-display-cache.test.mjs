@@ -58,7 +58,7 @@ test('integrated calling entry points require verified queue and fresh lead iden
  assert.ok(refresh.indexOf('crmCallingQueueMemo.get')<refresh.indexOf('crmCallingQueueMemo.shared'));
  assert.match(refresh,/queueTiers\.map\(tier=>requestIndexed\(tier\)\)/);
  assert.doesNotMatch(refresh.slice(refresh.indexOf('if(allowDisplayCache)'),refresh.indexOf('indexedLoading=true')),/indexedVerified=true|indexedCursors\s*=/);
- for(const [a,b,action] of [['async function openQueueLead','async function openQueueWhatsApp','openLeadDetail'],['async function openQueueWhatsApp','async function saveDefaultLeadAssignment','findWhatsAppChat'],['async function openFreshCall','async function openFreshNext','openCallLog'],['async function openFreshNext','function setQuickFollowUp','openCallLog']]){
+ for(const [a,b,action] of [['async function openQueueLead','async function openQueueWhatsApp','openLeadDetail'],['async function openQueueWhatsApp','async function openVerifiedLeadChat','findWhatsAppLeadChat'],['async function openFreshCall','async function openFreshNext','openCallLog'],['async function openFreshNext','function setQuickFollowUp','openCallLog']]){
   const f=block(a,b);assert.ok(f.includes('ensureFreshCallingQueue()'),a);assert.ok(f.indexOf('getDocFromServer')<f.indexOf(action),a);assert.match(f,/auth\?\.currentUser\?\.uid!==actor/);
  }
  const save=block('async function saveCallLog','async function openPostCallTemplate');

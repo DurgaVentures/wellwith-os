@@ -1,0 +1,59 @@
+name: CRM WhatsApp handoff validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/crm/CrmLeads.svelte'
+      - 'src/modules/whatsapp/WhatsAppInbox.svelte'
+      - 'src/modules/whatsapp/callingDesk.ts'
+      - 'functions/src/whatsapp/crmWhatsAppHandoff.ts'
+      - 'functions/src/whatsapp/crmWhatsAppTemplateSend.ts'
+      - 'functions/src/whatsapp/inbox.ts'
+      - 'functions/src/index.ts'
+      - 'functions/test/crmWhatsAppHandoff*'
+      - 'tests/crm-wa-handoff-client.test.mjs'
+      - 'tests/crm-whatsapp-handoff.browser.mjs'
+      - '.github/workflows/crm-whatsapp-handoff-validation.yml'
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Test one-use handoff and six-width exact CRM template picker
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node --test tests/crm-wa-handoff-client.test.mjs tests/crm-callnow-display-cache.test.mjs tests/crm-call-panel-model.test.mjs
+          node tests/crm-whatsapp-handoff.browser.mjs
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: npm run --prefix functions build
+      - run: npm install --global firebase-tools@15.38.1
+      - name: Isolated synthetic provider with exact CRM identity and receipt fence
+        run: firebase emulators:exec --config firebase.json --project demo-crm-wa-handoff --only firestore 'GCLOUD_PROJECT=demo-crm-wa-handoff node functions/test/crmWhatsAppHandoff.emulator.mjs'

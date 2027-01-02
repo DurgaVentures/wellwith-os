@@ -28,6 +28,7 @@ jobs:
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
           test -x "$CHROMIUM_PATH"
-          git show ${{ github.event.pull_request.base.sha }}:src/modules/crm/CrmLeads.svelte > "$RUNNER_TEMP/crm-baseline.svelte"
+          # The original measured eager-read baseline predates #818. Later PR bases already have lazy reads.
+          git show 8b263eb37be424cdfd81c5026d61ceb5abeb2c54:src/modules/crm/CrmLeads.svelte > "$RUNNER_TEMP/crm-baseline.svelte"
           CRM_CUSTOMER_BASELINE_SOURCE="$RUNNER_TEMP/crm-baseline.svelte" node tests/crm-stage-form-review.browser.mjs
           node tests/crm-stage-form-review.browser.mjs

@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import {crmStaticTemplate,verifyCrmActiveText} from './crmWhatsAppHandoff.js';
+import {sendCrmWhatsAppTemplate} from './crmWhatsAppTemplateSend.js';
 import { requiresNativePaymentSender } from './nativePaymentPreparation.js';
 import { buildTemplatePayload, getReviewedOrderTemplate, assertReviewedTemplateNameAvailable } from './reviewedOrderTemplates.js';
 import { claimReviewedTemplateSubmission, recordReviewedTemplateOutcome } from './reviewedOrderTemplateSubmission.js';
@@ -306,7 +308,7 @@ export const manageWhatsAppTemplates = onCall(
           ', type=' + String(metaError.type ?? 'unknown') + ']');
       }
       const url = new URL('https://graph.facebook.com/v27.0/' + WHATSAPP_BUSINESS_ACCOUNT_ID + '/message_templates');
-      url.searchParams.set('fields', 'id,name,status,category,language,components,rejected_reason');
+      url.searchParams.set('fields', 'id,name,status,category,language,components,rejected_reason,parameter_format');
       url.searchParams.set('limit', '100');
       const response = await fetch(url, { headers });
       const result = await response.json().catch(() => ({})) as any;
@@ -326,6 +328,8 @@ export const manageWhatsAppTemplates = onCall(
         headerFormat: mediaHeaderFormat(item.components),
         bodyVariableCount: bodySlots(String(item.components?.find((part: any) => part.type === 'BODY')?.text ?? '')),
         rejectedReason: String(item.rejected_reason ?? ''),
+        crmHandoffEligible: !!crmStaticTemplate(result,String(item.id??'')),
+        crmHandoffDigest: crmStaticTemplate(result,String(item.id??''))?.digest??null,
         ...projectWorkflowTemplateButtons(item.status,item.components)
       })) };
     }
@@ -453,6 +457,7 @@ export const sendApprovedWhatsAppTemplate = onCall(
   { cors: callableCors, region: REGION, serviceAccount: SERVICE_ACCOUNT, secrets: [ACCESS_TOKEN, PHONE_NUMBER_ID], memory: '512MiB', timeoutSeconds: 90 },
   async request => {
     const staff = await requireWhatsAppStaff(request);
+    if(request.data?.action==='crmHandoff')return sendCrmWhatsAppTemplate(getFirestore(),staff.uid,String(request.auth?.token?.role??''),PHONE_NUMBER_ID.value().trim(),ACCESS_TOKEN.value(),request.data);
     const rawTo = clean(request.data?.to, 'a recipient mobile number', 40);
     const to = rawTo.replace(/[^0-9]/g, '');
     const name = clean(request.data?.name, 'an approved template name', 128);
@@ -548,6 +553,7 @@ export const sendWhatsAppMessage = onCall(
     if (!lastInboundAt || Date.now() - lastInboundAt.toMillis() >= 24 * 60 * 60 * 1000) {
       throw new HttpsError('failed-precondition', 'The 24-hour customer-service window has expired. Send an approved WhatsApp template instead.');
     }
+    if(request.data?.crmHandoff!==undefined)await verifyCrmActiveText(db,staff.uid,String(request.auth?.token?.role??''),phoneNumberId,to,request.data.crmHandoff);
     const response = await fetch(`https://graph.facebook.com/v27.0/${encodeURIComponent(phoneNumberId)}/messages`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },

@@ -179,3 +179,5 @@ export { publishBusinessIntelligenceProjection } from './bi/publishBusinessIntel
 export {readStaffFeatureAccess,manageStaffFeaturePolicies} from './administration/featureAccessPolicy.js';
 export {readGeneralSalesRegister} from './sales/readGeneralSalesRegister.js';
 export {readOwnAttendanceHistory} from './hr/readOwnAttendanceHistory.js';
+
+export {resolveCrmWhatsAppHandoff} from "./whatsapp/crmWhatsAppHandoff.js";

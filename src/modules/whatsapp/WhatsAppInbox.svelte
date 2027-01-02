@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { takeChatSearch } from './callingDesk';
+  import { takeChatSearch, takeCrmChatHandoff, type CrmChatHandoff } from './callingDesk';
   import { onMount, tick } from 'svelte';
   import { unavailableMessage, displayReceivedMessage, receivedAttachment, sentTemplateDocument, preferredCustomerName } from './messageDisplay';
   import WhatsAppInboundAttachment from './WhatsAppInboundAttachment.svelte';
@@ -118,7 +118,9 @@
     if (followingLatest) void jumpToLatest();
   }
   function closeConversation() {
+    if(crmHandoffSendBusy)return;
     clearNotice();
+    if(crmHandoffActive)clearCrmHandoff();
     templateManagerOpen=false;resetTemplateDraft();
     conversationGeneration++;
     unsubscribeThread?.(); unsubscribeThread = null;
@@ -153,8 +155,6 @@
   let currentUid = $state('');
   let currentRole = $state('');
   let salesDeskOpen=$state(false), salesDeskDialog:HTMLDialogElement|undefined=$state();
-  const canOpenSalesDesk=$derived(!!currentUid && ['owner','super_admin','manager','telecaller'].includes(currentRole));
-  $effect(()=>{if(selected&&canOpenSalesDesk&&online&&(!contextNarrow||contextOpen)&&contextTab==='lead')profileOpen=true;});
   async function openSalesDesk(){
     if(!canOpenSalesDesk||!selected||!online||profileDirty)return;
     salesDeskOpen=true;await tick();salesDeskDialog?.showModal();
@@ -173,7 +173,7 @@
   function displayStatus(value:string){return value.replaceAll('_',' ')||'Not recorded';}
   const historyRows=$derived(customerContext?.history??(customerContext?.orders??[]).map(o=>({...o,kind:'app_order' as const,channel:'online'})));
   const matchingHistory=$derived(historyRows.filter(o=>!contextHistorySearch.trim()||[o.invoiceNo,o.id,orderChannel(o.channel),o.status,o.paymentStatus].join(' ').toLowerCase().includes(contextHistorySearch.trim().toLowerCase())));
-  type WaTemplate = { id:string; name:string; status:string; category:string; language:string; body:string; rejectedReason:string; headerFormat?:string; bodyVariableCount?:number };
+  type WaTemplate = { id:string; name:string; status:string; category:string; language:string; body:string; rejectedReason:string; headerFormat?:string; bodyVariableCount?:number; crmHandoffEligible?:boolean; crmHandoffDigest?:string|null };
   let templateManagerOpen = $state(false);
   let selectedTemplate = $state<WaTemplate|null>(null);
   let templateFile = $state<File|null>(null);
@@ -309,9 +309,150 @@
   let showArchived = $state(false);
   let conversationFilter = $state('all');
   const VAPID_PUBLIC_KEY = 'BIAfFO_B8vRSqN310rzMW9Kmle5QU_PkiCINY_obfmNrqb0MWQBdKYHOvaqhK7SabpvGf6xVFmHGeXRpSlsswHU';
-  const callbackNumber = takeChatSearch(auth?.currentUser?.uid);
+  // Only the verified CRM Call Now handoff invokes the bounded exact resolver.
+  // The ordinary inbox search remains unchanged for other callers.
+  const crmHandoff:CrmChatHandoff|null = takeCrmChatHandoff(auth?.currentUser?.uid);
+  const callbackNumber = crmHandoff?.number ?? takeChatSearch(auth?.currentUser?.uid);
   let searchTerm = $state(callbackNumber);
-  const filteredConversations = $derived(conversations.filter(item => {
+  type CrmHandoffResolution={state:'existing'|'no_chat'|'identity_review';conversation?:Conversation;templateAllowed:boolean;chatAllowed:boolean;reason?:string};
+  let crmHandoffState=$state<'checking'|'existing'|'no_chat'|'identity_review'|'unavailable'|'closed'>(crmHandoff?'checking':'closed');
+  let crmHandoffConversation=$state<Conversation|null>(null);
+  let crmHandoffAllowed=$state(false),crmHandoffChatAllowed=$state(false),crmHandoffReason=$state(''),crmHandoffReasonCode=$state('');
+  let crmHandoffEpoch=0,crmHandoffResolving=$state(false);
+  let crmHandoffTemplateId=$state(''),crmHandoffRequestId='',crmHandoffRejected=$state(''),crmHandoffUncertain=$state(false),crmHandoffSent=$state(false);
+  let crmHandoffSendBusy=$state(false);
+  const crmHandoffActive=$derived(!!crmHandoff&&crmHandoffState!=='closed');
+  function sameCrmThread(item:Conversation|null,verified:Conversation|null){return !!item&&!!verified&&item.id===verified.id&&item.waId===verified.waId;}
+  const crmHandoffCurrentThread=$derived(crmHandoffActive&&sameCrmThread(selected,crmHandoffConversation));
+  const canOpenSalesDesk=$derived(!!currentUid&&['owner','super_admin','manager','telecaller'].includes(currentRole)&&!crmHandoffActive);
+  $effect(()=>{if(selected&&canOpenSalesDesk&&online&&(!contextNarrow||contextOpen)&&contextTab==='lead')profileOpen=true;});
+  const crmHandoffOptedOut=$derived(crmHandoffCurrentThread&&crmHandoffReasonCode==='opted_out');
+  const crmHandoffOpenComposer=$derived.by(()=>{void now;return crmHandoffCurrentThread&&crmHandoffChatAllowed&&!crmHandoffOptedOut&&windowRemaining(selected)>0;});
+  const crmHandoffNewThread=$derived(crmHandoffActive&&crmHandoffState==='no_chat'&&crmHandoffAllowed&&!selected);
+  const crmHandoffTemplates=$derived(approvedTemplates.filter(item=>item.crmHandoffEligible===true&&item.status==='APPROVED'&&typeof item.crmHandoffDigest==='string'&&/^[a-f0-9]{64}$/.test(item.crmHandoffDigest)));
+  const crmHandoffTemplate=$derived(crmHandoffTemplates.find(item=>item.id===crmHandoffTemplateId)??null);
+  // Older/archived exact matches are included only for this handoff, not added to the recent feed.
+  function visibleCrmConversations(recent:Conversation[],active:boolean,verified:Conversation|null):Conversation[]{return active?(verified?[recent.find(item=>sameCrmThread(item,verified))??verified]:[]):recent;}
+  const displayConversations=$derived(visibleCrmConversations(conversations,crmHandoffActive,crmHandoffConversation));
+  function clearCrmHandoff(){
+    crmHandoffEpoch++;crmHandoffState='closed';crmHandoffConversation=null;crmHandoffAllowed=false;crmHandoffChatAllowed=false;crmHandoffReason='';crmHandoffReasonCode='';crmHandoffResolving=false;crmHandoffTemplateId='';crmHandoffRequestId='';crmHandoffRejected='';crmHandoffUncertain=false;crmHandoffSent=false;
+    searchTerm='';showArchived=false;
+  }
+  function backToCrm(){
+    if(crmHandoffSendBusy)return;
+    clearCrmHandoff();
+    window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'crm'}}));
+  }
+  function clearCrmResolvedThread(){
+    if(!selected)return;
+    conversationGeneration++;unsubscribeThread?.();unsubscribeThread=null;templateManagerOpen=false;resetTemplateDraft();closeSalesDesk();resetContextWorkspace();contextOpen=false;contextRequest++;contextLoading=false;contextError='';noteDraft='';
+    selected=null;messages=[];notes=[];customerContext=null;threadLoading=false;threadLive=false;threadSynced=false;threadFailure='';threadRetryAt=0;followingLatest=true;draft='';
+  }
+  function applyInboxSelection(item:Conversation|undefined){
+    if(!item)return;
+    if(crmHandoffActive&&!sameCrmThread(item,crmHandoffConversation)){clearCrmResolvedThread();crmHandoffConversation=null;crmHandoffAllowed=false;crmHandoffChatAllowed=false;crmHandoffState='identity_review';crmHandoffReason='CRM WhatsApp identity changed. Recheck this contact.';return;}
+    selected=item;
+  }
+  function crmHandoffUnavailable(state:string,reason?:string){
+    if(reason==='opted_out')return 'This customer opted out of WhatsApp. The verified chat is read-only from this handoff.';
+    if(reason==='provider_hold'||/pending|uncertain|submission/i.test(reason??''))return 'An earlier submission may be unconfirmed or delivery is blocked. Check the conversation; do not resend.';
+    if(state==='identity_review')return 'Customer WhatsApp identity needs review. No message can be sent.';
+    if(state==='no_chat')return 'No verified conversation or reusable WhatsApp permission is available. No message can be sent.';
+    return 'Reusable WhatsApp permission or delivery eligibility could not be verified. No template can be sent.';
+  }
+  async function resolveCrmHandoff(){
+    if(!crmHandoff||crmHandoffState==='closed'||crmHandoffResolving||crmHandoffSendBusy)return;
+    const actor=currentUid,epoch=++crmHandoffEpoch;
+    if(!functions||!actor||auth?.currentUser?.uid!==actor||!online){crmHandoffState='unavailable';crmHandoffAllowed=false;crmHandoffChatAllowed=false;crmHandoffReason='Connect to verify this customer’s WhatsApp contact. No message was sent.';return;}
+    const current=()=>mounted&&crmHandoffEpoch===epoch&&currentUid===actor&&auth?.currentUser?.uid===actor;
+    crmHandoffResolving=true;
+    if(!crmHandoffSent){clearCrmResolvedThread();crmHandoffConversation=null;crmHandoffState='checking';crmHandoffAllowed=false;crmHandoffChatAllowed=false;crmHandoffReason='';crmHandoffReasonCode='';}
+    try{
+      const r=await httpsCallable(functions,'resolveCrmWhatsAppHandoff',{timeout:15000})({leadId:crmHandoff.leadId,expectedPrimaryMobile:crmHandoff.expectedPrimaryMobile,expectedAssignedToUid:crmHandoff.expectedAssignedToUid});
+      if(!current())return;
+      const result=r.data as CrmHandoffResolution;
+      if(!result||!['existing','no_chat','identity_review'].includes(result.state)||typeof result.templateAllowed!=='boolean'||typeof result.chatAllowed!=='boolean')throw Error('Unverified handoff response.');
+      crmHandoffReasonCode=typeof result.reason==='string'?result.reason:'';
+      if(result.state==='existing'){
+        const item=result.conversation;
+        if(!item||! /^[a-f0-9]{64}$/.test(item.id)||item.waId!==crmHandoff.number||typeof item.archived!=='boolean')throw Error('Unverified conversation.');
+        crmHandoffConversation=item;crmHandoffState='existing';crmHandoffAllowed=result.templateAllowed;crmHandoffChatAllowed=result.chatAllowed;
+        crmHandoffReason=result.templateAllowed?'':crmHandoffUnavailable(result.state,result.reason);
+        conversationFilter='all';showArchived=item.archived;searchTerm=callbackNumber;
+        await openConversation(item,true);
+      }else{
+        crmHandoffConversation=null;crmHandoffState=result.state;crmHandoffChatAllowed=false;crmHandoffAllowed=result.state==='no_chat'&&result.templateAllowed===true;
+        crmHandoffReason=crmHandoffAllowed?'No existing chat. Choose an approved template to start the conversation.':crmHandoffUnavailable(result.state,result.reason);
+        clearCrmResolvedThread();
+      }
+    }catch{
+      if(current()){
+        clearCrmResolvedThread();crmHandoffConversation=null;crmHandoffState='unavailable';crmHandoffAllowed=false;crmHandoffChatAllowed=false;
+        crmHandoffReason=crmHandoffSent?'WhatsApp accepted the template, but the conversation could not yet be verified. Check the inbox; do not resend.':'Could not verify this CRM WhatsApp contact. No message was sent.';
+      }
+    }finally{if(current())crmHandoffResolving=false;}
+  }
+  // Keep the existing 24-hour sender for verified customer-service chats, but
+  // recheck the exact CRM identity and server chat capability immediately before
+  // a CRM-origin normal send. Never use the ordinary sender on a held handoff.
+  async function verifyCrmOpenComposer(conversation:Conversation,actor:string){
+    if(!crmHandoffActive)return true;
+    if(!crmHandoff||!crmHandoffCurrentThread)return false;
+    const epoch=crmHandoffEpoch,current=()=>mounted&&crmHandoffEpoch===epoch&&auth?.currentUser?.uid===actor&&currentUid===actor&&selected?.id===conversation.id;
+    if(!functions||!online||!crmHandoffOpenComposer||windowRemaining(conversation)<=0)return false;
+    try{
+      const r=await httpsCallable(functions,'resolveCrmWhatsAppHandoff',{timeout:15000})({leadId:crmHandoff.leadId,expectedPrimaryMobile:crmHandoff.expectedPrimaryMobile,expectedAssignedToUid:crmHandoff.expectedAssignedToUid});
+      if(!current())return false;
+      const result=r.data as CrmHandoffResolution;
+      const same=result?.state==='existing'&&result.conversation?.id===conversation.id&&result.conversation?.waId===conversation.waId;
+      crmHandoffAllowed=!!same&&result.templateAllowed===true;
+      crmHandoffChatAllowed=!!same&&result.chatAllowed===true;
+      crmHandoffReasonCode=typeof result?.reason==='string'?result.reason:'';
+      if(!same){clearCrmResolvedThread();crmHandoffConversation=null;crmHandoffState='identity_review';crmHandoffReason='CRM WhatsApp identity changed. No message was sent.';return false;}
+      if(!crmHandoffChatAllowed){crmHandoffReason=crmHandoffAllowed?'The chat window is no longer verified. Choose an approved template.':crmHandoffUnavailable(result?.state??'identity_review',result?.reason);return false;}
+      return windowRemaining(conversation)>0;
+    }catch{
+      if(current()){crmHandoffAllowed=false;crmHandoffChatAllowed=false;crmHandoffReason='Could not recheck the CRM WhatsApp contact. No message was sent.';}
+      return false;
+    }
+  }
+  function chooseCrmHandoffTemplate(event:Event){
+    if(crmHandoffSendBusy||crmHandoffUncertain||crmHandoffSent)return;
+    crmHandoffTemplateId=(event.currentTarget as HTMLSelectElement).value;crmHandoffRequestId='';crmHandoffRejected='';
+  }
+  async function sendCrmHandoffTemplate(){
+    const item=crmHandoffTemplate,actor=currentUid,epoch=crmHandoffEpoch;
+    if(!crmHandoff||!crmHandoffActive||!crmHandoffAllowed||!functions||!item||!templateLoaded||crmHandoffResolving||crmHandoffSendBusy||crmHandoffSent||crmHandoffUncertain||sending||!online||templateError||auth?.currentUser?.uid!==actor)return;
+    if(!crmHandoffCurrentThread&&!crmHandoffNewThread)return;
+    if(crmHandoffOpenComposer)return;
+    if(!crmHandoffRequestId)crmHandoffRequestId=crypto.randomUUID();
+    const current=()=>mounted&&crmHandoffEpoch===epoch&&auth?.currentUser?.uid===actor&&currentUid===actor;
+    crmHandoffSendBusy=true;sending=true;crmHandoffRejected='';clearNotice();
+    let confirmed=false;
+    try{
+      const response=await httpsCallable(functions,'sendApprovedWhatsAppTemplate',{timeout:90000})({
+        action:'crmHandoff',leadId:crmHandoff.leadId,expectedPrimaryMobile:crmHandoff.expectedPrimaryMobile,expectedAssignedToUid:crmHandoff.expectedAssignedToUid,
+        templateId:item.id,name:item.name,language:item.language,expectedTemplateDigest:item.crmHandoffDigest,requestId:crmHandoffRequestId
+      });
+      if(!current())return;
+      const result=response.data as {sent?:boolean;wamid?:string;logged?:boolean;conversationId?:string;warning?:string;replayed?:boolean};
+      if(result.sent!==true||!result.wamid)throw Error('WhatsApp submission was not confirmed.');
+      crmHandoffSent=true;confirmed=true;
+      crmHandoffRejected=result.logged===false?'WhatsApp accepted the template but the inbox record is unconfirmed. Do not resend.':'';
+      if(result.logged!==false)showNotice(result.replayed?'Template submission already confirmed. No duplicate was sent.':'Template submitted to WhatsApp.');
+      if(crmHandoffCurrentThread)await refreshSelectedMessages();
+      void loadInbox();
+    }catch(e){
+      if(current()){
+        const code=String((e as {code?:string})?.code??'');
+        crmHandoffUncertain=!/invalid-argument|permission-denied|unauthenticated|failed-precondition|not-found/.test(code);
+        crmHandoffRejected=crmHandoffUncertain?'Sending outcome not confirmed. Do not resend until the conversation is checked.':readableError(e,'This template could not be sent. Recheck customer permission and the approved template.');
+        if(!crmHandoffUncertain)crmHandoffAllowed=false;
+      }
+    }finally{if(current()){crmHandoffSendBusy=false;sending=false;}}
+    if(confirmed&&current()&&!selected)void resolveCrmHandoff();
+  }
+  const filteredConversations = $derived(displayConversations.filter(item => {
     const q = searchTerm.trim().toLowerCase();
     const matches = callbackNumber && q === callbackNumber ? item.waId === callbackNumber : !q || [conversationName(item),item.customerName, item.waId, item.lastMessagePreview].some(value => String(value ?? '').toLowerCase().includes(q));
     const mine = item.assignedToUid === currentUid;
@@ -433,7 +574,7 @@
       });
       if (selected) {
         const latest = conversations.find(item => item.id === selected?.id);
-        if (latest) selected = latest;
+        applyInboxSelection(latest);
       }
       loading = false; void resolveNumericNames();
     }, e => {
@@ -492,7 +633,7 @@
       inboxSynced = true; inboxFailure = ''; void resolveNumericNames();
       if (selected) {
         const latest = conversations.find(item => item.id === selected?.id);
-        if (latest) selected = latest;
+        applyInboxSelection(latest);
       }
     } catch (e) {
       if (mounted && request === inboxRequest && revision === inboxRevision && !inboxLive) {
@@ -572,6 +713,7 @@
   }
   function sendTemplate() {
     if (!selected) return;
+    if(crmHandoffActive){showNotice(crmHandoffOpenComposer?'Send a customer-service text in this verified chat.':'Check the verified CRM template panel below.');return;}
     resetTemplateDraft();templateManagerOpen = true;
     templateSendError = ''; templateSendUncertain = false;
     // Warmed on inbox entry. A fresh cached list is immediately usable; stale
@@ -590,11 +732,13 @@
     finally { templateSaving = false; }
   }
   async function useWhatsAppTemplate(item: WaTemplate, prepared=false) {
+    if(crmHandoffActive){closeTemplatePicker();showNotice(crmHandoffOpenComposer?'Send a customer-service text in this verified chat.':'Check the verified CRM template panel below.');return;}
     if (!functions || !selected || sending || templateSendUncertain || !online || templateError || item.status !== 'APPROVED' || !approvedTemplates.some(current => current.id === item.id && current.name === item.name && current.language === item.language)) return;
     const conversation = selected,uid=currentUid,revision=templateDraftRevision;
     if(prepared&&(!templateReady||selectedTemplate?.id!==item.id))return;
     sending = true; error = ''; clearNotice(); templateSendError = '';
     try {
+      if(!await verifyCrmOpenComposer(conversation,uid)){templateManagerOpen=false;resetTemplateDraft();return;}
       const payload:Record<string,unknown>={to:conversation.waId,name:item.name,language:item.language};
       if(prepared&&item.name===invoiceTemplate){
         Object.assign(payload,{action:'queueInvoiceAttachment',conversationId:conversation.id,templateId:item.id,saleId:attachmentInvoiceId,reviewVersion:invoiceReview?.reviewVersion});
@@ -715,8 +859,9 @@
     if (minutes < 2880) return 'Yesterday';
     return new Date(stamp).toLocaleDateString(undefined, { day: '2-digit', month: 'short' });
   }
-  async function openConversation(item: Conversation) {
-    if (!functions) return;
+  async function openConversation(item: Conversation, fromCrmHandoff=false) {
+    if (!functions || crmHandoffSendBusy) return;
+    if(!fromCrmHandoff&&crmHandoffActive&&item.id!==crmHandoffConversation?.id){clearCrmHandoff();}
     const changed = selected?.id !== item.id;
     const generation = ++conversationGeneration;
     selected = item; clearNotice(); error = ''; notes = []; selectedTags = item.tags ?? [];
@@ -759,12 +904,13 @@
     }
   }
   async function sendMessage() {
-    if (!selected || !draft.trim() || !functions) return;
-    const conversation = selected;
+    if (!selected || !draft.trim() || !functions || crmHandoffActive&&(!crmHandoffCurrentThread||!crmHandoffOpenComposer||windowRemaining(selected)<=0)) return;
+    const conversation = selected,actor=currentUid;
     const outgoing = draft.trim();
     sending = true; error = ''; clearNotice();
     try {
-      await httpsCallable(functions, 'sendWhatsAppMessage')({ to: conversation.waId, text: outgoing });
+      if(!await verifyCrmOpenComposer(conversation,actor)||selected?.id!==conversation.id||auth?.currentUser?.uid!==actor)return;
+      await httpsCallable(functions, 'sendWhatsAppMessage')({ to: conversation.waId, text: outgoing,...(crmHandoffCurrentThread&&crmHandoff?{crmHandoff:{leadId:crmHandoff.leadId,expectedPrimaryMobile:crmHandoff.expectedPrimaryMobile,expectedAssignedToUid:crmHandoff.expectedAssignedToUid}}:{}) });
       if (selected?.id === conversation.id) {
         if (draft.trim() === outgoing) draft = '';
         await openConversation(conversation);
@@ -838,9 +984,10 @@
     startRealtimeInbox();
     void loadPushStatus();
     const targetConversation = new URL(window.location.href).searchParams.get('whatsappConversation');
+    if(crmHandoff)void resolveCrmHandoff();
     void loadInbox().then(() => {
       if (targetConversation) {
-        const target = conversations.find(item => item.id === targetConversation);
+        const target = !crmHandoff?conversations.find(item => item.id === targetConversation):undefined;
         if (target) void openConversation(target);
         const url = new URL(window.location.href);
         url.searchParams.delete('whatsappConversation');
@@ -849,7 +996,7 @@
     });
     return () => {
       contextViewport.removeEventListener('change',contextResize);
-      mounted = false; clearNotice(); stopTemplateSignal?.(); stopTemplateSignal = null; conversationGeneration++; inboxRequest++;
+      mounted = false; crmHandoffEpoch++; clearNotice(); stopTemplateSignal?.(); stopTemplateSignal = null; conversationGeneration++; inboxRequest++;
       unsubscribeInbox?.(); unsubscribeThread?.(); unsubscribeInbox = null; unsubscribeThread = null;
       window.clearInterval(clock); window.clearInterval(syncTimer); window.clearInterval(templateTimer);
       window.removeEventListener('online', reconnect); window.removeEventListener('offline', reconnect);
@@ -866,7 +1013,35 @@
     <span class="sync-short" aria-hidden="true">{syncLabel === 'Live · instant' ? 'Live' : syncLabel === 'Auto-sync · 10s' ? '10s' : syncLabel === 'Sync retrying' ? 'Retry' : syncLabel === 'Offline' ? 'Offline' : '…'}</span>
   </span>
 {/snippet}
-<section class="wa-page" bind:this={page} class:reading={!!selected}>
+{#snippet crmHandoffPicker()}
+  <section class="crm-wa-picker" aria-label="CRM approved template">
+    <div class="crm-wa-picker-head"><div><strong>{crmHandoffOptedOut?'Customer opted out':crmHandoffCurrentThread?(windowRemaining(selected)>0?'WhatsApp chat needs verification':'24h window closed'):'Start WhatsApp conversation'}</strong><small>+{crmHandoff?.number} · choose and review before sending</small></div><button type="button" class="crm-wa-secondary" onclick={backToCrm} disabled={crmHandoffSendBusy}>← CRM</button></div>
+    {#if crmHandoffSent}
+      <p role="status" class="crm-wa-confirmed">Template submitted to WhatsApp. No automatic resend.</p>
+      {#if crmHandoffRejected}<small role="alert">{crmHandoffRejected}</small>{/if}
+    {:else if crmHandoffUncertain}
+      <p role="alert" class="crm-wa-error">{crmHandoffRejected}</p>
+    {:else if !crmHandoffAllowed}
+      <p role="status" class="crm-wa-error">{crmHandoffRejected||crmHandoffReason||'Template sending is not available for this contact.'}</p>
+      <button type="button" class="crm-wa-secondary" onclick={()=>void resolveCrmHandoff()} disabled={crmHandoffResolving||!online}>Recheck contact</button>
+    {:else}
+      {#if crmHandoffReason}<small>{crmHandoffReason}</small>{/if}
+      {#if templateError}<p role="alert" class="crm-wa-error">Approved templates could not be verified.</p>{/if}
+      {#if templateLoading&&!templateLoaded}<p role="status">Loading approved templates…</p>
+      {:else if !crmHandoffTemplates.length}<p role="status">No eligible approved templates are available for this follow-up.</p>
+      {:else}
+        <label>Approved template<select aria-label="Approved CRM template" value={crmHandoffTemplateId} onchange={chooseCrmHandoffTemplate} disabled={crmHandoffSendBusy||!online||!!templateError}><option value="">Choose template</option>{#each crmHandoffTemplates as item (item.id)}<option value={item.id}>{item.name} · {item.language}</option>{/each}</select></label>
+        {#if crmHandoffTemplate}
+          <article class="crm-wa-preview" aria-label="Selected template preview"><small>{crmHandoffTemplate.name} · {crmHandoffTemplate.language}</small><p>{crmHandoffTemplate.body}</p></article>
+          <button type="button" class="crm-wa-send" onclick={()=>void sendCrmHandoffTemplate()} disabled={crmHandoffSendBusy||crmHandoffResolving||!online||!!templateError||sending}>{crmHandoffSendBusy?'Sending…':'Send template'}</button>
+        {/if}
+      {/if}
+      <button type="button" class="crm-wa-secondary" onclick={()=>void loadWhatsAppTemplates()} disabled={templateLoading||crmHandoffSendBusy||!online}>Refresh approved templates</button>
+      {#if crmHandoffCurrentThread&&!crmHandoffChatAllowed&&windowRemaining(selected)>0}<button type="button" class="crm-wa-secondary" onclick={()=>void resolveCrmHandoff()} disabled={crmHandoffResolving||crmHandoffSendBusy||!online}>Recheck chat window</button>{/if}
+    {/if}
+  </section>
+{/snippet}
+<section class="wa-page"  bind:this={page} class:reading={!!selected||crmHandoffNewThread}>
   <header class="wa-header">
     <div class="wa-title-row">
       <button type="button" class="wa-back" onclick={() => window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'whatsapp'}}))} aria-label="Back to WhatsApp" title="Back to WhatsApp">←</button>
@@ -874,20 +1049,26 @@
     </div>
     <div class="header-meta">
       {#if !selected}{@render syncBadge()}{/if}
-      <span class="mobile-count" aria-label="Matching and total conversations">{filteredConversations.length} / {conversations.length}</span>
+      <span class="mobile-count" aria-label="Matching and total conversations">{filteredConversations.length} / {displayConversations.length}</span>
     </div>
   </header>
   {#if error}<div class="alert error" role="alert">{error}</div>{/if}
   {#if notice}<div class="wa-send-toast" role="status"><span aria-hidden="true">✓</span>{notice}<button type="button" aria-label="Dismiss confirmation" onclick={clearNotice}>×</button></div>{/if}
-  <div class="workspace" class:mobile-thread-open={!!selected} class:context-open={contextOpen}>
+    {#if crmHandoffActive&&!crmHandoffCurrentThread&&!crmHandoffNewThread}
+    <section class="crm-wa-handoff-notice" aria-label="CRM WhatsApp lookup">
+      <p role="status">{crmHandoffResolving?'Verifying the exact CRM WhatsApp contact…':crmHandoffSent?'Template submitted to WhatsApp. Check the inbox; do not resend.':crmHandoffRejected||crmHandoffReason||'WhatsApp contact could not be verified.'}</p>
+      <div><button type="button" class="crm-wa-secondary" onclick={backToCrm} disabled={crmHandoffSendBusy}>← Back to CRM</button>{#if !crmHandoffResolving&&!crmHandoffSent}<button type="button" class="crm-wa-secondary" disabled={!online} onclick={()=>void resolveCrmHandoff()}>Retry</button>{/if}</div>
+    </section>
+  {/if}
+  <div class="workspace" class:mobile-thread-open={!!selected||crmHandoffNewThread} class:context-open={contextOpen}>
     <aside class="conversation-list">
-      <div class="list-title"><strong>Conversations</strong><span>{filteredConversations.length} / {conversations.length}</span></div>
+      <div class="list-title"><strong>Conversations</strong><span>{filteredConversations.length} / {displayConversations.length}</span></div>
       <div class="list-tools">
         <input class="conversation-search" type="search" bind:value={searchTerm} placeholder="Search name or number…" aria-label="Search conversations" />
         <div class="filter-tabs">{#each [{id:'all',label:'All'},{id:'unread',label:'Unread'},{id:'mine',label:'Mine'},{id:'unassigned',label:'Unassigned'},{id:'expiring',label:'Expiring Soon'}] as filter}<button aria-pressed={conversationFilter === filter.id} class:active={conversationFilter === filter.id} onclick={() => conversationFilter = filter.id}>{filter.label}</button>{/each}<button aria-pressed={showArchived} class:active={showArchived} onclick={() => showArchived = !showArchived}>Archived</button></div>
       </div>
-      {#if loading && !conversations.length}<p class="empty">Loading conversations…</p>
-      {:else if !conversations.length}<p class="empty">No WhatsApp conversations yet. Incoming messages will appear here.</p>
+      {#if loading && !displayConversations.length}<p class="empty">Loading conversations…</p>
+      {:else if !displayConversations.length}<p class="empty">{crmHandoffActive?'No verified conversation for this CRM handoff. Go back to CRM to select another lead.':'No WhatsApp conversations yet. Incoming messages will appear here.'}</p>
       {:else}
         {#if !filteredConversations.length}<p class="empty">{callbackNumber && searchTerm.trim() === callbackNumber ? 'No exact match in recent chats with these filters. Check Archived or clear search.' : 'No conversations match this search or filter.'}</p>{:else}
         {#each filteredConversations as item (item.id)}
@@ -914,10 +1095,12 @@
       {/if}
     </aside>
     <main class="thread">
-      {#if !selected}
+      {#if crmHandoffNewThread}
+        <div class="crm-wa-new-thread">{@render crmHandoffPicker()}</div>
+      {:else if !selected}
         <div class="empty-thread"><span>✉</span><strong>Select a conversation</strong><p>Choose a customer on the left to view the message history.</p></div>
       {:else}
-        <div class="thread-head" class:has-sales-desk={canOpenSalesDesk}><button class="mobile-back" type="button" onclick={closeConversation} aria-label="Back to conversations" title="Back to conversations">←</button><div class="thread-identity"><div class="thread-contact"><strong>{conversationName(selected)}</strong>{#if conversationName(selected)!==selected.waId}<small>+{selected.waId}</small>{/if}</div>{@render syncBadge()}</div>{#if canOpenSalesDesk}<button type="button" class="context-trigger sales-desk-trigger" disabled={!online||profileDirty} onclick={()=>void openSalesDesk()} aria-label="Open Sales Desk" title="Open Sales Desk">＋</button>{/if}<button type="button" class="context-trigger" bind:this={contextTrigger} onclick={()=>void openContext()} aria-label="Customer details" title="Customer details" aria-expanded={contextOpen} aria-controls="wa-customer-context"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 20v-2a7 7 0 0 1 14 0v2"/></svg></button><div class="thread-controls"><select class="assignment-select" disabled={currentRole==='cashier'} aria-label="Assign conversation" title={selected.assignedToName||'Unassigned'} value={selected.assignedToUid ?? ''} onchange={(event) => void assignConversation(event.currentTarget.value)}><option value="">Unassigned</option>{#each staffMembers as member}<option value={member.uid}>{member.name}</option>{/each}</select><select class="conversation-status-select" aria-label="Conversation status" value={selected.status??'open'} onchange={(event)=>void setConversationStatus(event.currentTarget.value)}><option value="open">Open</option><option value="pending">Pending</option><option value="resolved">Closed</option></select><span class="window-pill" class:window-expired={windowRemaining(selected) === 0} title="24-hour customer service window">{windowRemaining(selected) ? Math.floor(windowRemaining(selected)/3600000)+'h '+Math.floor(windowRemaining(selected)%3600000/60000)+'m left' : 'Window closed'}</span></div></div>
+        <div class="thread-head" class:has-sales-desk={canOpenSalesDesk}><button class="mobile-back" type="button" onclick={closeConversation} disabled={crmHandoffSendBusy} aria-label="Back to conversations" title="Back to conversations">←</button><div class="thread-identity"><div class="thread-contact"><strong>{conversationName(selected)}</strong>{#if conversationName(selected)!==selected.waId}<small>+{selected.waId}</small>{/if}</div>{@render syncBadge()}</div>{#if canOpenSalesDesk}<button type="button" class="context-trigger sales-desk-trigger" disabled={!online||profileDirty} onclick={()=>void openSalesDesk()} aria-label="Open Sales Desk" title="Open Sales Desk">＋</button>{/if}<button type="button" class="context-trigger" bind:this={contextTrigger} onclick={()=>void openContext()} aria-label="Customer details" title="Customer details" aria-expanded={contextOpen} aria-controls="wa-customer-context"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 20v-2a7 7 0 0 1 14 0v2"/></svg></button><div class="thread-controls"><select class="assignment-select" disabled={currentRole==='cashier'} aria-label="Assign conversation" title={selected.assignedToName||'Unassigned'} value={selected.assignedToUid ?? ''} onchange={(event) => void assignConversation(event.currentTarget.value)}><option value="">Unassigned</option>{#each staffMembers as member}<option value={member.uid}>{member.name}</option>{/each}</select><select class="conversation-status-select" aria-label="Conversation status" value={selected.status??'open'} onchange={(event)=>void setConversationStatus(event.currentTarget.value)}><option value="open">Open</option><option value="pending">Pending</option><option value="resolved">Closed</option></select><span class="window-pill" class:window-expired={windowRemaining(selected) === 0} title="24-hour customer service window">{windowRemaining(selected) ? Math.floor(windowRemaining(selected)/3600000)+'h '+Math.floor(windowRemaining(selected)%3600000/60000)+'m left' : 'Window closed'}</span></div></div>
         <div class="message-viewport">
         <div class="messages" bind:this={messageList} onscroll={trackMessageScroll}>
           {#each messages as message, index (message.id)}
@@ -931,11 +1114,15 @@
         {#if !followingLatest}<button type="button" class="latest-message" onclick={jumpToLatest} aria-label="Jump to latest message">↓ Latest</button>{/if}
         </div>
         
+        {#if crmHandoffCurrentThread&&!crmHandoffOpenComposer}
+          {@render crmHandoffPicker()}
+        {:else}
         <form class="composer" onsubmit={(event) => { event.preventDefault(); void sendMessage(); }}>
-          {#if windowRemaining(selected)>0}<WhatsAppMediaLibrary recipient={selected.waId} disabled={false} onSent={() => { void refreshSelectedMessages(); void loadInbox(); }} />{/if}
-          {#if windowRemaining(selected) > 0}<button type="button" class="icon-action template-secondary" onclick={sendTemplate} disabled={sending} title="Send approved template" aria-label="Send approved template">▤</button>{/if}
+          {#if windowRemaining(selected)>0&&!crmHandoffActive}<WhatsAppMediaLibrary recipient={selected.waId} disabled={false} onSent={() => { void refreshSelectedMessages(); void loadInbox(); }} />{/if}
+          {#if windowRemaining(selected) > 0&&!crmHandoffActive}<button type="button" class="icon-action template-secondary" onclick={sendTemplate} disabled={sending} title="Send approved template" aria-label="Send approved template">▤</button>{/if}
           {#if windowRemaining(selected) > 0}<div class="draft-wrap"><input aria-label="Message; type slash for quick replies" bind:value={draft} maxlength="4096" placeholder="Message…" />{#if matchingReplies.length}<div class="quick-replies">{#each matchingReplies as reply}<button type="button" onclick={() => insertQuickReply(reply.text)}><strong>{reply.trigger}</strong><small>{reply.text}</small></button>{/each}</div>{/if}</div><button class="icon-action send-action" type="submit" disabled={sending || !draft.trim()} title="Send message" aria-label="Send message">➤</button>{:else}<div class="closed-window-info"><strong>24h window closed</strong><small>Use an approved template</small></div><button type="button" class="icon-action template-action closed-template" onclick={sendTemplate} disabled={sending} title="Send approved template" aria-label="Send approved template">▤ <span>Send template</span></button>{/if}
         </form>
+        {/if}
       {/if}
     </main>
     {#if salesDeskOpen&&selected&&canOpenSalesDesk}<dialog class="wa-sales-desk-dialog" bind:this={salesDeskDialog} aria-label="WhatsApp Sales Desk" oncancel={event=>event.preventDefault()}>{#key selected.id}<WhatsAppSalesDesk conversationId={selected.id} actorUid={currentUid} call={salesDeskCall} back={closeSalesDesk}/>{/key}</dialog>{/if}
@@ -1020,6 +1207,25 @@
 </section>
 
 <style>
+  /* Compact, explicit CRM handoff. No synthetic chat is opened before verification. */
+  .crm-wa-handoff-notice,.crm-wa-picker{display:grid;gap:7px;min-width:0;background:#f5f9f5;border:1px solid #d7e4da;color:#294a36;border-radius:10px;padding:9px;font-size:12px}
+  .crm-wa-handoff-notice{margin:0 0 7px;flex:0 0 auto}
+  .crm-wa-handoff-notice p,.crm-wa-picker p{margin:0;line-height:1.4;overflow-wrap:anywhere}
+  .crm-wa-handoff-notice>div,.crm-wa-picker-head{display:flex;gap:5px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+  .crm-wa-picker{flex:0 0 auto;max-height:min(46dvh,400px);overflow:auto;margin:5px 6px 7px}
+  .crm-wa-new-thread{display:grid;align-content:start;overflow:auto;min-height:0;flex:1 1 auto;padding:8px}
+  .crm-wa-new-thread .crm-wa-picker{max-height:none}
+  .crm-wa-picker-head>div{display:grid;gap:2px;min-width:0}
+  .crm-wa-picker small{font-size:11px;color:#607468;line-height:1.3;overflow-wrap:anywhere}
+  .crm-wa-picker label{display:grid;gap:4px;font-weight:750;font-size:12px}
+  .crm-wa-picker select{width:100%;min-width:0;min-height:44px;border:1px solid #d7e4da;border-radius:8px;background:#fff;color:#294a36;padding:7px 8px;font:inherit;font-size:14px}
+  .crm-wa-preview{background:#fff;border:1px solid #dce7de;padding:8px;border-radius:8px;display:grid;gap:4px;min-width:0}
+  .crm-wa-preview p{white-space:pre-wrap;overflow-wrap:anywhere}
+  .crm-wa-secondary,.crm-wa-send{min-height:44px;min-width:44px;padding:6px 10px;border:1px solid #d7e4da;border-radius:8px;background:#fff;color:#315d45;font:inherit;font-weight:750;cursor:pointer}
+  .crm-wa-send{background:#315d45;color:white;border-color:#315d45}
+  .crm-wa-secondary:disabled,.crm-wa-send:disabled{opacity:.55;cursor:default}
+  .crm-wa-error{color:#9b3024}.crm-wa-confirmed{color:#315d45;font-weight:750}
+  @media(max-width:760px){.crm-wa-picker{padding:6px;margin:4px;max-height:46dvh}.crm-wa-picker select{font-size:16px}.crm-wa-new-thread{padding:3px}.crm-wa-handoff-notice{padding:6px}.crm-wa-handoff-notice>div{justify-content:flex-start}}
   .sales-desk-trigger{font-size:20px;font-weight:650}.context-pane .sales-desk-context{min-height:38px;background:#315c3b;color:white;font-weight:700;text-align:center}.wa-sales-desk-dialog{border:0;border-radius:16px;padding:0;background:#f3f6f1;width:min(100%,500px);max-width:100%;max-height:90dvh;overflow:auto;overscroll-behavior:contain}.wa-sales-desk-dialog::backdrop{background:rgba(22,39,28,.48)}@media(max-width:600px){.wa-sales-desk-dialog{width:100%;height:100dvh;max-height:100dvh;max-width:100%;margin:0;border-radius:0}}
   .icon-action{width:38px;height:38px;min-width:38px;display:inline-grid;place-items:center;border:1px solid #d9e5d8;border-radius:9px;background:#f7faf5;color:#315238;padding:0;font-size:17px;font-weight:700;cursor:pointer}.icon-action:hover{background:#eaf2e7;border-color:#b9cdb3}.icon-action:disabled{opacity:.5;cursor:default}.send-action{background:#344b35;color:#fff;border-color:#344b35}.send-action:hover{background:#263b28}.wa-page{padding:clamp(16px,3vw,30px);color:var(--text,#17211b);min-height:100%;box-sizing:border-box;}.wa-header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:20px}.wa-title-row{display:flex;align-items:center;gap:10px;min-width:0}.wa-back{width:30px;height:30px;flex:0 0 30px;display:grid;place-items:center;border:1px solid #d9e5d8;border-radius:8px;background:#f7faf5;color:#315238;font-size:17px;line-height:1;padding:0;cursor:pointer}.wa-back:hover{background:#eaf2e7;border-color:#b9cdb3}.header-actions{display:flex;align-items:center;gap:8px;flex:0 0 auto}.notification-toggle{border:1px solid #d9e5d8;border-radius:9px;background:#f4f8f2;color:#315238;padding:10px 12px;font-weight:650;font-size:12px;cursor:pointer}.notification-toggle:disabled{opacity:.6;cursor:wait}.dev-menu{position:relative;font-size:12px}.dev-menu summary{cursor:pointer;border:1px solid #d9e5d8;border-radius:9px;padding:10px 12px}.dev-menu .refresh{position:absolute;right:0;top:100%;z-index:20;white-space:nowrap}.row-archive{font-size:14px;color:#7b8678;padding:4px}.window-expired{color:#b42318!important;font-weight:700}.team-notes{flex:0 0 auto;max-height:180px;overflow:auto;border-top:1px solid #e7e4d6;background:#fff9df;padding:9px 13px}.team-notes header{display:flex;justify-content:space-between;gap:8px;font-size:12px}.team-notes header small,.internal-note small{font-size:10px;color:#80744f}.note-list{display:grid;gap:5px;margin:7px 0}.internal-note{background:#fffdf2;border:1px solid #eee4b8;border-radius:7px;padding:6px 8px}.internal-note p{margin:0 0 3px;font-size:12px;white-space:pre-wrap}.note-composer{display:flex;gap:6px}.note-composer input{min-width:0;flex:1;border:1px solid #e7dfbd;border-radius:7px;padding:7px;font:inherit;font-size:12px}.note-composer button{border:0;border-radius:7px;background:#6c633d;color:white;padding:7px 10px;font-size:11px}.template-action{background:#315d38!important}.eyebrow{font-size:11px;letter-spacing:.12em;color:#687b65;font-weight:700;margin:0 0 6px}.wa-header h1{font-size:26px;margin:0}.sub{color:#718071;margin:6px 0 0;font-size:13px}.refresh,.composer button{border:0;border-radius:9px;background:#344b35;color:white;padding:10px 16px;font-weight:650;cursor:pointer}.workspace{display:grid;grid-template-columns:minmax(240px,300px) minmax(0,1fr) 260px;height:calc(100dvh - 220px);min-height:500px;max-height:900px;border:1px solid #dfe6dd;border-radius:14px;overflow:hidden;background:#fff}.conversation-list{border-right:1px solid #e3e9e1;overflow:auto}.context-pane{border-left:1px solid #e3e9e1;background:#fbfcfa;padding:13px;overflow:auto;display:grid;align-content:start;gap:14px}.context-pane header{font-size:13px}.context-pane section{display:grid;gap:7px;font-size:12px}.context-pane select{border:1px solid #dfe6dd;border-radius:7px;padding:8px;background:white}.context-pane button{border:1px solid #dfe6dd;border-radius:7px;padding:7px;background:white;text-align:left;font-size:11px;color:#344b35}.context-pane small{font-size:10px;color:#748071}.tag-option{display:flex;gap:7px;align-items:center;font-size:11px}.list-title,.thread-head{padding:15px 17px;border-bottom:1px solid #e8ede7;display:flex;justify-content:space-between;align-items:center}.list-title span{color:#728071;font-size:12px}.list-tools{padding:11px 12px;border-bottom:1px solid #edf0eb;display:grid;gap:9px}.conversation-search{width:100%;box-sizing:border-box;border:1px solid #dfe6dd;border-radius:9px;padding:10px 11px;font:inherit;font-size:12px}.filter-tabs{display:flex;gap:6px}.filter-tabs button{border:1px solid #e2e8df;background:#fff;color:#687667;border-radius:20px;padding:5px 11px;font-size:11px;cursor:pointer}.filter-tabs button.active{background:#eaf2e7;border-color:#d3e2cf;color:#315238;font-weight:700}.conversation{width:100%;display:flex;align-items:center;gap:11px;text-align:left;padding:13px;border:0;border-bottom:1px solid #f0f2ef;background:white;cursor:pointer;color:inherit}.conversation.chosen{background:#f0f5ed}.avatar{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:#e6eddf;color:#344b35;font-weight:700;flex:none}.conversation-copy{display:grid;gap:4px;min-width:0;flex:1}.conversation-copy strong,.thread-head strong{font-size:13px}.conversation-copy small,.thread-head small{font-size:11px;color:#778276;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.unread{background:#3e6844;color:white;border-radius:20px;padding:2px 7px;font-size:11px}.thread{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}.thread-head{align-items:center}.thread-head div{display:grid;gap:4px}.thread-head>span{font-size:11px;color:#758171}.messages{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:22px;background:#f6f8f4}.date-divider{display:flex;align-items:center;justify-content:center;margin:14px 0;color:#788477;font-size:10px}.date-divider span{background:#e9eee6;border-radius:12px;padding:4px 10px}.bubble-row{display:flex;margin:4px 0}.bubble-row.grouped{margin-top:1px}.bubble{padding:7px 10px}.bubble p{margin-bottom:4px}.draft-wrap{position:relative;display:flex;flex:1;min-width:0}.draft-wrap input{width:100%}.quick-replies{position:absolute;bottom:calc(100% + 8px);left:0;right:0;background:white;border:1px solid #dfe6dd;border-radius:9px;box-shadow:0 8px 22px #17211b20;padding:5px;z-index:30;display:grid}.quick-replies button{background:white;color:#26382a;border:0;text-align:left;padding:7px;display:grid;gap:3px}.quick-replies small{font-size:10px;color:#748071}.template-secondary{white-space:nowrap;border:1px solid #d9e1d6;background:#f7faf5;color:#344b35;border-radius:9px;padding:9px 10px;font-size:11px}.context-order{display:grid;gap:2px;border-bottom:1px solid #e8ede7;padding:4px 0}.context-order b{font-size:11px}.bubble-row.outbound{justify-content:flex-end}.bubble{max-width:min(78%,520px);background:white;border:1px solid #e3e9e1;border-radius:12px 12px 12px 3px;padding:10px 12px;box-shadow:0 1px 2px #1a2a1a0a}.outbound .bubble{background:#e8f3e5;border-color:#d9e9d5;border-radius:12px 12px 3px 12px}.bubble p{margin:0 0 7px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.bubble small{font-size:10px;color:#758171}.composer{display:flex;flex:0 0 auto;gap:9px;padding:14px;border-top:1px solid #e5eae3;background:#fff;position:sticky;bottom:0;z-index:2}.composer input{min-width:0;flex:1;border:1px solid #d9e1d6;border-radius:9px;padding:11px 12px;font:inherit}.composer button:disabled,.refresh:disabled{opacity:.55;cursor:default}.empty{padding:18px;color:#788477;font-size:13px}.empty-thread{margin:auto;text-align:center;color:#718071}.empty-thread span{font-size:30px}.empty-thread strong{display:block;color:#26382a;margin-top:10px}.empty-thread p{font-size:13px}.alert{padding:10px 13px;border-radius:9px;margin:10px 0;font-size:13px}.error{background:#fff0ed;color:#9b3024}.footnote{font-size:11px;color:#7b8678;margin-top:12px}@media(max-width:760px){:global(.page-content:has(.wa-page)){min-height:0!important;height:auto!important;flex:1 1 0!important;display:flex!important;flex-direction:column!important;overflow:hidden!important;overscroll-behavior:none!important;padding:6px 10px 0!important}.wa-page{height:100%;min-height:0;max-height:100%;box-sizing:border-box;display:flex;flex-direction:column;overflow:hidden;overscroll-behavior:none;padding:0}.wa-header{flex:0 0 auto;display:flex;flex-direction:column;align-items:stretch;gap:5px;margin:0 0 6px}.wa-header>div:first-child{min-width:0}.eyebrow{display:none}.wa-header h1{font-size:16px;line-height:1.15;white-space:nowrap}.sub{display:none}.header-actions{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:4px}.header-actions button{font-size:9px;padding:5px 7px;border-radius:7px;white-space:nowrap}.alert{flex:0 0 auto;max-height:34px;overflow:auto;padding:5px 8px;margin:3px 0;font-size:10px;line-height:1.2}.workspace{display:flex;flex:1 1 0;flex-direction:column;width:100%;min-height:0;height:auto;max-height:none;box-sizing:border-box;overflow:hidden}.conversation-list{height:100%;max-height:none;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;border:0}.workspace.mobile-thread-open .conversation-list{display:none}.thread{display:none;flex:1 1 0;min-height:0;height:auto;overflow:hidden}.context-pane{display:none}.workspace.mobile-thread-open .thread{display:flex}.workspace.mobile-thread-open .context-pane{display:none}.thread-head{flex:0 0 auto;display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto auto;align-items:center;column-gap:8px;row-gap:7px;padding:9px 12px}.thread-head>.mobile-back{grid-column:1;grid-row:1;white-space:nowrap}.thread-head>div{grid-column:2;grid-row:1;min-width:0}.thread-head>div strong,.thread-head>div small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.thread-head>select{grid-column:1;grid-row:2;width:100%;min-width:0}.thread-head>span{grid-column:2;grid-row:2;justify-self:start;white-space:nowrap}.mobile-back{display:inline-flex;align-items:center;gap:4px;flex:none;border:0;background:#edf3e9;color:#344b35;border-radius:8px;padding:8px 10px;font:inherit;font-size:12px;font-weight:700}.thread-head>span{font-size:10px}.messages{flex:1 1 0;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:12px}.composer{display:flex!important;position:relative;box-sizing:border-box;width:auto;min-height:58px;gap:7px;padding:8px 9px;border:1px solid #dfe6dd;border-radius:12px;background:#fff;z-index:1000;box-shadow:0 3px 18px #1a2a1a24}.composer input{display:block;min-width:0;flex:1 1 auto;font-size:16px;padding:10px 11px}.composer button{display:block;flex:0 0 auto;padding:10px 14px}.footnote{display:none}}@media(min-width:761px){.mobile-back{display:none}}@media(max-width:1050px){.workspace{grid-template-columns:minmax(230px,280px) minmax(0,1fr)}.context-pane{display:none}}
 
