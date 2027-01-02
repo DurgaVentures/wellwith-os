@@ -95,23 +95,23 @@
   <header class="heading" class:embedded>
     <div>
       {#if !embedded}<p class="eyebrow">INTERNAL · EXHIBITION SALES</p>{/if}
-      <h1>{embedded?'Price guide':'Exhibition Price Guide'}</h1>
+      {#if embedded}<h2>Price guide</h2>{:else}<h1>Exhibition Price Guide</h1>{/if}
       {#if !embedded}<p class="subheading">Quickly check product MRP and purchase cost before discussing a discount.</p>{/if}
     </div>
     <button class="refresh" onclick={load} disabled={loading}>↻ Refresh</button>
   </header>
 
-  <div class="notice"><strong>Internal use only.</strong> Do not show or share purchase costs with customers.</div>
+  <div class="notice"><strong>Internal only:</strong> do not share purchase costs with customers.</div>
 
   {#if error}<div class="error" role="alert">{error}</div>{/if}
 
   <section class="toolbar" aria-label="Product filters">
     <input aria-label="Search products" bind:value={search} placeholder="Search product name or SKU…" />
-    <select aria-label="Filter by category" bind:value={category}>
+    <div class="filter-options"><select aria-label="Filter by category" bind:value={category}>
       <option value="all">All categories</option>
       {#each categories as item}<option value={item}>{item}</option>{/each}
     </select>
-    <label class="inactive-toggle"><input type="checkbox" bind:checked={showInactive} /> Include inactive</label>
+    <label class="inactive-toggle"><input type="checkbox" bind:checked={showInactive} /> Include inactive</label></div>
   </section>
 
   {#if loading}
@@ -185,4 +185,10 @@
   .empty{padding:42px 15px;text-align:center;color:#718076;background:#fff;border:1px dashed #dce5dd;border-radius:12px}
   footer{font-size:11px;color:#829087;margin-top:13px;line-height:1.5}
   @media(max-width:650px){.heading{align-items:stretch;flex-direction:column}.refresh{width:100%;min-height:42px}.toolbar{grid-template-columns:1fr}.inactive-toggle{padding:4px 0}.desktop-table{display:none}.mobile-list{display:block}}
-.heading.embedded{margin:0;gap:8px}.heading.embedded>div{flex:0 1 auto;min-width:0}.heading.embedded h1{font-size:18px}.toolbar input,.toolbar select{min-width:0;max-width:100%}</style>
+.heading.embedded{margin:0;gap:8px}.heading.embedded>div{flex:0 1 auto;min-width:0}.heading.embedded h1{font-size:18px}.toolbar input,.toolbar select{min-width:0;max-width:100%}
+.price-guide{min-width:0;display:grid;gap:7px}.heading,.heading.embedded{margin:0;display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:6px}.heading h2{font-size:17px;letter-spacing:-.2px;margin:0;color:#294634}.heading.embedded .refresh,.refresh{width:auto;min-height:38px;padding:6px 9px;font-size:11px;white-space:nowrap;flex:0 0 auto;border:1px solid #cdded0;background:#fff;color:#315d45}
+.notice{margin:0;padding:6px 8px;border-radius:8px;font-size:11px;line-height:1.4;background:#fff8e8}.error{margin:0}.toolbar{margin:0;gap:6px;grid-template-columns:minmax(0,1fr) minmax(0,auto);align-items:center}.filter-options{display:flex;align-items:center;gap:8px;min-width:0}.filter-options select{min-width:0;flex:1}.toolbar input:not([type=checkbox]),.toolbar select{padding:7px 8px;min-height:38px;font-size:13px}.inactive-toggle{padding:0;font-size:11px;gap:5px;min-height:36px}.inactive-toggle input{width:16px;height:16px;accent-color:#315d45}.summary{margin:1px 0;font-size:11px}.summary strong{font-size:14px}
+.desktop-table{border-radius:10px}th,td{padding:8px 10px}.product-card{padding:8px 9px;margin:0;border:0;border-bottom:1px solid #e6ece6;border-radius:0;min-width:0;display:grid;gap:5px}.mobile-list{border:1px solid #dce6df;border-radius:10px;background:white;overflow:hidden}.product-card:last-child{border-bottom:0}.product-name strong{font-size:13px;overflow-wrap:anywhere;line-height:1.25}.product-name span{font-size:10px;margin-top:2px;overflow-wrap:anywhere}.prices{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;padding:4px 0 0;margin:0;border-top:0}.prices span{margin:0 0 2px;font-size:10px}.prices strong{font-size:14px;overflow-wrap:anywhere}.product-card>small{font-size:10px}.price-guide footer{margin:2px 0}.empty{padding:20px 10px}
+@media(max-width:650px){.toolbar{grid-template-columns:minmax(0,1fr)}.filter-options{justify-content:space-between}.filter-options select{max-width:58%}.product-card{grid-template-columns:minmax(0,1fr);gap:5px}}
+@media(max-width:360px){.prices strong{font-size:13px}.prices span{font-size:9px}}
+</style>
