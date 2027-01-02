@@ -19,7 +19,19 @@ function exactPreAccessRuntimeBytes(path,actual){
  return actual;
 }
 const BI_DATE_HOTFIX_SOURCE={"c214cd207dcb6b78a4f1e33632c71e78fac5f2c6":"2449007fa50b4da0fa1d6aa43f73352c0fe51c40"};
+function unwrapCalmDashboard(current){
+ if(current.reviewKind!=='reviewed_calm_dashboard_ui_noop')return current;
+ assert.equal(current.before,'b2ea34cd286764f7b249aadcc9b4e75d8806eff3');assert.deepEqual(current.reviewedExports,[]);
+ const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-staff-feature-foundation-808.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+ assert.equal(sha,'5b06c912c755efa96fe20de97f195a2cfb096417');assert.equal(current.blobs['scripts/functions-deploy-reviewed-staff-feature-foundation-808.json'],sha);
+ const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_staff_feature_access_foundation_v1');assert.deepEqual(previous.reviewedExports,["readStaffFeatureAccess","readGeneralSalesRegister","readOwnAttendanceHistory","manageHrRecords","manageStaffFeaturePolicies"]);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(!current.paths.includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(p.startsWith('functions/')||['firebase.json','firestore.rules','firestore.rules.src','firestore.indexes.json','storage.rules'].includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ assert.deepEqual(current.paths.filter(p=>p.startsWith('functions/')||p.startsWith('firestore.')||p==='storage.rules'),[]);
+ return previous;
+}
 function unwrapStaffFeatureFoundation(current){
+ current=unwrapCalmDashboard(current);
  if(current.reviewKind!=='reviewed_staff_feature_access_foundation_v1')return current;
  assert.equal(current.before,'41bfb736391bfbd0e63e3ff6c8dfade5b41e9bed');assert.deepEqual(current.reviewedExports,["readStaffFeatureAccess","readGeneralSalesRegister","readOwnAttendanceHistory","manageHrRecords","manageStaffFeaturePolicies"]);
  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-exhibition-verified-aliases-807.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');

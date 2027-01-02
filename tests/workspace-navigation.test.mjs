@@ -50,12 +50,15 @@ test('all ten roles have only exact authorised routes, 4–6 unique daily action
 
 test('Compact dashboard changes only presentation; exact data/cache and role-aware component script retained',()=>{
  const dashboard=readFileSync('src/modules/dashboard/Dashboard.svelte','utf8');
- assert.equal(createHash('sha256').update(dashboard.split('</script>',1)[0]).digest('hex'),'b521c3a85efdcdddeb9f50ae13182b984119cc0d2c05cca00a724b20bef72aad');
+ assert.equal(createHash('sha256').update(dashboard.split('</script>',1)[0].replace(" import WorkspaceIcon from '../../components/WorkspaceIcon.svelte';\n",'')).digest('hex'),'b521c3a85efdcdddeb9f50ae13182b984119cc0d2c05cca00a724b20bef72aad');
  assert.match(dashboard,/<span class="workspace-name">\{group.title\}<\/span>/);
  assert.match(dashboard,/\.workspace-name\{[^}]+overflow-wrap:normal;word-break:normal;hyphens:none/);
  assert.match(dashboard,/\.cashier-compact :global\(\.shift-heading\)/);
- assert.match(dashboard,/\.action-strip button\{display:grid;grid-template-columns:auto minmax\(0,1fr\)/);
- assert.match(dashboard,/repeat\(auto-fit,minmax\(min\(100%,max\(8\.5rem,calc\(\(100% - 6px\)\/2\)\)\),1fr\)\)/);
+ assert.match(dashboard,/\.action-strip button\{display:grid;grid-template-columns:auto minmax\(0,1fr\) auto/);
+ assert.match(dashboard,/repeat\(auto-fit,minmax\(min\(100%,max\(8\.5rem,calc\(\(100% - 8px\)\/2\)\)\),1fr\)\)/);
+ assert.ok(dashboard.indexOf('aria-label="Today overview"')<dashboard.indexOf('aria-label="Quick actions"'));
+ assert.ok(dashboard.includes('class="operations-grid"'));assert.ok(dashboard.includes('--calm-sage:#34664c'));
+ assert.match(shell,/desktop-module-search[^>]+onclick=\{openModuleSearch\}/);assert.match(shell,/function openModuleSearch\(\)[\s\S]*openMobileNav\(\);[\s\S]*moduleSearchInput\?\.focus\(\)/);
  const styles=readFileSync('src/styles/mobile-foundation.css','utf8');
  assert.match(styles,/\.mobile-bottom-nav \{[\s\S]*?position: fixed;[\s\S]*?env\(safe-area-inset-bottom/);
 });

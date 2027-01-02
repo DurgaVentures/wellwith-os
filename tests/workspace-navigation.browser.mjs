@@ -42,15 +42,15 @@ try{
   const data=await p.evaluate(({zoom})=>{
    const el=document.querySelector('.command-centre'),q=document.querySelector('.action-strip'),w=document.querySelector('.workspace-grid');
    const rect=e=>e.getBoundingClientRect();
-   const labels=[...document.querySelectorAll('.workspace-name,.action-strip b')].filter(e=>e.getClientRects().length);
+   const labels=[...document.querySelectorAll('.workspace-name,.action-word')].filter(e=>e.getClientRects().length);
    const broken=[],clipped=[];
    for(const label of labels){const node=label.firstChild;if(node?.nodeType!==Node.TEXT_NODE)throw Error('Expected separate label text node');for(const word of node.textContent.matchAll(/\S+/g)){let range=document.createRange();range.setStart(node,word.index);range.setEnd(node,word.index+word[0].length);const boxes=[...range.getClientRects()];if(boxes.length!==1)broken.push(word[0]);const card=label.closest('summary,button'),bounds=rect(card);if(boxes.some(r=>r.left<bounds.left-1||r.right>bounds.right+1))clipped.push(word[0]);}}
    const actions=[...q.querySelectorAll('button')],summaries=[...w.querySelectorAll('summary')];
    const sizes=actions.map(e=>({height:rect(e).height,side:rect(e.querySelector('span')).right<=rect(e.querySelector('b')).left+1}));
-   return {scroll:document.documentElement.scrollWidth,width:innerWidth,quickColumns:getComputedStyle(q).gridTemplateColumns.split(' ').length,workspaceColumns:getComputedStyle(w).gridTemplateColumns.split(' ').length,broken,clipped,sizes,workspaceHeights:summaries.map(x=>rect(x).height),workspaceTop:rect(w).top,pageTop:rect(el).top,cash:document.querySelector('.shift-heading')?rect(document.querySelector('.shift-heading')).height:0};
+   return {scroll:document.documentElement.scrollWidth,width:innerWidth,quickColumns:getComputedStyle(q).gridTemplateColumns.split(' ').length,workspaceColumns:getComputedStyle(w).gridTemplateColumns.split(' ').length,broken,clipped,sizes,workspaceHeights:summaries.map(x=>rect(x).height),workspaceTop:rect(w).top,quickTop:rect(q).top,quickBottom:rect(q).bottom,pageTop:rect(el).top,metricsTop:document.querySelector('.overview-section')?rect(document.querySelector('.overview-section')).top:0,cash:document.querySelector('.shift-heading')?rect(document.querySelector('.shift-heading')).height:0};
   },{zoom});
   assert.equal(data.broken.length,0,'split words '+JSON.stringify(data));assert.equal(data.clipped.length,0,'clipped words '+JSON.stringify(data));assert.ok(data.scroll<=data.width+2,'overflow '+JSON.stringify(data));assert.ok(data.sizes.every(x=>x.side&&x.height>=44),'side-by-side actions '+JSON.stringify(data));assert.ok(data.workspaceHeights.every(x=>x>=44),'touch targets '+JSON.stringify(data));
-  if(width<=650&&!zoom){assert.equal(data.quickColumns,2);assert.equal(data.workspaceColumns,2);assert.ok(data.sizes.every(x=>x.height<=70),'oversize shortcut '+JSON.stringify(data));assert.ok(Math.max(...data.workspaceHeights)-Math.min(...data.workspaceHeights)<=2,'uneven workspace cards '+JSON.stringify(data));assert.ok(data.workspaceTop-data.pageTop<=(width===320?435:420),'workspaces below compact fold '+JSON.stringify(data));if(data.cash)assert.ok(data.cash<=76,'cash counter too tall '+JSON.stringify(data));}
+  if(width<=650&&!zoom){assert.equal(data.quickColumns,2);assert.equal(data.workspaceColumns,1);assert.ok(data.sizes.every(x=>x.height<=78),'oversize shortcut '+JSON.stringify(data));assert.ok(data.quickTop-data.pageTop<=620,'daily actions below compact fold '+JSON.stringify(data));assert.ok(data.quickBottom-data.pageTop<820,'daily actions too tall '+JSON.stringify(data));assert.ok(!data.metricsTop||data.metricsTop<data.quickTop,'KPIs precede daily actions '+JSON.stringify(data));if(data.cash)assert.ok(data.cash<=76,'cash counter too tall '+JSON.stringify(data));}
   if(zoom){assert.equal(data.quickColumns,1);assert.equal(data.workspaceColumns,1);}
   assert.deepEqual(await p.locator('.workspace-name').allTextContents(),policy.groups.map(x=>x.label));
   return data;
@@ -69,7 +69,7 @@ try{
   if(ownerCash)await p.getByRole('button',{name:/Store cash counter.*Occupied/}).filter({hasText:'₹3,760.00'}).waitFor();
   await verifyCompact(p,width,policy);
   // Each visible workspace expands to exactly its authorized module list.
-  const g=p.locator('.workspace-grid details').first();const summary=g.locator('summary');await summary.click();assert.equal(await g.getAttribute('open'),'');assert.deepEqual(await g.locator('.module-links button').evaluateAll(rows=>rows.map(x=>x.textContent.slice(1,-1).trim())),policy.groups[0].items.map(x=>x.label));await summary.click();
+  const g=p.locator('.workspace-grid details').first();const summary=g.locator('summary');await summary.click();assert.equal(await g.getAttribute('open'),'');assert.deepEqual(await g.locator('.module-link-label').allTextContents(),policy.groups[0].items.map(x=>x.label));await summary.click();
   if(ownerCash&&width===390){const counter=p.getByRole('button',{name:/Store cash counter.*Occupied/});await counter.click();await p.getByText('Recorded expected cash',{exact:true}).waitFor();assert.equal(await counter.getAttribute('aria-expanded'),'true');assert.ok(await p.getByRole('button',{name:/Leave \/ Close counter/}).isVisible());await counter.click();assert.equal(await counter.getAttribute('aria-expanded'),'false');}
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),role+' dashboard overflow '+width);
   if(width<=650){
@@ -81,6 +81,16 @@ try{
    await drawer.getByRole('searchbox',{name:'Search modules'}).fill('customer ledger');
    assert.equal(await drawer.getByRole('button',{name:'Customer workspace',exact:true}).count(),Number(policy.tabs.some(x=>x.key==='customerLedger')));
    await drawer.getByRole('button',{name:'Close menu',exact:true}).click();
+  }else{
+   const sidebar=p.locator('.sidebar');
+   const collapse=sidebar.getByRole('button',{name:'Collapse menu',exact:true});
+   await collapse.click();assert.ok(await p.locator('.app-frame').evaluate(e=>e.classList.contains('sidebar-collapsed')));
+   await sidebar.getByRole('button',{name:'Expand menu',exact:true}).click();
+   await sidebar.getByRole('button',{name:'Search all modules',exact:true}).click();
+   const drawer=p.getByRole('complementary',{name:'Mobile navigation'});await drawer.waitFor();
+   await drawer.getByRole('searchbox',{name:'Search modules'}).fill('customer ledger');
+   assert.equal(await drawer.getByRole('button',{name:'Customer workspace',exact:true}).count(),Number(policy.tabs.some(x=>x.key==='customerLedger')));
+   await drawer.getByRole('button',{name:'Close menu',exact:true}).click();await drawer.waitFor({state:'hidden'});
   }
   // Every quick card really routes through AppShell's guarded selection, without altering any child APIs.
   await quick.getByRole('button').first().click();await p.getByTestId('fixture-module').waitFor();
@@ -125,5 +135,5 @@ try{
  // Browser text-size increase models large accessible text while retaining
  // the real mobile viewport. Layout can switch to one column, not clip names.
  const z=await browser.newPage({viewport:{width:320,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:2});z.setDefaultTimeout(20000);await z.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());await z.goto('http://127.0.0.1:5229/?role=super_admin');await z.getByRole('region',{name:'Quick actions'}).waitFor();await z.getByRole('button',{name:/Store cash counter.*Occupied/}).filter({hasText:'₹3,760.00'}).waitFor();await z.evaluate(()=>document.documentElement.style.fontSize='200%');await verifyCompact(z,320,await z.evaluate(()=>window.__policy),true);await z.close();
- console.log('Compact dashboard: 200% text size reflows to a single column without splitting or clipping labels; fixed bottom navigation retains existing safe-area styles.');
+ console.log('Calm dashboard: 200% text size reflows without splitting or clipping labels; fixed bottom navigation retains existing safe-area styles.');
 }finally{await browser?.close();await vite.close();}
