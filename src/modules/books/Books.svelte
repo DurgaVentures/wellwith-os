@@ -14,13 +14,15 @@
   import {januaryGoodsInputs,emptyMonthlyGoods,type MonthlyGoodsData} from './monthlySoldGoods';
   import GodownCostReview from './GodownCostReview.svelte';
   import { reconcileGodownCosts } from './godownCostDiagnostic';
-  import { currentDrawer, type ClosingData } from './dailyClosingView';
+  import { currentDrawer, isStoreDrawerRecord, savedSummary, storeDrawerProjection, type ClosingData, type StoreScopeDiagnostics } from './dailyClosingView';
 
   import { accounts, accountByCode, today, round, num, money, buildOperationalEntries, buildReconciliationIssues, buildPaymentAudit, type Account, type JournalLine, type Journal, type Raw, type ReconciliationIssue, type PaymentIssue } from "../../../functions/src/reporting/operationalJournal";
   type DraftLine = { accountCode:string; debit:string; credit:string; memo:string };
   type Tab = 'monthlyclose'|'godown'|'overview'|'reconcile'|'payments'|'daybook'|'outstanding'|'journal'|'cashbank'|'cashcontrol'|'shiftaudit'|'cashdaily'|'trial'|'pl'|'balance'|'accounts'|'ledger';
-  type CashierShift = { id:string; cashierUid:string; cashierName:string; status:string; automaticCounterReview?:AutomaticCounterReview; closedBy?:string; openingCash:number; closingCash?:number; lastManagerEventId?:string; counterExpenseCorrectionVersion?:string; counterExpenseCorrectionIds?:string[]; counterExpenseCorrectionPaidPaise?:number; managerCorrectionReason?:string; managerCorrectionOldCash?:number; managerCorrectionNewCash?:number; managerCorrectionBy?:string; openedAt?:any; closedAt?:any; openedAtClient?:string; closedAtClient?:string; closingNote?:string; expectedCash?:number; cashIn?:number; cashOut?:number; variance?:number; unmatchedCashEntries?:number; reviewedAt?:any; reviewedBy?:string; closingReconciliation?:CounterClosingSummary & {observedCashPaise:number;observedUpiPaise:number;observedCardPaise:number;variances:{cashPaise:number;upiPaise:number;cardPaise:number}} };
+  type CashierShift = { id:string; eventId?:unknown; cashierUid:string; cashierName:string; status:string; automaticCounterReview?:AutomaticCounterReview; closedBy?:string; openingCash:number; closingCash?:number; lastManagerEventId?:string; counterExpenseCorrectionVersion?:string; counterExpenseCorrectionIds?:string[]; counterExpenseCorrectionPaidPaise?:number; managerCorrectionReason?:string; managerCorrectionOldCash?:number; managerCorrectionNewCash?:number; managerCorrectionBy?:string; openedAt?:any; closedAt?:any; openedAtClient?:string; closedAtClient?:string; closingNote?:string; expectedCash?:number; cashIn?:number; cashOut?:number; variance?:number; unmatchedCashEntries?:number; reviewedAt?:any; reviewedBy?:string; closingReconciliation?:CounterClosingSummary & {observedCashPaise:number;observedUpiPaise:number;observedCardPaise:number;variances:{cashPaise:number;upiPaise:number;cardPaise:number}} };
   type CashShiftCalc = { cashIn:number; cashOut:number; expectedCash:number; variance:number|null; unmatched:number; matched:number };
+  const recordedCash=(amount:unknown):amount is number=>typeof amount==='number'&&Number.isFinite(amount)&&amount>=0;
+  const hasLedgerComparison=(shift:CashierShift,calc:CashShiftCalc)=>recordedCash(shift.openingCash)&&recordedCash(shift.closingCash)&&calc.variance!==null&&calc.unmatched===0;
 
   let loading=$state(true); let authorized=$state(false); let canManageCashShifts=$state(false); let saving=$state(false);
   let error=$state(''); let notice=$state(''); let warnings=$state<string[]>([]);
@@ -46,16 +48,19 @@
   }
   async function loadShiftHistory(generation=booksLoadGeneration,uid=auth?.currentUser?.uid){
     if(!db||!uid||!authorized||!canManageCashShifts||generation!==booksLoadGeneration||shiftLoading)return;
-    shiftLoaded=false;shiftLoading=true;shiftError='';dailyClosingData=null;managerControl=null;managerUid='';cashierShifts=[];
+    shiftLoaded=false;shiftLoading=true;shiftError='';dailyClosingData=null;managerControl=null;managerUid='';cashierShifts=[];shiftAuditExpenses=[];scopeDiagnostics={unknownShifts:0,unknownExpenses:0};
     const current=()=>generation===booksLoadGeneration&&auth?.currentUser?.uid===uid&&authorized&&canManageCashShifts;
     try{
       const shiftSnap=await getDocs(collection(db,'cashierShifts'));
       if(!current())return;
       if(shiftSnap.metadata.fromCache!==false||shiftSnap.metadata.hasPendingWrites!==false)throw Error('Current cashier shift records could not be confirmed. Connect online and retry.');
       managerUid=uid;const ctl=shiftSnap.docs.find(d=>d.id==='active-control')?.data();
-      if(ctl)managerControl={status:String(ctl.status??''),activeShiftId:typeof ctl.activeShiftId==='string'?ctl.activeShiftId:null,lastClosedShiftId:typeof ctl.lastClosedShiftId==='string'?ctl.lastClosedShiftId:null};
-      cashierShifts=shiftSnap.docs.filter(d=>d.id!=='active-control').map(d=>({id:d.id,...d.data()} as CashierShift)).sort((a,b)=>{const ad=a.openedAt?.toDate?a.openedAt.toDate().getTime():0;const bd=b.openedAt?.toDate?b.openedAt.toDate().getTime():0;return bd-ad;});
-      dailyClosingData={viewerUid:uid,control:ctl??null,shifts:cashierShifts,expenses:shiftAuditExpenses,loadedAt:Date.now()};
+      const rows=shiftSnap.docs.filter(d=>d.id!=='active-control').map(d=>({...d.data(),id:d.id} as CashierShift));
+      const scoped=storeDrawerProjection(rows,allShiftAuditExpenses);
+      cashierShifts=scoped.storeShifts.sort((a,b)=>{const ad=a.openedAt?.toDate?a.openedAt.toDate().getTime():0;const bd=b.openedAt?.toDate?b.openedAt.toDate().getTime():0;return bd-ad;});
+      shiftAuditExpenses=scoped.storeExpenses;scopeDiagnostics=scoped.scopeDiagnostics;
+      dailyClosingData={viewerUid:uid,control:ctl??null,shifts:cashierShifts,expenses:shiftAuditExpenses,loadedAt:Date.now(),scopeDiagnostics};
+      if(ctl&&isStoreDrawerRecord(ctl)&&currentDrawer(dailyClosingData).state!=='unknown')managerControl={status:String(ctl.status??''),activeShiftId:typeof ctl.activeShiftId==='string'?ctl.activeShiftId:null,lastClosedShiftId:typeof ctl.lastClosedShiftId==='string'?ctl.lastClosedShiftId:null};
       shiftLoaded=true;
     }catch(e){if(current())shiftError=e instanceof Error?e.message:'Unable to load cashier shifts.';}
     finally{if(current())shiftLoading=false;}
@@ -70,6 +75,8 @@
   }
   let managerShiftId=$state(''); let managerCashAmount=$state(''); let managerReason=$state('');
   let shiftAuditExpenses=$state<Raw[]>([]),voidedCounterExpenseAudit=$state<Raw[]>([]);
+  let allShiftAuditExpenses:Raw[]=[];
+  let scopeDiagnostics=$state<StoreScopeDiagnostics>({unknownShifts:0,unknownExpenses:0});
   let selectedAccount=$state('1100'); let showJournalForm=$state(false);
   let dailyCashReportDate=$state(today()); let cashControlDate=$state(today()); let cashOpeningFloat=$state(''); let cashCountedClosing=$state(''); let cashCountNote=$state('');
   let journalDate=$state(today()); let journalReference=$state(''); let journalDescription=$state('');
@@ -154,7 +161,7 @@
     const pending=expenses.filter(e=>e.data.reviewStatus==='pending_review').length;
     const rejected=expenses.filter(e=>e.data.reviewStatus==='rejected').length;
     const calc=calculateShiftCash(shift);
-    const variance=shift.status==='reviewed'?num(shift.variance):calc.variance;
+    const variance=shift.status==='reviewed'?(typeof shift.variance==='number'&&Number.isFinite(shift.variance)?shift.variance:null):(hasLedgerComparison(shift,calc)?calc.variance:null);
     const flags:string[]=[];
     if(shift.status==='pending_review')flags.push('Shift awaiting reconciliation');
     if(shift.status==='auto_closed'&&!isAutomaticallyClosed(shift.id,shift))flags.push('Automatic-close evidence unavailable');
@@ -174,8 +181,8 @@
     const calc=calculateShiftCash(shift);
     const expenses=shiftAuditExpenses.filter(expense=>String(expense.data.cashierShiftId??'')===shift.id);
     const pettyCash=round(expenses.reduce((sum,expense)=>sum+num(expense.data.totalAmount??expense.data.amountEntered),0));
-    const physical=shift.closingCash===undefined?null:num(shift.closingCash);
-    const variance=shift.status==='reviewed'?num(shift.variance):calc.variance;
+    const physical=typeof shift.closingCash==='number'&&Number.isFinite(shift.closingCash)&&shift.closingCash>=0?shift.closingCash:null;
+    const variance=shift.status==='reviewed'?(typeof shift.variance==='number'&&Number.isFinite(shift.variance)?shift.variance:null):(hasLedgerComparison(shift,calc)?calc.variance:null);
     return {shift,calc,expenses,pettyCash,physical,variance};
   }).sort((a,b)=>String(a.shift.cashierName??'').localeCompare(String(b.shift.cashierName??''))));
   const dailyCashReportTotals=$derived(dailyCashReportRows.reduce((total,row)=>({
@@ -186,6 +193,10 @@
     pendingExpenses:total.pendingExpenses+row.expenses.filter(expense=>expense.data.reviewStatus==='pending_review').length,
     rejectedExpenses:total.rejectedExpenses+row.expenses.filter(expense=>expense.data.reviewStatus==='rejected').length
   }),{opening:0,cashIn:0,cashOut:0,expected:0,physical:0,variance:0,pettyCash:0,closed:0,reviewed:0,automatic:0,pending:0,missingReceipts:0,pendingExpenses:0,rejectedExpenses:0}));
+  const dailyComparisonComplete=$derived(dailyCashReportRows.length>0&&dailyCashReportRows.every(row=>hasLedgerComparison(row.shift,row.calc)));
+  const dailyPhysicalComplete=$derived(dailyCashReportRows.length>0&&dailyCashReportRows.every(row=>row.physical!==null));
+  const dailyOpeningComplete=$derived(dailyCashReportRows.length>0&&dailyCashReportRows.every(row=>typeof row.shift.openingCash==='number'&&Number.isFinite(row.shift.openingCash)&&row.shift.openingCash>=0));
+  const dailyVarianceComplete=$derived(dailyCashReportRows.length>0&&dailyCashReportRows.every(row=>row.variance!==null));
   function printDailyCashReport(){window.print();}
   const cashControlRows=$derived(allEntries.filter(e=>e.date===cashControlDate).flatMap(entry=>entry.lines.filter(line=>line.accountCode==='1000').map(line=>({entry,line}))));
   const cashControlIn=$derived(round(cashControlRows.reduce((sum,row)=>sum+row.line.debit,0)));
@@ -211,7 +222,7 @@
   let pendingManager=$state<ManagerPending|null>(null),managerRecoveryBlocked=$state(false),managerUid=$state('');
   let managerControl=$state<{status:string;activeShiftId:string|null;lastClosedShiftId:string|null}|null>(null);
   function restoreManagerAction(uid:string){pendingManager=null;managerRecoveryBlocked=false;try{pendingManager=restoreManager(uid);if(pendingManager)tab='cashcontrol';}catch{managerRecoveryBlocked=true;}}
-  function managerActionAllowed(shift:CashierShift){return !!managerControl&&((shift.status==='open'&&managerControl.status==='open'&&managerControl.activeShiftId===shift.id&&shift.cashierUid!==managerUid)||(shift.status==='pending_review'&&managerControl.status==='closed'&&managerControl.activeShiftId===null&&managerControl.lastClosedShiftId===shift.id));}
+  function managerActionAllowed(shift:CashierShift){return isStoreDrawerRecord(shift)&&!!managerControl&&((shift.status==='open'&&managerControl.status==='open'&&managerControl.activeShiftId===shift.id&&shift.cashierUid!==managerUid)||(shift.status==='pending_review'&&managerControl.status==='closed'&&managerControl.activeShiftId===null&&managerControl.lastClosedShiftId===shift.id));}
   async function submitManager(){
     if(!functions||!authorized||!canManageCashShifts||saving||loading||!pendingManager||auth?.currentUser?.uid!==pendingManager.uid)return;
     const p=$state.snapshot(pendingManager);saving=true;error='';notice='';
@@ -243,7 +254,7 @@
   let baselineRequest:{uid:string;shiftId:string;expectedClosingCash:number;requestId:string}|null=null;
   async function initializeCashHandoverBaseline(){
     if(pendingJournal||journalRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving){error='Resolve the pending journal or manager action before changing a cash shift.';return;}
-    if(!db||!auth?.currentUser||!authorized)return;
+    if(!db||!auth?.currentUser||!authorized||!shiftLoaded||!managerControl||managerControl.status!=='closed'||managerControl.activeShiftId!==null)return;
     const latestClosed=cashierShifts.find(item=>item.status!=='open');
     if(!latestClosed){error='No previous closed shift exists to initialize.';return;}
     if(cashierShifts.some(item=>item.status==='pending_review')){error='Reconcile every pending closed shift before initializing the handover baseline.';return;}
@@ -269,13 +280,13 @@
 
   async function reviewCashierShift(shift:CashierShift){
     if(pendingJournal||journalRecoveryBlocked||pendingManager||managerRecoveryBlocked||saving){error='Resolve the pending journal or manager action before changing a cash shift.';return;}
-    if(!db||!auth?.currentUser||!authorized||shift.status!=='pending_review')return;
+    if(!db||!auth?.currentUser||!authorized||!shiftLoaded||!isStoreDrawerRecord(shift)||!cashierShifts.some(s=>s.id===shift.id&&isStoreDrawerRecord(s))||shift.status!=='pending_review')return;
     if(shift.counterExpenseCorrectionVersion!=null){
       const ids=shift.counterExpenseCorrectionIds,rows=voidedCounterExpenseAudit.filter(r=>{const m=counterExpenseDuplicateVoid(r.data);return !!m&&m.eventId===shift.counterExpenseCorrectionVersion&&m.shiftId===shift.id;});
       const valid=validCounterCorrectionVersion(shift.counterExpenseCorrectionVersion)&&Array.isArray(ids)&&ids.length>0&&ids.length<=2&&new Set(ids).size===ids.length&&rows.length===ids.length&&rows.every(r=>ids.includes(r.id))&&rows.reduce((sum,r)=>sum+(counterExpenseDuplicateVoid(r.data)?.paidPaise??0),0)===shift.counterExpenseCorrectionPaidPaise;
       if(!valid){error='The exact duplicate-expense correction evidence is not loaded. Refresh Books; no review was saved.';return;}
     }
-    const reviewerUid=auth.currentUser.uid;const dashboardGeneration=booksLoadGeneration;const calc=calculateShiftCash(shift);if(calc.variance===null){error='This shift has no valid closing count or timestamp window.';return;}if(calc.unmatched>0){error=`Cannot finalize this shift: ${calc.unmatched} cash movement(s) on the shift date have no usable timestamp. Correct or investigate those source records first.`;return;}
+    const reviewerUid=auth.currentUser.uid;const dashboardGeneration=booksLoadGeneration;const calc=calculateShiftCash(shift);if(!recordedCash(shift.openingCash)||!recordedCash(shift.closingCash)||calc.variance===null){error='This shift has no valid opening/closing count or timestamp window.';return;}if(calc.unmatched>0){error=`Cannot finalize this shift: ${calc.unmatched} cash movement(s) on the shift date have no usable timestamp. Correct or investigate those source records first.`;return;}
     const savedCounter=shift.closingReconciliation;
     if(!savedCounter){
       if(!window.confirm('There is no cashier-submitted UPI/card check for this shift. Confirm only after manually verifying the actual recorded UPI and card collections (and any differences) against your payment evidence, and checking the all-source Books cash ledger and current physical count. This does not verify bank settlement or create payment records. Mark Finance review complete?'))return;
@@ -288,12 +299,12 @@
       const latestClosed=cashierShifts.find(item=>item.status!=='open');
       await runTransaction(db,async tx=>{
         const [shiftSnap,controlSnap]=await Promise.all([tx.get(shiftRef),tx.get(controlRef)]);
-        if(!shiftSnap.exists()||shiftSnap.data().status!=='pending_review')throw new Error('This shift has already been reviewed or changed. Refresh the page.');
+        if(!shiftSnap.exists()||!isStoreDrawerRecord(shiftSnap.data())||shiftSnap.data().status!=='pending_review')throw new Error('This shift has already been reviewed or changed. Refresh the page.');
         const current=shiftSnap.data();
         if(current.closingCash!==shift.closingCash||(current.lastManagerEventId??null)!==(shift.lastManagerEventId??null)||(current.counterExpenseCorrectionVersion??null)!==(shift.counterExpenseCorrectionVersion??null)||JSON.stringify(current.counterExpenseCorrectionIds??[])!==JSON.stringify(shift.counterExpenseCorrectionIds??[])||(current.counterExpenseCorrectionPaidPaise??null)!==(shift.counterExpenseCorrectionPaidPaise??null))throw new Error('Physical closing count or manager event changed since your review. Refresh and verify the latest count and payment evidence before saving.');
         if(current.counterExpenseCorrectionVersion!=null&&!validCounterCorrectionVersion(current.counterExpenseCorrectionVersion))throw new Error('Counter correction version is not valid. Accounts must review.');
         tx.update(shiftRef,{status:'reviewed',...(current.counterExpenseCorrectionVersion?{reviewedExpenseCorrectionVersion:current.counterExpenseCorrectionVersion}:{}),expectedCash:calc.expectedCash,cashIn:calc.cashIn,cashOut:calc.cashOut,variance:calc.variance,unmatchedCashEntries:calc.unmatched,matchedCashEntries:calc.matched,reviewedAt:serverTimestamp(),reviewedBy:reviewerUid});
-        if(latestClosed?.id===shift.id&&controlSnap.exists()&&controlSnap.data().status==='closed'&&!controlSnap.data().activeShiftId&&(controlSnap.data().lastClosedShiftId===null||controlSnap.data().lastClosedShiftId===shift.id)){
+        if(managerControl?.status==='closed'&&managerControl.activeShiftId===null&&latestClosed?.id===shift.id&&controlSnap.exists()&&isStoreDrawerRecord(controlSnap.data())&&controlSnap.data().status==='closed'&&!controlSnap.data().activeShiftId&&(controlSnap.data().lastClosedShiftId===null||controlSnap.data().lastClosedShiftId===shift.id)){
           tx.update(controlRef,{lastClosedShiftId:shift.id,updatedAt:serverTimestamp(),updatedBy:reviewerUid});
         }
       });
@@ -364,7 +375,7 @@
   }
   async function load(){
     const generation=++booksLoadGeneration;
-    dailyClosingData=null;godownDiagnostic=null;monthlyGoods=emptyMonthlyGoods;shiftLoaded=false;shiftLoading=false;shiftError='';cashierShifts=[];
+    dailyClosingData=null;godownDiagnostic=null;monthlyGoods=emptyMonthlyGoods;shiftLoaded=false;shiftLoading=false;shiftError='';cashierShifts=[];allShiftAuditExpenses=[];shiftAuditExpenses=[];scopeDiagnostics={unknownShifts:0,unknownExpenses:0};
     loading=true;error='';canManageCashShifts=false;managerControl=null;managerUid='';
     if(!db||!auth?.currentUser){authorized=false;loading=false;error='Sign in with an active WELLWITH OS account assigned to this module.';return;}
     try{
@@ -379,7 +390,7 @@
       if(auth?.currentUser?.uid!==loadUid||generation!==booksLoadGeneration)return;
       const raw=(idx:number):Raw[]=>snaps[idx].docs.map(d=>({id:d.id,data:d.data()}));
       voidedCounterExpenseAudit=raw(6).filter(r=>!!counterExpenseDuplicateVoid(r.data));
-      shiftAuditExpenses=raw(6).filter(r=>!counterExpenseDuplicateVoid(r.data)&&(r.data.recordedFrom==='cashier_shift'||Boolean(r.data.cashierShiftId)));
+      allShiftAuditExpenses=raw(6).filter(r=>!counterExpenseDuplicateVoid(r.data)&&(r.data.recordedFrom==='cashier_shift'||Boolean(r.data.cashierShiftId)));
       monthlyGoods=januaryGoodsInputs({sales:raw(0),receipts:raw(1),creditNotes:raw(2),purchases:raw(3),supplierPayments:raw(4)});
       const built=buildOperationalEntries({sales:raw(0),receipts:raw(1),creditNotes:raw(2),purchases:raw(3),supplierPayments:raw(4),debitNotes:raw(5),expenses:raw(6),movements:raw(7),batches:raw(8)});
       generatedEntries=built.entries;warnings=built.warnings;
@@ -470,8 +481,9 @@
 {:else if cashSection(tab)&&canManageCashShifts&&!shiftLoaded}
   <section class="panel" role="status">{#if shiftLoading}Loading cashier shift records…{:else}<p>{shiftError||'Cashier shift history is not available.'}</p><button class="secondary" onclick={()=>void loadShiftHistory()}>Retry cashier shift records</button>{/if}</section>
 {:else if tab==='cashcontrol'}
+  {#if scopeDiagnostics.unknownShifts||scopeDiagnostics.unknownExpenses}<p class="hint shift-warning">Scope exceptions: {scopeDiagnostics.unknownShifts} drawer record(s) and {scopeDiagnostics.unknownExpenses} expense record(s) excluded from Store totals; not reassigned.</p>{/if}
   <section class="panel">
-    <div class="panel-title"><div><h2>Daily Cash Reconciliation Worksheet</h2><p>Compare the cash account movement for one business date with the physical drawer count.</p></div><button class="secondary" onclick={exportCashControl}>Export worksheet CSV</button></div>
+    <div class="panel-title"><div><h2>Company Cash Ledger Comparison</h2><p>All-channel Cash in Hand entries for one business date; a comparison worksheet, not proof of a Store drawer balance.</p></div><button class="secondary" onclick={exportCashControl}>Export worksheet CSV</button></div>
     <div class="cash-control-inputs">
       <label>Business date<input type="date" bind:value={cashControlDate}/></label>
       <label>Opening cash float (₹)<input type="number" min="0" step="0.01" bind:value={cashOpeningFloat} placeholder="Enter verified opening float"/></label>
@@ -482,9 +494,9 @@
       <div><span>Opening float</span><b>{money(cashControlOpening)}</b></div>
       <div><span>Cash inflows recorded</span><b>{money(cashControlIn)}</b></div>
       <div><span>Cash outflows recorded</span><b>{money(cashControlOut)}</b></div>
-      <div><span>Expected closing cash</span><b>{money(cashControlExpected)}</b></div>
+      <div><span>Company ledger comparison</span><b>{money(cashControlExpected)}</b></div>
       <div><span>Physical closing cash</span><b>{cashCountedClosing.trim()===''?'Not entered':money(num(cashCountedClosing))}</b></div>
-      <div><span>Variance</span><b class:variance-positive={cashControlVariance!==null&&cashControlVariance>0.009} class:variance-negative={cashControlVariance!==null&&cashControlVariance< -0.009}>{cashControlVariance===null?'Awaiting count':money(cashControlVariance)}</b></div>
+      <div><span>Ledger comparison variance</span><b class:variance-positive={cashControlVariance!==null&&cashControlVariance>0.009} class:variance-negative={cashControlVariance!==null&&cashControlVariance< -0.009}>{cashControlVariance===null?'Awaiting count':money(cashControlVariance)}</b></div>
     </div>
     {#if cashOpeningFloat.trim()===''}<p class="hint">Enter the verified opening drawer float. The opening amount is not inferred from the cumulative Cash in Hand balance.</p>{/if}
     {#if cashCountedClosing.trim()!==''&&!cashCountedValid}<div class="cash-variance-message cash-alert">Enter a valid non-negative closing cash amount.</div>{:else if cashControlVariance!==null}<div class:cash-clear={Math.abs(cashControlVariance)<0.01} class:cash-alert={Math.abs(cashControlVariance)>=0.01} class="cash-variance-message">{Math.abs(cashControlVariance)<0.01?'The entered physical count matches the expected closing cash.':'A cash difference of '+money(Math.abs(cashControlVariance))+' requires review. Positive means overage; negative means shortage.'}</div>{/if}
@@ -508,31 +520,32 @@
       </section>
     {/if}
     <section class="panel shift-review-panel">
-      <div class="panel-title"><div><h2>Cashier shift history & manager review</h2><p>Closed drawer sessions are reconciled against timestamped cash-account entries.</p></div><div class="shift-review-actions"><span>{cashierShifts.filter(s=>s.status==='pending_review').length} awaiting review · {shiftAuditSummary.automaticBalanced} automatically balanced</span>{#if cashierShifts.find(s=>s.status!=='open')?.status==='reviewed'}<button class="secondary" onclick={initializeCashHandoverBaseline} disabled={saving}>Initialize handover baseline</button>{/if}</div></div>
+      <div class="panel-title"><div><h2>Store cashier shift history & manager review</h2><p>Store shifts only. Timestamped company Cash in Hand entries are a separate all-channel comparison; use the saved checks for original drawer evidence. Exhibition settlement belongs to Exhibition Manager.</p></div><div class="shift-review-actions"><span>{cashierShifts.filter(s=>s.status==='pending_review').length} awaiting review · {shiftAuditSummary.automaticBalanced} automatically balanced</span>{#if managerControl?.status==='closed'&&managerControl.activeShiftId===null&&cashierShifts.find(s=>s.status!=='open')?.status==='reviewed'}<button class="secondary" onclick={initializeCashHandoverBaseline} disabled={saving}>Initialize handover baseline</button>{/if}</div></div>
       {#each cashierShifts.filter(s=>s.status!=='open') as shift (shift.id)}
           {@const calc=calculateShiftCash(shift)}
+          {@const checked=savedSummary(shift)}
           <div class="shift-review-row">
-            <div class="shift-review-main"><b>{shift.cashierName||'Cashier'}</b><small>{shift.openedAt?.toDate?shift.openedAt.toDate().toLocaleString('en-IN'):shift.openedAtClient||'—'} → {shift.closedAt?.toDate?shift.closedAt.toDate().toLocaleString('en-IN'):shift.closedAtClient||'—'}</small><small>Opening {money(shift.openingCash)} · Counted {shift.closingCash===undefined?'—':money(shift.closingCash)}</small>{#if shift.closingNote}<small>Note: {shift.closingNote}</small>{/if}{#if shift.closingNote?.startsWith('MANAGER EMERGENCY CLOSE:')}<small>Emergency physical count only · electronic UPI/card verification required separately.</small>{/if}{#if shift.managerCorrectionReason}<small class="manager-correction-note">Manager correction: {money(num(shift.managerCorrectionOldCash))} → {money(num(shift.managerCorrectionNewCash))} · {shift.managerCorrectionReason}</small>{/if}</div>
-            <div class="shift-review-result">{#if shift.status==='reviewed'}<b class:variance-positive={num(shift.variance)>0.009} class:variance-negative={num(shift.variance)<-0.009}>{money(num(shift.variance))}</b><small>Reviewed variance</small>{:else}<b>{calc.variance===null?'—':money(calc.variance)}</b><small>{shift.status==='auto_closed'?'Books calculated variance':'Calculated variance'}</small>{/if}</div>
-            {#if shift.status==='pending_review'}<button class="secondary" onclick={()=>reviewCashierShift(shift)} disabled={saving||!!pendingManager||managerRecoveryBlocked||calc.unmatched>0}>Review & save</button>{:else}<span class="shift-reviewed-tag">{counterReviewStatusLabel(shift.id,shift)}</span>{/if}
+            <div class="shift-review-main"><b>{shift.cashierName||'Cashier'}</b><small>{shift.openedAt?.toDate?shift.openedAt.toDate().toLocaleString('en-IN'):shift.openedAtClient||'—'} → {shift.closedAt?.toDate?shift.closedAt.toDate().toLocaleString('en-IN'):shift.closedAtClient||'—'}</small><small>Opening {typeof shift.openingCash==='number'&&Number.isFinite(shift.openingCash)&&shift.openingCash>=0?money(shift.openingCash):'Unavailable'} · Counted {typeof shift.closingCash==='number'&&Number.isFinite(shift.closingCash)&&shift.closingCash>=0?money(shift.closingCash):'Unavailable'}</small>{#if shift.closingNote}<small>Note: {shift.closingNote}</small>{/if}{#if shift.closingNote?.startsWith('MANAGER EMERGENCY CLOSE:')}<small>Emergency physical count only · electronic UPI/card verification required separately.</small>{/if}{#if shift.managerCorrectionReason}<small class="manager-correction-note">Manager correction: {money(num(shift.managerCorrectionOldCash))} → {money(num(shift.managerCorrectionNewCash))} · {shift.managerCorrectionReason}</small>{/if}</div>
+            <div class="shift-review-result">{#if shift.status==='reviewed'}<b class:variance-positive={num(shift.variance)>0.009} class:variance-negative={num(shift.variance)<-0.009}>{typeof shift.variance==='number'&&Number.isFinite(shift.variance)?money(shift.variance):'Unavailable'}</b><small>Recorded review variance (ledger)</small>{:else}<b>{!hasLedgerComparison(shift,calc)||calc.variance===null?'Unavailable':money(calc.variance)}</b><small>Company ledger comparison variance</small>{/if}</div>
+            {#if shift.status==='pending_review'}<button class="secondary" onclick={()=>reviewCashierShift(shift)} disabled={saving||!!pendingManager||managerRecoveryBlocked||!hasLedgerComparison(shift,calc)}>Review & save</button>{:else}<span class="shift-reviewed-tag">{counterReviewStatusLabel(shift.id,shift)}</span>{/if}
           </div>
           {#if isAutomaticallyClosed(shift.id,shift)}<p class="hint">Automatically balanced from the original Store counter checks; not human Finance review or bank settlement. The separate Books cash ledger remains shown above for comparison.</p>{:else if shift.status==='auto_closed'}<p class="hint shift-warning">Automatic-close evidence unavailable. Investigate this record; no reviewed amount is inferred.</p>{/if}
           {#if counterReviewReasonLabels(shift).length}<p class="hint shift-warning">Review required: {counterReviewReasonLabels(shift).join(' · ')}.</p>{/if}
           {#if isAutomaticallyClosed(shift.id,shift)&&(calc.unmatched>0||calc.variance===null||Math.abs(calc.variance)>=0.01)}<p class="hint shift-warning">Separate Books ledger has a difference or incomplete evidence. Investigate without changing the original automatic counter check.</p>{/if}
-          {#if shift.closingReconciliation}
-            {@const checked=shift.closingReconciliation}
+          {#if checked}
             <div class="saved-counter-checks"><b>Cashier-submitted Store counter check · {checked.date}</b><div><span>Expected cash <strong>{money(checked.expectedCashPaise/100)}</strong></span><span>Cashier counted <strong>{money(checked.observedCashPaise/100)}</strong></span><span>UPI recorded / checked <strong>{money(checked.shift.upi/100)} / {money(checked.observedUpiPaise/100)}</strong></span><span>Card recorded / checked <strong>{money(checked.shift.card/100)} / {money(checked.observedCardPaise/100)}</strong></span><span>Linked petty cash <strong>{money(checked.pettyCashPaise/100)}</strong></span></div><small>Recorded collections, not bank settlements. Cashier submitted checks are immutable, separate from the all-source Books cash ledger reconciliation above. {checked.otherCashMovements} other cash movements and {checked.unresolvedPayments} unclear payment records flagged.</small></div>
           {/if}
-          {#if shift.status==='pending_review'&&!shift.closingReconciliation}<p class="hint shift-warning">No cashier-submitted UPI/card evidence. Manually verify actual recorded electronic collections and differences before final Finance review. This is not bank settlement confirmation.</p>{/if}
+          {#if shift.status==='pending_review'&&!checked}<p class="hint shift-warning">No cashier-submitted UPI/card evidence. Manually verify actual recorded electronic collections and differences before final Finance review. This is not bank settlement confirmation.</p>{/if}
           {#if shift.status==='pending_review'&&calc.unmatched>0}<p class="hint shift-warning">Review blocked: {calc.unmatched} cash movement(s) on the shift date have no usable timestamp. They are excluded from the calculation. Correct or investigate the source records before finalizing.</p>{/if}
       {:else}<p class="empty">No closed cashier shifts have been recorded yet.</p>{/each}
     </section>
     <div class="table-wrap"><table><thead><tr><th>Entry</th><th>Reference</th><th>Source</th><th>Narration</th><th class="num">Cash in</th><th class="num">Cash out</th></tr></thead><tbody>{#each cashControlRows as row (row.entry.id+'-'+row.line.accountCode)}<tr><td><b>{row.entry.entryNo}</b><small>{fmtDate(row.entry.date)}</small></td><td>{row.entry.reference||'—'}</td><td>{row.entry.source}</td><td>{row.entry.description}</td><td class="num">{row.line.debit?money(row.line.debit):'—'}</td><td class="num">{row.line.credit?money(row.line.credit):'—'}</td></tr>{:else}<tr><td colspan="6" class="empty-cell">No cash-account movements were compiled for this date.</td></tr>{/each}</tbody></table></div>
-    <p class="hint"><b>Control rules:</b> Shift opening, physical closing count, cashier attribution and manager review are persisted in Firestore. Only one shared store drawer can be open at a time. Expected cash is calculated from timestamped Cash in Hand journal lines between the recorded opening and closing times. Cash movements without usable timestamps are excluded and shown as exceptions; investigate these before accepting a variance. This is not a bank or Paytm settlement reconciliation.</p>
+    <p class="hint"><b>Control rules:</b> Shift opening, physical closing count, cashier attribution and manager review are persisted in Firestore. Only one shared store drawer can be open at a time. The company ledger comparison uses all-channel timestamped Cash in Hand journal lines between opening and closing times. It is not independent drawer tender evidence. Cash movements without usable timestamps are excluded and shown as exceptions; investigate before accepting a variance. This is not a bank or Paytm settlement reconciliation.</p>
   </section>
 {:else if tab==='shiftaudit'}
+  {#if scopeDiagnostics.unknownShifts||scopeDiagnostics.unknownExpenses}<p class="hint shift-warning">Scope exceptions: {scopeDiagnostics.unknownShifts} drawer record(s) and {scopeDiagnostics.unknownExpenses} expense record(s) excluded from Store totals; not reassigned.</p>{/if}
   <section class="panel">
-    <div class="panel-title"><div><h2>Cashier Shift Audit</h2><p>Read-only exception overview using the shifts and expense records already loaded by Books & Accounts.</p></div><span>{shiftAuditRows.reduce((n,r)=>n+r.flags.length,0)} shift flags</span></div>
+    <div class="panel-title"><div><h2>Store Cashier Shift Audit</h2><p>Store and legacy shared drawer records only. Company cash ledger comparison is separate from saved counter evidence.</p></div><span>{shiftAuditRows.reduce((n,r)=>n+r.flags.length,0)} shift flags</span></div>
     <div class="recon-summary shift-audit-summary">
       <div><b>{shiftAuditSummary.awaitingShiftReview}</b><span>Shifts awaiting reconciliation</span></div>
       <div><b>{shiftAuditSummary.reviewedVariance}</b><span>Reviewed shifts with variance</span></div><div><b>{shiftAuditSummary.automaticBalanced}</b><span>Automatically balanced at close</span></div>
@@ -545,7 +558,7 @@
     {#each shiftAuditRows as row (row.shift.id)}
       <article class="shift-audit-card">
         <div class="shift-audit-head"><div><b>{row.shift.cashierName||'Cashier'}</b><small>{row.shift.openedAt?.toDate?row.shift.openedAt.toDate().toLocaleString('en-IN'):row.shift.openedAtClient||'—'} → {row.shift.closedAt?.toDate?row.shift.closedAt.toDate().toLocaleString('en-IN'):row.shift.closedAtClient||'—'}</small></div><span class:reviewed={row.shift.status==='reviewed'} class:pending={row.shift.status==='pending_review'}>{counterReviewStatusLabel(row.shift.id,row.shift).toUpperCase()}</span></div>
-        <div class="shift-audit-metrics"><div><small>Opening float</small><b>{money(row.shift.openingCash)}</b></div><div><small>Physical count</small><b>{row.shift.closingCash===undefined?'—':money(row.shift.closingCash)}</b></div><div><small>Cash variance</small><b class:variance-positive={row.variance!==null&&row.variance>0.009} class:variance-negative={row.variance!==null&&row.variance< -0.009}>{row.variance===null?'Not calculated':money(row.variance)}</b></div><div><small>Linked petty cash</small><b>{money(row.expenseTotal)} · {row.expenses.length} entries</b></div></div>
+        <div class="shift-audit-metrics"><div><small>Opening float</small><b>{typeof row.shift.openingCash==='number'&&Number.isFinite(row.shift.openingCash)&&row.shift.openingCash>=0?money(row.shift.openingCash):'Unavailable'}</b></div><div><small>Physical count</small><b>{typeof row.shift.closingCash==='number'&&Number.isFinite(row.shift.closingCash)&&row.shift.closingCash>=0?money(row.shift.closingCash):'Unavailable'}</b></div><div><small>Review / company ledger variance</small><b class:variance-positive={row.variance!==null&&row.variance>0.009} class:variance-negative={row.variance!==null&&row.variance< -0.009}>{row.variance===null?'Not calculated':money(row.variance)}</b></div><div><small>Linked expense records</small><b>{money(row.expenseTotal)} · {row.expenses.length} entries</b></div></div>
         <div class="shift-audit-expenses"><span>{row.awaiting} missing receipt</span><span>{row.pending} pending review</span><span>{row.rejected} rejected</span></div>
         {#if row.flags.length}<div class="shift-audit-flags">{#each row.flags as flag}<span>{flag}</span>{/each}</div>{:else}<p class="shift-audit-clear">No outstanding shift or petty-cash exceptions detected in the loaded records.</p>{/if}
       </article>
@@ -565,27 +578,27 @@
     {/key}
   {/if}
   <section class="panel daily-cash-report">
-    <div class="panel-title daily-report-controls"><div><h2>Daily Cashier & Drawer Report</h2><p>Shift-level cash activity and exception summary for the selected local business date.</p></div><div class="daily-report-actions"><label>Business date<input type="date" bind:value={dailyCashReportDate}/></label><button class="primary" onclick={printDailyCashReport} disabled={dailyCashReportRows.length===0}>Print / Save PDF</button></div></div>
+    <div class="panel-title daily-report-controls"><div><h2>Daily Cashier & Drawer Report</h2><p>Store shifts only · recorded drawer counts and separate company Cash in Hand comparison for the selected local business date.</p></div><div class="daily-report-actions"><label>Business date<input type="date" bind:value={dailyCashReportDate}/></label><button class="primary" onclick={printDailyCashReport} disabled={dailyCashReportRows.length===0}>Print / Save PDF</button></div></div>
     <div class="daily-report-brand"><b>WELLWITH STORE · MANGALURU</b><span>Daily Cashier & Drawer Report · {dailyCashReportDate}</span></div>
     <div class="daily-report-metrics">
-      <div><span>Opening float</span><b>{money(dailyCashReportTotals.opening)}</b></div>
-      <div><span>Cash in</span><b>{money(dailyCashReportTotals.cashIn)}</b></div>
-      <div><span>Cash out</span><b>{money(dailyCashReportTotals.cashOut)}</b></div>
-      <div><span>Expected closing</span><b>{money(dailyCashReportTotals.expected)}</b></div>
-      <div><span>Physical closing</span><b>{money(dailyCashReportTotals.physical)}</b></div>
-      <div><span>Net recorded variance</span><b class:variance-positive={dailyCashReportTotals.variance>0.009} class:variance-negative={dailyCashReportTotals.variance< -0.009}>{money(dailyCashReportTotals.variance)}</b></div>
+      <div><span>Recorded opening floats</span><b>{dailyOpeningComplete?money(dailyCashReportTotals.opening):'Unavailable'}</b></div>
+      <div><span>Company ledger cash in</span><b>{dailyComparisonComplete?money(dailyCashReportTotals.cashIn):'Unavailable'}</b></div>
+      <div><span>Company ledger cash out</span><b>{dailyComparisonComplete?money(dailyCashReportTotals.cashOut):'Unavailable'}</b></div>
+      <div><span>Company ledger comparison</span><b>{dailyComparisonComplete?money(dailyCashReportTotals.expected):'Unavailable'}</b></div>
+      <div><span>Recorded physical counts</span><b>{dailyPhysicalComplete?money(dailyCashReportTotals.physical):'Unavailable'}</b></div>
+      <div><span>Review / ledger variance</span><b class:variance-positive={dailyVarianceComplete&&dailyCashReportTotals.variance>0.009} class:variance-negative={dailyVarianceComplete&&dailyCashReportTotals.variance< -0.009}>{dailyVarianceComplete?money(dailyCashReportTotals.variance):'Unavailable'}</b></div>
     </div>
     <div class="daily-report-status"><span>{dailyCashReportRows.length} shift(s)</span><span>{dailyCashReportTotals.reviewed} reviewed by staff</span><span>{dailyCashReportTotals.automatic} automatically balanced</span><span>{dailyCashReportTotals.pending} pending reconciliation</span><span>{dailyCashReportTotals.missingReceipts} missing receipt(s)</span><span>{dailyCashReportTotals.pendingExpenses} expense(s) pending review</span><span>{dailyCashReportTotals.rejectedExpenses} rejected expense(s)</span></div>
     {#if dailyCashReportRows.length}
-      <div class="table-wrap"><table class="daily-report-table"><thead><tr><th>Cashier / Shift</th><th>Status</th><th class="num">Opening</th><th class="num">Cash in</th><th class="num">Cash out</th><th class="num">Expected</th><th class="num">Physical</th><th class="num">Variance</th><th class="num">Petty cash*</th><th>Exceptions</th></tr></thead><tbody>
+      <div class="table-wrap"><table class="daily-report-table"><thead><tr><th>Cashier / Shift</th><th>Status</th><th class="num">Opening</th><th class="num">Company cash in</th><th class="num">Company cash out</th><th class="num">Ledger comparison</th><th class="num">Physical count</th><th class="num">Review / ledger variance</th><th class="num">Linked expenses*</th><th>Exceptions</th></tr></thead><tbody>
         {#each dailyCashReportRows as row (row.shift.id)}
-          <tr><td><b>{row.shift.cashierName||'Cashier'}</b><small>{row.shift.id}</small><small>{row.shift.openedAt?.toDate?row.shift.openedAt.toDate().toLocaleTimeString('en-IN'):row.shift.openedAtClient||'—'} – {row.shift.closedAt?.toDate?row.shift.closedAt.toDate().toLocaleTimeString('en-IN'):row.shift.closedAtClient||'Open'}</small></td><td>{counterReviewStatusLabel(row.shift.id,row.shift)}</td><td class="num">{money(num(row.shift.openingCash))}</td><td class="num">{money(row.calc.cashIn)}</td><td class="num">{money(row.calc.cashOut)}</td><td class="num">{money(row.calc.expectedCash)}</td><td class="num">{row.physical===null?'—':money(row.physical)}</td><td class="num">{row.variance===null?'—':money(row.variance)}</td><td class="num">{money(row.pettyCash)}</td><td>{row.calc.unmatched?`${row.calc.unmatched} unmatched cash entry(s); `:''}{row.expenses.filter(expense=>['awaiting_document','legacy_unreviewed'].includes(String(expense.data.reviewStatus??'legacy_unreviewed'))).length} missing receipt(s); {row.expenses.filter(expense=>expense.data.reviewStatus==='pending_review').length} pending; {row.expenses.filter(expense=>expense.data.reviewStatus==='rejected').length} rejected</td></tr>
+          <tr><td><b>{row.shift.cashierName||'Cashier'}</b><small>{row.shift.id}</small><small>{row.shift.openedAt?.toDate?row.shift.openedAt.toDate().toLocaleTimeString('en-IN'):row.shift.openedAtClient||'—'} – {row.shift.closedAt?.toDate?row.shift.closedAt.toDate().toLocaleTimeString('en-IN'):row.shift.closedAtClient||'Open'}</small></td><td>{counterReviewStatusLabel(row.shift.id,row.shift)}</td><td class="num">{typeof row.shift.openingCash==='number'&&Number.isFinite(row.shift.openingCash)&&row.shift.openingCash>=0?money(row.shift.openingCash):'—'}</td><td class="num">{hasLedgerComparison(row.shift,row.calc)?money(row.calc.cashIn):'—'}</td><td class="num">{hasLedgerComparison(row.shift,row.calc)?money(row.calc.cashOut):'—'}</td><td class="num">{hasLedgerComparison(row.shift,row.calc)?money(row.calc.expectedCash):'—'}</td><td class="num">{row.physical===null?'—':money(row.physical)}</td><td class="num">{row.variance===null?'—':money(row.variance)}</td><td class="num">{money(row.pettyCash)}</td><td>{row.calc.unmatched?`${row.calc.unmatched} unmatched cash entry(s); `:''}{row.expenses.filter(expense=>['awaiting_document','legacy_unreviewed'].includes(String(expense.data.reviewStatus??'legacy_unreviewed'))).length} missing receipt(s); {row.expenses.filter(expense=>expense.data.reviewStatus==='pending_review').length} pending; {row.expenses.filter(expense=>expense.data.reviewStatus==='rejected').length} rejected</td></tr>
         {/each}
       </tbody></table></div>
-      <div class="daily-report-expense-note"><b>Petty cash expenses: {money(dailyCashReportTotals.pettyCash)}</b><span>*Included within cash out where recorded in the cash ledger; do not subtract this figure again. Expense approval status does not reverse an actual cash payment.</span></div>
+      <div class="daily-report-expense-note"><b>Linked expense records: {money(dailyCashReportTotals.pettyCash)}</b><span>*Recorded linked expense totals, not proof of paid cash. Paid petty is shown in saved counter checks. Do not subtract these expense records again from cash ledger comparisons.</span></div>
       <div class="daily-report-signatures"><span>Prepared by: ____________________</span><span>Cashier: ____________________</span><span>Manager / Accounts: ____________________</span></div>
     {:else}<p class="empty">No cashier shifts were found for {dailyCashReportDate}. Choose another business date.</p>{/if}
-    <p class="hint">Report scope: shifts whose closing date (or opening date if still open) matches the selected local date, using cash ledger entries timestamped within each shift. Unmatched entries are flagged and may make cash totals incomplete. This report is operational, not a bank or Paytm settlement statement. It uses the currently loaded Books records and does not modify data.</p>
+    <p class="hint">Report scope: Store shifts whose closing date (or opening date if still open) matches the selected local date. Opening and physical counts are session records, not a single daily cash balance. Company Cash in Hand comparison includes all channels in each time window; it is not an independently attributed drawer amount. Unmatched or missing evidence is marked unavailable. This report is operational, not a bank or Paytm settlement statement. It uses the currently loaded Books records and does not modify data.</p>
   </section>
 {:else if tab==='trial'}
   <section class="panel"><div class="panel-title"><div><h2>Trial Balance</h2><p>Closing balances as at {toDate?fmtDate(toDate):'latest available date'}; includes all earlier entries.</p></div><button class="secondary" onclick={exportTrial}>Export CSV</button></div><div class="table-wrap"><table><thead><tr><th>Code</th><th>Account name</th><th>Type</th><th class="num">Debit balance</th><th class="num">Credit balance</th></tr></thead><tbody>{#each asOfAccountTotals.filter(a=>a.debitBalance>0.001||a.creditBalance>0.001) as a}<tr><td>{a.code}</td><td>{a.name}</td><td>{a.type}</td><td class="num">{a.debitBalance?money(a.debitBalance):'—'}</td><td class="num">{a.creditBalance?money(a.creditBalance):'—'}</td></tr>{/each}</tbody><tfoot><tr><td colspan="3">Total</td><td class="num">{money(tbDebit)}</td><td class="num">{money(tbCredit)}</td></tr></tfoot></table></div><p class="hint">The trial balance is cumulative through the selected To date. It is balanced when total debit balances equal total credit balances.</p></section>
