@@ -2,7 +2,18 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 const BI_DATE_HOTFIX_SOURCE={"c214cd207dcb6b78a4f1e33632c71e78fac5f2c6":"2449007fa50b4da0fa1d6aa43f73352c0fe51c40"};
+function unwrapUnifiedOrders(current){
+ if(current.reviewKind!=='reviewed_unified_online_orders_ui_noop')return current;
+ assert.equal(current.before,'1c274a7cac118554ed22d4e67edccf98275aec21');assert.deepEqual(current.reviewedExports,[]);
+ const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-pos-dispatch-799.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+ assert.equal(sha,'a901915e34ae586ad4c2aa8258c12160312799f6');assert.equal(current.blobs['scripts/functions-deploy-reviewed-pos-dispatch-799.json'],sha);
+ const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_pos_dispatch_schema_ui_noop');assert.deepEqual(previous.reviewedExports,[]);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(!current.paths.includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(p.startsWith('functions/')||['firebase.json','firestore.rules','firestore.indexes.json','storage.rules'].includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ return previous;
+}
 function unwrapPosDispatchSchema(current){
+ current=unwrapUnifiedOrders(current);
  if(current.reviewKind!=='reviewed_pos_dispatch_schema_ui_noop')return current;
  assert.equal(current.before,'21ad91bddab55947ade24cbf16d6e6dae5f192fc');assert.deepEqual(current.reviewedExports,[]);
  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-exhibition-manager-798.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
