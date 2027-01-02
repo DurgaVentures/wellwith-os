@@ -31,7 +31,18 @@ function exactPreAccessRuntimeBytes(path,actual){
  return actual;
 }
 const BI_DATE_HOTFIX_SOURCE={"c214cd207dcb6b78a4f1e33632c71e78fac5f2c6":"2449007fa50b4da0fa1d6aa43f73352c0fe51c40"};
+function unwrapCustomerCompactHeader(current){
+ if(current.reviewKind!=='reviewed_customer_compact_header_ui_noop')return current;
+ assert.equal(current.before,'5f269c7c8580dac1a48071b6c91cadadb37846d8');assert.deepEqual(current.reviewedExports,[]);
+ const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-crm-wa-handoff-822.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+ assert.equal(sha,'b0218eeb1126478f8fd1ce23a783a112dd78a3da');assert.equal(current.blobs['scripts/functions-deploy-reviewed-crm-wa-handoff-822.json'],sha);
+ const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_crm_whatsapp_handoff_v1');assert.deepEqual(previous.reviewedExports,["resolveCrmWhatsAppHandoff","manageWhatsAppTemplates","sendApprovedWhatsAppTemplate","sendWhatsAppMessage"]);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(!current.paths.includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ assert.deepEqual(current.paths.filter(p=>p.startsWith('functions/')||p.startsWith('firestore.')||p==='storage.rules').sort(),[]);
+ return previous;
+}
 function unwrapCrmWaHandoff(current){
+ current=unwrapCustomerCompactHeader(current);
  if(current.reviewKind!=='reviewed_crm_whatsapp_handoff_v1')return current;
  assert.equal(current.before,'1ac7ec331538a5b4c83ae9bb2d8f1b9364207b7d');assert.deepEqual(current.reviewedExports,["resolveCrmWhatsAppHandoff","manageWhatsAppTemplates","sendApprovedWhatsAppTemplate","sendWhatsAppMessage"]);
  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-books-reports-read-optimization-820.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');

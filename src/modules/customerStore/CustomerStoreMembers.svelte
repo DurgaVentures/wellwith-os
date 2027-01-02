@@ -1,4 +1,5 @@
 <script lang="ts">
+  import WorkspaceIcon from "../../components/WorkspaceIcon.svelte";
   import {onMount,onDestroy,untrack} from 'svelte';
   import {canAccessModule} from '../../permissions/rbac';
   import type {VerifiedStaffSession} from '../../services/firebase/verifiedStaffSession';
@@ -142,7 +143,7 @@
 
 <svelte:head><title>Online Store Members · WELLWITH OS</title></svelte:head>
 <section class="members-workspace">
-  <header class="heading"><div><p class="eyebrow">ONLINE STORE</p><h1>Online Store Members</h1><p class="muted">PIN-registered · newest first {#if checkedAt}· {customerCheckedLabel(checkedAt)}{/if}{#if refreshing} · Updating…{/if}</p></div><button class="refresh" onclick={()=>{clearPush();void load(true,true);}} disabled={loading||loadingMore||refreshing} aria-label="Refresh members">↻ Refresh</button></header>
+  <header class="heading"><div><h1>App accounts</h1><p class="muted">PIN-registered · newest first {#if checkedAt}· {customerCheckedLabel(checkedAt)}{/if}{#if refreshing} · Updating…{/if}</p></div><button class="refresh" onclick={()=>{clearPush();void load(true,true);}} disabled={loading||loadingMore||refreshing} aria-label="Refresh members" title="Refresh members"><WorkspaceIcon name="refresh" size={19}/></button></header>
   {#if error}<div class="alert error" role="alert">{error}</div>{/if}
   <div class="summary" aria-label="PIN account filters">
     <button class:chosen={pinFilter==='all'} aria-pressed={pinFilter==='all'} onclick={()=>setPin('all')}><span>Loaded accounts</span><strong>{members.length}</strong></button>
@@ -186,4 +187,15 @@
  @media(max-width:980px){.member-grid{grid-template-columns:minmax(0,1fr)}.toolbar{grid-template-columns:minmax(0,1fr)}}@media(max-width:650px){.heading{flex-wrap:wrap}.heading h1{font-size:21px}.summary{gap:6px}.summary button{padding:9px 7px}.summary span{font-size:10px}.summary strong{font-size:19px}.member-register{padding:10px}.member-summary{gap:8px;padding:9px}.member-avatar{width:32px;height:32px}.date-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.clear-filter{grid-column:1/-1;justify-self:end}.toolbar input{font-size:16px}.member-side{max-width:80px}.status{font-size:9px}}
 .advanced-member-filters[hidden]{display:none}.advanced-member-filters{display:grid;gap:8px;margin-bottom:8px}.advanced-member-filters .push-eligibility{margin:0}.toolbar{grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:7px;margin-bottom:8px}.filter-toggle{padding:8px 10px}.member-register{padding:10px}.summary{gap:6px;margin-bottom:8px}.summary button{padding:8px 10px}.member-summary{padding:8px;gap:7px}.member-title{gap:3px}.member-avatar{width:31px;height:31px}.member-grid{gap:6px}.status{padding:4px 6px}.members-workspace .heading{margin-bottom:8px}
  @media(max-width:650px){.summary button{padding:7px 6px}.summary strong{font-size:18px}.toolbar>input{font-size:16px}.toolbar{grid-template-columns:minmax(0,1fr) auto}.filter-toggle{font-size:11px}}
+
+.members-workspace .heading{align-items:center;flex-wrap:wrap;gap:5px;margin:0 0 4px}
+.members-workspace .heading>div{min-width:0;flex:1 1 8rem}.members-workspace .heading h1{font-size:1.2rem;line-height:1.12}.members-workspace .heading .muted{font-size:.69rem;line-height:1.2;margin:3px 0 0;overflow-wrap:anywhere}
+.members-workspace .heading .refresh{display:inline-grid;place-items:center;flex:none;min-width:44px;min-height:44px;padding:4px}
+.members-workspace .summary{grid-template-columns:repeat(auto-fit,minmax(min(100%,4.1rem),1fr));gap:4px;margin:0 0 5px}.members-workspace .summary button{min-height:44px;padding:4px 5px;line-height:1.15}.members-workspace .summary button span{font-size:.69rem;overflow-wrap:anywhere}.members-workspace .summary button strong{font-size:1rem;margin:2px 0 0}
+.members-workspace .member-register{padding:6px;border:0;background:transparent}.members-workspace .toolbar{margin-bottom:4px}
+.members-workspace .member-register :global(.ww2-pager){padding:0;margin:0;gap:3px;font-size:.69rem}
+.members-workspace .member-register :global(.ww2-pager-range){flex:1;min-width:0}
+.members-workspace .member-register :global(.ww2-pager-controls){gap:3px}
+.members-workspace .list-caption{font-size:.69rem}
+
 </style>

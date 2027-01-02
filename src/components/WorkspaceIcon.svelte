@@ -19,6 +19,10 @@
     calendar:['M6 5h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z','M8 3v4m8-4v4M4 10h16'],
     refresh:['M20 11a8 8 0 0 0-14-5l-2 3m0-5v5h5M4 13a8 8 0 0 0 14 5l2-3m0 5v-5h-5'],
     grid:['M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'],
+    storefront:['M3 10h18l-2-6H5l-2 6zm1 0v10h16V10M9 20v-6h6v6'],
+    account:['M4 5h16v14H4zM8 10a2 2 0 1 0 4 0 2 2 0 0 0-4 0M7 16v-1a3 3 0 0 1 6 0v1M15 10h3M15 14h3'],
+    business:['M3 21V6h11v15M14 9h7v12M7 10h3M7 14h3M7 18h3M17 13h1M17 17h1'],
+    plus:['M12 5v14M5 12h14'],
     more:['M5 12h.01M12 12h.01M19 12h.01']
   };
   const aliases:Record<string,string>={
