@@ -15,7 +15,7 @@ export const doc=(...a)=>({kind:a[1],id:a[2],doc:true});
 export const collection=(db,kind)=>({kind});
 export const query=(ref,...clauses)=>({...ref,clauses});
 export const where=(...a)=>a,orderBy=(...a)=>a,limit=(...a)=>a;
-export const getDoc=async ref=>row(ref.id,ref.kind==='users'?{status:'active',role:role()}:ref.kind==='businessSettings'?config:ref.kind==='products'?{sku:'SKU-01',name:'Synthetic bottle',unit:'pcs',retailPrice:150,purchaseCost:80,piecesPerPack:0}:ref.kind==='inventoryBatches'?{productId:'p',warehouseId:'exhibition',exhibitionId:ref.id==='lot-a'?'e':'closed',batchNo:ref.id,unitCost:100}:{});
+export const getDoc=async ref=>row(ref.id,ref.kind==='users'?{status:'active',role:role()}:ref.kind==='businessSettings'?config:ref.kind==='products'?new URLSearchParams(location.search).has('aliasHistory')&&ref.id==='GuaXILDu4T1NOFgwLQE9'?{sku:'powder',name:'Sea Buckthorn Dry Berry Powder 100gm',unit:'pcs',retailPrice:399,purchaseCost:221,piecesPerPack:0}:{sku:'SKU-01',name:'Synthetic bottle',unit:'pcs',retailPrice:150,purchaseCost:80,piecesPerPack:0}:ref.kind==='inventoryBatches'?{productId:'p',warehouseId:'exhibition',exhibitionId:ref.id==='lot-a'?'e':'closed',batchNo:ref.id,unitCost:100}:{});
 export const getDocFromServer=getDoc;
 const scenario=()=>new URLSearchParams(location.search).get('pos');
 const activation=()=>new URLSearchParams(location.search).has('activation');
@@ -27,7 +27,7 @@ const managerOverview=()=>new URLSearchParams(location.search).has('managerOverv
 export const getDocsFromServer=async ref=>{
  const live=(await getDocs(ref)).docs;
  const oldMaster=new URLSearchParams(location.search).has('masterHistory'),historical=oldMaster||new URLSearchParams(location.search).has('pnlException');
- const sale=(id,exhibitionId,total,invoiceNo,channel='exhibition',when=today)=>row(id,{exhibitionId,total,invoiceNo,channel,status:'completed',saleDate:when,paidAmount:total,paymentStatus:'paid',gstSnapshot:{totalTax:0,taxableValue:total,grossValue:total,calculation:'inclusive',cgst:0,sgst:0,igst:0},items:[{productId:'p',sku:new URLSearchParams(location.search).has('identityReview')&&id==='b'?'OLD-SKU':'SKU-01',productName:'Synthetic historical bottle',quantity:1,stockQuantity:1,saleUnit:'pack',unit:'pcs',lineTotal:total,costSnapshot:{source:'product_master_at_sale',lineCost:5}}]});
+ const sale=(id,exhibitionId,total,invoiceNo,channel='exhibition',when=today)=>row(id,{exhibitionId,total,invoiceNo,channel,status:'completed',saleDate:when,paidAmount:total,paymentStatus:'paid',gstSnapshot:{totalTax:0,taxableValue:total,grossValue:total,calculation:'inclusive',cgst:0,sgst:0,igst:0},items:[{productId:new URLSearchParams(location.search).has('aliasHistory')&&id==='b'?'GuaXILDu4T1NOFgwLQE9':'p',sku:new URLSearchParams(location.search).has('aliasHistory')&&id==='b'?'Dry BerrY Powder':new URLSearchParams(location.search).has('identityReview')&&id==='b'?'OLD-SKU':'SKU-01',productName:new URLSearchParams(location.search).has('aliasHistory')&&id==='b'?'Dry Berry Powder 100gms':'Synthetic historical bottle',quantity:1,stockQuantity:1,saleUnit:'pack',unit:'pcs',lineTotal:total,costSnapshot:{source:'product_master_at_sale',lineCost:5}}]});
  const stock=(id,exhibitionId,remainingQty)=>row(id,{exhibitionId,remainingQty,warehouseId:'exhibition',warehouseType:'exhibition',status:'active',productName:'Synthetic bottle',batchNo:id});
  let docs=managerOverview()?ref.kind==='sales'?[sale('a','e',700,'EX-1'),sale('b','closed',300,'EX-2','exhibition',oldMaster?'2026-12-16':historical?date(-4):today),...(historical?[sale('b-exception','closed',60,'EX-FIXTURE-OUTSIDE','exhibition',oldMaster?'2026-12-13':date(-7))]:[]),...(new URLSearchParams(location.search).has('pnlExact')?[]:[sale('unlinked','',90,'EX-3')]),sale('store','e',999,'INV-1','store')]:ref.kind==='expenses'?[row('expense',{businessUnit:'exhibition',exhibitionId:'e',expenseDate:today,totalAmount:50,description:'Synthetic expense',reviewStatus:'approved'}),...(historical?[row('old-expense',{businessUnit:'exhibition',exhibitionId:'closed',expenseDate:oldMaster?'2026-12-15':date(-6),totalAmount:25,description:'Historic fuel',reviewStatus:'pending_review'})]:[]),...(window.__newExpense?[row('new-expense',window.__newExpense)]:[])]:ref.kind==='inventoryMovements'?(oldMaster?[]:[row('ma',{sourceId:'a',sourceType:'pos_sale',type:'sales_out',channel:'exhibition',exhibitionId:'e',productId:'p',batchId:'lot-a',batchNo:'lot-a',referenceNo:'EX-1',movementDate:today,quantity:1}),row('mb',{sourceId:'b',sourceType:'pos_sale',type:'sales_out',channel:'exhibition',exhibitionId:'closed',productId:'p',batchId:'lot-b',batchNo:'lot-b',referenceNo:'EX-2',movementDate:historical?date(-4):today,quantity:1})]):ref.kind==='inventoryBatches'?[stock('lot-a','e',8),stock('lot-b','closed',2)]:live:live;
  for(const clause of ref.clauses||[]){if(!Array.isArray(clause)||clause.length!==3)continue;const [key,op,val]=clause;docs=docs.filter(d=>{const x=d.data()[key];return op==='=='?x===val:op==='in'?val.includes(x):op==='>='?x>=val:op==='<='?x<=val:true;});}
@@ -214,6 +214,21 @@ try{
   assert.ok(await estimate.getByText(/1 bills · qty 1/).isVisible());assert.ok(await estimate.getByText(/Full in-date estimate withheld/).isVisible());
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'Identity review overflow '+width);
   await p.close();console.log(width+'px historical identity diagnostics, candidate only and estimate held');
+ }
+ for(const width of [320,1280]){
+  const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(60000);
+  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+  await p.goto('http://127.0.0.1:5183/?managerOverview&pnlExact&masterHistory&aliasHistory',{waitUntil:'domcontentloaded'});
+  const manager=p.getByRole('region',{name:'Exhibition manager overview'});
+  await manager.getByRole('button',{name:'Completed',exact:true}).click();await manager.getByRole('button',{name:/Older historical event/}).click();
+  await manager.getByRole('button',{name:'Finance & Profit',exact:true}).click();
+  const estimate=manager.getByRole('region',{name:'Historical Product Master profit estimate'});
+  await estimate.getByText('₹153.00',{exact:true}).waitFor();
+  assert.ok(await estimate.getByText(/1 historical product line\(s\) matched by verified unchanged Product Master IDs/).isVisible());
+  assert.equal(await estimate.getByText(/Review unmatched historical products/).count(),0);
+  assert.ok(await manager.locator('.pnl > .metrics article.net').getByText('Unavailable',{exact:true}).isVisible());
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'Historical alias overflow '+width);
+  await p.close();console.log(width+'px verified historical aliases and separate actual proof');
  }
  for(const width of [320,1280]){
   const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(60000);

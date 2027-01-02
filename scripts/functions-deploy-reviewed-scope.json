@@ -1,11 +1,11 @@
 {
-  "reviewKind": "reviewed_exhibition_identity_review_ui_noop",
-  "before": "b692e63dbb07d8cbf7f77a57750a533d15febf68",
+  "reviewKind": "reviewed_exhibition_verified_aliases_ui_noop",
+  "before": "295fb89e4d2e7e3115728c1fa8ac81f603104f88",
   "reviewedExports": [],
   "paths": [
     ".github/workflows/deploy-role-claim-functions.yml",
     "scripts/deploy-functions-serial.mjs",
-    "scripts/functions-deploy-reviewed-exhibition-master-estimate-805.json",
+    "scripts/functions-deploy-reviewed-exhibition-identity-review-806.json",
     "scripts/functions-deploy-reviewed-scope.json",
     "src/modules/exhibition/ExhibitionActualProfit.svelte",
     "src/modules/exhibition/historicalMasterEstimate.ts",
@@ -16,16 +16,16 @@
     "tests/reviewed-release-context.mjs"
   ],
   "blobs": {
-    ".github/workflows/deploy-role-claim-functions.yml": "8afb7a613c42e51146f9902f1e6205e6f480255c",
-    "scripts/deploy-functions-serial.mjs": "b8b96e4aa8c9180e0445fdf6eb824569836e5c4e",
-    "scripts/functions-deploy-reviewed-exhibition-master-estimate-805.json": "431c883ec06b966bb8480aeb83cb13feac45f022",
-    "src/modules/exhibition/ExhibitionActualProfit.svelte": "aa2d4506f15842c7f061cdcc4b248cc0f712d2dc",
-    "src/modules/exhibition/historicalMasterEstimate.ts": "4db88037d54a11964e2b242906d77a684e0e8aad",
-    "tests/business-intelligence-boundary.test.mjs": "d6f81e084b5a816db1d96de020b095406fec4446",
-    "tests/exhibition-manager-summary.test.mjs": "51e10b614c1f4c7365ced04ae4e9fbb65bd86b15",
-    "tests/exhibition-workspace.browser.mjs": "07c40e159adc204d4402d1bd7f6774c36cf1972c",
-    "tests/functions-deploy-serial.test.mjs": "c30bbcb35dba45c2dc24a34ce6ccdb7307db138b",
-    "tests/reviewed-release-context.mjs": "64f662b6aa1e9b044cda31a26a84a411c1887475"
+    ".github/workflows/deploy-role-claim-functions.yml": "3b96dafaa6b21cf4c39fff41b03000d6ddabdf44",
+    "scripts/deploy-functions-serial.mjs": "98cf044dac597fe3f9eced1677cdea6804d01c82",
+    "scripts/functions-deploy-reviewed-exhibition-identity-review-806.json": "dc0bf1c6710e8bedc21af50563f1b4d0ced4a4f8",
+    "src/modules/exhibition/ExhibitionActualProfit.svelte": "e9ca2791a3d00bbac86a8110257a9af6fd1c9651",
+    "src/modules/exhibition/historicalMasterEstimate.ts": "9c49f61c7a3d974291504c86d2a428ce4019e9cf",
+    "tests/business-intelligence-boundary.test.mjs": "d64991705c50bcc2f6d1cd9323d66e6e279ecec6",
+    "tests/exhibition-manager-summary.test.mjs": "c492b3dfab08b4ee1b24d8d73c83e00e1b2e2653",
+    "tests/exhibition-workspace.browser.mjs": "043b8c2065858099956eb95ce2820cce494ef4f8",
+    "tests/functions-deploy-serial.test.mjs": "3d82ef94820ae6a02c1865286286052b5d2907a7",
+    "tests/reviewed-release-context.mjs": "873106733b48faf131a7e6d2b79cdecadc810935"
   },
   "unchangedBlobs": {
     ".github/workflows/app-orders-validation.yml": "9cc22d49424c053ee55fad23eeb3785cc93e134e",
@@ -335,6 +335,7 @@
     "scripts/functions-deploy-reviewed-dormant-bi-791.json": "e56f7a1f9407b2dd48f9d79c4251e03c2fe46ddc",
     "scripts/functions-deploy-reviewed-exhibition-date-evidence-804.json": "139ec991294280090cf259bbee570feb53fb50d9",
     "scripts/functions-deploy-reviewed-exhibition-manager-798.json": "9e5188441ffee48a16f3cc7009861e85703350ac",
+    "scripts/functions-deploy-reviewed-exhibition-master-estimate-805.json": "431c883ec06b966bb8480aeb83cb13feac45f022",
     "scripts/functions-deploy-reviewed-exhibition-pnl-803.json": "e8502421304d984fa8d526f9b519e17200ddbeab",
     "scripts/functions-deploy-reviewed-legacy-retirement-782.json": "0b1acc99f149ae251bce521d077084413c59e6bb",
     "scripts/functions-deploy-reviewed-modern-shipment-802.json": "63ffd1dc4299f44c1cfbf391ba43fafe9734ffe6",
