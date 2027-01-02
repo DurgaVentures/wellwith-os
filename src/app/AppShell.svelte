@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
+  import WorkspaceIcon from '../components/WorkspaceIcon.svelte';
   import StaffPortalNav from '../modules/hr/StaffPortalNav.svelte';
   import {isStaffPortalModule,staffPortalActive} from '../modules/hr/staffPortalNavigation';
   import StaffPunchReminder from '../modules/hr/StaffPunchReminder.svelte';
@@ -125,6 +126,7 @@
   let expandedMobileGroup = $state('');
   let expandedDesktopGroup = $state('');
   let mobileMenuSearch = $state('');
+  let moduleSearchInput: HTMLInputElement | undefined = $state();
   let showLegacyDashboard = $state(false);
   let dashboardReturn = $state(false);
   let ActiveComponent: any = $state(null);
@@ -209,8 +211,24 @@
   }
 
   function openMobileMenu() {
-    if(typeof window!=='undefined'&&!window.matchMedia('(max-width: 650px)').matches){sidebarCollapsed=false;expandedDesktopGroup=active==='dashboard'?'':workspaceLink(active).group;return;}
     openMobileNav();
+  }
+
+  async function openModuleSearch() {
+    if(sessionState!=='ready'||!currentRole)return;
+    openMobileNav();
+    await tick();
+    moduleSearchInput?.focus();
+  }
+
+  function handleWorkspaceKeys(event: KeyboardEvent) {
+    if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'&&sessionState==='ready'&&currentRole) {
+      event.preventDefault();
+      void openModuleSearch();
+    } else if(event.key==='Escape'&&mobileNavOpen) {
+      mobileNavOpen=false;
+      mobileMenuSearch='';
+    }
   }
 
   function toggleNavigation() {
@@ -392,7 +410,8 @@
   });
 </script>
 
-<div class="app-frame" class:sidebar-collapsed={sidebarCollapsed} class:whatsapp-focus={active === 'whatsappInbox' || active === 'whatsapp'}>
+<svelte:window onkeydown={handleWorkspaceKeys} />
+<div class="app-frame calm-shell" class:workspace-home={active==='dashboard'} class:sidebar-collapsed={sidebarCollapsed} class:whatsapp-focus={active === 'whatsappInbox' || active === 'whatsapp'}>
   {#if mobileNavOpen && sessionState === 'ready'}
     <button class="mobile-nav-backdrop" aria-label="Close navigation menu" onclick={() => { mobileNavOpen = false; mobileMenuSearch = ''; }}></button>
     <aside class="mobile-nav-drawer" aria-label="Mobile navigation">
@@ -402,8 +421,8 @@
         <button class="mobile-drawer-close" aria-label="Close menu" onclick={() => { mobileNavOpen = false; mobileMenuSearch = ''; }}>×</button>
       </div>
       <div class="mobile-menu-search">
-        <span aria-hidden="true">⌕</span>
-        <input type="search" aria-label="Search modules" placeholder="Search modules…" bind:value={mobileMenuSearch} autocomplete="off" />
+        <span aria-hidden="true"><WorkspaceIcon name="search" size={19}/></span>
+        <input type="search" aria-label="Search modules" placeholder="Search modules…" bind:this={moduleSearchInput} bind:value={mobileMenuSearch} autocomplete="off" />
         {#if mobileMenuSearch}
           <button type="button" aria-label="Clear module search" onclick={() => mobileMenuSearch = ''}>×</button>
         {/if}
@@ -422,12 +441,12 @@
             <section class="mobile-nav-group">
               {#if group === 'Exhibition' && !mobileMenuSearch.trim()}
                 <button class:active={isSelectedModule(groupItems[0].key)} class="mobile-group-toggle" aria-current={isSelectedModule(groupItems[0].key)?'page':undefined} onclick={() => selectModule(groupItems[0].key)}>
-                  <span class="mobile-nav-icon" aria-hidden="true">{workspaceIcon(group)}</span><span>{group}</span>
+                  <span class="mobile-nav-icon" aria-hidden="true"><WorkspaceIcon name={group}/></span><span>{group}</span>
                 </button>
               {:else if !mobileMenuSearch.trim()}
                 <button class:expanded={expandedMobileGroup === group} class="mobile-group-toggle" aria-expanded={expandedMobileGroup === group} onclick={() => expandedMobileGroup = expandedMobileGroup === group ? '' : group}>
-                  <span class="mobile-nav-icon" aria-hidden="true">{workspaceIcon(group)}</span>
-                  <span>{group}</span><span class="mobile-group-count" aria-hidden="true">{groupItems.length}</span><span class="mobile-chevron" aria-hidden="true">{expandedMobileGroup === group ? '⌃' : '⌄'}</span>
+                  <span class="mobile-nav-icon" aria-hidden="true"><WorkspaceIcon name={group}/></span>
+                  <span>{group}</span><span class="mobile-group-count" aria-hidden="true">{groupItems.length}</span><span class="mobile-chevron" class:chevron-open={expandedMobileGroup===group} aria-hidden="true"><WorkspaceIcon name="chevron" size={14}/></span>
                 </button>
               {/if}
               {#if mobileMenuSearch.trim() || (group !== 'Exhibition' && expandedMobileGroup === group)}
@@ -458,7 +477,8 @@
     </div>
 
     {#if sessionState === 'ready'}
-      
+      <button class="desktop-module-search" aria-label="Search all modules" title="Search all modules (Ctrl or Command + K)" onclick={openModuleSearch}><WorkspaceIcon name="search" size={18}/><span>Find a module</span><kbd>Ctrl K</kbd></button>
+      <div class="desktop-nav-caption">WORKSPACES</div>
       <div class="nav-scroll">
         {#each groups as group}
           {@const groupItems = allowedNav.filter(item => item.group === group)}
@@ -466,11 +486,11 @@
             <div class="nav-group workspace-nav-group">
               {#if group === 'Exhibition'}
                 <button class="nav-item workspace-group-toggle" class:active={isSelectedModule(groupItems[0].key)} title={group} data-short={workspaceIcon(group)} aria-current={isSelectedModule(groupItems[0].key)?'page':undefined} onclick={() => selectModule(groupItems[0].key)}>
-                  <span class="workspace-group-icon" aria-hidden="true">{workspaceIcon(group)}</span><span class="nav-label">{group}</span>
+                  <span class="workspace-group-icon" aria-hidden="true"><WorkspaceIcon name={group}/></span><span class="nav-label">{group}</span>
                 </button>
               {:else}
               <button class="nav-item workspace-group-toggle" class:active={group===workspaceLink(active).group} title={group} data-short={workspaceIcon(group)} aria-expanded={expandedDesktopGroup===group} onclick={()=>{if(sidebarCollapsed){sidebarCollapsed=false;expandedDesktopGroup=group;}else expandedDesktopGroup=expandedDesktopGroup===group?'':group;}}>
-                <span class="workspace-group-icon" aria-hidden="true">{workspaceIcon(group)}</span><span class="nav-label">{group}</span><span class="workspace-chevron" aria-hidden="true">{expandedDesktopGroup===group?'⌃':'⌄'}</span>
+                <span class="workspace-group-icon" aria-hidden="true"><WorkspaceIcon name={group}/></span><span class="nav-label">{group}</span><span class="workspace-chevron" class:chevron-open={expandedDesktopGroup===group} aria-hidden="true"><WorkspaceIcon name="chevron" size={14}/></span>
               </button>
               <div class="workspace-group-children" hidden={expandedDesktopGroup!==group||sidebarCollapsed}>
                 {#each groupItems as item}
@@ -488,10 +508,11 @@
       <div class="nav-scroll"><div class="empty-panel">Verifying account permissions…</div></div>
     {/if}
 
-    <div class="sidebar-foot">
-      <span class="status-dot"></span>
-      <span>New development build</span>
-    </div>
+    {#if sessionState === 'ready'}
+      <button class="desktop-account" aria-label="Account and all modules" title={currentName||'Account'} onclick={openMobileMenu}><span class="desktop-account-avatar">{currentName ? currentName.slice(0, 1).toUpperCase() : 'W'}</span><span class="desktop-account-copy"><strong>{currentName||'Team member'}</strong><small>{currentRole?getRoleLabel(currentRole):''}</small></span></button>
+      <button class="desktop-collapse" aria-label={sidebarCollapsed?'Expand menu':'Collapse menu'} title={sidebarCollapsed?'Expand menu':'Collapse menu'} onclick={toggleNavigation}><WorkspaceIcon name="collapse" size={18}/><span>{sidebarCollapsed?'Expand menu':'Collapse menu'}</span></button>
+    {/if}
+    <div class="sidebar-foot"><span class="status-dot"></span><span>New development build</span></div>
   </aside>
 
   <main class="main-area">
@@ -640,33 +661,85 @@
   </main>
   {#if sessionState==='ready'&&currentRole&&(active==='dashboard'||!dashboardReturn)}
     <nav class="mobile-bottom-nav" aria-label={active==='dashboard'?'Command centre navigation':'Primary mobile navigation'} style:grid-template-columns="repeat(4,minmax(0,1fr))">
-      <button class:active={active==='dashboard'} aria-current={active==='dashboard'?'page':undefined} onclick={openHome}><span class="bottom-nav-icon" aria-hidden="true">⌂</span><span>Home</span></button>
+      <button class:active={active==='dashboard'} aria-current={active==='dashboard'?'page':undefined} onclick={openHome}><span class="bottom-nav-icon" aria-hidden="true"><WorkspaceIcon name="home"/></span><span>Home</span></button>
       {#each mobileActions as item}
-        <button class:active={active===item.key} aria-current={active===item.key?'page':undefined} onclick={()=>selectModule(item.key)}><span class="bottom-nav-icon" aria-hidden="true">{item.icon}</span><span>{item.label}</span></button>
+        <button class:active={active===item.key} aria-current={active===item.key?'page':undefined} onclick={()=>selectModule(item.key)}><span class="bottom-nav-icon" aria-hidden="true"><WorkspaceIcon name={item.icon}/></span><span>{item.label}</span></button>
       {/each}
-      <button onclick={openMobileMenu}><span class="bottom-nav-icon" aria-hidden="true">☰</span><span>More</span></button>
+      <button onclick={openMobileMenu}><span class="bottom-nav-icon" aria-hidden="true"><WorkspaceIcon name="more"/></span><span>More</span></button>
     </nav>
   {/if}
 </div>
 
 
 <style>
-.sidebar .workspace-nav-group{margin:3px 0}
-.sidebar .workspace-group-toggle{font-weight:700;min-height:44px}
-.sidebar .workspace-group-icon{width:22px;flex:0 0 22px;font-size:20px;text-align:center}
-.sidebar .workspace-chevron{margin-left:auto;font-size:13px}
+/* Calm shell: the approved dashboard/sidebar visual layer, not a role or data policy. */
+.calm-shell{--calm-ink:#25382d;--calm-muted:#52645a;--calm-sage:#34664c;--calm-green:#24563b;--calm-soft:#e6efe7;--calm-sidebar:#eef3ee;--calm-canvas:#f8faf7;--calm-line:#dfe7df;--calm-font:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.calm-shell.workspace-home{background:var(--calm-canvas)}
+.sidebar,.topbar,.mobile-nav-drawer,.mobile-bottom-nav{font-family:var(--calm-font);color:var(--calm-ink)}
+.sidebar{width:230px;padding:17px 12px 10px;background:var(--calm-sidebar);border-right:1px solid var(--calm-line);box-shadow:none}
+.sidebar .brand{padding:4px 7px 16px;min-height:0;gap:10px}
+.sidebar .brand-mark,.mobile-drawer-header .brand-mark{width:35px;height:35px;flex:0 0 35px;border-radius:9px;background:var(--calm-sage);box-shadow:none;font:650 1.2rem/1 var(--calm-font)}
+.sidebar .brand strong,.mobile-drawer-brand strong{font:700 .875rem/1.3 var(--calm-font);letter-spacing:.025em;color:var(--calm-ink)}
+.sidebar .brand span,.mobile-drawer-brand span{font-size:.75rem;color:var(--calm-muted)}
+.desktop-module-search{display:flex;align-items:center;gap:7px;min-width:0;min-height:41px;text-align:left;font:500 .8125rem/1.2 var(--calm-font);border-radius:7px;border:1px solid var(--calm-line);background:#fcfdfb;color:var(--calm-muted);padding:9px;margin:0 0 13px;flex:none}
+.desktop-module-search span{flex:1;min-width:0}
+.desktop-module-search kbd{font:500 .6875rem/1 var(--calm-font);color:var(--calm-muted);background:white;border:1px solid var(--calm-line);padding:4px 6px;border-radius:4px;white-space:nowrap}
+.desktop-nav-caption{padding:0 8px 7px;color:var(--calm-muted);font-size:.75rem;font-weight:650;letter-spacing:.025em}
+.sidebar .nav-scroll{padding:0 0 10px}.sidebar .workspace-nav-group{margin:2px 0}
+.sidebar .workspace-group-toggle{font-size:.875rem;color:var(--calm-ink);font-weight:600;min-height:40px;padding:8px 10px;gap:10px;border-radius:7px;margin:0}
+.sidebar .workspace-group-icon{width:20px;flex:0 0 20px;display:grid;place-items:center;color:var(--calm-green)}
+.sidebar .workspace-chevron{margin-left:auto;display:grid;place-items:center;flex:none;color:var(--calm-muted)}
 .sidebar .workspace-group-children[hidden]{display:none}
-.sidebar .workspace-sub-link{padding:8px 9px 8px 20px;font-size:12px;min-height:40px}
-.sidebar{background:#292524;color:#fafaf9;border-right-color:#292524}
-.sidebar :global(.brand strong){color:#fff}
-.sidebar :global(.brand span),.sidebar :global(.sidebar-foot){color:#d6d3d1}
-.sidebar .nav-item{color:#e7e5e4}
-.sidebar .nav-item:hover,.sidebar .nav-item.active{background:#fff7ed;color:#9a3412}
-.sidebar .nav-item.active .nav-dot{background:#c2410c}
-.sidebar-collapsed .workspace-chevron{display:none}
-.sidebar-collapsed .workspace-group-toggle:after{display:none}
-.mobile-nav-drawer .mobile-group-toggle.expanded{background:#c2410c;border-color:#c2410c;color:white}
-.mobile-bottom-nav button.active{color:#c2410c}
+.sidebar .workspace-group-children{margin:2px 0 5px 18px;padding-left:8px;border-left:1px solid #d4e1d5}
+.sidebar .workspace-sub-link{padding:7px 8px;font-size:.8125rem;min-height:34px;gap:6px;margin:1px 0;border-radius:6px;color:var(--calm-muted)}
+.sidebar .workspace-sub-link .nav-dot{display:none}
+.sidebar .nav-item:hover{background:#f8faf7;color:var(--calm-green)}
+.sidebar .nav-item.active{background:#dfebe0;color:var(--calm-green);font-weight:650}
+.sidebar .nav-item.active .nav-dot{background:var(--calm-sage)}
+.desktop-account,.desktop-collapse{display:flex;align-items:center;gap:9px;width:100%;min-height:40px;background:transparent;border:0;border-radius:7px;color:var(--calm-ink);font-family:inherit;text-align:left;padding:6px 8px}
+.desktop-account{border-top:1px solid var(--calm-line);padding-top:10px;margin-top:3px}
+.desktop-account-avatar{display:grid;place-items:center;width:31px;height:31px;flex:0 0 31px;border-radius:50%;color:var(--calm-green);background:#dce9dc;font-size:.875rem;font-weight:650}
+.desktop-account-copy{flex:1;min-width:0;display:grid;gap:2px}.desktop-account-copy strong{font-size:.8125rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.desktop-account-copy small{font-size:.75rem;color:var(--calm-muted)}
+.desktop-collapse{font-size:.8125rem;color:var(--calm-muted)}
+.desktop-account:hover,.desktop-collapse:hover,.desktop-module-search:hover{background:#fcfdfb}
+.sidebar .sidebar-foot{padding:7px 8px 0;border-top:1px solid var(--calm-line);color:var(--calm-muted);font-size:.6875rem}
+.calm-shell:not(.whatsapp-focus)>.main-area{margin-left:230px;width:calc(100% - 230px)}
+.sidebar-collapsed .sidebar{width:64px;padding:15px 7px 10px}
+.sidebar-collapsed:not(.whatsapp-focus)>.main-area{margin-left:64px;width:calc(100% - 64px)}
+.sidebar-collapsed .brand{padding:0 0 15px;justify-content:center}
+.sidebar-collapsed .workspace-nav-group{margin:3px 0}
+.sidebar-collapsed .workspace-group-toggle:after,.sidebar-collapsed .workspace-chevron,.sidebar-collapsed .desktop-module-search span,.sidebar-collapsed .desktop-module-search kbd,.sidebar-collapsed .desktop-nav-caption,.sidebar-collapsed .desktop-account-copy,.sidebar-collapsed .desktop-collapse span{display:none}
+.sidebar-collapsed .workspace-group-toggle,.sidebar-collapsed .desktop-module-search,.sidebar-collapsed .desktop-collapse,.sidebar-collapsed .desktop-account{padding:9px 6px;justify-content:center}
+.chevron-open{transform:rotate(90deg)}
+.topbar{height:62px;background:#fff;border-color:var(--calm-line);backdrop-filter:none;gap:12px}
+.topbar .breadcrumb{font-family:inherit;font-size:.875rem;color:var(--calm-muted)}
+.topbar .environment{font-family:inherit;background:#edf4ee;color:var(--calm-green);font-weight:600;letter-spacing:.035em}
+.topbar .sign-out-button{font-family:inherit;color:var(--calm-ink);border-color:var(--calm-line);font-weight:550}
+.topbar .avatar{color:var(--calm-green);background:#dce9dc}
+.workspace-home .page-content{max-width:1360px;padding:25px 28px 36px}
+.mobile-bottom-nav button.active{background:var(--calm-soft);color:var(--calm-green)}
+.mobile-bottom-nav .bottom-nav-icon{display:grid;place-items:center}
+.mobile-nav-drawer .mobile-group-toggle.expanded,.mobile-nav-drawer .mobile-group-toggle.active{background:#dfece0;border-color:#d5e4d7;color:var(--calm-green)}
+.mobile-nav-drawer .mobile-group-toggle.expanded .mobile-nav-icon{color:var(--calm-green)}
+.mobile-nav-drawer .mobile-nav-icon,.mobile-nav-drawer .mobile-chevron{display:grid;place-items:center}
+.mobile-nav-drawer .mobile-sub-link.active{background:var(--calm-soft);color:var(--calm-green)}
+/* Desktop search uses the same already-authorized, searchable module list as mobile; no new reads. */
+@media(min-width:651px){
+ .mobile-nav-backdrop{display:block;position:fixed;inset:0;z-index:40;border:0;background:#24382c55;padding:0}
+ .mobile-nav-drawer{display:flex;position:fixed;z-index:41;inset:0 auto 0 0;width:min(440px,90vw);max-width:440px;height:100vh;height:100dvh;background:white;border-radius:0 14px 14px 0;box-shadow:0 12px 40px #18332022;flex-direction:column;padding:18px 14px}
+ .mobile-drawer-header{display:flex;align-items:center;gap:12px;padding:4px 5px 12px;border-bottom:1px solid var(--calm-line)}.mobile-drawer-brand{flex:1;display:grid;gap:3px;min-width:0}.mobile-drawer-close{border:1px solid var(--calm-line);background:white;color:var(--calm-green);border-radius:8px;width:42px;height:42px;font-size:23px;line-height:1}
+ .mobile-menu-search{display:flex;align-items:center;gap:9px;margin:13px 0 5px;padding:2px 10px;min-height:44px;border:1px solid #bdcfbf;border-radius:8px;background:#fcfdfa;color:var(--calm-green)}
+ .mobile-menu-search input{font:inherit;border:0;background:transparent;min-width:0;flex:1;min-height:41px;color:var(--calm-ink)}.mobile-menu-search button{border:0;background:transparent;min-width:34px;min-height:34px;font-size:22px;color:var(--calm-muted)}
+ .mobile-menu-result-count{color:var(--calm-muted);font-size:.75rem;padding:4px 0 7px}.mobile-drawer-scroll{flex:1;overflow:auto;min-height:0;overscroll-behavior:contain}
+ .mobile-nav-group{margin:2px 0}.mobile-group-toggle{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;border:0;background:#f8faf7;color:var(--calm-ink);border-radius:7px;padding:9px 10px;text-align:left;font:600 .875rem/1.25 var(--calm-font)}
+ .mobile-group-count{margin-left:auto;font-size:.75rem;color:var(--calm-muted)}.mobile-chevron{color:var(--calm-muted)}
+ .mobile-group-items{border-left:1px solid var(--calm-line);margin:3px 0 5px 18px;padding-left:8px}.mobile-sub-link{display:block;width:100%;min-height:40px;border:0;border-radius:6px;background:transparent;color:var(--calm-ink);text-align:left;font:500 .875rem/1.3 var(--calm-font);padding:8px}
+ .mobile-sub-link:hover{background:#f0f5f0}.mobile-menu-empty{padding:14px;color:var(--calm-muted);display:grid;gap:4px;font-size:.875rem}
+ .mobile-drawer-account{display:flex;align-items:center;gap:9px;border-top:1px solid var(--calm-line);padding:12px 2px 0;margin-top:8px}.mobile-drawer-account>div:nth-child(2){flex:1;min-width:0;display:grid;gap:2px;font-size:.875rem}.mobile-drawer-account>div:nth-child(2) span{font-size:.75rem;color:var(--calm-muted)}
+}
+@media(min-width:651px) and (max-width:950px){.sidebar{width:218px;padding-inline:10px}.calm-shell:not(.whatsapp-focus)>.main-area{margin-left:218px;width:calc(100% - 218px)}.sidebar-collapsed:not(.whatsapp-focus)>.main-area{margin-left:64px;width:calc(100% - 64px)}.workspace-home .page-content{padding:21px 18px 28px}}
+@media(max-width:650px){.workspace-home .page-content{padding:15px max(12px,env(safe-area-inset-left,0px)) calc(80px + env(safe-area-inset-bottom,0px)) max(12px,env(safe-area-inset-right,0px))}.topbar{height:calc(54px + env(safe-area-inset-top,0px));min-height:calc(54px + env(safe-area-inset-top,0px))}.mobile-bottom-nav{background:#fff;border-top-color:var(--calm-line);box-shadow:none;backdrop-filter:none}.mobile-bottom-nav button{color:var(--calm-muted);line-height:1.25}.mobile-nav-drawer{z-index:41;background:var(--calm-sidebar)}.mobile-nav-backdrop{z-index:40}.mobile-nav-drawer .mobile-group-toggle,.mobile-nav-drawer .mobile-sub-link{border-radius:7px}.mobile-nav-drawer .mobile-group-items{background:#f7faf6}.mobile-nav-drawer .mobile-group-count{color:var(--calm-muted)}}
+@media print{.desktop-module-search,.desktop-account,.desktop-collapse,.mobile-nav-drawer,.mobile-nav-backdrop{display:none!important}}
 .orders-workspace-tabs.customer-workspace-tabs button.chosen{background:#c2410c}
 .orders-workspace-tabs{display:flex;gap:6px;margin:0 0 10px;padding:4px;border:1px solid #e2e9e3;border-radius:12px;background:#fff;width:fit-content;max-width:100%;box-sizing:border-box}.orders-workspace-tabs button{border:0;border-radius:8px;padding:8px 14px;min-height:40px;background:transparent;font-size:13px;font-weight:650;color:#476254;cursor:pointer}.orders-workspace-tabs button.chosen{background:#1b6545;color:white}.orders-workspace-tabs button:focus-visible{outline:2px solid #317a54;outline-offset:2px}@media(max-width:650px){.orders-workspace-tabs{width:100%}.orders-workspace-tabs button{flex:1;min-width:0;padding:6px 8px}}
 @media print{.orders-workspace-tabs{display:none!important}}
