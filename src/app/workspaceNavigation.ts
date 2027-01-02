@@ -44,7 +44,7 @@ export const WORKSPACE_LINKS:readonly WorkspaceLink[]=[
  {key:'crm',label:'CRM & leads',group:'Customers'},
  {key:'lists',label:'Customer lists',group:'Customers'},
  {key:'appOrders',label:'Online orders',group:'Orders',aliases:'app orders dispatch fulfilment shipment labels'},
- {key:'fulfilment',label:'Dispatch & labels',group:'Orders',aliases:'app orders dispatch fulfilment shipment labels'},
+ {key:'fulfilment',label:'Online orders',group:'Orders',aliases:'app orders dispatch fulfilment shipment labels'},
  {key:'customerReorders',label:'Reorder requests',group:'Orders',aliases:'customer reorder queue'},
  {key:'customerSupport',label:'Support tickets',group:'Orders',aliases:'customer support tickets'},
  {key:'whatsapp',label:'WhatsApp hub',group:'WhatsApp'},
@@ -94,7 +94,7 @@ const DAILY:Record<AppRole,readonly ModuleKey[]>={
  cashier:['pos','sales','whatsappInbox','crm','inventory','staffAttendance'],
  inventory_manager:['inventory','products','purchaseOrders','purchases','supplierMaster','fulfilment'],
  accounts:['books','sales','customerLedger','supplierLedger','expenses','gstReports'],
- dispatch:['appOrders','fulfilment','inventory','staffAttendance'],
+ dispatch:['appOrders','inventory','staffAttendance','wallet'],
  hr:['hr','attendancePeriodReview','shiftSchedules','shiftAttendanceReview','staffAttendance'],
  marketing:['whatsappInbox','marketing','crm','customers','staffAttendance'],
  telecaller:['crm','whatsappInbox','pos','fulfilment','inventory','staffAttendance']

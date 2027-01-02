@@ -2082,7 +2082,26 @@ service cloud.firestore {
       
       
 
+      // A first dispatch may read the absent deterministic incentive as part
+      // of its existing transaction. No actual wallet document is exposed.
+      function canReadMissingPackedDispatchIncentive() {
+        let saleId = transactionId.replace('^dispatch_', '');
+        let salePath = /databases/$(database)/documents/sales/$(saleId);
+        let dispatchPath = /databases/$(database)/documents/dispatchOrders/$(saleId);
+        let walletPath = /databases/$(database)/documents/staffWalletTransactions/$(transactionId);
+        return isDispatchInventoryLeadership()
+          && transactionId.matches('^dispatch_.+$')
+          && transactionId == 'dispatch_' + saleId
+          && !exists(walletPath)
+          && exists(salePath) && exists(dispatchPath)
+          && get(salePath).data.channel == 'online'
+          && get(salePath).data.status == 'completed'
+          && get(dispatchPath).data.saleId == saleId
+          && get(dispatchPath).data.invoiceNo == get(salePath).data.invoiceNo
+          && get(dispatchPath).data.status == 'packed';
+      }
       allow get: if isOwnerOrHr()
+        || canReadMissingPackedDispatchIncentive()
         || (signedIn() && resource.data.staffUid == request.auth.uid);
 
       // Staff queries must be constrained to their own UID. HR, Owner and
