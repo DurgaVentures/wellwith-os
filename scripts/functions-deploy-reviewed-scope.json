@@ -24,11 +24,11 @@
     "src/modules/exhibition/ExhibitionActualProfit.svelte": "725b481365224e9373754343050e92ca6e737401",
     "src/modules/exhibition/ExhibitionManagerOverview.svelte": "48dea3e4ae82be6ffb4277b23bb779f6cb9f356b",
     "src/modules/exhibition/exhibitionManagerSummary.ts": "7c2cbd639025784e0e4351c7f47866ca1538b68c",
-    "src/modules/exhibition/exhibitionPnl.ts": "f2b72275c67ec81e304f8877d502a5867f09d97b",
+    "src/modules/exhibition/exhibitionPnl.ts": "c8fa9bb17a2c3e749e5cb43cbebcde987b5c7c84",
     "tests/business-intelligence-boundary.test.mjs": "758d17ed759c17783527d1a8c1c4ddc42279ffc0",
     "tests/exhibition-manager-summary.test.mjs": "1205cd22a4a19b0c110d3f9337e31a624959db14",
     "tests/exhibition-workspace.browser.mjs": "1510450538b086ce8cf741ddba692da69865fcbb",
-    "tests/functions-deploy-serial.test.mjs": "fc3a98fdc80de53ba0027e1b2ac0df700bc95888",
+    "tests/functions-deploy-serial.test.mjs": "6e1f097e749375e182d767d983b74da3c826998a",
     "tests/reviewed-release-context.mjs": "c2d5aa03cedf1d44844bfefd88483685ed26de62"
   },
   "unchangedBlobs": {

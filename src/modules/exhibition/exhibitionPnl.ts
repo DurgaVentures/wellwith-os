@@ -49,13 +49,12 @@ export function exhibitionPnl(event:EventPeriod,asOf:string,source:PnlSources,ca
  // unrelated in-period invoice rows. Report each conflicting exact link
  // separately and withhold full net profit, without editing its source.
  const eventDates=eventDays(event.startDate,event.endDate).filter(d=>d<=asOf);
- const allCompleted=source.sales.filter(s=>s.data.exhibitionId===event.id&&s.data.status==='completed');
+ const allCompleted=source.sales.filter(s=>s.data.exhibitionId===event.id&&s.data.channel==='exhibition'&&s.data.status==='completed');
  const references=new Map<string,number>();
  for(const r of allCompleted){const ref=text(r.data.invoiceNo).trim();if(ref)inc(references,ref,1);}
  const exceptionRows=allCompleted.flatMap(r=>{
   const v=r.data,ref=text(v.invoiceNo).trim(),date=text(v.saleDate);
-  const reason=v.channel!=='exhibition'?'Linked invoice has a non-exhibition channel':
-   !isDate(v.saleDate)?'Invalid or missing sale date':
+  const reason=!isDate(v.saleDate)?'Invalid or missing sale date':
    date<event.startDate||date>event.endDate?'Sale date is outside the exhibition dates':
    date>asOf?'Completed invoice is dated after the report date':
    !ref?'Missing invoice number':(references.get(ref)??0)>1?'Duplicate linked invoice number':'';
