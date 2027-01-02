@@ -10,7 +10,7 @@ const indiaDay=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});
 const products=[{id:'p',name:'Synthetic retry bottle',sku:'RETRY-01',category:'Fixture',status:'active',unit:'pcs',retailPrice:750,onlinePrice:750,b2bPrice:750,purchaseCost:400,gstRate:5}];
 const customers=[{id:'a',name:'First Fixture',mobile:'9000000001',status:'active',type:'retail',totalOrders:3}];
 const locations=Object.fromEntries(['store','exhibition','online'].map(id=>[id,{id,type:id,status:'active'}]));
-const stock=['store','exhibition','online'].map(warehouseId=>({id:'batch-'+warehouseId,productId:'p',batchNo:'SYN',remainingQty:10,status:'active',warehouseId,warehouseType:warehouseId,...(warehouseId==='exhibition'?{exhibitionId:'fixture-event'}:{})}));
+const stock=['store','exhibition','online'].map(warehouseId=>({id:'batch-'+warehouseId,productId:'p',batchNo:'SYN',remainingQty:warehouseId==='exhibition'&&new URL(location.href).searchParams.has('zeroExpoStock')?0:10,status:'active',warehouseId,warehouseType:warehouseId,...(warehouseId==='exhibition'?{exhibitionId:'fixture-event'}:{})}));
 const datasets={users:[{id:'fixture',role,status:'active'}],products,customers,posStockBatches:stock.map(x=>({...x})),inventoryBatches:stock.map(x=>({...x})),businessSettings:[{id:'invoice',paymentMethods:['Cash','UPI','Card'],defaultPaymentMode:'UPI'},{id:'warehouseLocations',channelIsolation:{version:1,status:'active',b2bWarehouse:'store'},locations},{id:'crmAssignment'}],invoiceSequences:[],leads:role==='telecaller'?[{id:'pos_mobile_9000000001',name:'Hidden CRM lead',mobile:'9000000001',assignedToUid:'another-user',source:'POS Exhibition',stage:'follow_up'}]:[],exhibitionEvents:[{id:'fixture-event',eventName:'Fixture exhibition',startDate:indiaDay,endDate:indiaDay,venue:'Fixture',city:'Mangalore',state:'Karnataka',pincode:'575001',status:'active'}],posHeldBills:[],sales:[],inventoryMovements:[]};
 if(scoped){datasets.exhibitionEvents[0]={...datasets.exhibitionEvents[0],stockScopeVersion:1,staffUids:['fixture']};datasets.exhibitionEvents.push({...datasets.exhibitionEvents[0],id:'fixture-event-b',eventName:'Second exhibition',city:'Udupi',staffUids:['other-staff']});for(const table of ['inventoryBatches','posStockBatches']){datasets[table].push({...datasets[table].find(x=>x.id==='batch-exhibition'),id:'batch-exhibition-b',remainingQty:7,exhibitionId:'fixture-event-b'},{...datasets[table].find(x=>x.id==='batch-exhibition'),id:'batch-exhibition-shared',remainingQty:30,exhibitionId:''});}datasets.exhibitionCashierControls=datasets.exhibitionEvents.map(e=>({id:e.id,eventId:e.id,status:'open',activeShiftId:'drawer-'+e.id}));datasets.cashierShifts=datasets.exhibitionEvents.map(e=>({id:'drawer-'+e.id,eventId:e.id,status:'open',cashierUid:'fixture'}));datasets.exhibitionPosAttempts=[];}
 let seq=0;const cloned=x=>JSON.parse(JSON.stringify(x));const find=r=>(datasets[r.table]??[]).find(d=>d.id===r.id);
@@ -55,7 +55,7 @@ export const httpsCallable=(_f,name)=>async(payload)=>{
  }
  if(name==='getPreviousPurchasePrices')return{data:{prices:{},actualPrices:[],lookupStatus:'complete',message:''}};
  if(name==='manageWhatsAppInvoiceDelivery'&&payload.action==='permissionStatus')return{data:{available:true,state:'unrecorded',revision:0}};
- if(name==='manageWhatsAppInvoiceDelivery'&&payload.action==='recordInPersonInvoiceOnce')return{data:{recorded:true,revision:1,replayed:false}};
+ if(name==='manageWhatsAppInvoiceDelivery'&&payload.action==='recordInPersonInvoiceOnce'){if(new URL(location.href).searchParams.has('permissionFailure'))throw Object.assign(Error('Synthetic connection lost'),{code:'functions/unavailable'});return{data:{recorded:true,revision:1,replayed:false}};}
  throw Error('Unexpected callable '+name);
 };`;
 const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,strictPort:true},plugins:[{name:'pos-price-fixture',enforce:'pre',resolveId(id){if(['firebase/firestore','firebase/functions','firebase/auth'].includes(id))return '\0fixture-data';},load(id){if(id==='\0fixture-data')return fixtures;},transform(source,id){if(id.endsWith('/src/modules/pos/CashierShiftPanel.svelte'))return `<script>import {onMount} from 'svelte';let {eventId,onShiftAccessChange}=\$props();onMount(()=>{onShiftAccessChange(true,'drawer-'+eventId);});</script><p>Exact event drawer fixture</p>`;if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import PosHome from './modules/pos/PosHome.svelte';import './styles/global.css';import './styles/mobile-foundation.css';document.getElementById('app').innerHTML='<div class="app-frame"><main class="main-area"><div class="page-content" id="fixture"></div></main></div>';mount(PosHome,{target:document.getElementById('fixture')});`;if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:{uid:'fixture'}},db={},functions={},app={options:{projectId:'demo-pos-price'}},hasConfig=true;`;if(id.endsWith('/services/firebase/componentAuth.ts'))return `export function observeComponentAuth(auth,cb){queueMicrotask(()=>cb(auth.currentUser));return ()=>{};}`;if(id.endsWith('/services/offline/connectivityMonitor.ts'))return `export const createConnectivityMonitor=({onStateChange})=>({start(){onStateChange('online')},stop(){}});`;if(id.endsWith('/services/offline/offlineOrderQueue.ts'))return `export const getOfflineOrderQueue=async()=>[],enqueueOfflineOrder=async()=>{throw Error('Fixture denies queued orders')},getOfflineSaleDocumentId=()=>'',updateOfflineOrder=enqueueOfflineOrder;`;}},svelte()]});await vite.listen();
@@ -81,7 +81,8 @@ try {
   await review.locator('.payment-confirm-check input').check();
   await review.getByRole('button',{name:/Confirm & complete sale/}).click();
   try{await p.waitForFunction(()=>window.__retryFixture.datasets.sales.length>0,{},{timeout:15000});}catch(e){throw Error('Synthetic checkout did not commit: '+(await p.locator('body').innerText()).slice(-3000)+' '+await p.evaluate(()=>window.__retryFixture.error));}
-  await p.getByText(/Sale completed\. Invoice .* recorded and stock deducted/).waitFor({timeout:15000});
+  await p.getByText(/Invoice .* saved/).waitFor({timeout:15000});
+  await p.locator('.pos-sale-confirmation').waitFor({state:'hidden',timeout:10000});
   await p.getByText('Choose sales channel to see products and stock.').waitFor();
   assert.equal(await p.locator('.channel-switch [aria-pressed=true]').count(),0);
   const state=await p.evaluate(()=>window.__retryFixture);
@@ -129,12 +130,44 @@ try {
   assert.equal(calls.filter(x=>x.payload.action==='prepareTelecallerPosCrm').length,0);
   assert.equal(calls.filter(x=>x.payload.action==='recordInPersonInvoiceOnce').length,1);
   assert.equal(calls.find(x=>x.payload.action==='recordInPersonInvoiceOnce').payload.input.saleId,sale.id);
+  await p.getByText(/Invoice .* saved/).waitFor({timeout:15000});await p.getByText(/WhatsApp invoice permission needs confirmation/).waitFor({state:'hidden',timeout:10000});
+  assert.equal(await p.getByText(/WhatsApp permission for this invoice only recorded|WhatsApp invoice permission recorded/).count(),0);
   assert.equal(commits.filter(w=>w.ref.table==='leads').length,0);assert.equal(datasets.leads[0].assignedToUid,'another-user');
   assert.equal(datasets.inventoryMovements.length,1);assert.equal(commits.filter(w=>w.ref.table==='customers').length,1);
   assert.equal(datasets.customers.find(c=>c.id===sale.customerId).totalOrders,newCustomer?1:4);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
   console.log('PASS telecaller '+channel+' '+method+' '+(newCustomer?'new customer quick save':'repeat selected customer')+' consent and retry '+width);
   await p.close();
+ }
+ // A compact stock chip explains the unchanged override and a real shortage
+ // stays visible on both payment review surfaces. A failed consent remains
+ // visibly recoverable without re-billing the already committed invoice.
+ for(const width of [320,1280]){
+  const p=await browser.newPage({viewport:{width,height:950},serviceWorkers:'block'});p.setDefaultTimeout(60000);
+  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+  await p.goto('http://127.0.0.1:'+port+'/?zeroExpoStock=1&permissionFailure=1');
+  await p.locator('.channel-switch button').filter({hasText:'Exhibition'}).click();
+  const chip=p.locator('.pos-stock-override');await chip.waitFor();
+  assert.equal(await chip.locator('p').isVisible(),false);await chip.locator('summary').click();
+  assert.ok(await chip.getByText(/remainder is recorded as pending fulfilment/).isVisible());await chip.locator('summary').click();
+  await p.getByPlaceholder('Search name or mobile…').fill('First Fixture');await p.getByRole('button',{name:/First Fixture 9000000001/}).click();
+  await p.getByRole('button',{name:'Add Synthetic retry bottle to current bill'}).click();
+  if(width<768)await p.locator('.mobile-checkout-button').click();
+  const cart=width<768?p.locator('.mobile-cart-drawer'):p.locator('.cart-panel');
+  await cart.getByRole('button',{name:'UPI',exact:true}).click();
+  if(width>=768)await p.getByRole('button',{name:'Review bill & payment'}).click();
+  const review=width<768?cart:p.locator('.checkout-sheet'),confirm=review.getByRole('button',{name:/Confirm & complete sale/});
+  assert.ok(await review.getByText('Stock shortage: excess quantity will remain pending fulfilment.',{exact:true}).isVisible());
+  assert.equal(await confirm.isEnabled(),false);assert.equal(await p.evaluate(()=>window.__retryFixture.commits.length),0);
+  await review.locator('.payment-confirm-check input').check();await review.locator('.invoice-consent-option input').check();await confirm.click();
+  await p.getByRole('button',{name:'Retry permission only'}).waitFor({timeout:15000});
+  await p.getByText(/permission is not confirmed. Retry permission only, not the bill/).waitFor({timeout:15000});
+  await p.locator('.pos-sale-confirmation').waitFor({state:'hidden',timeout:10000});
+  assert.ok(await p.getByRole('button',{name:'Retry permission only'}).isVisible());
+  const state=await p.evaluate(()=>window.__retryFixture);assert.equal(state.datasets.sales.length,1);assert.equal(state.datasets.inventoryMovements.length,0);
+  assert.equal(state.datasets.sales[0].stockFulfilmentStatus,'shortage_pending');
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
+  await p.close();console.log(width+'px compact status chip, shortage warning, payment guard and retained WhatsApp permission retry');
  }
  // Online billing must not silently require the optional locality field.
  // The same real POS entry point is exercised with isolated Firestore retries,
@@ -173,7 +206,7 @@ try {
   }
   await confirm.click();
   try{await p.waitForFunction(()=>window.__retryFixture.datasets.sales.length===1,{},{timeout:15000});}catch{throw Error('Online checkout did not commit: '+(await p.locator('body').innerText()).slice(-3000)+' '+await p.evaluate(()=>window.__retryFixture.error));}
-  await p.getByText(/Sale completed\. Invoice .* recorded and stock deducted/).waitFor({timeout:15000});
+  await p.getByText(/Invoice .* saved/).waitFor({timeout:15000});
   const {attempts,commits,datasets}=await p.evaluate(()=>window.__retryFixture),sale=datasets.sales[0];
   assert.equal(attempts.length,2);assert.equal(sale.channel,'online');assert.equal(sale.paymentMode,method);assert.equal(sale.total,750);assert.equal(sale.shippingPostOffice,'');
   assert.equal(sale.shippingAddress,'Fixture house 12, Fixture Street');assert.equal(sale.shippingCity,'Mangaluru');assert.equal(sale.shippingState,'Karnataka');assert.equal(sale.shippingPincode,'575001');

@@ -1564,3 +1564,12 @@
  .pos-home-module .pos-page .invoice-edit-actions button{min-height:44px;font-size:11px;padding:7px}
  .pos-home-module .pos-page .pos-layout:has(.invoice-edit-reason) .cart-payment-options{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+
+
+/* Compact POS operational status: routine success fades; real shortages stay visible. */
+.pos-home-module .pos-sale-confirmation{display:flex;align-items:center;gap:7px;width:fit-content;max-width:100%;margin:0 0 7px;padding:4px 6px 4px 9px;border:1px solid #cfe4d5;border-radius:8px;color:#23633e;background:#f1f8f3;font-size:12px;line-height:1.35}
+.pos-home-module .pos-sale-confirmation strong{min-width:0;overflow-wrap:anywhere}.pos-home-module .pos-sale-confirmation button{flex:0 0 28px;min-height:30px;border:0;background:transparent;color:inherit;font-size:18px;cursor:pointer}
+.pos-home-module .pos-stock-override{width:fit-content;max-width:100%;margin:0 0 6px;font-size:11px;color:#92400e}.pos-home-module .pos-stock-override summary{display:list-item;cursor:pointer;list-style-position:inside;width:fit-content;padding:6px 9px;border:1px solid #fed7aa;border-radius:99px;background:#fff7ed;font-weight:700;line-height:1.35;min-height:30px;max-width:100%}
+.pos-home-module .pos-stock-override p{max-width:32rem;margin:6px 0 0;padding:7px 9px;border-radius:8px;background:#fff7ed;line-height:1.45}
+.pos-home-module .pos-shortage-notice{padding:7px 9px;margin:0 0 7px;background:#fff7ed;color:#92400e;font-weight:700}
+@media(max-width:767px){.pos-home-module .pos-sale-confirmation{font-size:11px}.pos-home-module .pos-stock-override{font-size:10px}}

@@ -197,7 +197,7 @@
     const key=invoicePermissionStorageKey(uid,attempt.saleId);
     try{localStorage.setItem(key,JSON.stringify(attempt));}catch{/* Exact attempt retained in memory for this screen. */}
     invoicePermissionRetry=attempt;invoicePermissionRetryBusy=true;
-    try{const {scope,...input}=attempt;const r=await httpsCallable(functions,'manageWhatsAppInvoiceDelivery')({action:scope==='single'?'recordInPersonInvoiceOnce':'recordInPersonPermission',input});if((r.data as {recorded?:boolean})?.recorded!==true)throw Error('Permission not confirmed.');try{localStorage.removeItem(key);}catch{}invoicePermissionRetry=null;refreshInvoicePermissionRecovery();return scope==='single'?' WhatsApp permission for this invoice only recorded; delivery is processed automatically if eligible.':' WhatsApp invoice permission recorded; delivery is processed automatically if eligible.';}
+    try{const {scope,...input}=attempt;const r=await httpsCallable(functions,'manageWhatsAppInvoiceDelivery')({action:scope==='single'?'recordInPersonInvoiceOnce':'recordInPersonPermission',input});if((r.data as {recorded?:boolean})?.recorded!==true)throw Error('Permission not confirmed.');try{localStorage.removeItem(key);}catch{}invoicePermissionRetry=null;refreshInvoicePermissionRecovery();return '';}
     catch(e){const code=String((e as {code?:unknown}|null)?.code??'');if(['functions/invalid-argument','functions/failed-precondition','functions/permission-denied'].includes(code)){try{localStorage.removeItem(key);}catch{}invoicePermissionRetry=null;refreshInvoicePermissionRecovery();return ' Sale recorded. WhatsApp invoice permission needs review: '+(e instanceof Error?e.message:'permission not recorded')+'. Do not bill again.';}return ' Sale recorded. WhatsApp invoice permission is not confirmed. Retry permission only, not the bill.';}
     finally{invoicePermissionRetryBusy=false;}
   }
@@ -214,6 +214,17 @@
   let error = $state('');
   let notice = $state('');
   let lastInvoice = $state('');
+  let saleConfirmation=$state('');
+  let saleConfirmationTimer:ReturnType<typeof setTimeout>|undefined;
+  function clearSaleConfirmation(){
+    if(saleConfirmationTimer!==undefined)clearTimeout(saleConfirmationTimer);
+    saleConfirmationTimer=undefined;saleConfirmation='';
+  }
+  function showSaleConfirmation(invoiceNo:string){
+    clearSaleConfirmation();saleConfirmation=invoiceNo;
+    saleConfirmationTimer=setTimeout(clearSaleConfirmation,4500);
+  }
+
   let invoicePrefixes = $state({ store: 'INV-', b2b: 'B2B-', online: 'ONL-', exhibition: 'EX-' });
   let nextInvoicePreview = $state('');
   let invoicePreviewLoading = $state(false);
@@ -1544,6 +1555,7 @@
   }
 
   function isExhibitionOverstockBilling() { return channel === 'exhibition' && selectedSaleDate >= today && selectedSaleDate <= exhibitionOverstockEndDate && !editingExistingInvoice; }
+  function hasExhibitionCartShortage(){return isExhibitionOverstockBilling()&&cart.some(row=>row.qty*stockFactor(row)>availableFor(row.product.id)+0.0000001);}
 
   function canAddProduct(product: Product, saleUnit: 'pack' | 'piece' = 'pack') {
     if (!channelChosen || loading || !authorized || (editingExistingInvoice && invoiceEditPaid) || (saleUnit === 'piece' ? Number(product.piecePrice) <= 0 : priceFor(product) <= 0)) return false;
@@ -2105,6 +2117,7 @@ authorized = true;
   }
 
   onDestroy(() => {
+    clearSaleConfirmation();
     crmSearchEpoch++;
     heldDiscardEpoch++;
     quickCustomerDestroyed=true;
@@ -2306,7 +2319,7 @@ authorized = true;
     cardTerminalTxnRef=''; cardTerminalRrn=''; cardTerminalApprovalCode=''; cardTerminalLast4='';
     splitTenders=[{method:'Cash',amount:0,reference:''},{method:'UPI',amount:0,reference:''}];
     cart=[]; clearCustomer(); resetBillChoices();
-    notice='Sale completed. Invoice '+receipt.invoiceNo+' recorded and stock deducted using FEFO.';
+    showSaleConfirmation(receipt.invoiceNo);
   }
 
   function connectStoreCashDemo() {
@@ -2879,7 +2892,7 @@ authorized = true;
       if(!sameActor(billingUid,billingActorEpoch))return;
       if(invoiceAttestation)void recordInvoicePermission({saleId:saleRef.id,...invoiceAttestation}).then(message=>{invoicePermissionNotice=message;});
       invoiceConsentChoice=null;
-      notice = `Sale completed. Invoice ${invoiceNo} recorded and stock deducted using FEFO.`;
+      if(!offlineSyncQueueId)showSaleConfirmation(invoiceNo);
       cart = []; clearCustomer(); resetBillChoices();
       appliedCrmLeadId = ''; appliedCrmLeadNo = ''; appliedCrmAssignedToUid = ''; appliedCrmAssignedToName = ''; appliedCrmCampaignId=''; appliedCrmCampaignCode=''; appliedCrmCampaignName='';
       await loadData();
@@ -2896,7 +2909,7 @@ authorized = true;
 
   void refreshOfflineOrderQueue();
   let billActorUid:string|undefined,actorInitialized=false;
-  if (auth) observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(!actorInitialized||billActorUid!==uid){if(actorInitialized){blockedPrefill=prefill;blockedInvoiceEdit=invoiceEdit;}actorInitialized=true;++actorEpoch;++loadEpoch;crmSearchEpoch++;crmSearchReady=false;crmSearchLoading=false;crmSearchError='';billActorUid=uid;authorized=false;currentRole='';isTelecaller=false;resetBillChoices();cart=[];clearCustomer();checkoutOpen=false;mobileCartOpen=false;editingExistingInvoice=false;invoiceEditSale=null;invoiceEditExhibition=null;invoiceEditReason='';invoiceEditError='';invoiceEditCustomerAddress='';invoiceEditCustomerState='';invoiceEditCustomerStateCode='';invoiceEditCustomerGstin='';showCustomerDetails=false;queryText='';customers=[];crmLeads=[];heldBills=[];products=[];batches=[];activeExhibition=null;eventOptions=[];hasScopedEvents=false;resumedExhibitionHeldId='';expoAttempt=null;expoMarkerEventId='';expoWorkingUid='';expoRecoveryError='';eventDrawerId='';eventDrawerReady=false;lastInvoice='';notice='';}if(uid)restoreHeld(uid);else{pendingHeld=null;heldRecoveryBlocked=false;}restoreHeldDiscard(uid);refreshInvoicePermissionRecovery();void loadData().then(() => { void syncQueuedOfflineOrders(); }); void refreshOfflineOrderQueue(); });
+  if (auth) observeComponentAuth(auth, () => {const uid=auth?.currentUser?.uid;if(!actorInitialized||billActorUid!==uid){if(actorInitialized){blockedPrefill=prefill;blockedInvoiceEdit=invoiceEdit;}actorInitialized=true;++actorEpoch;++loadEpoch;crmSearchEpoch++;crmSearchReady=false;crmSearchLoading=false;crmSearchError='';billActorUid=uid;authorized=false;currentRole='';isTelecaller=false;resetBillChoices();cart=[];clearCustomer();checkoutOpen=false;mobileCartOpen=false;editingExistingInvoice=false;invoiceEditSale=null;invoiceEditExhibition=null;invoiceEditReason='';invoiceEditError='';invoiceEditCustomerAddress='';invoiceEditCustomerState='';invoiceEditCustomerStateCode='';invoiceEditCustomerGstin='';showCustomerDetails=false;queryText='';customers=[];crmLeads=[];heldBills=[];products=[];batches=[];activeExhibition=null;eventOptions=[];hasScopedEvents=false;resumedExhibitionHeldId='';expoAttempt=null;expoMarkerEventId='';expoWorkingUid='';expoRecoveryError='';eventDrawerId='';eventDrawerReady=false;lastInvoice='';clearSaleConfirmation();notice='';}if(uid)restoreHeld(uid);else{pendingHeld=null;heldRecoveryBlocked=false;}restoreHeldDiscard(uid);refreshInvoicePermissionRecovery();void loadData().then(() => { void syncQueuedOfflineOrders(); }); void refreshOfflineOrderQueue(); });
   else { loading = false; error = 'Firebase Authentication is not configured.'; }
   const handleOfflineResume = () => { if (document.visibilityState === 'visible') { hasPendingStoreCash(); void syncQueuedOfflineOrders(); } };
   const handleStoreCashStorage = () => { hasPendingStoreCash(); };
@@ -2922,13 +2935,17 @@ authorized = true;
 {#if invoiceEditError}<div class="pos-message error">{invoiceEditError}</div>{/if}
 {#if pendingReceipt}<div class="pos-message error">A previous POS checkout needs receipt confirmation. <button type="button" disabled={checkingReceipt || saving || connectivityState !== 'online'} onclick={() => void withCheckoutLock(reconcileStoreCashReceipt)}>{checkingReceipt ? 'Checking…' : 'Check previous receipt'}</button></div>{/if}
 {#if invoicePermissionRetry}<div class="pos-message warning"><strong>WhatsApp invoice permission needs confirmation.</strong> Billing is already recorded. <button type="button" disabled={invoicePermissionRetryBusy||connectivityState!=='online'} onclick={()=>void retryInvoicePermission()}>{invoicePermissionRetryBusy?'Checking…':'Retry permission only'}</button></div>{/if}
-{#if invoicePermissionNotice}<div class="pos-message success" role="status">{invoicePermissionNotice}</div>{/if}
+{#if invoicePermissionNotice}<div class="pos-message warning" role="status">{invoicePermissionNotice}</div>{/if}
 {#if error}<div class="pos-message error">{error}</div>{/if}
 {#if (expoRecoveryError||expoPending())&&!mobileCartOpen&&!checkoutOpen}<div class="pos-message warning"><strong>Exhibition payment recovery</strong><p>{expoRecoveryError||'Complete the original bill only. Do not collect payment again.'}</p><button class="secondary" onclick={()=>recoverExhibitionAttempt(true)} disabled={expoRecovering||saving}>Recover original bill</button></div>{/if}
 {#if offlineQueueError}<div class="pos-message error">{offlineQueueError}</div>{/if}
 {#if pendingOfflineOrders.length > 0}<div class="pos-message offline-prepared-note"><strong>Offline order queue · {pendingOfflineOrders.length} waiting</strong>{#each pendingOfflineOrders as order (order.id)}<div>{order.channel.toUpperCase()} · {new Date(order.createdAt).toLocaleString('en-IN')} · {order.status === 'blocked' ? 'Needs review: ' + order.lastError : order.status === 'syncing' ? 'Syncing…' : 'Waiting to sync'}</div>{/each}</div>{/if}
 {#if notice}<div class="pos-message success">{notice}</div>{/if}
-{#if isExhibitionOverstockBilling()}<div class="pos-message warning"><strong>Exhibition temporary stock override active through {exhibitionOverstockEndDate}.</strong> All products can be billed beyond available stock. Only available physical stock will be deducted; any balance is recorded as pending fulfilment on the invoice.</div>{/if}
+{#if saleConfirmation}<div class="pos-sale-confirmation" role="status"><span aria-hidden="true">✓</span><strong>Invoice {saleConfirmation} saved</strong><button type="button" aria-label="Dismiss invoice confirmation" onclick={clearSaleConfirmation}>×</button></div>{/if}
+{#if isExhibitionOverstockBilling()}
+  <details class="pos-stock-override"><summary>Stock override · until {exhibitionOverstockEndDate}</summary><p>Billing beyond stock is allowed. Available stock is deducted; the remainder is recorded as pending fulfilment.</p></details>
+  {#if hasExhibitionCartShortage()&&!mobileCartOpen&&!checkoutOpen}<div class="pos-message warning pos-shortage-notice" role="status">Stock shortage: excess quantity will remain pending fulfilment.</div>{/if}
+{/if}
 
 {#if editingExistingInvoice && invoiceEditSale}
 <div class="pos-message success invoice-edit-mode-banner"><strong>Editing {invoiceEditSale.invoiceNo}</strong> · This is the original POS bill. Product, quantity and price changes will reconcile stock against the original FEFO batches. Invoice number and payment evidence are never replaced.</div>
@@ -3442,6 +3459,7 @@ authorized = true;
         {:else}
           <div class="checkout-payment-status unpaid"><strong>{paymentMode.toLowerCase() === 'cod' ? 'Collect on delivery' : 'Credit sale'}</strong><span>{money(subtotal)} will remain outstanding{paymentMode === 'Credit' ? ' · Due ' + creditDueDate : ''}.</span></div>
         {/if}
+        {#if hasExhibitionCartShortage()}<div class="pos-message warning pos-shortage-notice" role="status">Stock shortage: excess quantity will remain pending fulfilment.</div>{/if}
         <p class="mobile-payment-hint">Confirming records the sale and deducts stock. No automatic payment verification is connected.</p>
         {#if error}<div class="pos-message error mobile-checkout-error" role="alert">{error}</div>{/if}
         {#if expoRecoveryError||expoPending()}<div class="pos-message warning" role="status"><strong>Exhibition payment recovery</strong><p>{expoRecoveryError||'Complete the original invoice only. Do not collect payment again.'}</p><button type="button" class="secondary" onclick={()=>recoverExhibitionAttempt(true)} disabled={expoRecovering||saving}>Recover original bill</button></div>{/if}
@@ -3551,6 +3569,7 @@ authorized = true;
         {/if}
       </div>
       {#if error}<div class="pos-message error checkout-error" role="alert">{error}</div>{/if}
+      {#if hasExhibitionCartShortage()}<div class="pos-message warning pos-shortage-notice" role="status">Stock shortage: excess quantity will remain pending fulfilment.</div>{/if}
       {#if expoRecoveryError||expoPending()}<div class="pos-message warning" role="status"><strong>Exhibition payment recovery</strong><p>{expoRecoveryError||'Complete the original invoice only. Do not collect payment again.'}</p><button type="button" class="secondary" onclick={()=>recoverExhibitionAttempt(true)} disabled={expoRecovering||saving}>Recover original bill</button></div>{/if}
       {#if editingExistingInvoice && invoiceEditError}<div class="pos-message error checkout-error" role="alert">{invoiceEditError}</div>{/if}
       {@render invoiceConsentPanel()}
