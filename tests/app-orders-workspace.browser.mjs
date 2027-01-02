@@ -79,13 +79,13 @@ console.log('60 role/viewport cases: one workspace, legacy route alias and exact
 // A newly eligible role enters the original Sales Register route, not raw
 // operational invoices. The same live revision listener must remove active
 // content on revocation before the next callable request.
-const feature=await browser.newPage({viewport:{width:390,height:844}});feature.setDefaultTimeout(25000);
+const feature=await browser.newPage({viewport:{width:390,height:844}});feature.setDefaultTimeout(25000);feature.on('pageerror',e=>console.log('Synthetic safe-sales page error:',e.message));
 await feature.addInitScript(()=>{window.__reads=[];window.__calls=[];});
 await feature.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
 await feature.goto('http://127.0.0.1:5206/?role=hr&features=1');
 await feature.locator('.sidebar button[title="Sales register"]').waitFor({state:'attached'});
 await feature.evaluate(()=>window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'sales'}})));
-const safe=feature.getByRole('region',{name:'General Sales Register'});await safe.waitFor();await safe.getByText('SAFE-GENERAL-FIXTURE',{exact:true}).waitFor();
+const safe=feature.getByRole('region',{name:'General Sales Register'});await safe.waitFor().catch(async e=>{console.log('Synthetic safe-sales route:',(await feature.locator('body').innerText()).slice(0,1800));throw e;});await safe.getByText('SAFE-GENERAL-FIXTURE',{exact:true}).waitFor();
 assert.equal(await feature.getByRole('button',{name:'Operational invoices'}).count(),0);
 assert.equal(await feature.evaluate(()=>window.__reads.filter(x=>(typeof x==='string'?x:x.name)==='sales').length),0,'safe access did not fetch raw sales');
 await feature.evaluate(()=>window.__setFeatureEnabled(false));await feature.getByText('Module access restricted',{exact:true}).waitFor();assert.equal(await safe.count(),0);assert.equal(await feature.getByText('SAFE-GENERAL-FIXTURE',{exact:true}).count(),0);
