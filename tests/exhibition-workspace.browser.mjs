@@ -161,7 +161,7 @@ try{
   assert.equal(await form.getByLabel('Exhibition',{exact:true}).inputValue(),'Closed today');
   const past=new Date(Date.now()-86400000).toISOString().slice(0,10);
   await form.getByLabel('Date',{exact:false}).fill(past);
-  await form.getByLabel('Category *',{exact:true}).selectOption('cat');
+  await form.locator('label').filter({hasText:/^Category\s*\*/}).locator('select').selectOption('cat');
   await form.getByLabel('Description',{exact:false}).fill('Historical travel');
   await form.getByLabel('Amount (₹)',{exact:false}).fill('25');
   await form.getByLabel('Payment method',{exact:false}).selectOption('UPI');

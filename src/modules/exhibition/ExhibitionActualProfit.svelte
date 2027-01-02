@@ -73,7 +73,7 @@
 {#if permitted}
 <section class="pnl" aria-label="Exhibition profit and loss">
  <header><div><h3>{focus?'Full event profit & loss':'Exhibition profit comparison'}</h3><small>Actual linked evidence · {date||'on demand'}</small></div><div class="buttons">{#if !eventId&&onClose}<button onclick={onClose}>Close</button>{/if}<button onclick={load} disabled={busy||!uid||expensePending}>{busy?'Loading…':eventId?'Refresh P&L':'Load all completed / live events'}</button>{#if Object.keys(reports).length&&!busy}<button onclick={download}>Download CSV</button>{/if}</div></header>
- {#if focus}<button class="primary" onclick={()=>edit=!edit} disabled={expensePending}>{edit?'Hide expense form':'＋ Add expense'}</button>
+ {#if focus}<button class="primary" onclick={()=>edit=!edit} disabled={busy||expensePending}>{edit?'Hide expense form':'＋ Add expense'}</button>
    {#if edit}{#await import('../expenses/Expenses.svelte')}<p>Opening existing expense entry…</p>{:then module}{@const Entry=module.default}<Entry exhibitionEntry={focus} onEntrySaved={()=>{edit=false;expensePending=false;void load();}} onEntryPending={p=>expensePending=p}/>{:catch}<p>Expense entry unavailable. Use Expenses.</p>{/await}{/if}
  {/if}
  {#if busy}<p role="status">Checking invoice, credit, inventory movement and expense evidence…</p>{/if}

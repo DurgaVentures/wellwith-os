@@ -21,14 +21,14 @@
     ".github/workflows/deploy-role-claim-functions.yml": "02683ab355d9884c4113915a77f06960a41f3746",
     "scripts/deploy-functions-serial.mjs": "ea716d6075d4839f06a0776f54f349caf7a28b8b",
     "scripts/functions-deploy-reviewed-modern-shipment-802.json": "63ffd1dc4299f44c1cfbf391ba43fafe9734ffe6",
-    "src/modules/exhibition/ExhibitionActualProfit.svelte": "1c42538834a0028431a97aa70b3bc173c997ea82",
+    "src/modules/exhibition/ExhibitionActualProfit.svelte": "19c0053f550bbe55e40f1332409dbe4e0c3e1d90",
     "src/modules/exhibition/ExhibitionManagerOverview.svelte": "0687acc62accdc3bdb2d411283ecda2f31478498",
     "src/modules/exhibition/exhibitionPnl.ts": "28810e6e5ab1c5af4418ab4cf9eea31f8082c04c",
     "src/modules/expenses/Expenses.svelte": "644156d56513950e3cbfbac79a091f2d898db9c2",
     "tests/business-intelligence-boundary.test.mjs": "1446c1c0557182497d32a65dcf076dbd327a5d03",
     "tests/exhibition-manager-summary.test.mjs": "b2667fa114be5c274fea3d17c92ca9f269bdaa9d",
-    "tests/exhibition-workspace.browser.mjs": "4dc12804cf37d825d5aaa98d8b026f70c10e99a7",
-    "tests/functions-deploy-serial.test.mjs": "4097e67678a71f12d9ea6fc38b554a254c1fa03b",
+    "tests/exhibition-workspace.browser.mjs": "a339c9e1014765afb908afc1e308c2983880796d",
+    "tests/functions-deploy-serial.test.mjs": "fdda9ee7c0764ec4232b324bd0b01f400d4a52bb",
     "tests/reviewed-release-context.mjs": "8bd8381b63605b3d95f9ffb57549677fc679a54e"
   },
   "unchangedBlobs": {
