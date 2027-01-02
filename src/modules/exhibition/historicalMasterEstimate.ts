@@ -58,10 +58,11 @@ function lineEstimate(line:any,master:Record<string,any>,free:boolean):MasterLin
  return {price:pricePaise,cost:costPaise,stockQty,pieces:units==='piece'||units==null&&line.unit==='piece'?q:0};
 }
 export type MasterProductEstimate={id:string;sku:string;name:string;packs:number;pieces:number;stockEquivalent:number;freeLines:number;sellingPaise:number;costPaise:number;spreadPaise:number;retailPaise:number|null;piecePricePaise:number|null;purchaseCostPaise:number|null};
-export type HistoricalMasterEstimate={productRows:MasterProductEstimate[];eligibleBills:number;coveredBills:number;heldBills:number;freeLines:number;coveredMasterSellingPaise:number|null;coveredMasterCostPaise:number|null;coveredSpreadPaise:number|null;recordedExpensesPaise:number|null;inDateEstimatePaise:number|null;heldReasons:Record<string,number>;complete:boolean;unavailableReason?:string};
+export type MasterIdentityReview={key:string;productId:string;sku:string;name:string;unit:string;saleUnit:string;piecesPerPack:number|null;bills:number;quantity:number|null;candidate:{kind:string;id:string;sku:string;name:string;unit:string;piecesPerPack:number|null}|null;candidateAmbiguous:boolean};
+export type HistoricalMasterEstimate={identityReviews:MasterIdentityReview[];productRows:MasterProductEstimate[];eligibleBills:number;coveredBills:number;heldBills:number;freeLines:number;coveredMasterSellingPaise:number|null;coveredMasterCostPaise:number|null;coveredSpreadPaise:number|null;recordedExpensesPaise:number|null;inDateEstimatePaise:number|null;heldReasons:Record<string,number>;complete:boolean;unavailableReason?:string};
 export function estimateHistoricalMaster(event:EventPeriod,asOf:string,sales:Raw[],actual:ExhibitionPnl,products:Raw[],credits:Raw[],returns:Raw[],progress:Raw[]):HistoricalMasterEstimate{
  const cohort=masterEstimateCohort(event,asOf,sales,actual);
- const result:HistoricalMasterEstimate={productRows:[],eligibleBills:cohort.length,coveredBills:0,heldBills:0,freeLines:0,coveredMasterSellingPaise:0,coveredMasterCostPaise:0,coveredSpreadPaise:0,recordedExpensesPaise:actual.expenses,inDateEstimatePaise:null,heldReasons:{},complete:false};
+ const result:HistoricalMasterEstimate={identityReviews:[],productRows:[],eligibleBills:cohort.length,coveredBills:0,heldBills:0,freeLines:0,coveredMasterSellingPaise:0,coveredMasterCostPaise:0,coveredSpreadPaise:0,recordedExpensesPaise:actual.expenses,inDateEstimatePaise:null,heldReasons:{},complete:false};
  if(!historicalMasterEligible(event,asOf)||actual.cogs!==null||!actual.valid||!cohort.length||![products,credits,returns,progress].every(uniq)||actual.bills!==cohort.length){
   return {...result,heldBills:cohort.length,coveredMasterSellingPaise:null,coveredMasterCostPaise:null,coveredSpreadPaise:null,unavailableReason:'No complete eligible older in-date invoice cohort / return evidence.'};
  }
@@ -71,16 +72,32 @@ export function estimateHistoricalMaster(event:EventPeriod,asOf:string,sales:Raw
  // we never subtract a guessed number of units from a credit-note amount.
  const returnIds=new Set([...credits,...returns,...progress].map(r=>r.data.saleId));
  const productRows=new Map<string,MasterProductEstimate>();
+ const reviews=new Map<string,MasterIdentityReview>(),normalize=(v:unknown)=>text(v).normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
+ const findMaster=(l:any)=>{const sku=text(l?.sku),id=l?.productId,explicitId=id!==undefined&&id!==null&&id!=='';
+  const m=explicitId?(validId(id)?byId.get(id):undefined):safeSku(sku)&&bySku.get(sku)?.length===1?bySku.get(sku)![0]:undefined;
+  return m&&(!sku||m.data.sku===sku)?m:undefined;};
+ const reviewIdentity=(l:any,seen:Set<string>)=>{
+  const productId=validId(l?.productId)?l.productId:'',sku=text(l?.sku),name=text(l?.productName),unit=text(l?.unit),saleUnit=text(l?.saleUnit),piecesPerPack=Number.isSafeInteger(l?.piecesPerPack)&&l.piecesPerPack>0?l.piecesPerPack:null;
+  const key=JSON.stringify([productId,sku,name,unit,saleUnit,piecesPerPack]);let item=reviews.get(key);
+  if(!item){
+   const candidates=products.filter(p=>productId&&p.id===productId||sku&&normalize(p.data.sku)===normalize(sku)||name&&normalize(p.data.name)===normalize(name));
+   const p=candidates.length===1?candidates[0]:undefined;
+   const candidate=p?{kind:productId===p.id?'Same saved product ID; verify differences':sku&&normalize(p.data.sku)===normalize(sku)?'Normalized SKU; verify identity':'Normalized name; verify identity',id:p.id,sku:text(p.data.sku),name:text(p.data.name),unit:text(p.data.unit),piecesPerPack:Number.isSafeInteger(p.data.piecesPerPack)&&p.data.piecesPerPack>0?p.data.piecesPerPack:null}:null;
+   item={key,productId,sku,name,unit,saleUnit,piecesPerPack,bills:0,quantity:0,candidate,candidateAmbiguous:candidates.length>1};reviews.set(key,item);
+  }
+  if(!seen.has(key)){seen.add(key);item.bills++;}
+  if(item.quantity!==null)item.quantity=amount(l?.quantity)?item.quantity+l.quantity:null;
+ };
  const hold=(why:string)=>{result.heldBills++;result.heldReasons[why]=(result.heldReasons[why]??0)+1;};
  for(const row of cohort){
   const s=row.data;
   if(returnIds.has(row.id)||s.lastCreditNoteId||s.lastSalesReturnId||s.creditNoteAmount!==undefined&&s.creditNoteAmount!==0){hold('Return or credit: retained units need reconciliation');continue;}
   if(s.adjustedStock||s.saleDateCorrectionId||!Array.isArray(s.items)||!s.items.length||paise(s.total)===null){hold('Corrected or missing invoice line evidence');continue;}
+  const seenReview=new Set<string>();for(const l of s.items)if(!findMaster(l))reviewIdentity(l,seenReview);
   let price=0,cost=0,freeLines=0,lineGross=0,reason='';const billProducts:MasterProductEstimate[]=[];
   for(const l of s.items){
-   const sku=text(l?.sku),id=l?.productId,explicitId=id!==undefined&&id!==null&&id!=='';
-   const masterRow=explicitId?(validId(id)?byId.get(id):undefined):safeSku(sku)&&bySku.get(sku)?.length===1?bySku.get(sku)![0]:undefined,matched=masterRow?.data;
-   if(!masterRow||!matched||sku&&matched.sku!==sku){reason='Missing or conflicting Product Master identity';break;}
+   const masterRow=findMaster(l),matched=masterRow?.data;
+   if(!masterRow||!matched){reason='Missing or conflicting Product Master identity';break;}
    const gross=paise(l?.lineTotal),flag=l?.isFree===true||l?.lineType==='free_item';
    if(gross===null||flag&&gross!==0){reason='Missing or inconsistent free-item/line evidence';break;}
    const free=flag||gross===0,a=lineEstimate(l,matched,free);
@@ -97,6 +114,7 @@ export function estimateHistoricalMaster(event:EventPeriod,asOf:string,sales:Raw
   for(const line of billProducts){const old=productRows.get(line.id);if(!old)productRows.set(line.id,line);else{old.packs+=line.packs;old.pieces+=line.pieces;old.stockEquivalent+=line.stockEquivalent;old.freeLines+=line.freeLines;old.sellingPaise+=line.sellingPaise;old.costPaise+=line.costPaise;old.spreadPaise=old.sellingPaise-old.costPaise;}}
 
  }
+ result.identityReviews=[...reviews.values()].sort((a,b)=>a.name.localeCompare(b.name)||a.sku.localeCompare(b.sku)||a.key.localeCompare(b.key));
  result.productRows=[...productRows.values()].sort((a,b)=>a.name.localeCompare(b.name)||a.sku.localeCompare(b.sku));
  if(!result.coveredBills){result.coveredMasterSellingPaise=null;result.coveredMasterCostPaise=null;result.coveredSpreadPaise=null;}
  else result.coveredSpreadPaise=result.coveredMasterSellingPaise!-result.coveredMasterCostPaise!;
