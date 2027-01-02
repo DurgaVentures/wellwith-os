@@ -30,3 +30,34 @@ test('expense classification and canonical void handling never infer a void from
  const r=exhibitionManagerSummary(events,[],rows,[],day,day,day,{sales:true,expenses:true,stocks:true});
  assert.equal(r.rows[0].recordedExpenses,20);assert.equal(r.rows[0].expenseRows.length,1);
 });
+
+const asModule=s=>'data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes(s)).toString('base64');
+const pnlModule=code('../src/modules/exhibition/exhibitionPnl.ts').replace("'../../../functions/src/exhibition/exhibitionPredictorMath'","'"+asModule(code('../functions/src/exhibition/exhibitionPredictorMath.ts'))+"'").replace("'../../../functions/src/expenses/counterExpenseDuplicateVoid'","'"+asModule(source)+"'");
+const {exhibitionPnl}=await import(asModule(pnlModule));
+const event={id:'a',startDate:'2026-12-16',endDate:'2026-12-20'};
+const raw=(id,data)=>({id,data});
+const inv=raw('1',{exhibitionId:'a',channel:'exhibition',status:'completed',saleDate:'2026-12-16',invoiceNo:'EX-1',total:105,gstSnapshot:{totalTax:5,taxableValue:100,grossValue:105,calculation:'inclusive',cgst:2.5,sgst:2.5,igst:0},items:[{productId:'p',stockQuantity:2,lineTotal:105,costSnapshot:{source:'product_master_at_sale',lineCost:15}}]});
+const exp=raw('x',{businessUnit:'exhibition',exhibitionId:'a',expenseDate:'2026-12-13',totalAmount:12,reviewStatus:'approved',expenseNature:'operating'});
+const mv=raw('m',{sourceId:'1',sourceType:'pos_sale',type:'sales_out',channel:'exhibition',exhibitionId:'a',referenceNo:'EX-1',movementDate:'2026-12-16',batchId:'lot',batchNo:'1',quantity:2,productId:'p'});
+const lot=raw('lot',{productId:'p',warehouseId:'exhibition',exhibitionId:'a',batchNo:'1',unitCost:20});
+const fixture=()=>({sales:[inv],credits:[],expenses:[exp],movements:[mv],batches:[lot],rangeSales:[inv],rangeExpenses:[]});
+const calc=(s=fixture())=>exhibitionPnl(event,'2027-01-02',s,new Set(['a','b']));
+test('full old event: GST excluded, actual lot cost not saved master, pre-event expense included, daily and net',()=>{
+ const r=calc();assert.equal(r.bills,1);assert.equal(r.revenue,10000);assert.equal(r.cogs,4000);assert.equal(r.grossProfit,6000);assert.equal(r.expenses,1200);assert.equal(r.netProfit,4800);assert.equal(r.margin,48);assert.equal(r.days[0].outside,true);assert.equal(r.days[0].netProfit,-1200);assert.equal(r.days[1].netProfit,6000);
+});
+test('missing allocation, exact event mismatch, wrong quantity and price master never extrapolated',()=>{
+ for(const patch of [{movements:[]},{batches:[]},{batches:[raw('lot',{...lot.data,exhibitionId:'b'})]},{movements:[raw('m',{...mv.data,quantity:1})]}]){const r=calc({...fixture(),...patch});assert.equal(r.revenue,10000);assert.equal(r.cogs,null);assert.equal(r.netProfit,null);}
+});
+test('legacy unassigned is not guessed, verified subset withheld for whole-event profit',()=>{
+ const legacy=raw('2',{...inv.data,invoiceNo:'EX-2',exhibitionId:''});const r=calc({...fixture(),rangeSales:[inv,legacy]});assert.equal(r.unknownSales,1);assert.equal(r.revenue,10000);assert.equal(r.netProfit,null);
+});
+test('changed or duplicate evidence withholds summaries; returns reduce revenue but unknown reversal leaves COGS unavailable',()=>{
+ const changed=calc({...fixture(),rangeSales:[raw('1',{...inv.data,total:110})]});assert.equal(changed.valid,false);assert.equal(changed.revenue,null);
+ const bill=raw('1',{...inv.data,creditNoteAmount:21});const note=raw('n',{saleId:'1',invoiceNo:'EX-1',creditNoteNo:'CN-1',returnDate:'2026-12-28',totalAmount:21,taxAmount:1,taxableAmount:20});
+ const r=calc({...fixture(),sales:[bill],rangeSales:[bill],credits:[note]});assert.equal(r.revenue,8000);assert.equal(r.credits,2100);assert.equal(r.netProfit,null);assert.equal(r.postEventCredits,1);
+});
+test('expenses paid/unpaid and unreviewed count, capital excluded, rejected remains held',()=>{
+ const p=raw('y',{...exp.data,expenseDate:'2026-12-17',totalAmount:10,reviewStatus:'pending_review',status:'unpaid',paymentStatus:'unpaid'}),c=raw('c',{...exp.data,expenseDate:'2026-12-19',expenseNature:'capital',totalAmount:100});
+ let r=calc({...fixture(),expenses:[exp,p,c],rangeExpenses:[p,c]});assert.equal(r.expenses,2200);assert.equal(r.netProfit,3800);assert.equal(r.pendingExpenses,1);assert.equal(r.capitalExpenses,1);
+ const rejected=raw('y',{...p.data,reviewStatus:'rejected'});r=calc({...fixture(),expenses:[exp,rejected,c],rangeExpenses:[rejected,c]});assert.equal(r.rejectedExpenses,1);assert.equal(r.netProfit,null);
+});

@@ -15,20 +15,21 @@ export const doc=(...a)=>({kind:a[1],id:a[2],doc:true});
 export const collection=(db,kind)=>({kind});
 export const query=(ref,...clauses)=>({...ref,clauses});
 export const where=(...a)=>a,orderBy=(...a)=>a,limit=(...a)=>a;
-export const getDoc=async ref=>row(ref.id,ref.kind==='users'?{status:'active',role:role()}:ref.kind==='businessSettings'?config:{});
+export const getDoc=async ref=>row(ref.id,ref.kind==='users'?{status:'active',role:role()}:ref.kind==='businessSettings'?config:ref.kind==='inventoryBatches'?{productId:'p',warehouseId:'exhibition',exhibitionId:ref.id==='lot-a'?'e':'closed',batchNo:ref.id,unitCost:100}:{});
 export const getDocFromServer=getDoc;
 const scenario=()=>new URLSearchParams(location.search).get('pos');
 const activation=()=>new URLSearchParams(location.search).has('activation');
 const activationEvents=()=>[row('canonical',{...event,...(new URLSearchParams(location.search).has('indiaBoundary')?{startDate:today,endDate:today}:{}),eventName:'Current planned',status:window.__activated?'active':'planned'}),row('unversioned',{...event,eventName:'Current unversioned',status:'planned',updatedAt:undefined}),row('completed',{...event,eventName:'Current completed',status:'closed',stockReconciliation:{status:'completed'}}),row('malformed',{...event,eventName:'Current malformed',venue:'',status:'planned'}),row('future',upcoming)];
 const managedLegacy={...event,eventName:'  LEGACY FIXTURE  ',startDate:date(-2),endDate:date(1),status:'closed'};
-export const getDocs=async ref=>({docs:ref.kind==='products'?[row('p',{name:'Synthetic bottle',sku:'SKU-01',category:'Fixture',unit:'pcs',mrp:199.95,retailPrice:150,purchaseCost:80,status:'active'})]:ref.kind==='exhibitionEvents'?(activation()?activationEvents():scenario()==='closed'?[row('imported',managedLegacy),row('future',upcoming)]:scenario()==='unmatched'?[row('unrelated',{...managedLegacy,endDate:date(2)})]:[row('e',{...event,...(window.__assignedStaff?{staffUids:window.__assignedStaff,stockScopeVersion:1}: {})}),row('future',upcoming),...(new URLSearchParams(location.search).has('managerOverview')?[row('closed',{...event,eventName:'Closed today',status:'closed',stockScopeVersion:1,startDate:today,endDate:today,staffUids:[]})]:[]),...(new URLSearchParams(location.search).has('longPredictor')?[row('duplicate',{...event,startDate:date(-60),endDate:date(-55),status:'closed'})]:[])]):[]});
+export const getDocs=async ref=>({docs:ref.kind==='expenseCategories'?[row('cat',{businessUnit:'exhibition',category:'Travel',subcategories:[]})]:ref.kind==='products'?[row('p',{name:'Synthetic bottle',sku:'SKU-01',category:'Fixture',unit:'pcs',mrp:199.95,retailPrice:150,purchaseCost:80,status:'active'})]:ref.kind==='exhibitionEvents'?(activation()?activationEvents():scenario()==='closed'?[row('imported',managedLegacy),row('future',upcoming)]:scenario()==='unmatched'?[row('unrelated',{...managedLegacy,endDate:date(2)})]:[row('e',{...event,...(window.__assignedStaff?{staffUids:window.__assignedStaff,stockScopeVersion:1}: {})}),row('future',upcoming),...(new URLSearchParams(location.search).has('managerOverview')?[row('closed',{...event,eventName:'Closed today',status:'closed',stockScopeVersion:1,startDate:today,endDate:today,staffUids:[]})]:[]),...(new URLSearchParams(location.search).has('longPredictor')?[row('duplicate',{...event,startDate:date(-60),endDate:date(-55),status:'closed'})]:[])]):[]});
 export const onSnapshot=(ref,cb)=>{Promise.resolve(ref.doc?getDoc(ref):getDocs(ref)).then(cb);return ()=>{};};
 const managerOverview=()=>new URLSearchParams(location.search).has('managerOverview');
 export const getDocsFromServer=async ref=>{
  const live=(await getDocs(ref)).docs;
- const sale=(id,exhibitionId,total,invoiceNo,channel='exhibition')=>row(id,{exhibitionId,total,invoiceNo,channel,status:'completed',saleDate:today,paidAmount:total,paymentStatus:'paid'});
+ const sale=(id,exhibitionId,total,invoiceNo,channel='exhibition')=>row(id,{exhibitionId,total,invoiceNo,channel,status:'completed',saleDate:today,paidAmount:total,paymentStatus:'paid',gstSnapshot:{totalTax:0,taxableValue:total,grossValue:total,calculation:'inclusive',cgst:0,sgst:0,igst:0},items:[{productId:'p',stockQuantity:1,lineTotal:total,costSnapshot:{source:'product_master_at_sale',lineCost:5}}]});
  const stock=(id,exhibitionId,remainingQty)=>row(id,{exhibitionId,remainingQty,warehouseId:'exhibition',warehouseType:'exhibition',status:'active',productName:'Synthetic bottle',batchNo:id});
- let docs=managerOverview()?ref.kind==='sales'?[sale('a','e',700,'EX-1'),sale('b','closed',300,'EX-2'),sale('unlinked','',90,'EX-3'),sale('store','e',999,'INV-1','store')]:ref.kind==='expenses'?[row('expense',{businessUnit:'exhibition',exhibitionId:'e',expenseDate:today,totalAmount:50,description:'Synthetic expense'})]:ref.kind==='inventoryBatches'?[stock('lot-a','e',8),stock('lot-b','closed',2)]:live:live;
+ let docs=managerOverview()?ref.kind==='sales'?[sale('a','e',700,'EX-1'),sale('b','closed',300,'EX-2'),...(new URLSearchParams(location.search).has('pnlExact')?[]:[sale('unlinked','',90,'EX-3')]),sale('store','e',999,'INV-1','store')]:ref.kind==='expenses'?[row('expense',{businessUnit:'exhibition',exhibitionId:'e',expenseDate:today,totalAmount:50,description:'Synthetic expense',reviewStatus:'approved'}),...(window.__newExpense?[row('new-expense',window.__newExpense)]:[])]:ref.kind==='inventoryMovements'?[row('ma',{sourceId:'a',sourceType:'pos_sale',type:'sales_out',channel:'exhibition',exhibitionId:'e',productId:'p',batchId:'lot-a',batchNo:'lot-a',referenceNo:'EX-1',movementDate:today,quantity:1}),row('mb',{sourceId:'b',sourceType:'pos_sale',type:'sales_out',channel:'exhibition',exhibitionId:'closed',productId:'p',batchId:'lot-b',batchNo:'lot-b',referenceNo:'EX-2',movementDate:today,quantity:1})]:ref.kind==='inventoryBatches'?[stock('lot-a','e',8),stock('lot-b','closed',2)]:live:live;
+ for(const clause of ref.clauses||[]){if(!Array.isArray(clause)||clause.length!==3)continue;const [key,op,val]=clause;docs=docs.filter(d=>{const x=d.data()[key];return op==='=='?x===val:op==='in'?val.includes(x):op==='>='?x>=val:op==='<='?x<=val:true;});}
  return {docs,size:docs.length};
 };
 export const getCountFromServer=async()=>({data:()=>({count:0})});
@@ -50,6 +51,12 @@ export const httpsCallable=(_f,name)=>async data=>{
  }
  if(name==='enableUpcomingExhibition'){window.__futureActivation=data;return {data:{id:data.eventId,replayed:false}};}
  if(name==='saveBusinessInvoiceSettings'){window.__settingsSave=data;return {data:{saved:true}};}
+ if(name==='saveExpenseEntry'&&new URLSearchParams(location.search).has('pnlExact')){
+  window.__pnlExpenseRequests=[...(window.__pnlExpenseRequests||[]),data];
+  if(window.__pnlExpenseRequests.length===1)throw Object.assign(Error('Lost response'),{code:'functions/unavailable'});
+  const f=data.form;window.__newExpense={businessUnit:f.unit,exhibitionId:f.exhibitionId,expenseDate:f.date,totalAmount:f.amount,description:f.description,category:'Travel',reviewStatus:'pending_review'};
+  return {data:{id:'new-expense',expenseNo:'EXP-FIXTURE',replayed:true}};
+ }
  if(name!=='manageExhibitionPredictor')throw Error('Unexpected callable in fixture');
  const key='fixture-expo-plan-'+data.eventId,date=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10),event={id:data.eventId,eventName:data.eventId==='e'?'Synthetic Exhibition':'Future exhibition',startDate:date(data.eventId==='e'?(new URLSearchParams(location.search).has('longPredictor')?-8:-1):5),endDate:date(data.eventId==='e'?(new URLSearchParams(location.search).has('longPredictor')?35:1):7),status:data.eventId==='e'?'active':'planned'};
  const record=JSON.parse(localStorage.getItem(key)||'null');
@@ -131,6 +138,40 @@ try{
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'manager overflow '+width);
   if(process.env.EXHIBITION_SCREENSHOT_DIR)await p.screenshot({path:process.env.EXHIBITION_SCREENSHOT_DIR+'/manager-'+width+'.png',fullPage:true});
   await p.close();console.log(width+'px manager: exact two events, completed daily combined, historical excluded, section switching, no overflow');
+ }
+ for(const width of [320,390,1280]){
+  const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(60000);
+  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+  await p.goto('http://127.0.0.1:5183/?managerOverview&pnlExact',{waitUntil:'domcontentloaded'});
+  const manager=p.getByRole('region',{name:'Exhibition manager overview'});
+  await manager.getByRole('button',{name:'Compare exhibition P&L'}).click();
+  await manager.getByRole('button',{name:'Load all completed / live events'}).click();
+  await manager.getByText('₹550.00',{exact:true}).waitFor();
+  const comparison=manager.getByRole('region',{name:'Exhibition profit and loss'});assert.equal(await comparison.getByText('₹200.00',{exact:true}).count(),1);
+  await manager.getByRole('button',{name:'Hide profit comparison'}).click();
+  await manager.getByRole('button',{name:'Completed',exact:true}).click();
+  await manager.getByRole('button',{name:/Closed today/}).click();
+  await manager.getByRole('button',{name:'Finance & Profit',exact:true}).click();
+  const pnl=manager.getByRole('region',{name:'Exhibition profit and loss'});
+  await pnl.getByText('₹200.00',{exact:true}).last().waitFor();
+  await pnl.getByRole('button',{name:'Show daily breakdown'}).click();
+  assert.ok(await pnl.getByText('Recorded net profit',{exact:true}).isVisible());
+  await pnl.getByRole('button',{name:'＋ Add expense'}).click();
+  const form=pnl.getByRole('region',{name:'Record expense'});await form.waitFor();
+  assert.equal(await form.getByLabel('Exhibition',{exact:true}).inputValue(),'Closed today');
+  const past=new Date(Date.now()-86400000).toISOString().slice(0,10);
+  await form.getByLabel('Date',{exact:false}).fill(past);
+  await form.locator('label').filter({hasText:/^Category\s*\*/}).locator('select').selectOption('cat');
+  await form.getByLabel('Description',{exact:false}).fill('Historical travel');
+  await form.getByLabel('Amount (₹)',{exact:false}).fill('25');
+  await form.getByLabel('Payment method',{exact:false}).selectOption('UPI');
+  await form.getByRole('button',{name:'Save expense',exact:true}).click();
+  await pnl.getByRole('button',{name:'Retry same expense action'}).waitFor();
+  await pnl.getByRole('button',{name:'Retry same expense action'}).click();
+  await pnl.getByText('₹175.00',{exact:true}).first().waitFor();
+  const attempts=await p.evaluate(()=>window.__pnlExpenseRequests);assert.equal(attempts.length,2);assert.deepEqual(attempts[0],attempts[1]);assert.equal(attempts[0].form.exhibitionId,'closed');assert.equal(attempts[0].form.date,past);assert.equal(attempts[0].form.unit,'exhibition');assert.equal(attempts[0].form.amount,25);
+  assert.ok(await pnl.getByText('Historical travel',{exact:false}).isVisible());assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'P&L overflow '+width);
+  await p.close();console.log(width+'px exact P&L comparison, recorded batch cost, closed original-date expense + exact same-request retry, daily breakdown, no overflow');
  }
  for(const width of [320,390,768,1280]){
   const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(60000);
