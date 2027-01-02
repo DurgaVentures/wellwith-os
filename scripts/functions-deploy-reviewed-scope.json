@@ -37,8 +37,8 @@
     "src/modules/hr/ExhibitionAttendanceSite.svelte": "8d1ea9cd8c00f78215574f8e0a3b77f229297783",
     "tests/business-intelligence-boundary.test.mjs": "7a1c5b3b59d95342f960a56bfa2a6b24cb201959",
     "tests/exhibition-manager-summary.test.mjs": "8bdedc42034d5471b0967076cc0f2681d29a133c",
-    "tests/exhibition-workspace.browser.mjs": "8b284155aeee30fa77e46fbca987b7db38b4552d",
-    "tests/functions-deploy-serial.test.mjs": "59de010ef50f7f4d32314b0753f28b2711fd99aa",
+    "tests/exhibition-workspace.browser.mjs": "25b1d41af645be63be5d0d060992e930233c5aae",
+    "tests/functions-deploy-serial.test.mjs": "d3d34b78466acd80c5930380140aa07a9d4792a2",
     "tests/reviewed-release-context.mjs": "95b9a1c2195f518c92aff93c40502a9d123d544d",
     "tests/workspace-navigation.browser.mjs": "edf9c502ad6f6a8a379976217d33a9314ed5dc31",
     "tests/workspace-navigation.test.mjs": "abe4218c6596c2338770a525be9164739b4f0536"
