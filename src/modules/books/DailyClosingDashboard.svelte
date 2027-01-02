@@ -2,7 +2,7 @@
  import {isAutomaticallyClosed,counterReviewStatusLabel,counterReviewReasonLabels} from '../../../functions/src/pos/automaticCounterClose';
  import { untrack } from 'svelte';
  import type { CounterClosingSummary } from '../../../functions/src/pos/closingPayments';
- import {closedAt,closedRows,currentDrawer,expenseFlags,indiaDate,openedAt,paiseLabel,rupeePaise,savedSummary,timestampLabel,validSummary,type ClosingData} from './dailyClosingView';
+ import {closedAt,closedRows,currentDrawer,drawerScopeRows,expenseFlags,indiaDate,openedAt,paiseLabel,rupeePaise,savedSummary,timestampLabel,validSummary,type ClosingData} from './dailyClosingView';
 
  let {data,readSummary,refreshBooks}:{data:ClosingData;readSummary:(uid:string,shiftId:string)=>Promise<unknown>;refreshBooks:()=>void}=$props();
  let historyDate=$state(indiaDate(Date.now()));
@@ -12,9 +12,10 @@
  const openId=$derived(drawer.state==='open'?drawer.shift.id:'');
  const summary=$derived(received&&received.uid===data.viewerUid&&received.shiftId===openId&&received.loadedAt===data.loadedAt?received.summary:null);
  const rows=$derived(closedRows(data,historyDate));
- const undated=$derived(data.shifts.filter(s=>(s.status==='pending_review'||s.status==='reviewed'||s.status==='auto_closed')&&closedAt(s)===null).length);
- const pendingAll=$derived(data.shifts.filter(s=>s.status==='pending_review').length);
- const automatedAll=$derived(data.shifts.filter(s=>isAutomaticallyClosed(s.id,s)).length);
+ const storeShifts=$derived(drawerScopeRows(data.shifts));
+ const undated=$derived(storeShifts.filter(s=>(s.status==='pending_review'||s.status==='reviewed'||s.status==='auto_closed')&&closedAt(s)===null).length);
+ const pendingAll=$derived(storeShifts.filter(s=>s.status==='pending_review').length);
+ const automatedAll=$derived(storeShifts.filter(s=>isAutomaticallyClosed(s.id,s)).length);
  async function checkCurrent(){
    const id=openId,uid=data.viewerUid,loadedAt=data.loadedAt,request=++generation;
    received=null;failed=false;loading=!!id;
@@ -40,7 +41,9 @@
 </script>
 <section class="daily-closing" aria-label="Daily closing dashboard">
  <header class="closing-head"><div><h2>Daily closing</h2><p>Store cash drawer · read-only</p></div><button type="button" class="refresh-books" onclick={refreshBooks}>↻ Refresh records</button></header>
- <div class="closing-status"><span>Pending manager / Accounts review</span><strong>{pendingAll}</strong><small>All loaded drawer records · {automatedAll} automatically balanced</small></div>
+ <div class="closing-status"><span>Pending manager / Accounts review</span><strong>{pendingAll}</strong><small>Store drawer records · {automatedAll} automatically balanced</small></div>
+ <p class="muted">Exhibition drawer settlement is shown in Exhibition Manager.</p>
+ {#if data.scopeDiagnostics&&(data.scopeDiagnostics.unknownShifts||data.scopeDiagnostics.unknownExpenses)}<p role="alert" class="warning-box">Scope exceptions: {data.scopeDiagnostics.unknownShifts} drawer record(s) and {data.scopeDiagnostics.unknownExpenses} expense record(s) excluded from Store totals; not reassigned.</p>{/if}
  <article class="drawer-card" aria-label="Current Store drawer">
   <div class="card-head"><div><h3>Current Store drawer</h3>{#if drawer.state==='open'}<p>{drawer.shift.cashierName||'Cashier'} · Opened {timestampLabel(openedAt(drawer.shift))}</p>{:else}<p>Shared Store counter</p>{/if}</div><span class:warning={drawer.state!=='open'} class="badge">{drawer.state==='open'?'OPEN':drawer.state==='closed'?'CLOSED':'CHECK RECORDS'}</span></div>
   {#if drawer.state==='open'}
@@ -59,8 +62,8 @@
       {/each}
     </div>
     <p class="muted">UPI/card checks are not submitted. Bank / other recorded: {paiseLabel(summary.shift.bank)}. Linked petty payments: {summary.pettyCount}.</p>
-    <div class="flag-row"><span class:warning={summary.otherCashMovements>0}>{summary.otherCashMovements} other cash movements</span><span class:warning={summary.unresolvedPayments>0}>{summary.unresolvedPayments} unclear payment records</span></div>
-    <details><summary>Today's recorded Store collections · {summary.date}</summary><p>By actual India payment-record timestamps (not billed sales date). Cash {paiseLabel(summary.today.cash)} · UPI {paiseLabel(summary.today.upi)} · Card {paiseLabel(summary.today.card)} · Other {paiseLabel(summary.today.bank)}. Linked petty paid {paiseLabel(summary.todayPettyCashPaise)}.</p></details>
+    <div class="flag-row"><span class:warning={summary.otherCashMovements>0}>{summary.otherCashMovements} other cash movements (company scope)</span><span class:warning={summary.unresolvedPayments>0}>{summary.unresolvedPayments} unclear payment records</span></div>
+    <details><summary>Today's recorded Store collections · {summary.date}</summary><p>By actual India payment-record timestamps (not billed sales date). Cash {paiseLabel(summary.today.cash)} · UPI {paiseLabel(summary.today.upi)} · Card {paiseLabel(summary.today.card)} · Other {paiseLabel(summary.today.bank)}. Linked petty payments for this drawer are shown above.</p></details>
    {:else}<p class="muted">Recorded collections, linked petty and payment exceptions are unavailable until the current summary is verified.</p>{/if}
    <button type="button" class="refresh-summary" disabled={loading} onclick={checkCurrent}>↻ Check current drawer</button>
   {:else if drawer.state==='closed'}<p class="muted">No open drawer in the loaded control record. Select a date below for saved closing checks.</p>
@@ -93,7 +96,7 @@
       <div><small>Card recorded / checked</small><b>{paiseLabel(saved.shift.card)} / {paiseLabel(saved.observedCardPaise)}</b><span>Difference {paiseLabel(saved.variances.cardPaise)}</span></div>
       <div><small>Linked petty paid</small><b>{paiseLabel(saved.pettyCashPaise)}</b><span>{saved.pettyCount} entries at submission</span></div>
     </div>
-    <div class="flag-row"><span class:warning={saved.otherCashMovements>0}>{saved.otherCashMovements} other cash movements</span><span class:warning={saved.unresolvedPayments>0}>{saved.unresolvedPayments} unclear payment records</span></div>
+    <div class="flag-row"><span class:warning={saved.otherCashMovements>0}>{saved.otherCashMovements} other cash movements (company scope)</span><span class:warning={saved.unresolvedPayments>0}>{saved.unresolvedPayments} unclear payment records</span></div>
    {/if}
    <div class="flag-row"><span class:warning={flags.missing>0}>{flags.missing} receipt review needed</span><span class:warning={flags.pending>0}>{flags.pending} expense(s) pending</span><span class:warning={flags.rejected>0}>{flags.rejected} expense(s) rejected</span></div>
   </article>
