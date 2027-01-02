@@ -956,7 +956,7 @@
     <button class:active={activeInventoryPanel==='warehouses'} onclick={()=>{setInventoryPanel('warehouses');warehouseFilter='store';}}>Warehouses</button>
     {#if !isReadOnlyStockViewer}
       {#if ['super_admin','owner'].includes(currentRole)}<button class:active={activeInventoryPanel==='opening'} onclick={()=>setInventoryPanel('opening')}>Opening stock</button>{/if}
-      <button class="inventory-more-button" class:active={!!toolLabels[activeInventoryPanel]} aria-expanded={inventoryMoreOpen} aria-controls="inventory-tools" onclick={()=>inventoryMoreOpen=!inventoryMoreOpen}>{toolLabels[activeInventoryPanel]??'More'} <span aria-hidden="true">▾</span></button>
+      <button class="inventory-more-button" class:active={!!toolLabels[activeInventoryPanel]} aria-expanded={inventoryMoreOpen} aria-controls="inventory-tools" onclick={()=>inventoryMoreOpen=!inventoryMoreOpen}>More <span aria-hidden="true">▾</span></button>
     {/if}
   </div>
   {#if !isReadOnlyStockViewer && inventoryMoreOpen}<div id="inventory-tools" class="inventory-tools grouped-inventory-tools" aria-label="Inventory tools">
@@ -1014,8 +1014,8 @@
 {/if}
 {#if activeInventoryPanel==='warehouses' && authorized}
 <section class="panel warehouse-stock-panel">
-  <div class="panel-title"><div><h2>Warehouse stock</h2><p>Live batch balances by assigned warehouse.</p></div><button class="secondary-action" onclick={refreshInventory} disabled={loading}>{loading?'Refreshing…':'Refresh'}</button></div>
-  {#if canReconcileRto}<div class="product-toolbar"><button class="primary-action" onclick={()=>openBulkTransfer()} disabled={loading||showBulkTransfer||!!pendingWarehouseTransfer||!!pendingManualIssue||transferRecoveryBlocked||issueRecoveryBlocked}>{bulkTransferPending?"Recover bulk transfer":"＋ Bulk transfer"}</button></div>{/if}
+  <div class="panel-title warehouse-compact-heading"><div><h2>Warehouse stock</h2></div><div class="warehouse-compact-actions"><button class="secondary-action" onclick={refreshInventory} disabled={loading}>{loading?'Refreshing…':'Refresh'}</button>
+  {#if canReconcileRto}<button class="primary-action" onclick={()=>openBulkTransfer()} disabled={loading||showBulkTransfer||!!pendingWarehouseTransfer||!!pendingManualIssue||transferRecoveryBlocked||issueRecoveryBlocked}>{bulkTransferPending?"Recover bulk transfer":"＋ Bulk transfer"}</button>{/if}</div></div>
   {#if showBulkTransfer&&canReconcileRto&&bulkTransferUid}{#key bulkTransferUid}<BulkWarehouseTransfer {batches} events={stockEvents} uid={bulkTransferUid} initialSource={bulkTransferSource} initialSourceEventId={bulkTransferSourceEventId} initialBatchId={bulkTransferBatchId} blocked={loading||!!pendingWarehouseTransfer||!!pendingManualIssue||transferRecoveryBlocked||issueRecoveryBlocked||stockTransferSaving} onPending={(v)=>bulkTransferPending=v} onComplete={async(message)=>{notice=message;await loadData();if(error)throw new Error(error);}} onClose={()=>showBulkTransfer=false}/>{/key}{/if}
   <div class="warehouse-tabs" role="tablist" aria-label="Warehouse stock">
     <button class:active={warehouseFilter==='store'} onclick={()=>changeWarehouse('store')}>Store <strong>{warehouseProductCounts.store} SKUs</strong></button>
@@ -1069,9 +1069,9 @@
 {#if !activeInventoryPanel}<div class="inventory-metrics">
   <div><span>Products with stock</span><strong>{productsWithStock}</strong></div>
   {#if !isReadOnlyStockViewer}<div><span>Stock value</span><strong>₹{stockValue.toLocaleString('en-IN',{maximumFractionDigits:2})}</strong></div>{/if}
-  <div><span>Low-stock products</span><strong>{lowStock}</strong></div>
-  <div><span>Near expiry · 90 days</span><strong>{nearExpiry}</strong></div>
-  <div><span>Expired batches</span><strong>{expired}</strong></div>
+  {#if !isReadOnlyStockViewer}<button class="inventory-alert-metric" onclick={()=>toggleInventoryPanel('reorder')}><span>Low-stock products</span><strong>{lowStock} <span aria-hidden="true">›</span></strong></button>{:else}<div><span>Low-stock products</span><strong>{lowStock}</strong></div>{/if}
+  <button class="inventory-alert-metric" onclick={()=>{statusFilter='near expiry';search='';}} aria-label={`Near expiry · 90 days: ${nearExpiry}. Filter batches`}><span>Near expiry · 90 days</span><strong>{nearExpiry} <span aria-hidden="true">›</span></strong></button>
+  <button class="inventory-alert-metric" onclick={()=>{statusFilter='expired';search='';}} aria-label={`Expired batches: ${expired}. Filter batches`}><span>Expired batches</span><strong>{expired} <span aria-hidden="true">›</span></strong></button>
 </div>{/if}
 
 {#if activeInventoryPanel==='audit' && authorized && !isReadOnlyStockViewer}
@@ -1274,10 +1274,10 @@
 </section>
 {/if}
 {#if !activeInventoryPanel}<section class="panel batch-panel inventory-batches">
-  <div class="panel-title"><div><h2>Product stock</h2><p>Tap a product to view its batch details.</p></div><span class="status-pill">{stockGroups.length} products</span></div>
+  <div class="panel-title"><div><h2>Product stock</h2></div><span class="status-pill">{stockGroups.length} products</span></div>
   <div class="product-toolbar">
     <input class="product-search" bind:value={search} placeholder={isReadOnlyStockViewer ? 'Search product, SKU or batch…' : 'Search product, SKU, batch, supplier…'} />
-    <select bind:value={statusFilter}><option value="all">All batches</option><option value="available">Available</option><option value="near expiry">Near expiry</option><option value="expired">Expired</option><option value="depleted">Depleted</option></select>
+    <select bind:value={statusFilter} aria-label="Batch status"><option value="all">All batches</option><option value="available">Available</option><option value="near expiry">Near expiry</option><option value="expired">Expired</option><option value="depleted">Depleted</option></select>
     <button class="secondary-action" onclick={refreshInventory} disabled={loading}>{loading?'Refreshing…':'Refresh'}</button>
   </div>
   {#if loading&&!batches.length}

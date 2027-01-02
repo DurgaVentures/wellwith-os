@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
 import { createServer } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { chromium } from 'playwright-core';
@@ -25,10 +26,26 @@ const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port:51
  if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Inventory from './modules/inventory/Inventory.svelte';import './styles/global.css';import './styles/mobile-foundation.css';const target=document.createElement('main');target.className='page-content';document.getElementById('app').append(target);mount(Inventory,{target});`;
  if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:{uid:'fixture'}},db={},functions={};window.__fixtureAuth=auth;`;
  if(id.endsWith('/services/firebase/componentAuth.ts'))return `export function observeComponentAuth(auth,callback){callback();}`;
- if(id.endsWith('/modules/inventory/Inventory.svelte'))return source.replace("'firebase/firestore'","'virtual:inventory-firestore'").replace("'firebase/functions'","'virtual:inventory-functions'");if(id.endsWith('/modules/inventory/BulkWarehouseTransfer.svelte')||id.endsWith('/modules/inventory/OpeningStock.svelte'))return source.replace("'firebase/functions'","'virtual:inventory-functions'");
+ if(process.env.INVENTORY_LAYOUT_BASELINE&&id.endsWith('/modules/inventory/Inventory.css'))return readFileSync(process.env.INVENTORY_LAYOUT_BASELINE+'/Inventory.css','utf8');
+ if(id.endsWith('/modules/inventory/Inventory.svelte'))return (process.env.INVENTORY_LAYOUT_BASELINE?readFileSync(process.env.INVENTORY_LAYOUT_BASELINE+'/Inventory.svelte','utf8'):source).replace("'firebase/firestore'","'virtual:inventory-firestore'").replace("'firebase/functions'","'virtual:inventory-functions'");if(id.endsWith('/modules/inventory/BulkWarehouseTransfer.svelte')||id.endsWith('/modules/inventory/OpeningStock.svelte'))return source.replace("'firebase/functions'","'virtual:inventory-functions'");
 }},svelte()]});
 await vite.listen();const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
 try{
+ if(process.env.INVENTORY_GEOMETRY_ONLY){
+  const dir='inventory-layout-artifacts';mkdirSync(dir,{recursive:true});const kind=process.env.INVENTORY_LAYOUT_BASELINE?'before':'after',metrics={};
+  const wasSlim=kind==='before'&&readFileSync(process.env.INVENTORY_LAYOUT_BASELINE+'/Inventory.css','utf8').includes('The stock workspace header is a single navigation line');
+  for(const width of [320,390]){
+   const page=await browser.newPage({viewport:{width,height:844}});await page.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+   await page.goto('http://127.0.0.1:5181/');await page.getByRole('region',{name:'Product stock list'}).waitFor();
+   const measure=()=>page.evaluate(()=>({nav:document.querySelector('.inventory-nav').getBoundingClientRect().height,summary:(document.querySelector('.inventory-metrics,.warehouse-kpis')).getBoundingClientRect().height,first:document.querySelector('.inventory-product-summary').getBoundingClientRect().top,overflow:document.documentElement.scrollWidth>innerWidth+2}));
+   const stock=await measure();await page.screenshot({path:dir+'/'+kind+'-stock-'+width+'.png'});
+   await page.getByRole('button',{name:'Warehouses',exact:true}).click();await page.getByRole('region',{name:'Selected warehouse batch balances'}).waitFor();const warehouse=await measure();await page.screenshot({path:dir+'/'+kind+'-warehouse-'+width+'.png'});
+   metrics[width]={stock,warehouse};assert.equal(stock.overflow,false);assert.equal(warehouse.overflow,false);
+   if(kind==='after'){assert.ok(stock.nav<52,JSON.stringify(stock));assert.ok(stock.summary<125,JSON.stringify(stock));assert.ok(stock.first<360,JSON.stringify(stock));assert.ok(warehouse.first<390,JSON.stringify(warehouse));}
+   await page.close();
+  }writeFileSync(dir+'/'+kind+'.json',JSON.stringify({...metrics,wasSlim},null,2));console.log(kind,JSON.stringify(metrics));
+  if(kind==='after'){const before=JSON.parse(readFileSync(dir+'/before.json','utf8'));if(!before.wasSlim)for(const w of [320,390])for(const section of ['stock','warehouse'])assert.ok(before[w][section].first-metrics[w][section].first>=45,JSON.stringify({w,section,before:before[w][section],after:metrics[w][section]}));}
+ }else{
  for(const width of [320,390,768,1280]){
   const context=await browser.newContext({viewport:{width,height:844}});let p=await context.newPage();p.setDefaultTimeout(45000);p.setDefaultNavigationTimeout(60000);
   await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
@@ -36,6 +53,9 @@ try{
   await p.getByRole('button',{name:'Opening stock',exact:true}).waitFor();
   await p.locator('.inventory-stock-card,.inventory-stock-table').first().waitFor({state:'attached'});
   assert.ok(await p.locator('.inventory-batches').isVisible());
+  await p.getByRole('button',{name:/^Near expiry · 90 days:/}).click();assert.equal(await p.getByLabel('Batch status').inputValue(),'near expiry');
+  await p.getByRole('button',{name:/^Expired batches:/}).click();assert.equal(await p.getByLabel('Batch status').inputValue(),'expired');await p.getByLabel('Batch status').selectOption('all');
+  await p.getByRole('button',{name:/^Low-stock products/}).click();assert.equal(await p.locator('.reorder-panel').count(),1);await p.getByRole('button',{name:'Stock',exact:true}).click();
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'stock overflow '+width);
   await p.getByRole('button',{name:'More',exact:false}).click();
   for(const label of ['＋ Receive','− Issue','Reorder','Intelligence','Expiry & ageing','History','Stock count','Audit','Returns & approvals'])assert.ok(await p.getByRole('button',{name:label,exact:true}).isVisible(),label);
@@ -127,4 +147,4 @@ try{
  const raceCalls=await race.evaluate(()=>JSON.parse(localStorage.getItem('bulk-fixture-calls')||'[]'));assert.equal(raceCalls.length,1);assert.equal(raceCalls[0].action,'warehouse_bulk_transfer_preview');
  const marker=await race.evaluate(()=>JSON.parse(localStorage.getItem('wellwith:warehouse-bulk-transfer:fixture')));assert.equal(marker.uid,'fixture');assert.equal(marker.payload.lines[0].sourceBatchId,'b');assert.equal(await race.evaluate(()=>localStorage.getItem('wellwith:warehouse-bulk-transfer:different-account')),null);
  await race.close();const same=await raceContext.newPage();same.setDefaultTimeout(45000);await same.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());await same.goto('http://127.0.0.1:5181/');await same.getByRole('button',{name:'Retry exact bulk transfer'}).waitFor();assert.equal(await same.evaluate(()=>JSON.parse(localStorage.getItem('wellwith:warehouse-bulk-transfer:fixture')).payload.requestId),marker.payload.requestId);await raceContext.close();console.log('Delayed lock/account switch sends no commit; original-account exact marker survives tab reopen.');
-}finally{await browser.close();await vite.close();}
+}}finally{await browser.close();await vite.close();}

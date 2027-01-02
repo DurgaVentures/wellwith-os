@@ -29,7 +29,19 @@ function exactPreAccessRuntimeBytes(path,actual){
  return actual;
 }
 const BI_DATE_HOTFIX_SOURCE={"c214cd207dcb6b78a4f1e33632c71e78fac5f2c6":"2449007fa50b4da0fa1d6aa43f73352c0fe51c40"};
+function unwrapInventorySlimHeader(current){
+ if(current.reviewKind!=='reviewed_inventory_slim_header_ui_noop')return current;
+ assert.equal(current.before,'f18375683e788ca7b8a1ed1dcee6c47e465cc83a');assert.deepEqual(current.reviewedExports,[]);
+ const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-customer-workspace-cache-819.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+ assert.equal(sha,'75e2bddd2210a6d75b6572d1781b4e58ca8f5e97');assert.equal(current.blobs['scripts/functions-deploy-reviewed-customer-workspace-cache-819.json'],sha);
+ const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_customer_workspace_cache_ui_noop');assert.deepEqual(previous.reviewedExports,[]);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(!current.paths.includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(p.startsWith('functions/')||['firebase.json','firestore.rules','firestore.rules.src','firestore.indexes.json','storage.rules'].includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ assert.deepEqual(current.paths.filter(p=>p.startsWith('functions/')||p.startsWith('firestore.')||p==='storage.rules'),[]);
+ return previous;
+}
 function unwrapCustomerWorkspaceCache(current){
+ current=unwrapInventorySlimHeader(current);
  if(current.reviewKind!=='reviewed_customer_workspace_cache_ui_noop')return current;
  assert.equal(current.before,'b5e21474a2213ffe42ad244e6398fa8cdb978206');assert.deepEqual(current.reviewedExports,[]);
  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-crm-callnow-display-818.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
