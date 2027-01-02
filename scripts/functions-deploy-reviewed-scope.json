@@ -34,7 +34,7 @@
     "src/modules/pos/PosHome.svelte": "8ef2de9500695986f42561f6e318fc57b5b65ff6",
     "tests/business-intelligence-boundary.test.mjs": "043c48a008e01ca25270db29c6270ae2a15e45cf",
     "tests/firestore/multi-exhibition-pos.rules.test.js": "065b03baac83f99e27b9e3447ca264eb8dfe0b65",
-    "tests/functions-deploy-serial.test.mjs": "04ca604b16eb0653b7f661030c16395e78b92c62",
+    "tests/functions-deploy-serial.test.mjs": "3f1a4c917acccdd2e42e51b76afeefad7b0d3472",
     "tests/pos-transaction-retry.browser.mjs": "04f3d03e419206ee2d63a2329d880e7bc715d9bf",
     "tests/reviewed-release-context.mjs": "fa0589e63fa46dd0e12744e71918c5c4644d517c"
   },
