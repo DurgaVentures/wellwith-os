@@ -1,8 +1,11 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick,onDestroy } from 'svelte';
+  import { collection,doc,getDocFromServer,getDocsFromServer,query,where,limit } from 'firebase/firestore';
+  import { canAccessModule } from '../../permissions/rbac';
+  import { mergeOnlineOrderRows,type AppProjection,type InvoiceProjection,type OnlineSale,type OnlineDispatch } from './onlineOrderProjection';
   import { httpsCallable } from 'firebase/functions';
   import {readStaffOrderPush,enableStaffOrderPush,disableStaffOrderPush} from './staffOrderPush';
-  import { auth, functions } from '../../services/firebase/client';
+  import { auth, db, functions } from '../../services/firebase/client';
   import { requestLabelTarget } from '../fulfilment/dispatchLabelNavigation.mjs';
 
   type Item = { productId:string; sku:string; name:string; hsn?:string; gstRate?:number; quantity:number; unitPrice:number; lineTotal:number };
@@ -11,6 +14,7 @@
     total:number; deliveryAddress:string; deliveryName?:string; status:string; paymentStatus:string; paymentMethod?:string;
     invoiceNo?:string; saleId?:string; courier?:string; trackingNumber?:string; createdAt:string; staffNote:string; orderType:string; codCollectionState?:'awaiting_collection'|'verified_receipt'|'collection_review'|'reversal_review'; codCollectible?:number; codReceived?:number; codReceiptNo?:string; procurementStatus?:string; procurementShortfalls?:{productId:string;productName:string;sku:string;orderedQuantity:number;allocatedQuantity:number;pendingQuantity:number}[];
   };
+  type OrderRow=AppProjection<AppOrder>|InvoiceProjection;
   type Stage = 'all'|'new'|'prebookings'|'accepted'|'ready_to_pack'|'packed'|'dispatched'|'in_transit'|'delivered'|'returned'|'cancelled'|'rejected';
   const stages: {key:Stage;label:string}[] = [
     {key:'all',label:'All orders'},{key:'new',label:'New'},{key:'prebookings',label:'Pre-bookings'},{key:'accepted',label:'Accepted'},
@@ -20,9 +24,15 @@
   const labels: Record<string,string> = {
     paid_pending_stock_check:'New · Awaiting stock check', cod_pending_stock_check:'COD · Awaiting stock check', rto:'RTO · Review required', contact_customer:'Customer contact needed',
     accepted:'Accepted', ready_to_pack:'Ready to pack', packed:'Packed',
-    dispatched:'Dispatched', in_transit:'In transit', delivered:'Delivered', returned:'Returned', cancelled:'Cancelled', rejected:'Rejected'
+    dispatched:'Dispatched', in_transit:'In transit', delivered:'Delivered', returned:'Returned', cancelled:'Cancelled', rejected:'Rejected', pending:'Pending dispatch · Prepare',dispatch_unavailable:'Dispatch status unavailable'
   };
-  let orders = $state<AppOrder[]>([]);
+  let orders = $state<OrderRow[]>([]);
+  let projectionNotice=$state('');let loadGeneration=0;
+  let sourceFilter=$state<'all'|'app'|'pos'>('all');
+  const sourceLabel=(o:OrderRow)=>o.source==='app'?'App':o.source==='pos'?'POS':o.source==='unmatched_app_sale'?'App · invoice only':'Invoice · link review';
+  const appRow=(o:OrderRow):o is AppProjection<AppOrder>=>o.source==='app';
+  const stageMatch=(o:OrderRow,stage:Stage)=>stage==='all'||(stage==='new'?['paid_pending_stock_check','cod_pending_stock_check','contact_customer','pending'].includes(o.status):stage==='prebookings'?appRow(o)&&o.procurementStatus==='pending':stage==='returned'?['returned','rto'].includes(o.status):o.status===stage);
+  const sourceMatch=(o:OrderRow)=>sourceFilter==='all'||(sourceFilter==='app'?(o.source==='app'||o.source==='unmatched_app_sale'):o.source==='pos');
   let activeStage = $state<Stage>('new');
   let selectedId = $state('');
   let mobileDetail = $state(false);
@@ -34,18 +44,18 @@
   let error = $state('');
   let notice = $state('');
   let staffNote = $state('');
-  const isCod=(o:AppOrder)=>o.orderType==='unpaid_cod_online_order';
-  const codHeld=(o:AppOrder)=>isCod(o)&&['collection_review','reversal_review'].includes(o.codCollectionState??'');
+  const isCod=(o:OrderRow)=>appRow(o)?o.orderType==='unpaid_cod_online_order':o.paymentMethod.toLowerCase()==='cod';
+  const codHeld=(o:OrderRow)=>appRow(o)&&isCod(o)&&['collection_review','reversal_review'].includes(o.codCollectionState??'');
   const selected = $derived(orders.find(o=>o.id===selectedId) ?? null);
   const filtered = $derived(orders.filter(o => {
-    const stageMatch = activeStage==='all' || (activeStage==='new' ? ['paid_pending_stock_check','cod_pending_stock_check','contact_customer'].includes(o.status) : activeStage==='prebookings' ? o.procurementStatus==='pending' : activeStage==='returned'?['returned','rto'].includes(o.status):o.status===activeStage);
+    const matchesStage=stageMatch(o,activeStage);
     const q=search.trim().toLowerCase();
-    const text=[o.id,o.customerName,o.customerMobile,o.deliveryCallingMobile,o.orderTrackingWhatsAppMobile,o.deliveryAddress,...o.items.map(i=>i.name+' '+i.sku)].join(' ').toLowerCase();
-    return stageMatch && (!q || text.includes(q));
+    const text=[o.id,o.invoiceNo,o.saleId,sourceLabel(o),o.customerName,o.customerMobile,o.deliveryCallingMobile,o.orderTrackingWhatsAppMobile,o.deliveryAddress,...o.items.map(i=>i.name+' '+i.sku)].join(' ').toLowerCase();
+    return matchesStage && sourceMatch(o) && (!q || text.includes(q));
   }));
-  const money=(v:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(v||0);
+  const money=(v:number|null|undefined)=>typeof v==='number'&&Number.isFinite(v)?new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(v):'Unavailable';
   const date=(v:string)=>v?new Date(v).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'}):'Time unavailable';
-  const stageCounts=$derived(Object.fromEntries(stages.map(stage=>[stage.key,orders.filter(o=>stage.key==='all'||(stage.key==='new'?['paid_pending_stock_check','cod_pending_stock_check','contact_customer'].includes(o.status):stage.key==='prebookings'?o.procurementStatus==='pending':stage.key==='returned'?['returned','rto'].includes(o.status):o.status===stage.key)).length])));
+  const stageCounts=$derived(Object.fromEntries(stages.map(stage=>[stage.key,orders.filter(o=>sourceMatch(o)&&stageMatch(o,stage.key)).length])));
   const stageLabel=$derived(stages.find(s=>s.key===activeStage)?.label??'All orders');
   const nextAction=(status:string) => status==='paid_pending_stock_check'||status==='cod_pending_stock_check'||status==='contact_customer'?'Accept order'
     :status==='accepted'?'Move to Ready to Pack':status==='ready_to_pack'?'Mark Packed'
@@ -55,19 +65,48 @@
     :status==='packed'?'dispatched':status==='dispatched'?'delivered':'';
 
   async function load() {
-    loading=true; error='';
+    const generation=++loadGeneration,uid=auth?.currentUser?.uid;
+    const current=()=>generation===loadGeneration&&auth?.currentUser?.uid===uid;
+    loading=true;error='';projectionNotice='';orders=[];
     try {
       if(!functions) throw new Error('Cloud Functions are not configured.');
       const call=httpsCallable(functions,'manageOnlineOrders');
       const result=await call({action:'list'});
+      if(!current())return;
       const data=result.data as {orders:AppOrder[]};
-      orders=(data.orders??[]).filter(o=>(o.orderType==='paid_online_order' && o.paymentStatus==='captured')||(o.orderType==='unpaid_cod_online_order'&&o.paymentStatus==='awaiting_collection'&&!!o.codCollectionState)).sort((a,b)=>(Date.parse(b.createdAt)||0)-(Date.parse(a.createdAt)||0));
-      if(!orders.some(o=>o.id===selectedId)) {selectedId=filtered[0]?.id??''; staffNote=filtered[0]?.staffNote??''; mobileDetail=false;}
-    } catch(e) { error=e instanceof Error?e.message:'Unable to load app orders.'; }
-    finally { loading=false; }
+      const app=(data.orders??[]).filter(o=>(o.orderType==='paid_online_order' && o.paymentStatus==='captured')||(o.orderType==='unpaid_cod_online_order'&&o.paymentStatus==='awaiting_collection'&&!!o.codCollectionState));
+      let sales:OnlineSale[]=[],dispatches:OnlineDispatch[]=[],salesComplete=false,dispatchComplete=false;
+      // App callable remains the authoritative gate. Direct projection reads use the
+      // existing role-approved invoice/dispatch rules, never new access or writes.
+      if(db&&uid){
+        try{
+          const profile=await getDocFromServer(doc(db,'users',uid));
+          if(!current())return;
+          if(!profile.exists()||profile.data().status!=='active'||!canAccessModule(profile.data().role,'appOrders')||!canAccessModule(profile.data().role,'fulfilment'))throw Error('Online invoice access not verified.');
+          const [s,d]=await Promise.allSettled([
+            getDocsFromServer(query(collection(db,'sales'),where('channel','==','online'),limit(501))),
+            getDocsFromServer(query(collection(db,'dispatchOrders'),limit(501)))
+          ]);
+          if(!current())return;
+          if(s.status==='fulfilled'){salesComplete=s.value.size<=500;sales=s.value.docs.slice(0,500).map(x=>({...x.data(),id:x.id} as OnlineSale));}
+          if(d.status==='fulfilled'){dispatchComplete=d.value.size<=500;dispatches=d.value.docs.slice(0,500).map(x=>({...x.data(),id:x.id} as OnlineDispatch));}
+        }catch{if(!current())return;}
+      }
+      const merged=mergeOnlineOrderRows(app,sales,dispatches,{salesComplete,dispatchComplete});
+      if(!current())return;
+      orders=merged.rows;
+      const messages:string[]=[];
+      if(!salesComplete||!dispatchComplete)messages.push('Online invoice or dispatch results are incomplete. Counts cover loaded records only; unavailable statuses are not guessed.');
+      if(app.length>=100)messages.push('App order results are bounded; additional historical orders may not be in this view.');
+      if(merged.warnings.length)messages.push('Some linked invoice, dispatch or payment records need review. Existing records are unchanged.');
+      projectionNotice=messages.join(' ');
+      if(!orders.some(o=>o.id===selectedId)) {selectedId=filtered[0]?.id??'';staffNote=filtered[0]?.staffNote??'';mobileDetail=false;}
+    }catch(e){if(current()){orders=[];error=e instanceof Error?e.message:'Unable to load online orders.';}}
+    finally{if(current())loading=false;}
   }
-  async function accept(order:AppOrder) {
-    if(!functions||saving) return;
+  onDestroy(()=>{loadGeneration++;});
+  async function accept(order:AppProjection<AppOrder>) {
+    if(!functions||saving||!appRow(order)||order.linkReviewRequired) return;
     saving=true;error='';notice='';
     try {
       const call=httpsCallable(functions,'acceptPaidOnlineOrder');
@@ -78,15 +117,15 @@
     } catch(e) { error=e instanceof Error?e.message:'Unable to accept and invoice this online order.'; }
     finally { saving=false; }
   }
-  async function allocateProcurement(order:AppOrder) {
-    if(!functions||saving) return; saving=true;error='';notice='';
+  async function allocateProcurement(order:AppProjection<AppOrder>) {
+    if(!functions||saving||!appRow(order)||order.linkReviewRequired) return; saving=true;error='';notice='';
     try { const call=httpsCallable(functions,'manageOnlineOrders'); const result=await call({action:'allocateProcurementStock',orderId:order.id}); const data=result.data as {allocatedQuantity?:number;procurementStatus?:string};
       notice=Number(data.allocatedQuantity??0)>0 ? 'Allocated '+data.allocatedQuantity+' newly received unit(s) to '+(order.customerName||'the customer')+' order. '+(data.procurementStatus==='fulfilled'?'Pre-booking fulfilled; ready for packing.':'Some quantity is still pending procurement.') : 'No matching received stock is available yet. Receive the goods through GRN, then retry.';
       await load();selectedId=order.id;
     } catch(e) { error=e instanceof Error?e.message:'Unable to allocate received procurement stock.'; } finally { saving=false; }
   }
-  async function move(order:AppOrder,status:string,manualStockOverride=false) {
-    if(!functions||saving) return;
+  async function move(order:AppProjection<AppOrder>,status:string,manualStockOverride=false) {
+    if(!functions||saving||!appRow(order)||order.linkReviewRequired) return;
     if(manualStockOverride && !staffNote.trim()) { error='Enter an internal note explaining where the stock was sourced before proceeding.'; return; }
     if(manualStockOverride && !window.confirm('Proceed without allocating the pending warehouse stock? Confirm that the full order quantity is physically available from another source. The stock shortfall will remain flagged for reconciliation.')) return;
     saving=true;error='';notice='';
@@ -100,15 +139,16 @@
     } catch(e) { error=e instanceof Error?e.message:'Unable to update app order.'; }
     finally { saving=false; }
   }
-  function openIndiaPostLabel(order:AppOrder) {
+  function openIndiaPostLabel(order:OrderRow) {
     const uid=auth?.currentUser?.uid;
-    if(!uid||!order.saleId){error='Accept this order to create an invoice before scanning its India Post sticker.';return;}
-    requestLabelTarget(uid,order.saleId);
+    const id=appRow(order)?order.saleId:order.labelSaleId;
+    if(!uid||!id||order.linkReviewRequired){error='A confirmed linked invoice is required before opening dispatch.';return;}
+    requestLabelTarget(uid,id);
     window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key:'fulfilment'}}));
   }
   function changeStage(stage:Stage){if(saving)return;activeStage=stage;selectedId='';staffNote='';mobileDetail=false;}
   function clearSelection(){if(saving)return;selectedId='';staffNote='';mobileDetail=false;}
-  async function choose(order:AppOrder) { if(saving)return; selectedId=order.id; staffNote=order.staffNote??''; mobileDetail=true; await tick(); if(window.matchMedia('(max-width:1000px)').matches){detailElement?.scrollIntoView({block:'start'});detailElement?.querySelector<HTMLElement>('.back-order')?.focus({preventScroll:true});} }
+  async function choose(order:OrderRow) { if(saving)return; selectedId=order.id; staffNote=order.staffNote??''; mobileDetail=true; await tick(); if(window.matchMedia('(max-width:1000px)').matches){detailElement?.scrollIntoView({block:'start'});detailElement?.querySelector<HTMLElement>('.back-order')?.focus({preventScroll:true});} }
   async function backToOrders(){mobileDetail=false;await tick();listElement?.scrollIntoView({block:'start'});const row=Array.from(listElement?.querySelectorAll<HTMLElement>('.order')??[]).find(el=>el.dataset.orderId===selectedId);row?.focus({preventScroll:true});}
   let alertsEnabled=$state(false),alertsBusy=$state(false),alertsChecking=$state(true),alertsMessage=$state('');
   async function refreshAlerts(){try{alertsEnabled=await readStaffOrderPush();}catch(e){alertsEnabled=false;alertsMessage=e instanceof Error?e.message:'Unable to check order alerts.';}finally{alertsChecking=false;}}
@@ -116,11 +156,11 @@
   void load();void refreshAlerts();
 </script>
 
-<svelte:head><title>App Orders · WELLWITH OS</title></svelte:head>
+<svelte:head><title>Online Orders · WELLWITH OS</title></svelte:head>
 <div class="orders-workspace" class:mobile-detail={mobileDetail&&!!selected}>
 <div class="order-overview">
   <div class="heading">
-    <div><p class="eyebrow">ONLINE STORE</p><h1>App Orders</h1></div>
+    <div><p class="eyebrow">APP & POS</p><h1>Online Orders</h1></div>
     <div class="heading-actions">
       <button type="button" class="order-alert-control" class:alert-on={alertsEnabled&&!alertsChecking&&!alertsBusy} aria-label={alertsChecking||alertsBusy?'Checking order alerts':alertsEnabled?'Disable order alerts':'Enable order alerts'} aria-pressed={alertsChecking||alertsBusy?'mixed':alertsEnabled} aria-busy={alertsChecking||alertsBusy} disabled={alertsChecking||alertsBusy} onclick={toggleAlerts} title="Order alerts for this device only. WhatsApp changes may require re-enabling.">
         {@render icon('bell')}<span class="alert-copy"><strong>Alerts <span class="alert-state">{alertsChecking||alertsBusy?'…':alertsEnabled?'ON':'OFF'}</span></strong><small>This device</small></span>
@@ -138,15 +178,17 @@
   </nav>
   <div class="toolbar">
     <label class="order-search">{@render icon('search')}<input aria-label="Search app orders" placeholder="Search customer, mobile or order" bind:value={search} oninput={clearSelection} disabled={saving}/></label>
+    <select aria-label="Order source" bind:value={sourceFilter} onchange={clearSelection} disabled={saving}><option value="all">All sources</option><option value="app">App</option><option value="pos">POS</option></select>
     {#if search}<button class="search-clear" onclick={()=>{search='';clearSelection();}} disabled={saving} aria-label="Clear order search">{@render icon('close')}</button>{/if}
   </div>
 </div>
 {#if error}<div class="alert error" role="alert">{error}</div>{/if}
 {#if notice}<div class="alert success" role="status">{notice}</div>{/if}
+{#if projectionNotice}<p class="projection-note" role="status">{projectionNotice}</p>{/if}
 <div class="layout">
   <section class="list" aria-label="App order list" bind:this={listElement}>
-    <div class="list-head"><strong>{stageLabel} <span class="list-count">{loading?'–':filtered.length}</span></strong><span class="paid-caption">{@render icon('check')} {orders.some(isCod)?'Prepaid & COD':'Razorpay captured'}</span></div>
-    {#if loading}<div class="empty" role="status">Loading app orders…</div>
+    <div class="list-head"><strong>{stageLabel} <span class="list-count">{loading?'–':filtered.length}</span></strong><span class="paid-caption">{@render icon('check')} {orders.some(o=>!appRow(o))?'App & POS':orders.some(isCod)?'Prepaid & COD':'Razorpay captured'}</span></div>
+    {#if loading}<div class="empty" role="status">Loading online orders…</div>
     {:else if !filtered.length}<div class="empty">{@render icon('inbox')}<strong>{search?'No matching orders':'No orders in this stage'}</strong><small>{search?'Try another search.':'Select another stage to see its orders.'}</small>{#if activeStage!=='all'}<button class="secondary" onclick={()=>changeStage('all')} disabled={saving}>View all orders</button>{/if}</div>
     {:else}
       {#each filtered as order (order.id)}
@@ -154,7 +196,7 @@
           <span class="order-avatar" aria-hidden="true">{(order.customerName||'C').slice(0,1).toUpperCase()}</span>
           <span class="order-content"><span class="top"><strong>{order.customerName||'Customer'}</strong><b>{money(order.total)}</b></span>
           <span class="sub"><span>+91 {order.customerMobile}</span><small>{date(order.createdAt)}</small></span>
-          <span class="chips">{#if isCod(order)}<i class:paid={order.codCollectionState==='verified_receipt'} class:prebook={order.codCollectionState!=='verified_receipt'}>{order.codCollectionState==='verified_receipt'?'COD RECEIPT VERIFIED':codHeld(order)?'COD · REVIEW':'COD · COLLECT ON DELIVERY'}</i>{:else}<i class="paid">PAID</i>{/if}<i>{labels[order.status]??order.status}</i>{#if order.procurementStatus==='pending'}<i class="prebook">PRE-BOOKING</i>{/if}</span></span>
+          <span class="chips"><i class="source">{sourceLabel(order)}</i>{#if !appRow(order)}<i class:prebook={isCod(order)||order.paymentReviewRequired}>{order.paymentReviewRequired?'PAYMENT REVIEW':isCod(order)?order.paymentStatus==='paid'&&order.balanceDue===0?'COD · RECORDED PAID':'COD · COLLECT ON DELIVERY':order.paymentStatus==='paid'?'RECORDED PAID':'RECORDED '+(order.paymentStatus||'UNKNOWN').toUpperCase()}</i>{:else if isCod(order)}<i class:paid={order.codCollectionState==='verified_receipt'} class:prebook={order.codCollectionState!=='verified_receipt'}>{order.codCollectionState==='verified_receipt'?'COD RECEIPT VERIFIED':codHeld(order)?'COD · REVIEW':'COD · COLLECT ON DELIVERY'}</i>{:else}<i class="paid">PAID</i>{/if}<i>{labels[order.status]??order.status}</i>{#if appRow(order)&&order.procurementStatus==='pending'}<i class="prebook">PRE-BOOKING</i>{/if}</span></span>
           <span class="order-chevron" aria-hidden="true">{@render icon('chevron')}</span>
         </button>
       {/each}
@@ -162,9 +204,20 @@
   </section>
   <section class="detail" aria-label="Order details" bind:this={detailElement}>
     <button class="back-order" onclick={()=>void backToOrders()} disabled={saving}>{@render icon('back')} Back to orders</button>
-    {#if !selected}<div class="empty">Select an app order to view details.</div>
+    {#if !selected}<div class="empty">Select an online order to view details.</div>
+    {:else if !appRow(selected)}
+      <div class="detail-head"><div><p class="eyebrow">{sourceLabel(selected)} · EXISTING INVOICE</p><h2>{selected.customerName||'Customer order'}</h2><p class="muted">{selected.customerMobile} · {date(selected.createdAt)}</p></div><span class="status">{labels[selected.status]??selected.status}</span></div>
+      <div class="payment"><strong><span>Invoice generated</span>{selected.invoiceNo||'Unavailable'}</strong><small>Existing online invoice · no new billing</small></div>
+      <div class="payment"><strong><span>{selected.paymentReviewRequired?'Recorded invoice total · payment review':isCod(selected)?selected.paymentStatus==='paid'&&selected.balanceDue===0?'COD recorded paid':'Collect on delivery':'Recorded invoice total'}</span>{money(selected.paymentReviewRequired?selected.total:isCod(selected)?selected.paymentStatus==='paid'&&selected.balanceDue===0?selected.paidAmount:selected.codCollectible:selected.total)}</strong><small>{selected.paymentMethod||'Payment method unavailable'} · {selected.paymentStatus||'Status unavailable'}</small></div>
+      <p class="muted">Recorded paid {money(selected.paidAmount)} · Outstanding {money(selected.balanceDue)}. Delivery does not confirm payment.</p>
+      {#if selected.paymentReviewRequired}<p class="projection-note">Payment evidence needs review. No amount has been assumed received.</p>{/if}
+      <h3>Items</h3>{#each selected.items as item}<div class="item"><div><strong>{item.name}</strong><small>{item.sku} · {money(item.unitPrice)} × {item.quantity??'Unavailable'}</small></div><b>{money(item.lineTotal)}</b></div>{/each}
+      <div class="address"><strong>Delivery address</strong><p>{selected.deliveryAddress||'Unavailable'}</p></div>
+      {#if selected.trackingNumber||selected.courier}<div class="payment"><strong><span>Courier tracking</span>{selected.trackingNumber||'Pending'}</strong><small>{selected.courier||'Not assigned'}</small></div>{/if}
+      {#if selected.linkReviewRequired}<p class="projection-note">Invoice link requires review. No app order action is available.</p>{:else}<button class="primary" onclick={()=>openIndiaPostLabel(selected)} disabled={!selected.labelSaleId||saving}>Open dispatch &amp; labels</button>{/if}
+      <p class="footnote">This invoice already exists. Use the linked dispatch workspace to prepare, pack, ship and manage labels; no new stock deduction, invoice or payment is created here.</p>
     {:else}
-      <div class="detail-head"><div><p class="eyebrow">ORDER DETAILS</p><h2>{selected.customerName||'Customer order'}</h2><p class="muted">{selected.customerMobile} · {date(selected.createdAt)}</p>{#if selected.orderContactState==='declared'}<p class="muted">Calling: {selected.deliveryCallingMobile}<br/>WhatsApp tracking: {selected.orderTrackingWhatsAppMobile||'Not requested'}</p>{:else if selected.orderContactState==='review_required'}<p class="muted">Order contacts need review.</p>{/if}</div><span class="status">{labels[selected.status]??selected.status}</span></div>
+      <div class="detail-head"><div><p class="eyebrow">APP · ORDER DETAILS</p><h2>{selected.customerName||'Customer order'}</h2><p class="muted">{selected.customerMobile} · {date(selected.createdAt)}</p>{#if selected.orderContactState==='declared'}<p class="muted">Calling: {selected.deliveryCallingMobile}<br/>WhatsApp tracking: {selected.orderTrackingWhatsAppMobile||'Not requested'}</p>{:else if selected.orderContactState==='review_required'}<p class="muted">Order contacts need review.</p>{/if}</div><span class="status">{labels[selected.status]??selected.status}</span></div>
       {#if isCod(selected)}<div class="payment"><strong><span>{selected.codCollectionState==='verified_receipt'?'COD receipt verified':codHeld(selected)?'COD · Finance review required':'Collect on delivery'}</span>{money(selected.codCollectionState==='verified_receipt'?selected.codReceived??0:selected.codCollectible??selected.total)}</strong><small>{selected.codCollectionState==='verified_receipt'?'Existing receipt '+(selected.codReceiptNo??''):'No advance or online payment. Delivery does not mark this paid.'}</small>{#if selected.codCollectionState==='reversal_review'}<small>RTO / reversal requires linked invoice review. No automatic refund or invoice cancellation.</small>{:else if selected.saleId&&selected.codCollectionState!=='verified_receipt'}<small>Finance: record actual received money against this ONL invoice in Customer Ledger with its unique collection reference, then refresh.</small>{/if}</div>{:else}<div class="payment"><strong><span>Payment captured</span>{money(selected.total)}</strong><small>Razorpay · {selected.paymentStatus}{selected.paymentMethod?' · '+selected.paymentMethod:''}</small></div>{/if}
       <h3>Items</h3>
       {#each selected.items as item}
@@ -183,11 +236,11 @@
       {/if}
       <div class="address"><strong>Delivery address</strong><p>{selected.deliveryAddress}</p></div>
       <label>Internal staff note<textarea rows="3" bind:value={staffNote} placeholder="Stock check, packing notes, courier details…"></textarea></label>
-      {#if ['ready_to_pack','packed','dispatched','in_transit','delivered'].includes(selected.status)}
+      {#if !selected.linkReviewRequired&&['ready_to_pack','packed','dispatched','in_transit','delivered'].includes(selected.status)}
         <button class="secondary" onclick={()=>openIndiaPostLabel(selected)} disabled={!selected.saleId||saving}>Scan sticker &amp; generate A5 India Post label</button>
       {/if}
       <div class="actions">
-        {#if codHeld(selected)}<p role="status">Finance review required. Order and invoice records are preserved.</p>{:else if ['paid_pending_stock_check','cod_pending_stock_check','contact_customer'].includes(selected.status)}
+        {#if selected.linkReviewRequired}<p role="status">Linked invoice needs review. Existing order actions are held.</p>{:else if codHeld(selected)}<p role="status">Finance review required. Order and invoice records are preserved.</p>{:else if ['paid_pending_stock_check','cod_pending_stock_check','contact_customer'].includes(selected.status)}
           <button class="secondary" onclick={()=>void move(selected,'rejected')} disabled={saving}>Reject order</button>
           <button class="primary" onclick={()=>void accept(selected)} disabled={saving}>{saving?'Accepting…':'Accept & Generate ONL Invoice'}</button>
           {#if selected.status==='paid_pending_stock_check'}<button class="quiet" onclick={()=>void move(selected,'contact_customer')} disabled={saving}>Need customer contact</button>{/if}
@@ -216,7 +269,8 @@
   .orders-workspace{min-width:0;color:#23372a}
   .heading{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:0 0 10px}
   .eyebrow{font-size:10px;letter-spacing:.12em;font-weight:700;color:#6a806d;margin:0 0 3px}
-  .heading h1{font:800 clamp(21px,2.6vw,28px)/1.2 Manrope,system-ui,sans-serif;letter-spacing:-.035em;margin:0}
+  .heading h1{white-space:nowrap;font:800 clamp(21px,2.6vw,28px)/1.2 Manrope,system-ui,sans-serif;letter-spacing:-.035em;margin:0}
+  @media(max-width:480px){.heading h1{font-size:18px}.heading{gap:6px}.heading .eyebrow{font-size:9px}}
   .muted{color:#627469;font-size:12px;margin:5px 0;overflow-wrap:anywhere}
   .refresh,.search-clear,.back-order,.secondary,.quiet,.primary{border:1px solid #dce8df;border-radius:10px;padding:10px 13px;font-weight:700;font-size:12px;cursor:pointer;min-height:44px}
   .refresh,.search-clear{display:grid;place-items:center;padding:0;width:44px;flex:0 0 44px;background:#fff;color:#315d45}
@@ -231,6 +285,7 @@
   .stage-rail button.attention b{color:#ffd48a}
   .stage-rail button.active{background:#2e5845;border-color:#7ca78b}
   .toolbar{display:flex;gap:6px;align-items:center;margin:0 0 10px;min-width:0}
+  .toolbar select{border:1px solid #dce8df;border-radius:10px;background:#fff;color:#315d45;min-height:44px;max-width:105px;padding:6px;font-size:12px}.projection-note{background:#fff5df;color:#87520b;border-radius:8px;padding:8px 10px;font-size:12px}.chips .source{background:#e6edf8;color:#364d76}
   .order-search{width:100%;display:flex;align-items:center;gap:8px;border:1px solid #dce8df;border-radius:11px;padding:0 11px;background:#fff;color:#64806b;min-width:0}
   .order-search input{min-width:0;width:100%;border:0;background:transparent;min-height:44px;padding:8px 0;font-size:14px}
   .order-search:focus-within{outline:2px solid #7da48a}

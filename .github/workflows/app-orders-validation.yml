@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - 'src/modules/customerStore/AppOrders.svelte'
+      - 'src/modules/customerStore/onlineOrderProjection.ts'
+      - 'tests/online-order-projection.test.mjs'
       - 'src/modules/customerStore/staffOrderPush.ts'
       - 'src/app/AppShell.svelte'
       - 'public/sw.js'
@@ -28,6 +30,8 @@ jobs:
           node-version: '22'
       - run: npm ci --no-audit --no-fund
       - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Exact read-only online order projection
+        run: node --experimental-strip-types --test tests/online-order-projection.test.mjs
       - name: Synthetic browser order workflow
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
