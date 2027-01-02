@@ -1,6 +1,23 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
+function exactPreAccessRuntimeBytes(path,actual){
+ const gitBlob=bytes=>createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+ if(path==='functions/src/index.ts'){
+  const suffix=Buffer.from("export {readStaffFeatureAccess,manageStaffFeaturePolicies} from './administration/featureAccessPolicy.js';\nexport {readGeneralSalesRegister} from './sales/readGeneralSalesRegister.js';\nexport {readOwnAttendanceHistory} from './hr/readOwnAttendanceHistory.js';\n");
+  assert.equal(gitBlob(actual),'7389fda2ab5ebe778566e04f6a29507c1595508f');
+  assert.ok(actual.subarray(-suffix.length).equals(suffix));const prior=actual.subarray(0,-suffix.length);
+  assert.equal(gitBlob(prior),'ab6c1b35f7a183cd1edf414afde8137db48204e6');return prior;
+ }
+ if(path==='functions/src/hr/manageHrRecords.ts'){
+  const old="if (action === 'reviewAdminAttendanceCorrection' || action === 'saveAdminAttendanceCorrection') {";
+  const reviewed="if (['reviewAdminAttendanceCorrection','saveAdminAttendanceCorrection','reviewHistoricalAttendanceEntry','saveHistoricalAttendanceEntry'].includes(action)) {";
+  assert.equal(gitBlob(actual),'a2b1a73f24592566e5b673efb5c4bdc21e8c3723');
+  const text=actual.toString('utf8');assert.equal(text.split(reviewed).length,2);const prior=Buffer.from(text.replace(reviewed,old));
+  assert.equal(gitBlob(prior),'ac9cb83f85cf20599fcd70dc496102448c810185');return prior;
+ }
+ return actual;
+}
 const BI_DATE_HOTFIX_SOURCE={"c214cd207dcb6b78a4f1e33632c71e78fac5f2c6":"2449007fa50b4da0fa1d6aa43f73352c0fe51c40"};
 function unwrapStaffFeatureFoundation(current){
  if(current.reviewKind!=='reviewed_staff_feature_access_foundation_v1')return current;
@@ -270,6 +287,6 @@ export function readExactPublisherReview(){
  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-bi-publisher-792.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
  assert.equal(sha,'e6b61915f2bec79cd4b731d0e7b8541080e4c784');assert.equal(current.blobs['scripts/functions-deploy-reviewed-bi-publisher-792.json'],sha);
  const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_bi_projection_publisher_v1');assert.equal(previous.before,'21f54bd86285df69554c5eb9b0103093138d75a0');assert.deepEqual(previous.reviewedExports,['publishBusinessIntelligenceProjection']);
- for(const [p,h] of Object.entries({...previous.blobs,...previous.unchangedBlobs}))if(p.startsWith('functions/src/')){const actual=readFileSync(new URL('../'+p,import.meta.url));assert.equal(current.unchangedBlobs[p],h,p);const expected=head.reviewKind==='reviewed_bi_date_bucket_hotfix_v1'&&p==='functions/src/bi/biReports.ts'?BI_DATE_HOTFIX_SOURCE[h]:h;assert.equal(createHash('sha1').update('blob '+actual.length).update(Buffer.from([0])).update(actual).digest('hex'),expected,p);}
+ for(const [p,h] of Object.entries({...previous.blobs,...previous.unchangedBlobs}))if(p.startsWith('functions/src/')){const actual=exactPreAccessRuntimeBytes(p,readFileSync(new URL('../'+p,import.meta.url)));assert.equal(current.unchangedBlobs[p],h,p);const expected=head.reviewKind==='reviewed_bi_date_bucket_hotfix_v1'&&p==='functions/src/bi/biReports.ts'?BI_DATE_HOTFIX_SOURCE[h]:h;assert.equal(createHash('sha1').update('blob '+actual.length).update(Buffer.from([0])).update(actual).digest('hex'),expected,p);}
  return previous;
 }

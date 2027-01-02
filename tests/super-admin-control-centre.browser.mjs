@@ -32,8 +32,8 @@ try{
   await p.getByRole('button',{name:'Manage Fixture Cashier'}).click();await p.getByRole('heading',{name:'Manage Fixture Cashier'}).waitFor();
   await p.getByRole('button',{name:'Cancel',exact:true}).click();
   await p.getByRole('button',{name:'+ Link existing user',exact:true}).click();await p.getByLabel('Firebase Authentication UID *').waitFor();await p.getByRole('button',{name:'Clear form'}).click();
-  await open(p,'Module Manager');await p.getByLabel('Role',{exact:true}).selectOption('cashier');
-  await p.getByLabel('Editable controls only').check();const general=p.getByRole('checkbox',{name:/General sales register/}),totals=p.getByRole('checkbox',{name:/General sales page totals/});
+  await open(p,'Module Manager');await p.getByLabel('Feature role',{exact:true}).selectOption('cashier');
+  await p.getByLabel('Editable controls only').check();const general=p.getByRole('checkbox',{name:'General sales register',exact:true}),totals=p.getByRole('checkbox',{name:'General sales page totals',exact:true});
   await general.waitFor();await p.waitForFunction(()=>!document.querySelector('.feature input[disabled]')||document.querySelectorAll('.feature input:not([disabled])').length>=3);
   assert.ok(await general.isChecked());assert.ok(await totals.isChecked());await general.uncheck();await p.getByText('Access updated.',{exact:true}).waitFor();assert.ok(await totals.isChecked());assert.ok(await totals.locator('xpath=../..').getByText('Unavailable',{exact:true}).isVisible());await general.check();await p.getByText('Access updated.',{exact:true}).waitFor();
   await p.getByRole('button',{name:'By staff'}).click();await p.getByLabel('Active staff member').selectOption('staff');await p.getByLabel('Editable controls only').uncheck();await p.getByLabel('Find a module or action').fill('Super Admin');assert.equal(await p.locator('.module').count(),1);assert.ok(await p.getByText('Feature Matrix management',{exact:true}).isVisible());await fit(p,width+' roles');

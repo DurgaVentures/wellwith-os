@@ -7,7 +7,7 @@ const shell=readFileSync('src/app/AppShell.svelte','utf8');
 const attendance=readFileSync('src/modules/hr/StaffAttendance.svelte','utf8');
 assert.ok(readFileSync('src/app/workspaceNavigation.ts','utf8').includes('staffPortalSidebarVisible(role,item.key)'));
 assert.ok(shell.includes('<StaffPortalNav role={currentRole} {active} onNavigate={selectModule}/>'));
-assert.ok(shell.includes('if (currentRole && canAccessModule(currentRole, key))'));
+assert.ok(shell.includes('if (currentRole && canSelectModule(currentRole, key))'));assert.ok(shell.includes("return canAccessModule(role,key)||(key==='sales'&&generalSales&&role===currentRole);"),'only the secured general sales guard extends existing role navigation');
 assert.ok(shell.includes("window.addEventListener('wellwith:navigate-module', handleModuleNavigation)"));
 const children=['payslips','wallet','leaveRequests','attendanceCorrections','holidayCalendar','announcements'];
 for(const child of children){assert.ok(attendance.includes("{key:'"+child+"'"));assert.ok(shell.includes(child+': () => import('));}

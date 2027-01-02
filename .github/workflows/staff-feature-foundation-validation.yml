@@ -34,7 +34,7 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
       - run: npm ci --no-audit --no-fund
-      - run: npm --prefix functions ci --no-audit --no-fund
+      - run: npm --prefix functions install --no-audit --no-fund
       - run: npm --prefix functions run build
       - run: node --test tests/staff-feature-policy.test.mjs tests/general-sales-register.test.mjs tests/workspace-navigation.test.mjs
       - name: Isolated server policy transactions
