@@ -55,7 +55,7 @@ export const manageHrRecords = onCall(
     const role = String(user.role ?? '');
     const isHr = HR_ROLES.has(role);
 
-    if (action === 'reviewAdminAttendanceCorrection' || action === 'saveAdminAttendanceCorrection') {
+    if (['reviewAdminAttendanceCorrection','saveAdminAttendanceCorrection','reviewHistoricalAttendanceEntry','saveHistoricalAttendanceEntry'].includes(action)) {
       return adminAttendanceCorrection(db, uid, request.auth?.token.role, data);
     }
 

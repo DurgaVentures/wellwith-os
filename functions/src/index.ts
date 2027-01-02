@@ -176,3 +176,6 @@ export {manageExhibitionPosAttempt} from './pos/manageExhibitionPosAttempt.js';
 export {manageExhibitionClosure} from './exhibition/manageExhibitionClosure.js';
 
 export { publishBusinessIntelligenceProjection } from './bi/publishBusinessIntelligenceProjection.js';
+export {readStaffFeatureAccess,manageStaffFeaturePolicies} from './administration/featureAccessPolicy.js';
+export {readGeneralSalesRegister} from './sales/readGeneralSalesRegister.js';
+export {readOwnAttendanceHistory} from './hr/readOwnAttendanceHistory.js';

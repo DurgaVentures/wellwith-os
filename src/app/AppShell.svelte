@@ -18,7 +18,7 @@
     products: () => import('../modules/products/ProductWorkspace.svelte'),
     productCategories: () => import('../modules/products/ProductWorkspace.svelte'),
     inventory: () => import('../modules/inventory/Inventory.svelte'),
-    sales: () => import('../modules/sales/SalesRegister.svelte'),
+    sales: () => import('../modules/sales/SalesAccessWorkspace.svelte'),
     posAnalytics: () => import('../modules/sales/SalesAnalytics.svelte'),
     exhibitionAnalytics: () => import('../modules/exhibition/ExhibitionWorkspace.svelte'),
     exhibitionPriceGuide: () => import('../modules/exhibition/ExhibitionWorkspace.svelte'),
@@ -63,7 +63,9 @@
     settings: () => import('../modules/administration/Settings.svelte'),
     admin: () => import('../modules/administration/SuperAdmin.svelte')
   };
-  import { app, auth, db, hasConfig } from '../services/firebase/client';
+  import { app, auth, db, functions, hasConfig } from '../services/firebase/client';
+  import { httpsCallable } from 'firebase/functions';
+  import {type FeatureValues,FEATURE_KEYS} from '../../functions/src/administration/featureAccessModel';
   import { getMessaging, isSupported, onMessage } from 'firebase/messaging';
   import { canAccessModule, getRoleLabel, type AppRole, type ModuleKey } from '../permissions/rbac';
 
@@ -76,6 +78,40 @@
   let sessionState = $state<'loading' | 'ready' | 'signed_out' | 'inactive' | 'error' | 'unconfigured'>('loading');
   let currentRole = $state<AppRole | null>(null);
   let verifiedSession = $state.raw<VerifiedStaffSession|null>(null);
+  type StaffFeatureAccess={uid:string;role:AppRole;revision:number;features:FeatureValues};
+  let staffFeatures=$state.raw<StaffFeatureAccess|null>(null);
+  const generalSales=$derived(staffFeatures?.features['sales.general']===true);
+  const generalTotals=$derived(staffFeatures?.features['sales.general_totals']===true);
+  const ownHistory=$derived(staffFeatures?.features['staffAttendance.own_history']===true);
+  const historicalEntry=$derived(staffFeatures?.features['lunchAdmin.historical_entry']===true);
+  const featureIdentity=$derived(verifiedSession&&currentRole?verifiedSession.uid+'|'+currentRole:'');
+  function canSelectModule(role:unknown,key:ModuleKey){return canAccessModule(role,key)||(key==='sales'&&generalSales&&role===currentRole);}
+  // No feature grants from client cache, offline state, or unverified role.
+  // Realtime marker contains only a revision. Policy remains callable-only.
+  $effect(()=>{
+    const identity=featureIdentity,uid=verifiedSession?.uid,role=currentRole;
+    staffFeatures=null;
+    if(!identity||!uid||!role||!db||!functions)return;
+    let alive=true,sequence=0,lastRevision:number|null=null;
+    const invoke=httpsCallable(functions,'readStaffFeatureAccess');
+    const stop=onSnapshot(doc(db,'staffFeaturePolicySignals','current'),{includeMetadataChanges:true},snapshot=>{
+      if(!alive)return;
+      if(snapshot.metadata.fromCache||snapshot.metadata.hasPendingWrites||!navigator.onLine){sequence++;lastRevision=null;staffFeatures=null;return;}
+      const revision=snapshot.exists()?snapshot.data().revision:0;
+      if(!Number.isSafeInteger(revision)||revision<0){sequence++;lastRevision=null;staffFeatures=null;return;}
+      if(revision===lastRevision)return;
+      lastRevision=revision;const ticket=++sequence;
+      staffFeatures=null;dashboardDisplayReadCache.clear();
+      void invoke({}).then(response=>{
+        if(!alive||ticket!==sequence||!navigator.onLine||auth?.currentUser?.uid!==uid)return;
+        const result=response.data as StaffFeatureAccess;
+        if(result?.uid!==uid||result.role!==role||result.revision!==revision||!FEATURE_KEYS.every(k=>typeof result.features?.[k]==='boolean'))return;
+        staffFeatures=result;
+      },()=>{if(alive&&ticket===sequence){lastRevision=null;staffFeatures=null;}});
+    },()=>{if(alive){sequence++;staffFeatures=null;}});
+    return()=>{alive=false;sequence++;stop();staffFeatures=null;};
+  });
+
   $effect(()=>{dashboardDisplayReadCache.setSession(verifiedSession);});
   const readVerifiedStaffSession=()=>verifiedSession?.uid===auth?.currentUser?.uid&&navigator.onLine?verifiedSession:null;
   let currentName = $state('');
@@ -127,9 +163,9 @@
 
   const nav = WORKSPACE_LINKS;
   const groups = WORKSPACES.map(group=>group.label);
-  const allowedNav = $derived(sessionState==='ready'&&currentRole?workspaceLinksFor(currentRole):[]);
+  const allowedNav = $derived(sessionState==='ready'&&currentRole?workspaceLinksFor(currentRole,generalSales):[]);
   const dailyActions = $derived(sessionState==='ready'&&currentRole?dailyActionsFor(currentRole):[]);
-  const workspaceGroups = $derived(sessionState==='ready'&&currentRole?workspaceGroupsFor(currentRole):[]);
+  const workspaceGroups = $derived(sessionState==='ready'&&currentRole?workspaceGroupsFor(currentRole,generalSales):[]);
   const mobileActions = $derived(sessionState==='ready'&&currentRole?mobileActionsFor(currentRole):[]);
   const customerTabs = $derived(sessionState==='ready'&&currentRole?customerTabsFor(currentRole):[]);
 
@@ -139,7 +175,7 @@
   const navMatches=(item:WorkspaceLink)=>!!currentRole&&matchesWorkspaceLink(currentRole,item,mobileMenuSearch);
   const isSelectedModule=(key:ModuleKey)=>staffPortalActive(currentRole,active,key)||(isExhibitionModule(active)&&isExhibitionModule(key))||(isOrdersModule(active)&&isOrdersModule(key))||(isProductModule(active)&&isProductModule(key))||(isExpensesModule(active)&&isExpensesModule(key))||(isCustomerModule(active)&&isCustomerModule(key));
   function selectModule(key: ModuleKey) {
-    if (currentRole && canAccessModule(currentRole, key)) {
+    if (currentRole && canSelectModule(currentRole, key)) {
       // Preserve the legacy route authority, but route users with both capabilities
       // to the single Online Orders workspace. Restricted fulfilment roles retain
       // their existing read/action boundary and component.
@@ -264,7 +300,7 @@
     const handleModuleNavigation = (event: Event) => {
       const detail = (event as CustomEvent<{key?: ModuleKey; compact?: boolean}>).detail;
       const key = detail?.key==='whatsapp'&&currentRole==='cashier'?'dashboard':detail?.key;
-      if (key && currentRole && canAccessModule(currentRole, key)) {
+      if (key && currentRole && canSelectModule(currentRole, key)) {
         if (key === 'dashboard' && detail?.compact && active === 'whatsapp') returnToCompactDashboard();
         else selectModule(key);
       }
@@ -330,7 +366,7 @@
         if (pushConversation && canAccessModule(currentRole, 'whatsappInbox')) active = 'whatsappInbox';
         if (new URL(window.location.href).searchParams.get('appOrders')==='1' && canAccessModule(currentRole,'appOrders')) active='appOrders';
         if (!canAccessModule(currentRole,'appOrders')) void clearStaffOrderPushBinding().catch(()=>{});
-        if (!canAccessModule(currentRole, active)) active = 'dashboard';
+        if (!canSelectModule(currentRole, active)) active = 'dashboard';
       }, error => {
         if (!alive||generation!==authGeneration||auth?.currentUser?.uid!==user.uid) return;
         profileRevision++;clearVerified();
@@ -528,7 +564,7 @@
       {:else if sessionState !== 'ready' || !currentRole}
         <div class="page-heading"><div><p class="eyebrow">ACCOUNT ACCESS</p><h1>WELLWITH OS</h1><p class="muted">Your application access could not be established.</p></div></div>
         <div class="empty-panel"><h2>{sessionState === 'inactive' ? 'Account access unavailable' : 'Unable to open workspace'}</h2><p>{sessionError}</p><p>Do not share passwords. Ask the Super Admin to check your Firebase Authentication account and WELLWITH OS user profile.</p></div>
-      {:else if !canAccessModule(currentRole, active)}
+      {:else if !canSelectModule(currentRole, active)}
         <div class="empty-panel"><h2>Module access restricted</h2><p>Your assigned role does not include access to this module.</p></div>
       {:else if moduleLoaders[active] && loadedModuleKey !== active}
         <div class="empty-panel" role="status" aria-live="polite">
@@ -572,7 +608,7 @@
             if (key === 'menu') openMobileMenu();
             else if (key === 'dashboard') { showLegacyDashboard = true; active = 'dashboard'; }
             else if (key === 'whatsappInbox') selectModule('whatsappInbox');
-            else if (canAccessModule(currentRole,key)) {selectModule(key);dashboardReturn=true;}
+            else if (canSelectModule(currentRole,key)) {selectModule(key);dashboardReturn=true;}
           }}
         />
       {:else if active === 'pos'}
@@ -580,13 +616,15 @@
           if (key === 'dashboard' || key === 'pos' || key === 'sales' || key === 'customers' || key === 'inventory' || key === 'reports') selectModule(key);
         }} />
       {:else if active === 'sales' && moduleLoaders[active]}
-        <ActiveComponent onEditInvoiceInPos={(sale: Record<string, any>) => { posInvoiceEdit = sale; selectModule('pos'); }} />
+        <ActiveComponent operationalAllowed={canAccessModule(currentRole,'sales')} generalAllowed={generalSales} totalsAllowed={generalTotals} onEditInvoiceInPos={(sale: Record<string, any>) => { posInvoiceEdit = sale; selectModule('pos'); }} />
       {:else if isExhibitionModule(active)&&moduleLoaders[active]}
         <ActiveComponent role={currentRole} initialModule={active}/>
       {:else if isProductModule(active)&&moduleLoaders[active]}
         <ActiveComponent role={currentRole} initialModule={active}/>
       {:else if active === 'staffAttendance'}
-        <ActiveComponent onNavigate={selectModule} />
+        <ActiveComponent onNavigate={selectModule} ownHistoryEnabled={ownHistory} />
+      {:else if active === 'lunchAdmin'}
+        <ActiveComponent historicalEntryEnabled={historicalEntry}/>
       {:else if active === 'posAnalytics' || active === 'customerStoreMembers' || active === 'reports' || active === 'partnersWorkspace'}
         <ActiveComponent readStaffSession={readVerifiedStaffSession}/>
       {:else if moduleLoaders[active]}

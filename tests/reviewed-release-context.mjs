@@ -2,7 +2,19 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 const BI_DATE_HOTFIX_SOURCE={"c214cd207dcb6b78a4f1e33632c71e78fac5f2c6":"2449007fa50b4da0fa1d6aa43f73352c0fe51c40"};
+function unwrapStaffFeatureFoundation(current){
+ if(current.reviewKind!=='reviewed_staff_feature_access_foundation_v1')return current;
+ assert.equal(current.before,'41bfb736391bfbd0e63e3ff6c8dfade5b41e9bed');assert.deepEqual(current.reviewedExports,["readStaffFeatureAccess","readGeneralSalesRegister","readOwnAttendanceHistory","manageHrRecords","manageStaffFeaturePolicies"]);
+ const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-exhibition-verified-aliases-807.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
+ assert.equal(sha,'737859556c26b4b78bf08b77774e98396400130b');assert.equal(current.blobs['scripts/functions-deploy-reviewed-exhibition-verified-aliases-807.json'],sha);
+ const previous=JSON.parse(bytes);assert.equal(previous.reviewKind,'reviewed_exhibition_verified_aliases_ui_noop');assert.deepEqual(previous.reviewedExports,[]);
+ for(const [p,h] of Object.entries({...previous.unchangedBlobs,...previous.blobs}))if(!current.paths.includes(p))assert.equal(current.unchangedBlobs[p],h,p);
+ const changed=["firestore.rules","firestore.rules.src","functions/src/administration/featureAccessModel.ts","functions/src/administration/featureAccessPolicy.ts","functions/src/sales/generalSalesProjection.ts","functions/src/sales/readGeneralSalesRegister.ts","functions/src/hr/adminAttendanceCorrection.ts","functions/src/hr/manageHrRecords.ts","functions/src/hr/readOwnAttendanceHistory.ts","functions/src/index.ts","functions/test/generalSalesRegister.transport.mjs","functions/test/attendanceHistoryFoundation.test.mjs","functions/test/staffFeaturePolicy.emulator.mjs"];
+ assert.deepEqual(current.paths.filter(p=>p.startsWith('functions/')||p.startsWith('firestore.')).sort(),changed.sort());
+ return previous;
+}
 function unwrapExhibitionVerifiedAliases(current){
+ current=unwrapStaffFeatureFoundation(current);
  if(current.reviewKind!=='reviewed_exhibition_verified_aliases_ui_noop')return current;
  assert.equal(current.before,'295fb89e4d2e7e3115728c1fa8ac81f603104f88');assert.deepEqual(current.reviewedExports,[]);
  const bytes=readFileSync(new URL('../scripts/functions-deploy-reviewed-exhibition-identity-review-806.json',import.meta.url)),sha=createHash('sha1').update('blob '+bytes.length).update(Buffer.from([0])).update(bytes).digest('hex');
