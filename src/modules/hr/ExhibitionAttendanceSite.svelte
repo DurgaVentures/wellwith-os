@@ -4,7 +4,9 @@
   import { httpsCallable } from 'firebase/functions';
   import { auth,db,functions } from '../../services/firebase/client';
   import { indiaAttendanceDate } from './attendanceDate';
-  let eventId=$state(''),events=$state<{id:string;eventName:string;startDate:string;endDate:string}[]>([]);
+  type EventOption={id:string;eventName:string;startDate:string;endDate:string};
+  let {lockedEvent}:{lockedEvent?:EventOption}=$props();
+  let eventId=$state(''),events=$state<EventOption[]>([]);
   type Change = {eventId?:string;action:'saveExhibitionAttendanceSite';requestId:string;expectedVersion:string|null;enabled:boolean;siteName:string;latitude:number;longitude:number;radiusMeters:number;activeFrom:string;activeThrough:string};
   let siteName=$state('Exhibition'), latitude=$state(''), longitude=$state(''), radius=$state('150'), activeFrom=$state(indiaAttendanceDate()), activeThrough=$state(indiaAttendanceDate());
   let enabled=$state(false), version=$state<string|null|undefined>(undefined), busy=$state(false), locating=$state(false), loading=$state(true), message=$state(''), error=$state(''), owner=$state('');
@@ -17,7 +19,8 @@
     const uid=auth.currentUser.uid;owner=uid; const generation=++requestNumber;
     loading=true;version=undefined;error='';
     try{
-      const rows=await getDocsFromServer(collection(db,'exhibitionEvents')).catch(()=>null);
+      if(lockedEvent){eventId=lockedEvent.id;events=[lockedEvent];}
+      const rows=lockedEvent?null:await getDocsFromServer(collection(db,'exhibitionEvents')).catch(()=>null);
       if(auth?.currentUser?.uid!==uid||generation!==requestNumber)return;
       if(rows)events=rows.docs.filter(d=>d.data().stockScopeVersion===1&&['active','draft','planned','upcoming'].includes(d.data().status)).map(d=>({id:d.id,eventName:String(d.data().eventName??d.id),startDate:String(d.data().startDate??''),endDate:String(d.data().endDate??'')}));
       const selected=events.find(e=>e.id===eventId);
@@ -67,7 +70,7 @@
   <header><div><h2>Exhibition GPS area</h2><p>Configure each exhibition’s GPS area. Assigned staff use only their current event site or the Store.</p></div><span class:active={activeToday}>{loading?'Loading':activeToday?'Active today':'Not active'}</span></header>
   {#if error}<p class="site-message error" role="alert">{error}</p>{/if}
   {#if message}<p class="site-message" role="status">{message}</p>{/if}
-  <label class="name">Exhibition event <select bind:value={eventId} onchange={load} disabled={loading||busy||locating||!!attempt}><option value="">Legacy shared exhibition</option>{#each events as event}<option value={event.id}>{event.eventName} · {event.startDate}</option>{/each}</select></label>
+  {#if lockedEvent}<p class="name"><strong>{lockedEvent.eventName}</strong> · {lockedEvent.startDate} – {lockedEvent.endDate}</p>{:else}<label class="name">Exhibition event <select bind:value={eventId} onchange={load} disabled={loading||busy||locating||!!attempt}><option value="">Legacy shared exhibition</option>{#each events as event}<option value={event.id}>{event.eventName} · {event.startDate}</option>{/each}</select></label>{/if}
   <label class="enable"><input type="checkbox" bind:checked={enabled} disabled={loading||busy||locating||!!attempt}/> Enable Exhibition punches during these dates</label>
   <div class="site-grid">
     <label class="name">Site name<input bind:value={siteName} maxlength="80" disabled={loading||busy||locating||!!attempt} placeholder="e.g. Mysuru Exhibition"/></label>

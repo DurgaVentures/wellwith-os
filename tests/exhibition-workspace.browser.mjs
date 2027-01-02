@@ -13,7 +13,7 @@ const upcoming={...event,eventName:'Future exhibition',startDate:date(5),endDate
 const config={legalName:'Synthetic entity',registrationType:'regular',gstin:'29ABCDE1234F1Z5',address:'Fixture',stateCode:'29',stateName:'Karnataka',storeInvoicePrefix:'INV-',b2bInvoicePrefix:'B2B-',onlineInvoicePrefix:'ONL-',exhibitionInvoicePrefix:'EX-',activeExhibition:{enabled:true,name:'Legacy fixture',venue:'Legacy venue',city:'Fixture city',state:'Karnataka',pincode:new URLSearchParams(location.search).has('invalidLegacy')?'':'575001',startDate:date(-2),endDate:date(1)},invoiceFooter:'Thanks',printerBaudRate:9600,printerPaperWidthMm:58,printerPortLabel:'COM4',paymentMethods:['Cash','UPI'],defaultPaymentMode:'Cash',timeZone:'Asia/Kolkata',financialYearStart:'04-01'};
 export const doc=(...a)=>({kind:a[1],id:a[2],doc:true});
 export const collection=(db,kind)=>({kind});
-export const query=(ref)=>ref;
+export const query=(ref,...clauses)=>({...ref,clauses});
 export const where=(...a)=>a,orderBy=(...a)=>a,limit=(...a)=>a;
 export const getDoc=async ref=>row(ref.id,ref.kind==='users'?{status:'active',role:role()}:ref.kind==='businessSettings'?config:{});
 export const getDocFromServer=getDoc;
@@ -21,9 +21,16 @@ const scenario=()=>new URLSearchParams(location.search).get('pos');
 const activation=()=>new URLSearchParams(location.search).has('activation');
 const activationEvents=()=>[row('canonical',{...event,...(new URLSearchParams(location.search).has('indiaBoundary')?{startDate:today,endDate:today}:{}),eventName:'Current planned',status:window.__activated?'active':'planned'}),row('unversioned',{...event,eventName:'Current unversioned',status:'planned',updatedAt:undefined}),row('completed',{...event,eventName:'Current completed',status:'closed',stockReconciliation:{status:'completed'}}),row('malformed',{...event,eventName:'Current malformed',venue:'',status:'planned'}),row('future',upcoming)];
 const managedLegacy={...event,eventName:'  LEGACY FIXTURE  ',startDate:date(-2),endDate:date(1),status:'closed'};
-export const getDocs=async ref=>({docs:ref.kind==='products'?[row('p',{name:'Synthetic bottle',sku:'SKU-01',category:'Fixture',unit:'pcs',mrp:199.95,retailPrice:150,purchaseCost:80,status:'active'})]:ref.kind==='exhibitionEvents'?(activation()?activationEvents():scenario()==='closed'?[row('imported',managedLegacy),row('future',upcoming)]:scenario()==='unmatched'?[row('unrelated',{...managedLegacy,endDate:date(2)})]:[row('e',{...event,...(window.__assignedStaff?{staffUids:window.__assignedStaff,stockScopeVersion:1}: {})}),row('future',upcoming),...(new URLSearchParams(location.search).has('longPredictor')?[row('duplicate',{...event,startDate:date(-60),endDate:date(-55),status:'closed'})]:[])]):[]});
+export const getDocs=async ref=>({docs:ref.kind==='products'?[row('p',{name:'Synthetic bottle',sku:'SKU-01',category:'Fixture',unit:'pcs',mrp:199.95,retailPrice:150,purchaseCost:80,status:'active'})]:ref.kind==='exhibitionEvents'?(activation()?activationEvents():scenario()==='closed'?[row('imported',managedLegacy),row('future',upcoming)]:scenario()==='unmatched'?[row('unrelated',{...managedLegacy,endDate:date(2)})]:[row('e',{...event,...(window.__assignedStaff?{staffUids:window.__assignedStaff,stockScopeVersion:1}: {})}),row('future',upcoming),...(new URLSearchParams(location.search).has('managerOverview')?[row('closed',{...event,eventName:'Closed today',status:'closed',stockScopeVersion:1,startDate:today,endDate:today,staffUids:[]})]:[]),...(new URLSearchParams(location.search).has('longPredictor')?[row('duplicate',{...event,startDate:date(-60),endDate:date(-55),status:'closed'})]:[])]):[]});
 export const onSnapshot=(ref,cb)=>{Promise.resolve(ref.doc?getDoc(ref):getDocs(ref)).then(cb);return ()=>{};};
-export const getDocsFromServer=getDocs;
+const managerOverview=()=>new URLSearchParams(location.search).has('managerOverview');
+export const getDocsFromServer=async ref=>{
+ const live=(await getDocs(ref)).docs;
+ const sale=(id,exhibitionId,total,invoiceNo,channel='exhibition')=>row(id,{exhibitionId,total,invoiceNo,channel,status:'completed',saleDate:today,paidAmount:total,paymentStatus:'paid'});
+ const stock=(id,exhibitionId,remainingQty)=>row(id,{exhibitionId,remainingQty,warehouseId:'exhibition',warehouseType:'exhibition',status:'active',productName:'Synthetic bottle',batchNo:id});
+ let docs=managerOverview()?ref.kind==='sales'?[sale('a','e',700,'EX-1'),sale('b','closed',300,'EX-2'),sale('unlinked','',90,'EX-3'),sale('store','e',999,'INV-1','store')]:ref.kind==='expenses'?[row('expense',{businessUnit:'exhibition',exhibitionId:'e',expenseDate:today,totalAmount:50,description:'Synthetic expense'})]:ref.kind==='inventoryBatches'?[stock('lot-a','e',8),stock('lot-b','closed',2)]:live:live;
+ return {docs,size:docs.length};
+};
 export const getCountFromServer=async()=>({data:()=>({count:0})});
 const denied=()=>{throw Error('Unexpected mutation in exhibition fixture');};
 export const addDoc=denied,runTransaction=denied,serverTimestamp=()=>{if(!activation())return denied();return 'synthetic-server-stamp';},writeBatch=denied,updateDoc=async(ref,patch)=>{if(!activation()||!['unversioned','completed','malformed'].includes(ref.id)||ref.kind!=='exhibitionEvents')return denied();window.__legacyActivation=[...(window.__legacyActivation||[]),{id:ref.id,patch}];},setDoc=denied,deleteDoc=denied;export const Timestamp={now:denied,fromDate:denied};
@@ -62,7 +69,7 @@ export const httpsCallable=(_f,name)=>async data=>{
 };`;},transform(source,id){
  if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Workspace from './modules/exhibition/ExhibitionWorkspace.svelte';import Settings from './modules/administration/Settings.svelte';import PosHome from './modules/pos/PosHome.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './modules/administration/Settings.css';const q=new URLSearchParams(location.search),role=q.get('role')||'owner';const target=document.createElement('main');target.className='page-content';document.getElementById('app').append(target);window.addEventListener('wellwith:navigate-module',e=>window.__nav=e.detail.key);mount(q.has('pos')?PosHome:q.has('settings')?Settings:Workspace,{target,props:q.has('settings')||q.has('pos')?{}:{role,initialModule:q.get('route')||'exhibition'}});`;
  if(id.endsWith('/services/firebase/client.ts'))return "export const auth={currentUser:{uid:'fixture'}},app={},db={},functions={};";
- if(id.endsWith('/services/firebase/componentAuth.ts'))return "export function observeComponentAuth(auth,callback){callback();return ()=>{};}";
+ if(id.endsWith('/services/firebase/componentAuth.ts'))return "export function observeComponentAuth(auth,callback){callback(auth.currentUser);return ()=>{};}";
  if(id.includes('/src/modules/'))return source.replaceAll("'firebase/firestore'","'virtual:expo-firestore'").replaceAll("'firebase/functions'","'virtual:expo-functions'");
 }},svelte()]});
 const app=readFileSync(new URL('../src/app/AppShell.svelte',import.meta.url),'utf8');
@@ -95,13 +102,44 @@ const achieved=project(known,{...planning,rentTotalPaise:0,rentPaidPaise:0,desir
 console.log('44-day cumulative model: elapsed/zero days, mixed actual cost, unknown source/GST, zero net/free, optional fallback, zero margin, current pace and exact recovery passed');
 const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
 try{
+ for(const width of [320,375,390,430,768,1280]){
+  const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(60000);
+  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+  await p.goto('http://127.0.0.1:5183/?managerOverview',{waitUntil:'domcontentloaded'});
+  const manager=p.getByRole('region',{name:'Exhibition manager overview'});
+  await manager.getByText('₹1,000.00',{exact:true}).first().waitFor();
+  assert.equal(await manager.getByText('₹1,000.00',{exact:true}).count(),2,'closed today contributes only to exact combined');
+  assert.ok(await manager.getByText(/Unassigned.*₹90/).isVisible());
+  assert.ok(await manager.getByRole('button',{name:/Synthetic Exhibition/}).isVisible());
+  await manager.getByRole('button',{name:'Completed',exact:true}).click();
+  assert.equal(await manager.getByRole('button',{name:/Synthetic Exhibition/}).count(),0);
+  await manager.getByRole('button',{name:/Closed today/}).click();
+  await manager.getByRole('button',{name:'Billing History',exact:true}).click();
+  assert.ok(await manager.getByText('EX-2',{exact:true}).isVisible());
+  assert.equal(await manager.getByText('EX-1',{exact:true}).count(),0);
+  await manager.getByRole('button',{name:'Stock',exact:true}).click();
+  assert.ok(await manager.getByText('lot-b',{exact:false}).isVisible());
+  assert.equal(await manager.getByRole('button',{name:'Transfer stock',exact:true}).count(),0);
+  await manager.getByRole('button',{name:'Back to all exhibitions',exact:false}).click();
+  await manager.getByRole('button',{name:'All',exact:true}).click();
+  await manager.getByRole('button',{name:/Synthetic Exhibition/}).click();
+  await manager.getByRole('button',{name:'Billing History',exact:true}).click();
+  assert.ok(await manager.getByText('EX-1',{exact:true}).isVisible());
+  assert.equal(await manager.getByText('EX-2',{exact:true}).count(),0);
+  await manager.getByRole('button',{name:'Finance & Profit',exact:true}).click();
+  assert.ok(await manager.getByText('Synthetic expense',{exact:true}).isVisible());
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'manager overflow '+width);
+  if(process.env.EXHIBITION_SCREENSHOT_DIR)await p.screenshot({path:process.env.EXHIBITION_SCREENSHOT_DIR+'/manager-'+width+'.png',fullPage:true});
+  await p.close();console.log(width+'px manager: exact two events, completed daily combined, historical excluded, section switching, no overflow');
+ }
  for(const width of [320,390,768,1280]){
   const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(60000);
   await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
   await p.goto('http://127.0.0.1:5183/',{waitUntil:'domcontentloaded',timeout:60000});
   await p.getByRole('button',{name:'+ Add exhibition',exact:true}).waitFor();
+  await p.getByRole('button',{name:'All event settings',exact:true}).click();
   assert.equal(await p.getByRole('button',{name:'+ Add exhibition',exact:true}).count(),1);
-  assert.ok(await p.getByText('Synthetic Exhibition',{exact:true}).isVisible());
+  assert.ok(await p.getByText('Synthetic Exhibition',{exact:true}).first().isVisible());
   assert.ok(await p.getByRole('button',{name:'Import legacy event'}).isVisible());
   assert.equal(await p.getByLabel('Exhibition name *').count(),0);
   await p.getByRole('button',{name:'+ Add exhibition',exact:true}).click();
@@ -238,6 +276,7 @@ try{
    const q=await browser.newPage({viewport:{width,height:844}});q.setDefaultTimeout(60000);
    await q.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
    await q.goto('http://127.0.0.1:5183/?activation&role='+role);
+   await q.getByRole('button',{name:'All event settings',exact:true}).click();
    const current=q.locator('.event-row').filter({hasText:'Current planned'});
    await current.getByRole('button',{name:'Activate',exact:true}).click();
    const retry=q.getByRole('button',{name:'Retry saved exhibition enable',exact:true});await retry.waitFor();
@@ -258,6 +297,7 @@ try{
   await q.clock.install({time:new Date('2026-12-27T19:00:00Z')});
   await q.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
   await q.goto('http://127.0.0.1:5183/?activation&indiaBoundary&role=owner');
+  await q.getByRole('button',{name:'All event settings',exact:true}).click();
   const current=q.locator('.event-row').filter({hasText:'Current planned'});
   await current.getByRole('button',{name:'Enable for start date',exact:true}).click();
   const retry=q.getByRole('button',{name:'Retry saved exhibition enable',exact:true});await retry.waitFor();
