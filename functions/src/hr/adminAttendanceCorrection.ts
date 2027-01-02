@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {FieldValue, Timestamp, type Firestore, type DocumentSnapshot, type QueryDocumentSnapshot, type Transaction} from 'firebase-admin/firestore';
 import {HttpsError} from 'firebase-functions/v2/https';
+import {requireStaffFeature} from '../administration/featureAccessPolicy.js';
 
 const fail=(message:string):never=>{throw new HttpsError('failed-precondition',message,{notApplied:true});};
 const invalid=(message:string):never=>{throw new HttpsError('invalid-argument',message,{notApplied:true});};
@@ -62,12 +63,13 @@ async function readPeriod(tx:Transaction,db:Firestore,month:string){
  * staff allowance profiles, leave records, payroll or funds. The lunch correction preserves existing immutable audit.
  */
 export async function adminAttendanceCorrection(db:Firestore,uid:string,claim:unknown,data:Record<string,unknown>,now:()=>number=Date.now){
- const action=data.action,preview=action==='reviewAdminAttendanceCorrection';
+ const action=data.action, historical=action==='reviewHistoricalAttendanceEntry'||action==='saveHistoricalAttendanceEntry',preview=action==='reviewAdminAttendanceCorrection'||action==='reviewHistoricalAttendanceEntry';
  if(claim!=='super_admin')throw new HttpsError('permission-denied','Only active Super Admin can correct staff attendance.');
  if(!fields(data,preview?['action','employeeId','date']:['action','employeeId','date','requestId','expected','attendance','lunch','reason'])||
-  (!preview&&action!=='saveAdminAttendanceCorrection')||!id(data.employeeId)||!day(data.date))return invalid('Choose employee and valid India work date.');
+  (!preview&&!historical&&action!=='saveAdminAttendanceCorrection')||!id(data.employeeId)||!day(data.date))return invalid('Choose employee and valid India work date.');
  const employeeId=data.employeeId,date=data.date,month=date.slice(0,7);
  if(date>clock(now()).date)return invalid('Future work dates cannot be corrected.');
+ if(historical&&date>=clock(now()).date)return invalid('Historical entry requires an original work date before today.');
  const reason=preview?'':typeof data.reason==='string'?data.reason.trim():'';
  if(!preview&&(reason.length<8||reason.length>500||typeof data.requestId!=='string'||! /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(data.requestId)||typeof data.expected!=='string'||! /^[a-f0-9]{64}$/.test(data.expected)))return invalid('Provide the reviewed version, request ID and correction reason (8–500 characters).');
  let attendance:{status:string;checkIn:string;checkOut:string;remarks:string}|null=null,lunch:{startTime:string;endTime:string}|null=null;
@@ -84,10 +86,11 @@ export async function adminAttendanceCorrection(db:Firestore,uid:string,claim:un
  }
  const hr=db.collection('hrRecords'),actorRef=db.collection('users').doc(uid),employeeRef=hr.doc(employeeId);
  const requestId=preview?'':String(data.requestId),receipt=preview?null:db.collection('adminAttendanceCorrectionReceipts').doc(uid+'_'+requestId);
- const requestDigest=preview?'':digest([employeeId,date,data.expected,attendance,lunch,reason]);
+ const requestDigest=preview?'':digest(historical?[action,employeeId,date,data.expected,attendance,lunch,reason]:[employeeId,date,data.expected,attendance,lunch,reason]);
  return db.runTransaction(async tx=>{
   const actor=await tx.get(actorRef);
   if(actor.get('role')!=='super_admin'||actor.get('status')!=='active')throw new HttpsError('permission-denied','Only active Super Admin can correct staff attendance.');
+  if(historical)await requireStaffFeature(uid,'lunchAdmin.historical_entry',tx);
   const prior=receipt?await tx.get(receipt):null;
   if(prior?.exists){
    if(prior.get('digest')!==requestDigest||prior.get('actorUid')!==uid)return fail('Request ID belongs to a different correction.');
@@ -95,16 +98,21 @@ export async function adminAttendanceCorrection(db:Firestore,uid:string,claim:un
   }
   const employee=await tx.get(employeeRef),e=employee.data();
   if(e?.recordType!=='employee'||typeof e.name!=='string'||!e.name||typeof e.employeeCode!=='string'||!day(e.joiningDate)||date<e.joiningDate)return fail('Employee or work date requires review.');
-  const [period,manualSnap,shiftSnap,lunchSnap,canonical,pendingRequests]=await Promise.all([
+  const historicalLunchId='historicalLunch_'+employeeId+'_'+date.replaceAll('-','');
+  const [period,manualSnap,shiftSnap,lunchSnap,canonical,pendingRequests,overlaySnap,overlayCanonical]=await Promise.all([
    readPeriod(tx,db,month),
    tx.get(hr.where('recordType','==','attendance').where('employeeId','==',employeeId).where('date','==',date).limit(2)),
    tx.get(db.collection('staffShiftSessions').where('employeeId','==',employeeId).where('date','==',date).limit(2)),
    tx.get(db.collection('staffLunchSessions').where('employeeId','==',employeeId).where('date','==',date).limit(2)),
    tx.get(hr.doc('att_'+employeeId+'_'+date.replaceAll('-',''))),
-   tx.get(hr.where('recordType','==','attendanceCorrectionRequest').where('employeeId','==',employeeId).where('date','==',date).where('status','==','pending').limit(1))
+   tx.get(hr.where('recordType','==','attendanceCorrectionRequest').where('employeeId','==',employeeId).where('date','==',date).where('status','==','pending').limit(1)),
+   tx.get(hr.where('recordType','==','historicalAttendanceLunch').where('employeeId','==',employeeId).where('date','==',date).limit(2)),
+   tx.get(hr.doc(historicalLunchId))
   ]);
   if(!pendingRequests.empty)return fail('A staff correction request is pending for this workday. Resolve it in Staff Portal → Punch corrections first.');
-  const manual=single(manualSnap.docs,'attendance'),shift=single(shiftSnap.docs,'punch'),session=single(lunchSnap.docs,'lunch');
+  const manual=single(manualSnap.docs,'attendance'),shift=single(shiftSnap.docs,'punch'),session=single(lunchSnap.docs,'lunch'),overlay=single(overlaySnap.docs,'historical lunch');
+  if(overlayCanonical.exists&&overlayCanonical.id!==overlay?.id||overlay&&overlay.id!==historicalLunchId||overlay&&session)return fail('Historical and device lunch records conflict. Review the original records.');
+  if(overlay&&(!hhmm(overlay.get('startTime'))||!hhmm(overlay.get('endTime'))||overlay.get('endTime')<=overlay.get('startTime')))return fail('Historical lunch record requires review.');
   validateSession(shift,employeeId,date);validateSession(session,employeeId,date);
   if(shift&&session&&shift.get('staffUid')!==session.get('staffUid'))return fail('Punch and lunch records have different staff identities.');
   if(canonical.exists&&canonical.id!==manual?.id)return fail('Canonical attendance ID is occupied by a conflicting record.');
@@ -117,31 +125,47 @@ export async function adminAttendanceCorrection(db:Firestore,uid:string,claim:un
   const history=preview&&manual?await tx.get(hr.where('recordType','==','attendanceCorrection').where('attendanceId','==',manual.id).limit(101)):null;
   const matchingHistory=history?.docs.filter(d=>d.get('employeeId')===employeeId&&d.get('date')===date)??[];
   const auditSummary={attendanceCount:history&&history.size<=100&&matchingHistory.length===history.size?matchingHistory.length:history?null:0,lunchLastCorrectionId:typeof session?.get('lastCorrectionId')==='string'?session.get('lastCorrectionId'):null};
-  const observed=digest([version(employee),version(manual),version(shift),version(session),version(canonical),period]);
-  const result={action:'review',employeeId,date,expected:observed,employeeName:e.name,employeeCode:e.employeeCode,auditSummary,rawPunch:shift?{checkIn:rawIn,checkOut:rawOut,status:shift.get('status')}:null,effectiveAttendance:effective,punchSupported,actualLunch:session?{startTime:storedStart,endTime:storedEnd,status:session.get('status'),allowanceMinutes:allowance}:null,lunchSupported,defaultAllowanceMinutes:Number.isInteger(e.lunchAllowanceMinutes)?e.lunchAllowanceMinutes:null};
+  const observed=digest([version(employee),version(manual),version(shift),version(session),version(canonical),period,version(overlay)]);
+  const result={action:'review',employeeId,date,expected:observed,employeeName:e.name,employeeCode:e.employeeCode,auditSummary,rawPunch:shift?{checkIn:rawIn,checkOut:rawOut,status:shift.get('status')}:null,effectiveAttendance:effective,punchSupported,actualLunch:session?{startTime:storedStart,endTime:storedEnd,status:session.get('status'),allowanceMinutes:allowance}:null,lunchSupported,defaultAllowanceMinutes:Number.isInteger(e.lunchAllowanceMinutes)?e.lunchAllowanceMinutes:null,historicalEntry:historical,canCreateAttendance:historical&&!manual&&!shift,canEnterHistoricalLunch:historical&&!session, historicalLunch:overlay?{startTime:overlay.get('startTime'),endTime:overlay.get('endTime'),source:'historical_manual'}:null};
   if(preview)return result;
   if(data.expected!==observed)return fail('Attendance changed since review. Reload and review again.');
   if(!receipt)return fail('Correction receipt unavailable.');
   const t=now(),today=clock(t);
   if(date>today.date)return invalid('Future work dates cannot be corrected.');
   const validPast=(time:string)=>!time||toStamp(date,time).toMillis()<=t;
-  if(attendance&&(!punchSupported||!effective||!validPast(attendance.checkIn)||!validPast(attendance.checkOut)))return fail('No safe same-day recorded attendance correction is available.');
-  if(lunch&&(!lunchSupported||!session||!validPast(lunch.startTime)||!validPast(lunch.endTime)||session.get('status')==='completed'&&!lunch.endTime))return fail('No safe same-day recorded lunch correction is available.');
+  if(attendance&&((!punchSupported||!effective)&&!(historical&&!manual&&!shift)||!validPast(attendance.checkIn)||!validPast(attendance.checkOut)))return fail('No safe same-day recorded attendance correction is available.');
+  if(lunch&&((!lunchSupported||!session)&&!(historical&&!session)||!validPast(lunch.startTime)||!validPast(lunch.endTime)||session?.get('status')==='completed'&&!lunch.endTime))return fail('No safe same-day recorded lunch correction is available.');
+  if(historical&&lunch&&session)return fail('Device lunch records must use the existing audited correction workflow.');
+  // Historical entries use completed India-local workdays, not live punches. New lunch must fit an effective workday.
+  if(historical||overlay){
+   const effectiveNext=attendance??effective;
+   const lunchNext=lunch??(overlay?{startTime:overlay.get('startTime'),endTime:overlay.get('endTime')}:session?{startTime:storedStart,endTime:storedEnd}:null);
+   if(!effectiveNext)return fail('Record effective attendance before adding lunch.');
+   if(['Present','Half day'].includes(effectiveNext.status)){
+    if(!hhmm(effectiveNext.checkIn)||!hhmm(effectiveNext.checkOut)||effectiveNext.checkOut<=effectiveNext.checkIn)return invalid('Historical workdays require completed same-day attendance.');
+   }else if(effectiveNext.checkIn||effectiveNext.checkOut||lunchNext)return invalid('Non-working attendance cannot contain work or lunch times.');
+   if(lunchNext&&(!hhmm(lunchNext.startTime)||!hhmm(lunchNext.endTime)||lunchNext.endTime<=lunchNext.startTime||typeof effectiveNext.checkIn!=='string'||typeof effectiveNext.checkOut!=='string'||lunchNext.startTime<effectiveNext.checkIn||lunchNext.endTime>effectiveNext.checkOut))return invalid('Lunch must be a completed break within the effective workday.');
+  }
   // Do not finish a current active shift or invent a physical GPS checkout. Effective HR records only.
-  const attChanged=!!attendance&&!!effective&&(attendance.status!==effective.status||attendance.checkIn!==effective.checkIn||attendance.checkOut!==effective.checkOut||attendance.remarks!==effective.remarks);
-  const lunchChanged=!!lunch&&(lunch.startTime!==storedStart||lunch.endTime!==storedEnd);
+  const attChanged=!!attendance&&(!effective||attendance.status!==effective.status||attendance.checkIn!==effective.checkIn||attendance.checkOut!==effective.checkOut||attendance.remarks!==effective.remarks);
+  const lunchChanged=!!lunch&&(lunch.startTime!==(overlay?.get('startTime')??storedStart)||lunch.endTime!==(overlay?.get('endTime')??storedEnd));
   if(!attChanged&&!lunchChanged)return invalid('No correction was made.');
   const atId=attChanged?'adminAttendanceCorrection_'+uid+'_'+requestId:null,luId=lunchChanged?'adminLunchCorrection_'+uid+'_'+requestId:null,ts=FieldValue.serverTimestamp();
-  if(attChanged&&attendance&&effective&&atId){
+  if(attChanged&&attendance&&atId){
    const target=manual?.ref??canonical.ref;
    const payload={recordType:'attendance',employeeId,employeeCode:e.employeeCode,employeeName:e.name,date,status:attendance.status,checkIn:attendance.checkIn,checkOut:attendance.checkOut,remarks:attendance.remarks,updatedAt:ts,updatedBy:uid};
-   if(manual)tx.update(target,payload);else tx.create(target,{...payload,source:'hr_reviewed_from_staff_punch',createdAt:ts,createdBy:uid});
-   tx.create(hr.doc(atId),{recordType:'attendanceCorrection',attendanceId:target.id,employeeId,employeeCode:e.employeeCode,employeeName:e.name,date,oldStatus:effective.status,newStatus:attendance.status,oldCheckIn:effective.checkIn,newCheckIn:attendance.checkIn,oldCheckOut:effective.checkOut,newCheckOut:attendance.checkOut,oldRemarks:effective.remarks,newRemarks:attendance.remarks,reason,originalStaffShiftId:shift?.id??null,originalCheckInAt:shift?.get('checkInAt')??null,originalCheckOutAt:shift?.get('checkOutAt')??null,createdAt:ts,createdBy:uid});
+   if(manual)tx.update(target,payload);else tx.create(target,{...payload,source:shift?'hr_reviewed_from_staff_punch':'historical_manual',createdAt:ts,createdBy:uid});
+   tx.create(hr.doc(atId),{recordType:'attendanceCorrection',attendanceId:target.id,employeeId,employeeCode:e.employeeCode,employeeName:e.name,date,oldStatus:effective?.status??null,newStatus:attendance.status,oldCheckIn:effective?.checkIn??null,newCheckIn:attendance.checkIn,oldCheckOut:effective?.checkOut??null,newCheckOut:attendance.checkOut,oldRemarks:effective?.remarks??null,newRemarks:attendance.remarks,reason,originalStaffShiftId:shift?.id??null,originalCheckInAt:shift?.get('checkInAt')??null,originalCheckOutAt:shift?.get('checkOutAt')??null,createdAt:ts,createdBy:uid});
   }
   if(lunchChanged&&lunch&&session&&luId){
    const start=toStamp(date,lunch.startTime),end=lunch.endTime?toStamp(date,lunch.endTime):null;
    tx.create(db.collection('staffLunchCorrections').doc(luId),{sessionId:session.id,staffUid:session.get('staffUid'),employeeId,employeeName:e.name,date,oldLunchStartedAt:session.get('lunchStartedAt')??null,oldLunchEndedAt:session.get('lunchEndedAt')??null,newLunchStartedAt:start,newLunchEndedAt:end,reason,correctedBy:uid,createdAt:ts});
    tx.update(session.ref,{lunchStartedAt:start,lunchEndedAt:end,status:end?'completed':'on_break',lastCorrectionId:luId,correctedAt:ts,correctedBy:uid});
+  }
+  if(lunchChanged&&lunch&&!session&&historical&&luId){
+   const payload={recordType:'historicalAttendanceLunch',employeeId,date,startTime:lunch.startTime,endTime:lunch.endTime,source:'historical_manual',lastCorrectionId:luId,updatedAt:ts,updatedBy:uid};
+   if(overlay)tx.update(overlay.ref,payload);else tx.create(overlayCanonical.ref,{...payload,createdAt:ts,createdBy:uid});
+   tx.create(hr.doc(luId),{recordType:'historicalAttendanceLunchAudit',employeeId,date,lunchId:historicalLunchId,oldStartTime:overlay?.get('startTime')??null,oldEndTime:overlay?.get('endTime')??null,newStartTime:lunch.startTime,newEndTime:lunch.endTime,reason,createdAt:ts,createdBy:uid});
   }
   tx.create(receipt,{actorUid:uid,digest:requestDigest,attendanceAuditId:atId,lunchAuditId:luId,createdAt:ts});
   return {action:'corrected',requestId,replayed:false,attendanceAuditId:atId,lunchAuditId:luId};

@@ -2410,6 +2410,11 @@ service cloud.firestore {
       allow delete: if isAllActiveStaff();
     }
 
+    // Non-sensitive access revision only; policy documents are callable-only.
+    match /staffFeaturePolicySignals/{signalId} {
+      allow get: if signalId == 'current' && isAllActiveStaff();
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

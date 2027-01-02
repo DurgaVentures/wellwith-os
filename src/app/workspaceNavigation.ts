@@ -75,9 +75,9 @@ export const CUSTOMER_MODULES=['customers','customerStoreMembers','customerLedge
 export const isCustomerModule=(key:ModuleKey)=>CUSTOMER_MODULES.some(item=>item===key);
 export const customerTabsFor=(role:AppRole)=>CUSTOMER_MODULES.filter(key=>canAccessModule(role,key)).map(workspaceLink);
 const roleLink=(role:AppRole,item:WorkspaceLink)=>role==='telecaller'&&item.key==='fulfilment'?{...item,label:'Order tracking'}:item;
-export function workspaceLinksFor(role:AppRole):WorkspaceLink[]{
+export function workspaceLinksFor(role:AppRole,generalSales=false):WorkspaceLink[]{
  const customerTabs=customerTabsFor(role);
- return WORKSPACE_LINKS.filter(item=>canAccessModule(role,item.key)&&staffPortalSidebarVisible(role,item.key)
+ return WORKSPACE_LINKS.filter(item=>(canAccessModule(role,item.key)||(item.key==='sales'&&generalSales))&&staffPortalSidebarVisible(role,item.key)
   &&!(item.key==='expensesMaster'&&canAccessModule(role,'expenses'))
   &&!(item.key==='productCategories'&&canAccessModule(role,'products'))
   &&(!isExhibitionModule(item.key)||item.key===preferredExhibitionModule(role))
@@ -86,7 +86,7 @@ export function workspaceLinksFor(role:AppRole):WorkspaceLink[]{
  ).map(item=>isCustomerModule(item.key)?{...item,label:'Customer workspace',aliases:customerTabs.map(tab=>tab.label+' '+(tab.aliases||'')).join(' ')}:isExhibitionModule(item.key)?{...item,label:'Exhibition',aliases:'exhibition management performance price guide'}:roleLink(role,item));
 }
 export const matchesWorkspaceLink=(role:AppRole,item:WorkspaceLink,search:string)=>`${item.label} ${item.group} ${item.aliases||''} ${staffPortalSearchAliases(role,item.key)}`.toLowerCase().includes(search.trim().toLowerCase());
-export const workspaceGroupsFor=(role:AppRole)=>{const links=workspaceLinksFor(role);return WORKSPACES.map(group=>({...group,items:links.filter(item=>item.group===group.label)})).filter(group=>group.items.length);};
+export const workspaceGroupsFor=(role:AppRole,generalSales=false)=>{const links=workspaceLinksFor(role,generalSales);return WORKSPACES.map(group=>({...group,items:links.filter(item=>item.group===group.label)})).filter(group=>group.items.length);};
 const DAILY:Record<AppRole,readonly ModuleKey[]>={
  super_admin:['pos','appOrders','whatsappInbox','inventory','customers','books'],
  owner:['pos','appOrders','whatsappInbox','inventory','customers','books'],

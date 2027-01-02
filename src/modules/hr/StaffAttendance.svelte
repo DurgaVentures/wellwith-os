@@ -4,6 +4,7 @@
   import { doc, getDocFromServer } from 'firebase/firestore';
   import { httpsCallable } from 'firebase/functions';
   import { auth, db, functions } from '../../services/firebase/client';
+  import OwnAttendanceHistory from './OwnAttendanceHistory.svelte';
   import StaffCounterExpenses from '../expenses/StaffCounterExpenses.svelte';
   import { indiaAttendanceDate } from './attendanceDate';
   import { canAccessModule, type AppRole, type ModuleKey } from '../../permissions/rbac';
@@ -53,7 +54,7 @@
     }finally{busy=false;}
   }
 
-  let {onNavigate = (key:ModuleKey)=>window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key}}))}: {onNavigate?:(key:ModuleKey)=>void}=$props();
+  let {ownHistoryEnabled=false,onNavigate = (key:ModuleKey)=>window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key}}))}: {ownHistoryEnabled?:boolean;onNavigate?:(key:ModuleKey)=>void}=$props();
   const shortcuts: {key:ModuleKey; icon:string; label:string; description:string}[] = [
     {key:'payslips',icon:'▤',label:'Payslips',description:'View salary slips'},
     {key:'wallet',icon:'₹',label:'Staff wallet',description:'View your wallet'},
@@ -206,6 +207,7 @@
     </section>
     <div class="privacy-note"><span>◎</span><p>Your location is checked only when you punch in or out. It is never continuously tracked. GPS distance checks can be affected by device accuracy.</p></div>
   {/if}
+  {#if ownHistoryEnabled&&employee&&!loading}<OwnAttendanceHistory/>{/if}
   {#if role}
     <section class="quick-panel" aria-label="Staff self-service"><div><p class="eyebrow">YOUR STAFF SERVICES</p><h2>Everything you need</h2></div><div class="quick-grid">{#each shortcuts.filter(item=>canAccessModule(role,item.key)) as item}<button type="button" onclick={()=>onNavigate(item.key)}><span class="quick-icon">{item.icon}</span><span class="quick-copy"><strong>{item.label}</strong><small>{item.description}</small></span><span class="quick-arrow">›</span></button>{/each}</div></section>
     {#if !loading&&canAccessModule(role,'staffAttendance')}<StaffCounterExpenses ownOnly={true}/>{/if}

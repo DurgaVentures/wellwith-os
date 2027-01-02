@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import FeatureMatrix from './FeatureMatrix.svelte';
   import OwnSuperAdminPhone from './OwnSuperAdminPhone.svelte';
   import RecordPager from '../shared/RecordPager.svelte';
   import QrCodeManager from './QrCodeManager.svelte';
@@ -58,9 +59,6 @@
     { value: 'telecaller', label: 'Telecaller', description: 'CRM lead capture and restricted online billing only; no store POS, inventory, accounts or dispatch access.' }
   ];
 
-  const accessModuleLabels: Record<ModuleKey, string> = {
-    dashboard:'Dashboard',partnersWorkspace:'Partners Workspace',whatsapp:'WhatsApp',whatsappInbox:'WhatsApp Inbox',salesRecommendations:'Offers & Promotions',customerStoreMembers:'Online Store Members',customerSupport:'Customer Support Tickets',customerReorders:'Customer Reorder Queue',appOrders:'App Orders',pos:'Point of Sale',sales:'Sales Register',exhibitionPriceGuide:'Exhibition Price Guide',exhibitionAnalytics:'Exhibition Performance',gstInvoice:'GST Invoice & Printer',customers:'Customer CRM',lists:'Lists',posAnalytics:'Sales Analytics',gstReports:'GST Reports',productCategories:'Product Category Master',customerLedger:'Customer Ledger',supplierMaster:'Supplier Master',supplierLedger:'Supplier Ledger',returns:'Purchase Returns',products:'Product Master',crm:'CRM & Leads',books:'Books & Accounts',inventory:'Inventory',fulfilment:'Fulfilment & Dispatch',purchases:'Purchases & Goods Receipt',purchaseOrders:'Purchase Orders',salesReturns:'Sales Returns & Credit Notes',expenses:'Expenses',expensesMaster:'Expense Master',hr:'HR & Payroll',marketing:'Marketing',reports:'Reports & Analytics',settings:'Settings',admin:'Super Admin',exhibition:'Exhibition Management',wallet:'Staff Wallet',staffAttendance:'Staff Portal',leaveRequests:'Leave Management',lunchAdmin:'Staff attendance & lunch',attendanceCorrections:'Attendance Corrections',attendancePeriodReview:'Attendance Period Review',shiftSchedules:'Shift & Weekly-off Calendar',shiftAttendanceReview:'Shift-aware Attendance Review',payslips:'Payslips',holidayCalendar:'Holiday Calendar',announcements:'Announcements'
-  };
   type Section = 'staff'|'modules'|'business'|'automation'|'integrations'|'security'|'development';
   const sections:{id:Section;title:string;summary:string;tab:Tab;icon:string}[]=[
     {id:'staff',title:'Staff & Access',summary:'Profiles and roles',tab:'users',icon:'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M22 21v-2a4 4 0 0 0-3-3.9M16 3a4 4 0 0 1 0 8'},
@@ -75,7 +73,7 @@
   const actions:CentreAction[]=[
     {section:'staff',title:'User management',description:'Search, review and manage linked staff profiles.',keywords:'employees active inactive staff users role',tab:'users'},
     {section:'staff',title:'Link existing user',description:'Link an existing Firebase Authentication account.',keywords:'new employee create uid profile',tab:'add'},
-    {section:'modules',title:'Role guide',description:'Review application module access by standard role.',keywords:'permissions access matrix role access',tab:'roles'},
+    {section:'modules',title:'Feature access',description:'Manage secured feature access by role or staff; review existing fixed checks.',keywords:'permissions access matrix role access',tab:'roles'},
     {section:'business',title:'Company, GST & billing',description:'Company identity, invoice prefixes, next bill number, thermal printer, payment defaults and lead numbering.',keywords:'settings gst company invoice prefix printer cash upi card number policy operations',module:'settings'},
     {section:'business',title:'Warehouse settings',description:'Open Settings and select Warehouse master.',keywords:'warehouse locations store exhibition online inventory',module:'settings'},
     {section:'business',title:'Product Master',description:'Products, categories and catalogue details.',keywords:'sku product cost price',module:'products'},
@@ -91,9 +89,6 @@
     {section:'security',title:'Administrative audit log',description:'Review existing append-only user profile audit entries.',keywords:'audit security change logs history',tab:'audit'},
   ];
   let centreSearch=$state('');
-  let selectedRole=$state<AppRole>('cashier');
-  let moduleSearch=$state('');
-  const selectedModules=$derived(getRoleModules(selectedRole).filter(key=>!moduleSearch.trim()||`${accessModuleLabels[key]} ${key}`.toLowerCase().includes(moduleSearch.trim().toLowerCase())));
   const matchingActions=$derived(actions.filter(action=>!action.module||canAccessModule('super_admin',action.module)).filter(action=>!centreSearch.trim()||[action.title,action.description,action.keywords,sections.find(section=>section.id===action.section)?.title??''].join(' ').toLowerCase().includes(centreSearch.trim().toLowerCase())));
   function openTab(tab:Tab){
     if(!authorized||saving||profileRetryLocked)return;
@@ -613,14 +608,7 @@
       {#await import('./DevelopmentControlCentre.svelte')}<p role="status">Opening Development Control Centre…</p>{:then loaded}<loaded.default/>{:catch}<p role="alert">Development Control Centre could not load. Reopen the section to retry.</p>{/await}
     {/key}
   {:else if activeTab==='roles'}
-    <section class="panel sa-panel centre-module-panel">
-      <div class="sa-panel-head"><div><h2>Module Manager</h2><p>Read-only application navigation access for each standard role.</p></div><span class="role-pill">Read-only</span></div>
-      <div class="centre-role-select"><label>Standard role<select bind:value={selectedRole} onchange={()=>moduleSearch=''}>{#each Object.entries(ROLE_LABELS) as [value,label]}<option value={value}>{label}</option>{/each}</select></label><label>Find module<input type="search" bind:value={moduleSearch} placeholder="Search module access" /></label></div>
-      <p class="centre-role-description">{ROLE_DESCRIPTIONS[selectedRole]}</p>
-      <p class="centre-label" aria-live="polite">{selectedModules.length} of {getRoleModules(selectedRole).length} allowed modules</p>
-      <div class="centre-module-grid">{#each selectedModules as key (key)}<span class="centre-module-access"><b aria-hidden="true">✓</b>{accessModuleLabels[key]}</span>{:else}<p>No matching allowed modules.</p>{/each}</div>
-      <p class="sa-footnote">This reflects the application's current role-based module access; some modules consolidate into a single workspace. It does not assert database permissions, action-level authority or unrestricted data access. Custom roles, module toggles and action-level permission editing are not available here.</p>
-    </section>
+    {#key actorUid}<FeatureMatrix {users} {actorUid}/>{/key}
   {:else}
     <section class="panel sa-panel centre-workspace">
       <div class="sa-panel-head"><div><h2>{sections.find(section=>section.id===currentSection)?.title}</h2><p>Open the existing workspace to review or manage its settings.</p></div></div>
