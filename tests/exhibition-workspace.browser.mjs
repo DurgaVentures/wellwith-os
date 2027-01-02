@@ -75,7 +75,7 @@ export const httpsCallable=(_f,name)=>async data=>{
  if(window.__predictorTamper){sessionStorage.setItem('wellwith.exhibition.predictor.pending.v1.fixture.'+data.eventId,'changed marker');window.__predictorTamper=false;}
  return {data:{saved:true,...saved}};
 };`;},transform(source,id){
- if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Workspace from './modules/exhibition/ExhibitionWorkspace.svelte';import Settings from './modules/administration/Settings.svelte';import PosHome from './modules/pos/PosHome.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './modules/administration/Settings.css';const q=new URLSearchParams(location.search),role=q.get('role')||'owner';const target=document.createElement('main');target.className='page-content';document.getElementById('app').append(target);window.addEventListener('wellwith:navigate-module',e=>window.__nav=e.detail.key);mount(q.has('pos')?PosHome:q.has('settings')?Settings:Workspace,{target,props:q.has('settings')||q.has('pos')?{}:{role,initialModule:q.get('route')||'exhibition'}});`;
+ if(id.endsWith('/src/main.ts'))return `import {mount} from 'svelte';import Workspace from './modules/exhibition/ExhibitionWorkspace.svelte';import LegacyDesk from './modules/customers/ExhibitionDesk.svelte';import Settings from './modules/administration/Settings.svelte';import PosHome from './modules/pos/PosHome.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './modules/administration/Settings.css';const q=new URLSearchParams(location.search),role=q.get('role')||'owner';const target=document.createElement('main');target.className='page-content';document.getElementById('app').append(target);window.addEventListener('wellwith:navigate-module',e=>window.__nav=e.detail.key);mount(q.has('pos')?PosHome:q.has('settings')?Settings:q.has('legacyVisitors')?LegacyDesk:Workspace,{target,props:q.has('settings')||q.has('pos')?{}:q.has('legacyVisitors')?{embedded:true,view:'visitors'}:{role,initialModule:q.get('route')||'exhibition'}});`;
  if(id.endsWith('/services/firebase/client.ts'))return "export const auth={currentUser:{uid:'fixture'}},app={},db={},functions={};";
  if(id.endsWith('/services/firebase/componentAuth.ts'))return "export function observeComponentAuth(auth,callback){callback(auth.currentUser);return ()=>{};}";
  if(id.includes('/src/modules/'))return source.replaceAll("'firebase/firestore'","'virtual:expo-firestore'").replaceAll("'firebase/functions'","'virtual:expo-functions'");
@@ -116,7 +116,16 @@ try{
   await p.goto('http://127.0.0.1:5183/?managerOverview',{waitUntil:'domcontentloaded'});
   const manager=p.getByRole('region',{name:'Exhibition manager overview'});
   await manager.getByText('₹1,000.00',{exact:true}).first().waitFor();
-  assert.equal(await manager.getByText('₹1,000.00',{exact:true}).count(),2,'closed today contributes only to exact combined');
+  assert.equal(await manager.getByText('₹1,000.00',{exact:true}).count(),1,'closed today contributes to exactly one Today summary');
+  assert.equal(await manager.locator('.sales-summary article').count(),1);
+  assert.equal(await manager.getByText('Period billed',{exact:true}).count(),0);
+  await manager.getByRole('combobox',{name:'Sales period'}).selectOption('7');
+  await manager.getByText('Period billed',{exact:true}).waitFor();
+  assert.equal(await manager.locator('.sales-summary article').count(),2,'different selected date scope retains distinct period and daily cards');
+  await manager.getByRole('combobox',{name:'Sales period'}).selectOption('1');
+  await manager.getByText('₹1,000.00',{exact:true}).first().waitFor();
+  assert.equal(await manager.locator('.sales-summary article').count(),1);
+  assert.equal(await manager.locator('.event .mini span').filter({hasText:/^Period/}).count(),0);
   assert.ok(await manager.getByText(/Unassigned.*₹90/).isVisible());
   assert.ok(await manager.getByRole('button',{name:/Synthetic Exhibition/}).isVisible());
   await manager.getByRole('button',{name:'Completed',exact:true}).click();
@@ -261,14 +270,13 @@ try{
   await p.getByRole('button',{name:'+ Add exhibition',exact:true}).click();
   await p.getByLabel('Exhibition name *').fill('Draft event');
   assert.equal(await p.getByRole('button',{name:'Create & activate exhibition',exact:true}).count(),1);
-  await p.getByRole('button',{name:'Visitors',exact:true}).click();
-  await p.getByLabel('Customer name *').fill('Synthetic visitor');
-  assert.ok(await p.getByRole('button',{name:'Save & create bill'}).isVisible());
-  await p.getByRole('button',{name:'Events',exact:true}).click();
+  const nav=p.getByRole('navigation',{name:'Exhibition views'});
+  assert.deepEqual(await nav.getByRole('button').allTextContents(),['Events','Performance','Predictor','Price guide']);
+  assert.equal(await p.getByRole('heading',{level:1}).count(),1);
+  assert.equal(await p.getByRole('button',{name:'Visitors',exact:true}).count(),0);
+  await p.getByRole('button',{name:'Hide form',exact:true}).click();
+  await p.getByRole('button',{name:'+ Add exhibition',exact:true}).click();
   assert.equal(await p.getByLabel('Exhibition name *').inputValue(),'Draft event');
-  await p.getByRole('button',{name:'Visitors',exact:true}).click();
-  assert.equal(await p.getByLabel('Customer name *').inputValue(),'Synthetic visitor');
-  await p.getByRole('button',{name:'Events',exact:true}).click();
   await p.getByRole('button',{name:'Close exhibition',exact:true}).click();
   await p.getByRole('dialog').waitFor();assert.ok(await p.getByLabel('Opening stock sent for Synthetic bottle').isVisible());
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'close overflow '+width);
@@ -277,10 +285,22 @@ try{
   await p.getByRole('combobox',{name:'Exhibition',exact:true}).waitFor();
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'performance overflow '+width);
   await p.getByText('Gross billed less linked expenses (not net profit)',{exact:true}).waitFor();
+  assert.equal(await p.getByRole('heading',{level:1}).count(),1);
+  const filters=p.getByRole('region',{name:'Exhibition report filters'});
+  assert.ok(await filters.getByRole('combobox',{name:'Exhibition',exact:true}).isVisible());
+  assert.ok(await filters.getByRole('combobox',{name:'Period',exact:true}).isVisible());
+  await filters.getByRole('combobox',{name:'Period',exact:true}).selectOption('today');
+  assert.equal(await p.getByText("Today's revenue",{exact:true}).count(),1);
+  await filters.getByRole('combobox',{name:'Period',exact:true}).selectOption('custom');
+  assert.ok(await filters.getByLabel('From',{exact:true}).isVisible());assert.ok(await filters.getByLabel('To',{exact:true}).isVisible());
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'custom performance overflow '+width);
+  await filters.getByRole('combobox',{name:'Period',exact:true}).selectOption('event');
   await p.getByRole('button',{name:'Predictor',exact:true}).click();
   const predictor=p.locator('.predictor'), cumulative=predictor.locator('[aria-label="Event-to-date results"]');
   const tab=name=>predictor.getByRole('group',{name:'Predictor section'}).getByRole('button',{name:new RegExp('^'+name+'(?: Unsaved changes)?$')});
   await cumulative.waitFor();assert.equal(await tab('Overview').getAttribute('aria-pressed'),'true');
+  assert.equal(await p.getByRole('heading',{level:1}).count(),1);assert.ok(await predictor.getByText('Forecast · not accounting',{exact:true}).isVisible());
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'compact predictor overflow '+width);
   assert.equal(await predictor.getByLabel('Hotel nights',{exact:true}).count(),0);
   assert.equal(await predictor.locator('.day-row').count(),0);
   const date=new Date().toISOString().slice(0,10);
@@ -370,10 +390,16 @@ try{
   if(width===320){await tab('Plan').click();await predictor.getByLabel('Rent already paid (₹)',{exact:true}).fill('2000');await p.evaluate(()=>window.__predictorTamper=true);await predictor.getByRole('button',{name:'Save plan',exact:true}).click();await predictor.getByText('Plan save confirmed · version 2.',{exact:true}).waitFor();assert.ok(await predictor.getByText(/Server save is confirmed but local recovery marker differs/).isVisible());assert.ok(await predictor.getByRole('button',{name:'Retry same plan'}).isDisabled());assert.equal(await p.evaluate(()=>sessionStorage.getItem('wellwith.exhibition.predictor.pending.v1.fixture.e')),'changed marker');}
   console.log(width+'px Predictor: compact Overview '+overviewHeight+'px, tabs preserve plan, automatic margin, exact retry, no overflow');
   await p.getByRole('button',{name:'Price guide',exact:true}).click();
+  await p.getByRole('textbox',{name:'Search products'}).waitFor();assert.equal(await p.getByRole('heading',{level:1}).count(),1);
+  assert.ok(await p.getByRole('region',{name:'Product filters'}).getByRole('combobox',{name:'Filter by category'}).isVisible());
+  assert.ok(await p.getByRole('checkbox',{name:'Include inactive'}).isVisible());
+  assert.ok(await p.getByText(/do not share purchase costs with customers/i).isVisible());
+  const refresh=p.locator('.price-guide .refresh');assert.ok((await refresh.boundingBox()).width<150,'refresh is compact '+width);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'price guide overflow '+width);
   await p.getByText('Synthetic bottle',{exact:true}).first().waitFor({state:'attached'});
   assert.ok(await p.getByText('₹199.95',{exact:true}).filter({visible:true}).count(),'configured actual MRP displayed');assert.ok(await p.getByText('₹150.00',{exact:true}).filter({visible:true}).count(),'retail remains separate');
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'price guide overflow '+width);
-  console.log(width+'px: role-aware workspace, single add path, visitor/event draft retained, closing stock modal and performance/price guide');
+  console.log(width+'px: role-aware workspace, single add path, event draft and direct legacy visitor compatibility, closing stock modal and performance/price guide');
   await p.close();
   const long=await browser.newPage({viewport:{width,height:844}});long.setDefaultTimeout(60000);await long.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
   await long.goto('http://127.0.0.1:5183/?longPredictor');await long.getByRole('button',{name:'Predictor',exact:true}).click();
@@ -424,6 +450,10 @@ try{
  }
  const p=await browser.newPage({viewport:{width:390,height:844}});
  await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+ await p.goto('http://127.0.0.1:5183/?legacyVisitors');
+ await p.getByLabel('Customer name *').waitFor();await p.getByLabel('Customer name *').fill('Synthetic visitor');
+ assert.ok(await p.getByRole('button',{name:'Save & create bill'}).isVisible());
+ assert.equal(await p.getByRole('button',{name:'Visitors',exact:true}).count(),0);
  await p.goto('http://127.0.0.1:5183/?role=cashier&route=exhibitionPriceGuide');
  await p.getByRole('button',{name:'Price guide',exact:true}).waitFor();
  assert.equal(await p.getByRole('button',{name:'Events',exact:true}).count(),0);
