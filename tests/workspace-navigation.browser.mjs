@@ -87,6 +87,19 @@ try{
   assert.equal(await p.getByTestId('fixture-module').textContent(),policy.daily[0].key);
   const navigate=key=>p.evaluate(key=>window.dispatchEvent(new CustomEvent('wellwith:navigate-module',{detail:{key}})),key);
   await navigate('dashboard');await quick.waitFor();
+  // One direct top-level Exhibition entry (including restricted fallback) and no Sales duplicate.
+  const expo=policy.groups.find(g=>g.label==='Exhibition');
+  if(width<=650){
+    await p.getByRole('navigation',{name:'Command centre navigation'}).getByRole('button',{name:'More',exact:true}).click();
+    const drawer=p.getByRole('complementary',{name:'Mobile navigation'});const entry=drawer.getByRole('button',{name:'Exhibition',exact:true});
+    assert.equal(await entry.count(),Number(!!expo));if(expo){assert.equal(await entry.getAttribute('aria-expanded'),null);await entry.click();await p.getByTestId('fixture-module').waitFor();assert.equal(await p.getByTestId('fixture-module').textContent(),expo.items[0].key);}
+    else await drawer.getByRole('button',{name:'Close menu',exact:true}).click();
+  }else{
+    const entry=p.locator('.sidebar .workspace-group-toggle[title="Exhibition"]');
+    assert.equal(await entry.count(),Number(!!expo));assert.equal(await p.locator('.sidebar .workspace-sub-link[title="Exhibition"]').count(),0);
+    if(expo){assert.equal(await entry.getAttribute('aria-expanded'),null);await entry.click();await p.getByTestId('fixture-module').waitFor();assert.equal(await p.getByTestId('fixture-module').textContent(),expo.items[0].key);assert.equal(await entry.getAttribute('aria-current'),'page');}
+  }
+  await navigate('dashboard');await quick.waitFor();
   if(policy.tabs.length){
    if(width<=650){
     await p.getByRole('navigation',{name:'Command centre navigation'}).getByRole('button',{name:'More',exact:true}).click();

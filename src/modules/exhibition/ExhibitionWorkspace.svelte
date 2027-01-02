@@ -13,7 +13,7 @@
 </script>
 <svelte:head><title>Exhibition · WELLWITH OS</title></svelte:head>
 <section class="exhibition-workspace" aria-label="Exhibition workspace">
- <header class="workspace-head"><div><p>FIELD SALES</p><h1>Exhibition</h1></div><span>Workspace</span></header>
+ <header class="workspace-head"><div><p>FIELD OPERATIONS</p><h1>Exhibition</h1></div><span>Management workspace</span></header>
  {#if tabs.length}
  <nav class="workspace-tabs" aria-label="Exhibition views">{#each tabs as tab (tab.id)}<button class:current={current===tab.id} aria-pressed={current===tab.id} onclick={()=>selected=tab.id}>{tab.label}</button>{/each}</nav>
  {#if current==='events'||current==='visitors'}<ExhibitionDesk embedded view={current}/>

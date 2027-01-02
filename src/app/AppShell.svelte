@@ -380,13 +380,17 @@
           {@const groupItems = allowedNav.filter(item => item.group === group && (!mobileMenuSearch.trim() || navMatches(item)))}
           {#if groupItems.length}
             <section class="mobile-nav-group">
-              {#if !mobileMenuSearch.trim()}
+              {#if group === 'Exhibition' && !mobileMenuSearch.trim()}
+                <button class:active={isSelectedModule(groupItems[0].key)} class="mobile-group-toggle" aria-current={isSelectedModule(groupItems[0].key)?'page':undefined} onclick={() => selectModule(groupItems[0].key)}>
+                  <span class="mobile-nav-icon" aria-hidden="true">{workspaceIcon(group)}</span><span>{group}</span>
+                </button>
+              {:else if !mobileMenuSearch.trim()}
                 <button class:expanded={expandedMobileGroup === group} class="mobile-group-toggle" aria-expanded={expandedMobileGroup === group} onclick={() => expandedMobileGroup = expandedMobileGroup === group ? '' : group}>
                   <span class="mobile-nav-icon" aria-hidden="true">{workspaceIcon(group)}</span>
                   <span>{group}</span><span class="mobile-group-count" aria-hidden="true">{groupItems.length}</span><span class="mobile-chevron" aria-hidden="true">{expandedMobileGroup === group ? '⌃' : '⌄'}</span>
                 </button>
               {/if}
-              {#if mobileMenuSearch.trim() || expandedMobileGroup === group}
+              {#if mobileMenuSearch.trim() || (group !== 'Exhibition' && expandedMobileGroup === group)}
                 <div class="mobile-group-items">
                   {#each groupItems as item}
                     <button class:active={isSelectedModule(item.key)} class="mobile-sub-link" onclick={() => selectModule(item.key)}>{item.label}</button>
@@ -420,6 +424,11 @@
           {@const groupItems = allowedNav.filter(item => item.group === group)}
           {#if groupItems.length}
             <div class="nav-group workspace-nav-group">
+              {#if group === 'Exhibition'}
+                <button class="nav-item workspace-group-toggle" class:active={isSelectedModule(groupItems[0].key)} title={group} data-short={workspaceIcon(group)} aria-current={isSelectedModule(groupItems[0].key)?'page':undefined} onclick={() => selectModule(groupItems[0].key)}>
+                  <span class="workspace-group-icon" aria-hidden="true">{workspaceIcon(group)}</span><span class="nav-label">{group}</span>
+                </button>
+              {:else}
               <button class="nav-item workspace-group-toggle" class:active={group===workspaceLink(active).group} title={group} data-short={workspaceIcon(group)} aria-expanded={expandedDesktopGroup===group} onclick={()=>{if(sidebarCollapsed){sidebarCollapsed=false;expandedDesktopGroup=group;}else expandedDesktopGroup=expandedDesktopGroup===group?'':group;}}>
                 <span class="workspace-group-icon" aria-hidden="true">{workspaceIcon(group)}</span><span class="nav-label">{group}</span><span class="workspace-chevron" aria-hidden="true">{expandedDesktopGroup===group?'⌃':'⌄'}</span>
               </button>
@@ -430,6 +439,7 @@
                   </button>
                 {/each}
               </div>
+              {/if}
             </div>
           {/if}
         {/each}

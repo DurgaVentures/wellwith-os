@@ -12,14 +12,21 @@ const loaders=[...shell.matchAll(/^    (\w+): \(\) => import\(/gm)].map(match=>m
 test('exact 50 route keys, no duplicate routes or groups; original loaders intact',()=>{
  assert.equal(loaders.length,50);assert.equal(new Set(loaders).size,50);
  assert.deepEqual(WORKSPACE_LINKS.map(x=>x.key).sort(),loaders.sort());
- assert.deepEqual(WORKSPACES.map(x=>x.label),['Home & team','Sales','Customers','Orders','WhatsApp','Stock & supply','Finance','Growth & reports','Settings']);
+ assert.deepEqual(WORKSPACES.map(x=>x.label),['Home & team','Sales','Exhibition','Customers','Orders','WhatsApp','Stock & supply','Finance','Growth & reports','Settings']);
 });
 test('all ten roles have only exact authorised routes, 4–6 unique daily actions and independently gated customer tabs',()=>{
- const expectedGroups=[9,9,8,5,4,6,4,3,6,6], groupCounts=[];
+ const expectedGroups=[10,10,9,6,5,7,4,3,6,6], groupCounts=[];
  const expectedDaily=[6,6,6,6,6,6,4,5,5,6];
  for(const [idx,role] of roles.entries()){
   const allowed=getAllowedModules(role),links=workspaceLinksFor(role),groups=workspaceGroupsFor(role),daily=dailyActionsFor(role),mobile=mobileActionsFor(role),tabs=customerTabsFor(role);
   groupCounts.push(groups.length);
+  const expectedExhibition=['exhibition','exhibition','exhibition','exhibitionAnalytics','exhibitionAnalytics','exhibitionAnalytics',null,null,null,null][idx];
+  const exhibitionRoutes=links.filter(x=>['exhibition','exhibitionAnalytics','exhibitionPriceGuide'].includes(x.key));
+  assert.deepEqual(exhibitionRoutes.map(x=>x.key),expectedExhibition?[expectedExhibition]:[]);
+  assert.deepEqual(groups.filter(x=>x.label==='Exhibition').map(x=>x.items.map(i=>i.key)),expectedExhibition?[[expectedExhibition]]:[]);
+  assert.ok(exhibitionRoutes.every(x=>x.group==='Exhibition'&&x.label==='Exhibition'));
+  assert.ok(!groups.find(x=>x.label==='Sales')?.items.some(x=>x.key.startsWith('exhibition')));
+
   assert.equal(daily.length,expectedDaily[idx]);assert.equal(new Set(daily.map(x=>x.key)).size,daily.length);
   assert.equal(mobile.length,2);assert.notEqual(mobile[0].key,mobile[1].key);
   assert.deepEqual(groups.flatMap(g=>g.items),links);
