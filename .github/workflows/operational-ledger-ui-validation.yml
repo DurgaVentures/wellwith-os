@@ -28,6 +28,17 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+      - name: Check out exact previous customer UI for synthetic comparison
+        uses: actions/checkout@v4
+        with:
+          ref: f18375683e788ca7b8a1ed1dcee6c47e465cc83a
+          path: .customer-header-baseline
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            src/modules/customers/CustomerMaster.svelte
+            src/modules/customers/CustomerLedger.svelte
+            src/modules/customerStore/CustomerStoreMembers.svelte
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -39,6 +50,8 @@ jobs:
           test -x "$CHROMIUM_PATH"
           mkdir -p "$RUNNER_TEMP/wellwith-operations-screens"
           SCREENSHOT_DIR="$RUNNER_TEMP/wellwith-operations-screens" node tests/operational-ledger-return-workspaces.browser.mjs
+          SCREENSHOT_DIR="$RUNNER_TEMP/wellwith-operations-screens" CUSTOMER_HEADER_GEOMETRY=before CUSTOMER_HEADER_BASE_SOURCE="$GITHUB_WORKSPACE/.customer-header-baseline" node tests/customer-workspace-cache.browser.mjs
+          SCREENSHOT_DIR="$RUNNER_TEMP/wellwith-operations-screens" CUSTOMER_HEADER_GEOMETRY=after node tests/customer-workspace-cache.browser.mjs
           node tests/customer-workspace-cache.browser.mjs
       - uses: actions/upload-artifact@v4
         if: always()

@@ -1,6 +1,14 @@
 // Actual customer workspace components with isolated synthetic staff identities.
 // No production Firebase or financial writes: the fixture models a receipt response.
 import assert from 'node:assert/strict';
+import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {join} from 'node:path';
+const geometryMode=process.env.CUSTOMER_HEADER_GEOMETRY;
+const screenshotDir=process.env.SCREENSHOT_DIR;
+const baseline='f18375683e788ca7b8a1ed1dcee6c47e465cc83a';
+const beforeSource=new Map();
+if(geometryMode==='before')for(const path of ['src/modules/customers/CustomerMaster.svelte','src/modules/customers/CustomerLedger.svelte','src/modules/customerStore/CustomerStoreMembers.svelte'])beforeSource.set(path,process.env.CUSTOMER_HEADER_BASE_SOURCE?readFileSync(join(process.env.CUSTOMER_HEADER_BASE_SOURCE,path),'utf8'):execFileSync('git',['show',baseline+':'+path],{encoding:'utf8'}));
 import {createServer} from 'vite';
 import {svelte} from '@sveltejs/vite-plugin-svelte';
 import {chromium} from 'playwright-core';
@@ -28,6 +36,7 @@ export const httpsCallable=(_f,name)=>async(payload)=>{window.__customerCalls.pu
 };
 `;
 const vite=await createServer({configFile:false,server:{host:'127.0.0.1',port,strictPort:true},plugins:[{name:'customer-cache-fixture',enforce:'pre',resolveId(id){if(['firebase/firestore','firebase/functions','firebase/auth'].includes(id))return '\0customer-cache-data';},load(id){if(id==='\0customer-cache-data')return fixtures;},transform(source,id){
+ for(const [path,original] of beforeSource)if(id.endsWith('/'+path))return original;
  if(id.endsWith('/services/firebase/client.ts'))return `export const auth={currentUser:{uid:'A'}},db={},functions={},hasConfig=true;`;
  if(id.endsWith('/services/firebase/componentAuth.ts'))return `export function observeComponentAuth(auth,cb){queueMicrotask(()=>cb(auth.currentUser));return ()=>{};}`;
  if(id.endsWith('/src/main.ts'))return `import {mount,unmount} from 'svelte';import {SvelteMap} from 'svelte/reactivity';import {auth} from './services/firebase/client';import {customerWorkspaceReadCache as cache} from './services/firebase/customerWorkspaceReadCache';import Directory from './modules/customers/CustomerMaster.svelte';import Ledger from './modules/customers/CustomerLedger.svelte';import Members from './modules/customerStore/CustomerStoreMembers.svelte';import './styles/global.css';import './styles/mobile-foundation.css';import './styles/crm-design-system.css';const target=document.getElementById('app');target.classList.add('page-content');window.__fixtureActor='A';const session=new SvelteMap([['staff',{uid:'A',role:'owner'}]]);cache.setSession(session.get('staff'));let current;window.__openWorkspace=async key=>{if(current)await unmount(current);current=mount({directory:Directory,ledger:Ledger,members:Members}[key],{target,props:{readStaffSession:()=>session.get('staff'),...(key==='ledger'?{initialDuesOnly:true}:{})}});};window.__switchActor=(uid,role='owner')=>{window.__fixtureActor=uid;auth.currentUser=uid?{uid}:null;const value=uid?{uid,role}:null;cache.setSession(value);session.set('staff',value);};void window.__openWorkspace('directory');`;
@@ -39,6 +48,40 @@ const open=(p,key)=>p.evaluate(key=>window.__openWorkspace(key),key);
 const make=async(width,suffix='')=>{const p=await browser.newPage({viewport:{width,height:844}});p.setDefaultTimeout(20000);await p.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());await p.goto('http://127.0.0.1:'+port+'/?'+suffix);return p;};
 const noOverflow=async p=>assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
 try{
+ if(geometryMode){
+  assert.ok(screenshotDir,'SCREENSHOT_DIR required for comparable captures');mkdirSync(screenshotDir,{recursive:true});
+  const results=[];
+  for(const width of [320,390]){
+   const p=await make(width);
+   for(const [key,root,row] of [['directory','.customer-workspace','.customer-row'],['members','.members-workspace','.member-card'],['ledger','.ledger-workspace','.customer-item']]){
+    await open(p,key);await p.locator(row).first().waitFor();await noOverflow(p);
+    const measure=()=>p.evaluate(({root,row})=>{const a=document.querySelector(root).getBoundingClientRect(),b=document.querySelector(row).getBoundingClientRect();return {firstRow:Math.round(b.top-a.top),rootWidth:Math.round(a.width),scrollWidth:document.documentElement.scrollWidth,viewport:innerWidth};},{root,row});
+    const metrics=await measure();results.push({width,key,...metrics});await p.screenshot({path:join(screenshotDir,geometryMode+'-'+key+'-'+width+'.png'),fullPage:false});
+    if(geometryMode==='after'){
+     if(key==='directory'){
+      const filters=p.getByRole('navigation',{name:'Customer acquisition channels'}).getByRole('button');
+      assert.equal(await filters.count(),4);
+      const bounds=await filters.evaluateAll(nodes=>nodes.map(el=>({top:Math.round(el.getBoundingClientRect().top),height:el.getBoundingClientRect().height,icon:!!el.querySelector('svg')})));
+      assert.equal(new Set(bounds.map(b=>b.top)).size,1,'Four channel buttons must be on one row');assert.ok(bounds.every(b=>b.height>=44&&b.icon),JSON.stringify(bounds));
+      assert.equal(await p.getByRole('button',{name:'Add customer',exact:true}).count(),1);assert.equal(await p.getByRole('button',{name:'More',exact:true}).count(),1);
+     }
+     await p.evaluate(()=>document.documentElement.style.fontSize='200%');await noOverflow(p);
+     if(key==='directory'){
+      const oversized=await p.evaluate(()=>{const h=document.querySelector('.customer-header h1'),buttons=[...document.querySelectorAll('.segment-tabs button')];return{headingHeight:h.getBoundingClientRect().height,headingLine:parseFloat(getComputedStyle(h).lineHeight),tops:buttons.map(b=>Math.round(b.getBoundingClientRect().top)),widths:buttons.map(b=>Math.round(b.getBoundingClientRect().width))};});
+      assert.ok(oversized.headingHeight<=oversized.headingLine+2,JSON.stringify(oversized));assert.equal(new Set(oversized.tops).size,2,'Enlarged type should switch to two sensible filter rows');assert.ok(oversized.widths.every(w=>w>=100),JSON.stringify(oversized));
+     }
+     await p.screenshot({path:join(screenshotDir,'after-'+key+'-'+width+'-200pct.png'),fullPage:false});
+     await p.evaluate(()=>document.documentElement.style.fontSize='');
+    }
+   }
+   await p.close();
+  }
+  writeFileSync(join(screenshotDir,geometryMode+'-geometry.json'),JSON.stringify(results,null,2));
+  if(geometryMode==='after'){
+   const old=JSON.parse(readFileSync(join(screenshotDir,'before-geometry.json'),'utf8'));
+   for(const after of results){const prev=old.find(x=>x.key===after.key&&x.width===after.width);assert.ok(prev);assert.ok(after.firstRow<prev.firstRow,JSON.stringify({prev,after}));if(after.key==='directory')assert.ok(prev.firstRow-after.firstRow>=45,JSON.stringify({prev,after}));console.log(after.width+'px '+after.key+' first row '+prev.firstRow+' → '+after.firstRow+' px ('+(prev.firstRow-after.firstRow)+' px reclaimed), synthetic same fixture.');}
+  }
+ }else{
  for(const width of [390,1280]){
   const p=await make(width);await p.locator('.customer-row').first().waitFor();assert.equal(await p.locator('.customer-row').count(),2);assert.deepEqual(await counts(p),{customers:1});assert.equal(await p.evaluate(()=>window.__customerCalls.length),0);await noOverflow(p);
   await open(p,'ledger');await p.getByRole('button',{name:/Dues only 1/}).waitFor();assert.deepEqual(await counts(p),{customers:1,sales:1,customerReceipts:1,customerCreditNotes:1});await noOverflow(p);
@@ -62,4 +105,5 @@ try{
  await d.evaluate(()=>window.__switchActor(null));await d.evaluate(()=>{window.__holdDirectory=false;window.__releaseDirectory();});await d.getByText('Sign in online to view customer balances.',{exact:true}).waitFor();assert.equal(await d.locator('.customer-item').count(),0);
  await d.evaluate(()=>window.__switchActor('B'));await d.getByRole('button',{name:/Dues only 0/}).waitFor();assert.equal(await d.locator('.customer-item').count(),0);assert.equal(await d.getByText('Fixture A',{exact:true}).count(),0);await d.close();
  console.log('Verified in-flight deduplication, quiet refresh, fresh receipt validation, post-write invalidation, scope isolation and late-response rejection.');
+ }
 }finally{await browser.close();await vite.close();}

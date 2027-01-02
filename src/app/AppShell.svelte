@@ -557,7 +557,7 @@
       {#if sessionState==='ready'&&currentRole&&isCustomerModule(active)&&canAccessModule(currentRole,active)&&customerTabs.length>0}
         <nav class="orders-workspace-tabs customer-workspace-tabs" aria-label="Customer workspace">
           {#each customerTabs as tab}
-            <button class:chosen={active===tab.key} aria-current={active===tab.key?'page':undefined} onclick={()=>{const back=dashboardReturn;selectModule(tab.key);dashboardReturn=back;}}>{tab.label}</button>
+            <button class:chosen={active===tab.key} aria-current={active===tab.key?'page':undefined} aria-label={tab.label} onclick={()=>{const back=dashboardReturn;selectModule(tab.key);dashboardReturn=back;}}><WorkspaceIcon name={tab.key==='customers'?'customers':tab.key==='customerStoreMembers'?'account':'finance'} size={16}/><span>{tab.key==='customers'?'Directory':tab.key==='customerStoreMembers'?'Accounts':'Ledger'}</span></button>
           {/each}
         </nav>
       {/if}
@@ -760,7 +760,11 @@
 @media(min-width:651px) and (max-width:950px){.sidebar{width:218px;padding-inline:10px}.calm-shell:not(.whatsapp-focus)>.main-area{margin-left:218px;width:calc(100% - 218px)}.sidebar-collapsed:not(.whatsapp-focus)>.main-area{margin-left:64px;width:calc(100% - 64px)}.workspace-home .page-content{padding:21px 18px 28px}}
 @media(max-width:650px){.workspace-home .page-content{padding:15px max(12px,env(safe-area-inset-left,0px)) calc(80px + env(safe-area-inset-bottom,0px)) max(12px,env(safe-area-inset-right,0px))}.topbar{height:calc(54px + env(safe-area-inset-top,0px));min-height:calc(54px + env(safe-area-inset-top,0px))}.mobile-bottom-nav{background:#fff;border-top-color:var(--calm-line);box-shadow:none;backdrop-filter:none}.mobile-bottom-nav button{color:var(--calm-muted);line-height:1.25}.mobile-nav-drawer{z-index:41;background:var(--calm-sidebar)}.mobile-nav-backdrop{z-index:40}.mobile-nav-drawer .mobile-group-toggle,.mobile-nav-drawer .mobile-sub-link{border-radius:7px}.mobile-nav-drawer .mobile-group-items{background:#f7faf6}.mobile-nav-drawer .mobile-group-count{color:var(--calm-muted)}}
 @media print{.desktop-module-search,.desktop-account,.desktop-collapse,.mobile-nav-drawer,.mobile-nav-backdrop{display:none!important}}
-.orders-workspace-tabs.customer-workspace-tabs button.chosen{background:#c2410c}
+.orders-workspace-tabs.customer-workspace-tabs button.chosen{background:#edf4ee;color:#244b34;box-shadow:inset 0 0 0 1px #b9d2bf}
 .orders-workspace-tabs{display:flex;gap:6px;margin:0 0 10px;padding:4px;border:1px solid #e2e9e3;border-radius:12px;background:#fff;width:fit-content;max-width:100%;box-sizing:border-box}.orders-workspace-tabs button{border:0;border-radius:8px;padding:8px 14px;min-height:40px;background:transparent;font-size:13px;font-weight:650;color:#476254;cursor:pointer}.orders-workspace-tabs button.chosen{background:#1b6545;color:white}.orders-workspace-tabs button:focus-visible{outline:2px solid #317a54;outline-offset:2px}@media(max-width:650px){.orders-workspace-tabs{width:100%}.orders-workspace-tabs button{flex:1;min-width:0;padding:6px 8px}}
-@media print{.orders-workspace-tabs{display:none!important}}
+ .customer-workspace-tabs.orders-workspace-tabs{display:flex;flex-wrap:wrap;width:min(100%,480px);gap:3px;padding:3px;margin:0 0 6px;border-radius:10px}
+ .customer-workspace-tabs.orders-workspace-tabs button{display:flex;flex:1 1 min(100%,5rem);justify-content:center;align-items:center;gap:5px;min-height:44px;padding:3px 5px;font-size:.78rem;line-height:1.12;min-width:0;white-space:normal}
+ .customer-workspace-tabs button span{min-width:0;overflow-wrap:anywhere}.customer-workspace-tabs button :global(svg){flex:none}
+ @media(max-width:360px){.customer-workspace-tabs.orders-workspace-tabs button{gap:3px;padding-inline:3px}.customer-workspace-tabs button span{overflow-wrap:anywhere}}
+ @media print{.orders-workspace-tabs{display:none!important}}
 </style>
