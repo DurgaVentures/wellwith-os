@@ -6,17 +6,17 @@ import {chromium} from 'playwright-core';
 const port=5198;
 const fixture=`
 const base={channel:'online',status:'completed',paymentMode:'UPI',customerName:'Synthetic Customer',customerMobile:'9000000000',customerAddress:'Fixture address',shippingAddress:'Fixture address',shippingCity:'Mangaluru',shippingState:'Karnataka',shippingPincode:'575002',shippingPostOffice:'Kadri',total:100,saleDate:'2026-12-28'};
-const sales=[{...base,id:'sale-a',invoiceNo:'ONL-FIXTURE-A'},{...base,id:'sale-b',invoiceNo:'ONL-FIXTURE-B'}];
+const sales=[{...base,id:'sale-a',invoiceNo:'ONL-FIXTURE-A'},{...base,id:'sale-b',invoiceNo:'ONL-FIXTURE-B'},{...base,id:'sale-pos',invoiceNo:'ONL-POS-COD',paymentMode:'COD',total:1400,shippingPostOffice:'',shippingPostOfficeType:'',shippingPostOfficeDeliveryStatus:'',shippingPostOfficeCircle:'',shippingPostOfficeRegion:'',shippingPostOfficeDivision:''}];
 const dispatchBase={recipientName:'Synthetic Customer',recipientMobile:'9000000000',addressLine:'Fixture address',city:'Mangaluru',state:'Karnataka',pincode:'575002',postOffice:'Kadri',courier:'India Post',status:'pending',codAmount:0,shippingCharge:0,notes:'',rtoReason:'',rtoStatus:'not_started',rtoTrackingNumber:'',rtoReceivedCondition:'',rtoStockDisposition:'',rtoRemarks:''};
 const dispatch=[{...dispatchBase,id:'sale-a',saleId:'sale-a',invoiceNo:'ONL-FIXTURE-A',trackingNumber:''},{...dispatchBase,id:'sale-b',saleId:'sale-b',invoiceNo:'ONL-FIXTURE-B',trackingNumber:'EA123456785IN',addressLine:'Long locality landmark and apartment wing, '.repeat(7)}];
-const datasets={sales,dispatchOrders:dispatch};
-export const doc=(_db,...p)=>p.join('/');export const collection=doc;export const query=(ref,...filters)=>({ref,filters});export const where=(field,op,value)=>({field,op,value});export const limit=n=>({limit:n});export const serverTimestamp=()=>({seconds:1});export class Timestamp{};
-const snap=v=>({id:v?.id,data:()=>v??{},exists:()=>!!v});
+const datasets={sales,dispatchOrders:dispatch,staffWalletTransactions:[]};let seq=0;
+export const doc=(_db,...p)=>p.length?p.join('/'):_db+'/event-'+(++seq);export const collection=doc;export const query=(ref,...filters)=>({ref,filters});export const where=(field,op,value)=>({field,op,value});export const limit=n=>({limit:n});export const serverTimestamp=()=>({seconds:1});export class Timestamp{};
+const snap=v=>({id:v?.id,data:()=>v??{},exists:()=>!!v,metadata:{fromCache:false,hasPendingWrites:false}});
 export const getDoc=async ref=>ref.startsWith('users/')?snap({role:'owner',status:'active'}):snap((datasets[ref.split('/')[0]]??[]).find(d=>d.id===ref.split('/')[1]));
 export const getDocFromServer=getDoc;
-export const getDocs=async q=>{const name=typeof q==='string'?q:q.ref;let list=datasets[name]??[];for(const f of q.filters??[])if(f.field)list=list.filter(r=>r[f.field]===f.value);return {docs:list.map(snap)};};
+export const getDocs=async q=>{const name=typeof q==='string'?q:q.ref;let list=datasets[name]??[];for(const f of q.filters??[])if(f.field)list=list.filter(r=>r[f.field]===f.value);return {docs:list.map(snap),metadata:{fromCache:false,hasPendingWrites:false}};};
 export const getDocsFromServer=getDocs;
-export const runTransaction=async(_db,fn)=>{const writes=[];await fn({get:getDoc,set:(ref,payload)=>{writes.push({ref,payload});const [name,id]=ref.split('/');if(name!=='dispatchOrders'||ref.split('/').length!==2)throw Error('Unexpected synthetic status/incentive write');const i=dispatch.findIndex(r=>r.id===id);dispatch[i]={...dispatch[i],...payload,id};},update:()=>{throw Error('Unexpected update');}});window.__writes.push(...writes);};
+export const runTransaction=async(_db,fn)=>{const writes=[];const result=await fn({get:getDoc,set:(ref,payload)=>{writes.push({ref,payload});},update:()=>{throw Error('Unexpected sale update');}});for(const {ref,payload} of writes){const [name,id,sub]=ref.split('/');if(name==='dispatchOrders'&&!sub){const i=dispatch.findIndex(r=>r.id===id);const current=i<0?{}:dispatch[i];if(i<0){for(const key of ['postOfficeType','postOfficeDeliveryStatus','postOfficeCircle','postOfficeRegion','postOfficeDivision'])if(typeof payload[key]!=='string')throw Error('Synthetic missing required postal field '+key);dispatch.push({...payload,id});}else dispatch[i]={...current,...payload,id};}else if(name==='dispatchOrders'&&sub==='statusHistory'){}else if(name==='staffWalletTransactions'){if(datasets.staffWalletTransactions.some(r=>r.id===id))throw Error('Duplicate wallet');datasets.staffWalletTransactions.push({...payload,id});}else throw Error('Unexpected synthetic write '+ref);}window.__writes.push(...writes);return result;};
 export const httpsCallable=()=>async()=>{throw Error('Unexpected callable');};
 `;
 const vite=await createServer({configFile:false,optimizeDeps:{exclude:['firebase/firestore','firebase/functions','@zxing/browser']},server:{host:'127.0.0.1',port,strictPort:true},plugins:[{
@@ -62,7 +62,18 @@ try{
   await dialog.getByLabel('Label layout').selectOption('full');assert.ok(!await dialog.getByText(/Choose Full A5; no delivery details have been removed/).isVisible());
   const fallbackPromise=p.waitForEvent('download');await download.click();await fallbackPromise;assert.equal(await p.evaluate(()=>window.__writes.length),1);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
-  console.log(width+'px: invalid/duplicate/cancel/manual/confirm/save gate, no status/incentive mutation');
+  // First POS COD dispatch has no existing document. Article confirmation only
+  // updates the form; actual save creates one dispatch and one status event.
+  await dialog.getByRole('button',{name:'Close',exact:true}).click();await p.getByLabel('Search orders').fill('ONL-POS-COD');await p.getByRole('button',{name:width<=950?'Prepare shipment':'Prepare',exact:true}).click();
+  await dialog.getByLabel('Sticker sheet / placement').selectOption('left');
+  const beforePos=await p.evaluate(()=>window.__writes.length);
+  await dialog.getByLabel('Tracking / Consignment number').fill('1234567890123');await dialog.getByRole('button',{name:'Confirm article number'}).click();await dialog.getByText(/already assigned/).waitFor();assert.equal(await p.evaluate(()=>window.__writes.length),beforePos);
+  await dialog.getByLabel('Tracking / Consignment number').fill('1234567890127');await dialog.getByRole('button',{name:'Confirm article number'}).click();assert.equal(await p.evaluate(()=>window.__writes.length),beforePos);
+  await dialog.getByRole('button',{name:'Save dispatch details'}).click();await p.waitForFunction(n=>window.__writes.length===n+2,beforePos);await download.waitFor({state:'visible'});await p.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Download label PDF'&&!b.disabled));
+  const posWrites=(await p.evaluate(()=>window.__writes)).slice(beforePos);assert.equal(posWrites[0].ref,'dispatchOrders/sale-pos');assert.equal(posWrites[0].payload.codAmount,1400);assert.equal(posWrites[0].payload.status,'pending');assert.equal(posWrites[0].payload.trackingNumber,'1234567890127');for(const key of ['postOfficeType','postOfficeDeliveryStatus','postOfficeCircle','postOfficeRegion','postOfficeDivision'])assert.equal(posWrites[0].payload[key],'');
+  assert.match(posWrites[1].ref,/dispatchOrders\/sale-pos\/statusHistory\//);assert.equal(posWrites[1].payload.status,'pending');
+  await dialog.getByRole('button',{name:'Save dispatch details'}).click();await p.getByText('Dispatch details saved for ONL-POS-COD.',{exact:true}).waitFor();await p.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Download label PDF'&&!b.disabled));assert.equal(await p.evaluate(()=>window.__writes.length),beforePos+2);
+  console.log(width+'px: invalid/duplicate/cancel/manual/confirm/save gate, first POS COD create with optional postal fields, exact same-order retry no duplicate status/incentive');
   await p.close();
  }
 }finally{await browser.close();await vite.close();}
