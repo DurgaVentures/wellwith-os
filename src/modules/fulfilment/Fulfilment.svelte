@@ -15,7 +15,7 @@
   const scanMode=$derived((embedded&&mode==='scan')||standaloneScan);
   let scanReceipt=$state(false),scanLabelReady=$state(false);
   type Sale = {
-    id: string; invoiceNo: string; channel: string; status: string; paymentMode: string; sourceOrderId?:string; sourcePaymentId?:string;
+    id: string; invoiceNo: string; channel: string; status: string; paymentMode: string; source?:string; sourceOrderId?:string; sourcePaymentId?:string;
     customerName: string; customerMobile: string; customerAlternateMobile: string; customerAddress: string; deliveryCallingMobile?:string; orderContactDeclared?:boolean;
     shippingAddress: string; shippingCity: string; shippingState: string; shippingPincode: string; shippingPostOffice: string;
     shippingPostOfficeType: string; shippingPostOfficeDeliveryStatus: string; shippingPostOfficeCircle: string;
@@ -266,7 +266,7 @@
       if(!isCurrentList(generation,uid))return;
       const salesDocs=[...salesSnap.docs,...(targetSale?.exists()?[targetSale]:[])];
       const nextSales = salesDocs.map(d => { const v=d.data()!; return {
-        id:d.id, invoiceNo:String(v.invoiceNo??d.id), channel:String(v.channel??'store'), status:String(v.status??''),sourceOrderId:String(v.sourceOrderId??''),sourcePaymentId:String(v.sourcePaymentId??''),
+        id:d.id, invoiceNo:String(v.invoiceNo??d.id), channel:String(v.channel??'store'), status:String(v.status??''),source:String(v.source??''),sourceOrderId:String(v.sourceOrderId??''),sourcePaymentId:String(v.sourcePaymentId??''),
         paymentMode:String(v.paymentMode??''), customerName:String(v.customerName??''), customerMobile:String(v.customerMobile??''), customerAlternateMobile:String(v.customerAlternateMobile??''),deliveryCallingMobile:String(v.deliveryCallingMobile??''),orderContactDeclared:v.orderContactDeclared===true,
         customerAddress:String(v.customerAddress??''),
         shippingAddress:String(v.shippingAddress??v.customerAddress??''), shippingCity:String(v.shippingCity??''),
@@ -470,7 +470,7 @@
       notice='Parcel PDF generated. Print at actual size (100%). No order status or stock was changed.';
     }catch(e){cameraError=e instanceof Error?e.message:'Unable to generate the A5 label.';}
   }
-  const directPos=(sale:Pick<Sale,'sourceOrderId'|'sourcePaymentId'>|null,record:Pick<DispatchRecord,'sourceOrderId'|'sourceType'>|null|undefined)=>!!sale&&(!embedded||orderSource==='pos')&&!sale.sourceOrderId&&!sale.sourcePaymentId&&!record?.sourceOrderId&&record?.sourceType!=='customer_store_order';
+  const directPos=(sale:Pick<Sale,'source'|'sourceOrderId'|'sourcePaymentId'>|null,record:Pick<DispatchRecord,'sourceOrderId'|'sourceType'>|null|undefined)=>!!sale&&(!embedded||orderSource==='pos')&&sale.source!=='customer_store_order'&&!sale.sourceOrderId&&!sale.sourcePaymentId&&!record?.sourceOrderId&&record?.sourceType!=='customer_store_order';
   const permittedStatus=(previous:string,next:string,isPos:boolean)=>next===previous||(previous==='pending'&&next==='packed'&&isPos)||(['pending','packed'].includes(previous)&&next==='cancelled'&&isPos)||(['dispatched','in_transit','delivered','returned'].includes(previous)&&['in_transit','returned','cancelled',...(isPos?['delivered']:[])].includes(next));
   function startStandaloneDispatch(){if(embedded||!selected||!draft||saving||records[selected.id]?.status!=='packed')return;standaloneScan=true;scanReceipt=false;cameraError='';}
   function closeOrder() { if(saving)return; resetShipmentHistory();stopCameraScan(); standaloneScan=false;scanReceipt=false;scanLabelReady=false; selected = null; draft = null; confirmedTracking=''; if(embedded)onClose?.(); }
@@ -521,7 +521,7 @@
         const current=dispatchSnapshot.exists()?dispatchSnapshot.data():null;
         if(current&&(current.saleId!==reopenSaleId||current.invoiceNo!==selectedSale.invoiceNo))throw new Error('Linked dispatch identity changed. Reopen and review.');
         if(isScan&&(!current||!(current.status==='packed'||(current.status==='dispatched'&&normalizeArticle(current.trackingNumber).value===article))||(current.trackingNumber&&normalizeArticle(current.trackingNumber).value!==article)||(String(current.courier??'').trim()&&!isIndiaPostCourier(current.courier))||String(current.courier??'').trim()!==String(expectedDispatch?.courier??'').trim()))throw new Error('Only a packed order can be dispatched. The recorded stage changed; reopen and review.');
-        const sameSource=String(sale.sourceOrderId??'')===String(selectedSale.sourceOrderId??'')&&String(sale.sourcePaymentId??'')===String(selectedSale.sourcePaymentId??'')&&String(current?.sourceOrderId??'')===String(expectedDispatch?.sourceOrderId??'')&&String(current?.sourceType??'')===String(expectedDispatch?.sourceType??'');
+        const sameSource=String(sale.source??'')===String(selectedSale.source??'')&&String(sale.sourceOrderId??'')===String(selectedSale.sourceOrderId??'')&&String(sale.sourcePaymentId??'')===String(selectedSale.sourcePaymentId??'')&&String(current?.sourceOrderId??'')===String(expectedDispatch?.sourceOrderId??'')&&String(current?.sourceType??'')===String(expectedDispatch?.sourceType??'');
         if(!sameSource)throw Error('The order source identity changed. Reopen and review.');
         if(!isScan&&!permittedStatus(String(current?.status??'pending'),nextStatus,directPos(sale,current)))throw Error('This order stage must be updated through its original app workflow.');
         const disposition=dispatchSaveDisposition(expectedDispatch,current,desired);
@@ -576,7 +576,7 @@
           try{
             const saved=await getDocFromServer(doc(firestore,'dispatchOrders',reopenSaleId));
             const v=saved.data();
-            if(!destroyed&&auth?.currentUser?.uid===saveUid&&selected?.id===reopenSaleId&&saved.exists()&&!saved.metadata.fromCache&&!saved.metadata.hasPendingWrites&&v.saleId===reopenSaleId&&v.invoiceNo===selectedSale.invoiceNo&&v.trackingNumber===article&&v.status==='dispatched'&&isIndiaPostCourier(v.courier)){
+            if(!destroyed&&auth?.currentUser?.uid===saveUid&&selected?.id===reopenSaleId&&saved.exists()&&!!v&&!saved.metadata.fromCache&&!saved.metadata.hasPendingWrites&&v.saleId===reopenSaleId&&v.invoiceNo===selectedSale.invoiceNo&&v.trackingNumber===article&&v.status==='dispatched'&&isIndiaPostCourier(v.courier)){
               records={...records,[reopenSaleId]:{...savedDraft,...v,id:reopenSaleId} as DispatchRecord};draft={...records[reopenSaleId]};confirmedTracking=article;labelPlacement='left';scanLabelReady=true;
             }
           }catch{/* Receipt confirmed; label tools remain reachable from the order. */}
