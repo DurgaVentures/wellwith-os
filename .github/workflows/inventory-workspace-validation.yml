@@ -5,6 +5,9 @@ on:
     paths:
       - 'src/modules/inventory/Inventory.svelte'
       - 'src/modules/inventory/Inventory.css'
+      - 'src/modules/inventory/InventoryStockList.svelte'
+      - 'src/modules/inventory/inventoryStockDisplay.*'
+      - 'tests/inventory-stock-display.test.mjs'
       - 'src/modules/inventory/LegacyExhibitionAssignment.svelte'
       - 'tests/legacy-exhibition-assignment.browser.mjs'
       - 'tests/inventory-workspace.browser.mjs'
@@ -25,6 +28,8 @@ jobs:
           node-version: '22'
       - run: npm ci --no-audit --no-fund
       - run: npm install --no-save --no-package-lock playwright-core@1.51.1
+      - name: Verify clean quantities and existing role policies
+        run: node --experimental-strip-types --test tests/inventory-stock-display.test.mjs tests/inventory-staff-access.test.mjs
       - name: Verify actual inventory workspace layout and role separation
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
